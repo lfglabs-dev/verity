@@ -61,3 +61,35 @@ contract FallbackNonReentrantSmokeTest is Test, YulTestBase {
         assertEq(_entryCount(), 2);
     }
 }
+
+/// `fallback payable nonreentrant(lock)`: the fallback accepts value and still rejects reentry.
+contract PayableFallbackNonReentrantSmokeTest is Test, YulTestBase {
+    address internal smoke;
+    FallbackReenterer internal reenterer;
+
+    function setUp() public {
+        smoke = deployCompiledVerityModule(
+            "Contracts.Smoke.PayableFallbackNonReentrantSmoke", "PayableFallbackNonReentrantSmoke", _smokeYulDir()
+        );
+        reenterer = new FallbackReenterer();
+        (bool ok,) = smoke.call(abi.encodeWithSignature("setTarget(address)", address(reenterer)));
+        assertTrue(ok, "setTarget reverted");
+    }
+
+    function _totalReceived() internal returns (uint256) {
+        (bool ok, bytes memory out) = smoke.call(abi.encodeWithSignature("totalReceived()"));
+        assertTrue(ok, "totalReceived reverted");
+        return abi.decode(out, (uint256));
+    }
+
+    function testFuzzPayableFallbackAcceptsValueAndRejectsReentry(uint96 value) public {
+        vm.assume(value > 0);
+        vm.deal(address(this), value);
+        (bool ok,) = smoke.call{value: value}(hex"deadbeef");
+        assertTrue(ok, "payable fallback reverted");
+        assertEq(smoke.balance, value);
+        assertEq(_totalReceived(), value);
+        assertTrue(reenterer.entered(), "fallback did not call the target");
+        assertFalse(reenterer.reentryOk(), "reentrant fallback call succeeded");
+    }
+}
