@@ -118,7 +118,10 @@ Effect-only calls lower to `Stmt.internalCall`, result bindings to
 `Stmt.internalCallAssign`, expression-position calls to `Expr.internalCall`.
 Helpers accept scalar parameters, static tuples / structs, and direct
 forwarding of `Bytes` / dynamic-array / composite arguments from the caller's
-ABI; dynamic returns use explicit return surfaces only.
+ABI (a caller parameter of the same type, or a checked projection of one); a
+single-word argument is any expression, also beside a forwarded `Bytes`
+(`venueCounterparty venuesImm kind p` with an immutable receiver). Dynamic
+returns use explicit return surfaces only.
 
 ### Higher-order helpers (function pointers)
 

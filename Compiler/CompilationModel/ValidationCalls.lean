@@ -297,15 +297,27 @@ def validateExpandedInternalCallArgNames
         | none =>
             throw s!"Compilation error: function '{callerName}' calls internal function '{calleeName}' with non-parameter expanded args for parameter '{param.name}' without a checked projection proving exact type/layout forwarding (issue #1889)."
 
+/-- Validate pre-expanded internal-call arguments (one per callee Yul parameter).
+An expanded (dynamic or composite) parameter takes exactly its generated Yul words, forwarded
+from a caller parameter of the same type/layout or a checked projection. A single-word
+parameter takes any one expression, as on the source-argument path
+(`validateInternalCallArgForParam`). -/
 def validateExpandedInternalCallArgs
     (callerParams : List Param) (callerName calleeName : String) : List Param → List Expr → Except String Unit
   | [], [] => pure ()
   | param :: params, args => do
-      let expectedCount := (internalFunctionYulParamNames [param]).length
-      let head := args.take expectedCount
-      let tail := args.drop expectedCount
-      validateExpandedInternalCallArgNames callerParams callerName calleeName param head
-      validateExpandedInternalCallArgs callerParams callerName calleeName params tail
+      if !isExpandedInternalParamType param.ty then
+        match args with
+        | _ :: rest =>
+            validateExpandedInternalCallArgs callerParams callerName calleeName params rest
+        | [] =>
+            validateExpandedInternalCallArgNames callerParams callerName calleeName param []
+      else
+        let expectedCount := (internalFunctionYulParamNames [param]).length
+        let head := args.take expectedCount
+        let tail := args.drop expectedCount
+        validateExpandedInternalCallArgNames callerParams callerName calleeName param head
+        validateExpandedInternalCallArgs callerParams callerName calleeName params tail
   | [], _ :: _ =>
       throw s!"Compilation error: function '{callerName}' calls internal function '{calleeName}' with extra expanded arg(s) after exact type/layout validation ({issue625Ref}, issue #1889)."
 

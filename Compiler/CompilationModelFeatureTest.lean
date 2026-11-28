@@ -2301,6 +2301,71 @@ def exprInternalCallArgsUseHelperSignature : Bool :=
         [YulExpr.ident "payload_data_offset", YulExpr.ident "payload_length"]) => true
   | _ => false
 
+/-- A helper taking an interface receiver and a word beside a `Bytes` parameter. -/
+def receiverWordBytesHelper : FunctionSpec := {
+  name := "venueCounterparty"
+  params :=
+    [ { name := "v", ty := ParamType.address }
+    , { name := "kind", ty := ParamType.uint8 }
+    , { name := "p", ty := ParamType.bytes }
+    ]
+  returnType := some FieldType.uint256
+  body := []
+  isInternal := true
+}
+
+def receiverWordBytesCallerParams : List Param :=
+  [{ name := "kind", ty := ParamType.uint8 }, { name := "p", ty := ParamType.bytes }]
+
+/-- Pre-expanded args: an immutable and a local for the words, `p` forwarded. -/
+def wordArgsBesideForwardedBytes : List Expr :=
+  [Expr.immutable "venuesImm", Expr.localVar "kindLocal",
+    Expr.param "p_data_offset", Expr.param "p_length"]
+
+/-- Pre-expanded args whose `Bytes` words are a local's, not a caller parameter's. -/
+def wordArgsBesideLocalBytes : List Expr :=
+  [Expr.immutable "venuesImm", Expr.param "kind",
+    Expr.localVar "q_data_offset", Expr.localVar "q_length"]
+
+def expandedWordArgsAcceptExpressions : Bool :=
+  match validateInternalCallSourceArgs receiverWordBytesCallerParams "venueSwap"
+      "venueCounterparty" receiverWordBytesHelper.params wordArgsBesideForwardedBytes with
+  | Except.ok _ => true
+  | Except.error _ => false
+
+def expandedWordArgsCompileAsExpressions : Bool :=
+  match compileInternalCallArgs [] .calldata [receiverWordBytesHelper] "venueCounterparty"
+      [Expr.immutable "venuesImm", Expr.literal 5,
+        Expr.param "p_data_offset", Expr.param "p_length"] with
+  | Except.ok
+      [ YulExpr.call "loadimmutable" [YulExpr.str "venuesImm"]
+      , YulExpr.lit 5
+      , YulExpr.ident "p_data_offset"
+      , YulExpr.ident "p_length"
+      ] => true
+  | _ => false
+
+def expandedLocalBytesBesideWordsRejected : Bool :=
+  match validateInternalCallSourceArgs receiverWordBytesCallerParams "venueSwap"
+      "venueCounterparty" receiverWordBytesHelper.params wordArgsBesideLocalBytes with
+  | Except.ok _ => false
+  | Except.error msg =>
+      containsText msg "non-parameter expanded args for parameter 'p' without a checked projection"
+
+def expandedLocalBytesBesideWordsNotCompiled : Bool :=
+  match compileInternalCallArgs [] .calldata [receiverWordBytesHelper] "venueCounterparty"
+      wordArgsBesideLocalBytes with
+  | Except.ok _ => false
+  | Except.error msg =>
+      containsText msg "expanded arguments must be direct parameters or checked dynamic-member"
+
+def sourceComputedBytesBesideWordsRejected : Bool :=
+  match validateInternalCallSourceArgs receiverWordBytesCallerParams "venueSwap"
+      "venueCounterparty" receiverWordBytesHelper.params
+      [Expr.immutable "venuesImm", Expr.param "kind", Expr.localVar "q"] with
+  | Except.ok _ => false
+  | Except.error msg => containsText msg "direct parameter forwarding only"
+
 end InternalHelperDynamicArgs
 
 def compactAmountsAllocatesMemoryArray : Bool :=
@@ -5823,6 +5888,16 @@ set_option maxRecDepth 4096 in
     MacroDynamicArraySmoke.InternalHelperDynamicArgs.legacyExpandedArgsRequireExactNames
   expectTrue "expression-position internal helper calls expand args from helper signature"
     MacroDynamicArraySmoke.InternalHelperDynamicArgs.exprInternalCallArgsUseHelperSignature
+  expectTrue "pre-expanded internal helper word args accept any expression beside forwarded bytes"
+    MacroDynamicArraySmoke.InternalHelperDynamicArgs.expandedWordArgsAcceptExpressions
+  expectTrue "pre-expanded internal helper word args compile as expressions beside forwarded bytes"
+    MacroDynamicArraySmoke.InternalHelperDynamicArgs.expandedWordArgsCompileAsExpressions
+  expectTrue "pre-expanded internal helper bytes args from a local are still rejected"
+    MacroDynamicArraySmoke.InternalHelperDynamicArgs.expandedLocalBytesBesideWordsRejected
+  expectTrue "pre-expanded internal helper bytes args from a local still fail to compile"
+    MacroDynamicArraySmoke.InternalHelperDynamicArgs.expandedLocalBytesBesideWordsNotCompiled
+  expectTrue "source internal helper computed bytes arg beside words is still rejected"
+    MacroDynamicArraySmoke.InternalHelperDynamicArgs.sourceComputedBytesBesideWordsRejected
 
   -- Regression: selector mismatch must fail closed.
   let mismatchRejected :=

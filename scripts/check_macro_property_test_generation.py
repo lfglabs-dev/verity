@@ -47,6 +47,10 @@ EXCLUDED_CONTRACTS = {
     # covered on chain by test/InterfaceBytesCallSmoke.t.sol against recording mocks;
     # generated stubs would call random (non-mock) addresses.
     "InterfaceBytesCallSmoke",
+    # Internal helpers forwarding a Bytes parameter beside immutable receivers are
+    # covered on chain by test/InternalBytesHelperSmoke.t.sol, which deploys the
+    # recording mocks as constructor arguments; generated stubs deploy without them.
+    "InternalBytesHelperSmoke",
     # Whole fixed-array/struct values are covered on chain by
     # test/WholeCompositeValueSmoke.t.sol (byte parity with Solidity); the generator
     # cannot map FixedArray.

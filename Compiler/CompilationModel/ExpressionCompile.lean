@@ -57,6 +57,7 @@ def compileExprListWithInternals (fields : List Field)
       let head ← compileExprWithInternals fields dynamicSource internalFunctions e
       let tail ← compileExprListWithInternals fields dynamicSource internalFunctions es
       pure (head :: tail)
+termination_by es => (sizeOf es, 0, 0)
 
 def compileInternalCallArg (fields : List Field) (dynamicSource : DynamicDataSource)
     (internalFunctions : List FunctionSpec) (calleeName : String) (param : Param) (arg : Expr) :
@@ -69,6 +70,7 @@ def compileInternalCallArg (fields : List Field) (dynamicSource : DynamicDataSou
         throw s!"Compilation error: internal call '{calleeName}' argument for parameter '{param.name}' with type {repr param.ty} must be a direct parameter forwarding expression (issue #1889)."
   else
     pure [← compileExprWithInternals fields dynamicSource internalFunctions arg]
+termination_by (sizeOf arg, 0, 1)
 
 def compileInternalCallArgsWithParams (fields : List Field) (dynamicSource : DynamicDataSource)
     (internalFunctions : List FunctionSpec) (calleeName : String) : List Param → List Expr →
@@ -80,13 +82,24 @@ def compileInternalCallArgsWithParams (fields : List Field) (dynamicSource : Dyn
       pure (head ++ tail)
   | params, args =>
       throw s!"Compilation error: internal call '{calleeName}' received {args.length} source arg(s), expected {params.length} (issue #1889)."
+termination_by _ args => (sizeOf args, 0, 0)
 
+/-- The Yul word of each pre-expanded internal-call argument (one argument per callee Yul
+parameter): `some` for a word of an expanded (dynamic or composite) parameter, which must be a
+direct parameter or a checked dynamic-member projection, and `none` for the one argument of a
+single-word parameter, which `compilePlannedInternalCallArgs` compiles as an ordinary
+expression, as `compileInternalCallArg` does on the source-argument path. -/
 def compileExpandedInternalCallArgsWithParams
     (fields : List Field) (dynamicSource : DynamicDataSource)
     (internalFunctions : List FunctionSpec) (calleeName : String) : List Param → List Expr →
-    Except String (List YulExpr)
+    Except String (List (Option YulExpr))
   | [], [] => pure []
   | param :: params, args => do
+      if !isExpandedInternalParamType param.ty then
+        if let _ :: rest := args then
+          let tail ← compileExpandedInternalCallArgsWithParams fields dynamicSource
+            internalFunctions calleeName params rest
+          return none :: tail
       let expectedNames := internalFunctionYulParamNames [param]
       let head := args.take expectedNames.length
       let tail := args.drop expectedNames.length
@@ -159,9 +172,25 @@ def compileExpandedInternalCallArgsWithParams
             throw s!"Compilation error: internal call '{calleeName}' expanded arguments must be direct parameters or checked dynamic-member projections (issue #1889)."
       let headExprs ← compileExpanded head
       let tailExprs ← compileExpandedInternalCallArgsWithParams fields dynamicSource internalFunctions calleeName params tail
-      pure (headExprs ++ tailExprs)
+      pure (headExprs.map some ++ tailExprs)
   | [], _ :: _ =>
       throw s!"Compilation error: internal call '{calleeName}' received extra expanded argument(s) (issue #1889)."
+
+/-- Compile pre-expanded internal-call arguments against their
+`compileExpandedInternalCallArgsWithParams` words: a forwarded word as given, an argument of a
+single-word parameter as an ordinary expression. -/
+def compilePlannedInternalCallArgs (fields : List Field) (dynamicSource : DynamicDataSource)
+    (internalFunctions : List FunctionSpec) :
+    List (Option YulExpr) → List Expr → Except String (List YulExpr)
+  | some word :: words, _ :: args => do
+      let tail ← compilePlannedInternalCallArgs fields dynamicSource internalFunctions words args
+      pure (word :: tail)
+  | none :: words, arg :: args => do
+      let head ← compileExprWithInternals fields dynamicSource internalFunctions arg
+      let tail ← compilePlannedInternalCallArgs fields dynamicSource internalFunctions words args
+      pure (head :: tail)
+  | _, _ => pure []
+termination_by _ args => (sizeOf args, 0, 0)
 
 def compileInternalCallArgs (fields : List Field) (dynamicSource : DynamicDataSource)
     (internalFunctions : List FunctionSpec) (calleeName : String) (args : List Expr) :
@@ -172,11 +201,14 @@ def compileInternalCallArgs (fields : List Field) (dynamicSource : DynamicDataSo
         callee.params.foldl (fun acc param => acc + (internalFunctionYulParamNames [param]).length) 0
       if args.length == callee.params.length then
         compileInternalCallArgsWithParams fields dynamicSource internalFunctions calleeName callee.params args
-      else if args.length == expandedArgCount then
-        compileExpandedInternalCallArgsWithParams fields dynamicSource internalFunctions calleeName callee.params args
+      else if args.length == expandedArgCount then do
+        let words ← compileExpandedInternalCallArgsWithParams fields dynamicSource
+          internalFunctions calleeName callee.params args
+        compilePlannedInternalCallArgs fields dynamicSource internalFunctions words args
       else
         compileInternalCallArgsWithParams fields dynamicSource internalFunctions calleeName callee.params args
   | none => compileExprListWithInternals fields dynamicSource internalFunctions args
+termination_by (sizeOf args, 1, 0)
 
 def compileExprWithInternals (fields : List Field)
     (dynamicSource : DynamicDataSource := .calldata)
@@ -730,6 +762,7 @@ def compileExprWithInternals (fields : List Field)
   | Expr.adtField _ _ _ _ _ =>
       -- Only matchAdt's validated, tag-guarded branch bindings may read payload words.
       throw "Compilation error: standalone Expr.adtField is unsupported; use Stmt.matchAdt field bindings"
+termination_by e => (sizeOf e, 0, 0)
 end
 
 def compileExprList (fields : List Field)
