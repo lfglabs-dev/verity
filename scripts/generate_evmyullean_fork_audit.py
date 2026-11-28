@@ -49,18 +49,20 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "36c20dd054723f9003b1c956bb793828c0d5c912",
+    "pinned_commit": "89cfc376f49f2b460c158cc8386d775ff93b4ca2",
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 30,
+    "fork_ahead_by": 31,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 30 audited commits beyond the recorded upstream base, "
+        "The fork has 31 audited commits beyond the recorded upstream base, "
         "covering Lean 4.22/4.24/4.31 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
         "total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs, and Yul primCall "
         "EIP-214/frame fixes), two CI changes, a module-initialisation fix "
-        "(no precompile fixture runs Python at start-up), and three "
+        "(no precompile fixture runs Python at start-up), a build fix (the "
+        "FFI library looks for its EthereumTests submodule in its own package), "
+        "and three "
         "EVM-conformance fixes: "
         "the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), "
         "a Yul REVERT carries the bytes it returns (EIP-140), and a reverted "
@@ -457,6 +459,16 @@ FORK_AUDIT = {
             "rationale": "Four private closed fixtures (bn_addOutput₀/₁, bn_mulOutput, snarkvOutput) ran the BN precompiles' Python scripts through unsafePerformIO during module initialisation, so every executable importing EvmYul panicked at start-up outside the package root. They now take (_ : Unit); nothing outside the file uses them.",
             "diff_summary": "1 file changed, 5 insertions(+), 5 deletions(-).",
             "trust_impact": "None: the precompile definitions are unchanged; only when the private fixtures are evaluated changes.",
+        },
+        {
+            "sha": "89cfc376f49f2b460c158cc8386d775ff93b4ca2",
+            "title": "fix(lake): look for EthereumTests in this package, not in the working directory (#18)",
+            "file": "lakefile.lean",
+            "category": "toolchain",
+            "semantic_change": False,
+            "rationale": "libleanffi checked for EthereumTests and ran a bare `git submodule update --init` relative to the working directory, which for a dependent project is that project's root: every FFI build fetched the dependent's submodules, failing under a network-free build. The check and the command now use the package directory and name the EthereumTests submodule only.",
+            "diff_summary": "1 file changed, 7 insertions(+), 2 deletions(-).",
+            "trust_impact": "None: build script only; no Lean or C source changes.",
         },
     ],
     "audit_methodology": [
