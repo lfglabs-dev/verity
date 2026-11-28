@@ -1,6 +1,17 @@
 [build]
 module_timeout_secs = 900
 
+[project]
+# experiments/*/ hold standalone scripts outside every Lake target, built and checked by
+# their own check_*.py drivers (they import modules no Lake target defines).
+exclude = ["experiments"]
+
+[csimp]
+# The axiom audit's negative-control fixture: `scripts/.assurance_fixtures` declares a
+# deliberate `@[csimp]` theorem so `scripts/AxiomAuditControls.lean` can show the audit
+# detects it. No library module uses `@[csimp]`.
+allow = ["UnionAxiomsFixture.NativeAndAttrs.pureInc_eq_fastInc"]
+
 [axioms]
 # Lean.ofReduceBool + explicit native_decide origins from scripts/check_axioms.py
 # (NATIVE_DECIDE_AXIOM_ORIGINS) and excluded *Test modules, plus the 3 bv_decide
