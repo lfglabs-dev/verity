@@ -5,6 +5,7 @@
 
 .PHONY: help setup setup-elan setup-solc check-solc-published setup-foundry \
         verify verify-packages verify-targeted profile-lean test test-foundry test-python axiom-report \
+        lean-checks \
         compile generate-yul check checks test-evmyullean-fork \
         refresh-status status all clean
 
@@ -85,6 +86,11 @@ axiom-report: ## Generate axiom dependency report for all 550 theorems
 	python3 scripts/generate_print_axioms.py
 	lake env lean PrintAxioms.lean 2>&1 | tee axiom-report-raw.log
 	python3 scripts/check_axioms.py --log axiom-report-raw.log
+
+lean-checks: ## Run the Lean check executables: axiom walker controls, importer digest coverage
+	lake build Compiler.SolidityImport.Import UnionAxiomsControls
+	lake exe audit-controls
+	lake exe importer-digest-test
 
 # ---------------------------------------------------------------------------
 # Compilation

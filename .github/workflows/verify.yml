@@ -519,6 +519,14 @@ jobs:
             exit "${build_status}"
           fi
 
+      # The axiom walker's white-box controls and the importer digest coverage
+      # test are executables (no metaprograms in Lean sources); PrintAxioms
+      # built the modules they load.
+      - name: Run Lean check executables
+        run: |
+          lake exe audit-controls
+          lake exe importer-digest-test
+
       # The isolated importer/Denote mutation campaigns run in the sharded
       # `import-mutations` job from this job's prepared workspace build.
       - name: Build Solidity slice import smoke models
@@ -674,6 +682,14 @@ jobs:
 
       - name: Build proof modules for axiom audit
         run: lake build PrintAxioms
+
+      # The axiom walker's white-box controls and the importer digest coverage
+      # test are executables (no metaprograms in Lean sources); PrintAxioms
+      # built the modules they load.
+      - name: Run Lean check executables
+        run: |
+          lake exe audit-controls
+          lake exe importer-digest-test
 
       - name: Generate axiom dependency report
         run: |

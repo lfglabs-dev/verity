@@ -316,10 +316,18 @@ class GeneratePrintAxiomsTests(unittest.TestCase):
         )
         self.assertNotIn("collectAxioms", non_comment)
         self.assertNotIn("collectMemo", non_comment)
-        self.assertIn("unionCheckM env (unionLabel pfxs) roots modules allowed", print_content)
+        self.assertIn(
+            "#union_axioms_of_modules Verity, Compiler, Contracts "
+            "[propext, Classical.choice, Quot.sound]\n  native_decide_origins [",
+            print_content,
+        )
         self.assertIn("Verity.core_ok", print_content)
         self.assertIn("Compiler.pass_ok", print_content)
-        self.assertIn("reportPrintAxiomsForRootsM", print_content)
+        self.assertIn('#print_axioms_of_roots "', print_content)
+        self.assertIn("\n  implemented_by [\n", print_content)
+        for content in (print_content, union_content):
+            for word in ("run_cmd", "run_meta", "run_elab", "#eval"):
+                self.assertNotIn(word, content)
 
         (self.root / "PrintAxioms.lean").write_text(print_content, encoding="utf-8")
         (self.root / "scripts" / "VerityUnionAxioms.lean").write_text(

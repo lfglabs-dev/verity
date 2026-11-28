@@ -21,7 +21,8 @@ was used. `remappingScan` shows how far the importer read the libraries.
   written `@oz/` for files under `src/` in `forge build`; the importer refuses.
 * `inferred-remappings-unknown/`: a library whose `foundry.toml` the importer cannot check
   (Foundry would skip it, with whatever remappings it holds): every import is refused.
-* Generated under `.lake/remapping-fixtures/` (symlinks are not committed):
+* Under `remapping-fixtures/` (symlinks committed as git symlinks; the fixtures' own `lib/`
+  directories are re-included in `.gitignore`):
   `symlink-unrelated/` (an unrelated symlink under `deps/`; `src/foo/Bar.sol` as written,
   configurations only), `symlink-written-noslash/` (the same with `oz=deps/oz`, importing
   `oz/A.sol`), and `symlink-supplies-name/` (`deps/pkg` is a symlink, so Foundry infers `pkg/`
@@ -97,63 +98,13 @@ solidity_import unknown from "Contracts/SolidityImportSmoke/inferred-remappings-
   entry "src/Entry.sol" using remapProfile contract Entry
   function twice(uint256)
 
-/-- A library whose member `fn` returns `v`. -/
-private def library (name fn : String) (v : Nat) : String :=
-  s!"// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nlibrary {name} \{\n    \
-    function {fn}() internal pure returns (uint256) \{\n        return {v};\n    }\n}\n"
-
-/-- An `Entry` contract importing `{name}` from `path` and returning `name.fn()`. -/
-private def entry (name path fn : String) : String :=
-  s!"// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nimport \{{name}} from \"{path}\";\n\n\
-    contract Entry \{\n    function value() external pure returns (uint256) \{\n        \
-    return {name}.{fn}();\n    }\n}\n"
-
-/-- Write a fixture project at `.lake/remapping-fixtures/<name>` (replacing an earlier copy):
-its files, then its symlinks (`ln -s target link`). -/
-private def writeFixture (name : String) (files : List (String × String))
-    (links : List (String × String)) : IO Unit := do
-  let root := (← IO.currentDir) / ".lake" / "remapping-fixtures" / name
-  if ← root.pathExists then IO.FS.removeDirAll root
-  for (p, c) in files do
-    let f := root / p
-    if let some d := f.parent then IO.FS.createDirAll d
-    IO.FS.writeFile f c
-  for (link, target) in links do
-    let l := root / link
-    if let some d := l.parent then IO.FS.createDirAll d
-    let out ← IO.Process.output { cmd := "ln", args := #["-s", target, l.toString] }
-    unless out.exitCode == 0 do throw (IO.userError s!"ln -s {target} {l}: {out.stderr}")
-
-private def unrelatedLink : List (String × String) := [("deps/other/link", "../../vendor/real")]
-private def withUnrelatedLink : List (String × String) :=
-  [("foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("deps/dep/src/D.sol", library "D" "dValue" 3), ("vendor/real/src/R.sol", library "R" "rValue" 4)]
-
-run_meta (writeFixture "symlink-unrelated"
-  (withUnrelatedLink ++ [("src/foo/Bar.sol", library "Bar" "barValue" 1),
-    ("src/Entry.sol", entry "Bar" "src/foo/Bar.sol" "barValue")]) unrelatedLink)
-run_meta (writeFixture "symlink-written-noslash"
-  (withUnrelatedLink ++ [("remappings.txt", "oz=deps/oz\n"), ("deps/oz/A.sol", library "A" "ozValue" 1),
-    ("src/Entry.sol", entry "A" "oz/A.sol" "ozValue")]) unrelatedLink)
-run_meta (writeFixture "symlink-supplies-name"
-  [("foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("pkg/P.sol", library "P" "projectValue" 1), ("vendor/pkg/src/P.sol", library "P" "vendorValue" 2),
-   ("src/Entry.sol", entry "P" "pkg/P.sol" "projectValue")] [("deps/pkg", "../vendor/pkg")])
-run_meta (writeFixture "symlink-config-file"
-  [("foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("deps/dep/foundry.toml", "[profile.default]\n"), ("elsewhere.txt", "src/foo/=alt/\n"),
-   ("deps/dep/alt/Bar.sol", library "Bar" "barValue" 2), ("deps/dep/src/D.sol", library "D" "dValue" 3),
-   ("src/foo/Bar.sol", library "Bar" "barValue" 1),
-   ("src/Entry.sol", entry "Bar" "src/foo/Bar.sol" "barValue")]
-  [("deps/dep/remappings.txt", "../../elsewhere.txt")])
-
-solidity_import symlinkUnrelated from ".lake/remapping-fixtures/symlink-unrelated"
+solidity_import symlinkUnrelated from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-unrelated"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
 #guard symlinkUnrelated.report.remappingScan == "configs"
 
-solidity_import symlinkNoSlash from ".lake/remapping-fixtures/symlink-written-noslash"
+solidity_import symlinkNoSlash from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-written-noslash"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
@@ -163,23 +114,14 @@ solidity_import symlinkNoSlash from ".lake/remapping-fixtures/symlink-written-no
 error: src/Entry.sol: import pkg/P.sol could take a remapping Foundry infers, but the inferred set is unknown here (symlink in deps); write the remapping in remappings.txt
 -/
 #guard_msgs in
-solidity_import symlinkName from ".lake/remapping-fixtures/symlink-supplies-name"
+solidity_import symlinkName from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-supplies-name"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
 -- `foundry.toml` files Foundry does not read as library configurations (test fixtures deep
 -- in a library), with `libs = [".."]` or a hidden entry: the full scan stays bounded and
 -- inside the project; `forge build` compiled `deps/dep/src/D.sol`.
-run_meta (writeFixture "nonconfig-toml"
-  [("foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("deps/dep/src/D.sol", library "D" "dValue" 3),
-   ("deps/dep/test/fixtures/foundry.toml", "[profile.default]\nlibs = [\"..\"]\n"),
-   ("deps/dep/test/fx2/foundry.toml", "[profile.default]\nlibs = [\"..\"]\n"),
-   ("deps/dep/test/foundry.toml", "[profile.default]\nlibs = [\".hidden\"]\n"),
-   ("deps/dep/test/.hidden/x/X.sol", library "X" "xValue" 4),
-   ("src/Entry.sol", entry "D" "dep/D.sol" "dValue")] [])
-
-solidity_import nonconfigToml from ".lake/remapping-fixtures/nonconfig-toml"
+solidity_import nonconfigToml from "Contracts/SolidityImportSmoke/remapping-fixtures/nonconfig-toml"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
@@ -189,15 +131,7 @@ solidity_import nonconfigToml from ".lake/remapping-fixtures/nonconfig-toml"
 -- A library directory with its own `foundry.toml` whose `contracts/` child is a configuration
 -- too: Foundry reads both, and `forge build` compiled `lib/contracts/alt/X.sol` for the
 -- project's `src/sub/X.sol`.
-run_meta (writeFixture "lib-config-children"
-  [("foundry.toml", "[profile.default]\n"), ("lib/foundry.toml", "[profile.default]\n"),
-   ("lib/contracts/foundry.toml", "[profile.default]\n"),
-   ("lib/contracts/remappings.txt", "src/sub/=alt/\n"),
-   ("lib/contracts/alt/X.sol", library "X" "depValue" 2),
-   ("src/sub/X.sol", library "X" "projectValue" 1),
-   ("src/Entry.sol", entry "X" "src/sub/X.sol" "depValue")] [])
-
-solidity_import libConfigChildren from ".lake/remapping-fixtures/lib-config-children"
+solidity_import libConfigChildren from "Contracts/SolidityImportSmoke/remapping-fixtures/lib-config-children"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
@@ -206,13 +140,7 @@ solidity_import libConfigChildren from ".lake/remapping-fixtures/lib-config-chil
 -- Symlinks inside a library's `test/` and `tests/` (below its first level): Foundry never
 -- enters those directories, so the inferred `dep/` still resolves; `forge build` compiled
 -- `deps/dep/src/D.sol`.
-run_meta (writeFixture "symlink-in-test"
-  [("foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("deps/dep/src/D.sol", library "D" "dValue" 3), ("vendor/v/src/V.sol", library "V" "vValue" 5),
-   ("src/Entry.sol", entry "D" "dep/D.sol" "dValue")]
-  [("deps/dep/test/link", "../../../vendor/v"), ("deps/dep/tests/x/link", "../../../../vendor/v")])
-
-solidity_import symlinkInTest from ".lake/remapping-fixtures/symlink-in-test"
+solidity_import symlinkInTest from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-in-test"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
@@ -222,15 +150,7 @@ solidity_import symlinkInTest from ".lake/remapping-fixtures/symlink-in-test"
 -- The project's own `foundry.toml` may be a symlink (read through, as Foundry does): the
 -- library configuration's `src/sub/` remapping still applies, and `forge build` compiled
 -- `deps/dep/src/Shared.sol` here too.
-run_meta (writeFixture "symlink-root-config"
-  [("cfg/foundry.toml", "[profile.default]\nlibs = [\"deps\"]\n"),
-   ("deps/dep/foundry.toml", "[profile.default]\n"), ("deps/dep/remappings.txt", "src/sub/=src/\n"),
-   ("deps/dep/src/Shared.sol", library "Shared" "depValue" 2),
-   ("src/sub/Shared.sol", library "Shared" "projectValue" 1),
-   ("src/Entry.sol", entry "Shared" "src/sub/Shared.sol" "depValue")]
-  [("foundry.toml", "cfg/foundry.toml")])
-
-solidity_import symlinkRootConfig from ".lake/remapping-fixtures/symlink-root-config"
+solidity_import symlinkRootConfig from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-root-config"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 
@@ -240,7 +160,7 @@ solidity_import symlinkRootConfig from ".lake/remapping-fixtures/symlink-root-co
 error: src/Entry.sol: import src/foo/Bar.sol: Foundry's remappings are unknown here (deps/dep: a configuration file is a symlink or unreadable), so any import may resolve differently; remove the cause, or set auto_detect_remappings = false if the written remappings suffice
 -/
 #guard_msgs in
-solidity_import symlinkConfig from ".lake/remapping-fixtures/symlink-config-file"
+solidity_import symlinkConfig from "Contracts/SolidityImportSmoke/remapping-fixtures/symlink-config-file"
   entry "src/Entry.sol" using remapProfile contract Entry
   function value()
 

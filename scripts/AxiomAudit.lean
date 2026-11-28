@@ -41,7 +41,7 @@ anything: whichever end the walk enters first, it reaches the other and walks
 it. The result is the set of `axiom` declarations reached, which includes
 `sorryAx`, `Lean.ofReduceBool` and `native_decide`/`bv_decide` auxiliary axioms.
 
-Three commands use it, through one traversal (`walkMany`; `walk` is its
+Four commands use it, through one traversal (`walkMany`; `walk` is its
 single-root case). None applies namespace resolution: a name that does not
 resolve exactly is an elaboration error, and so is a referenced constant that
 the environment does not contain.
@@ -75,7 +75,24 @@ the environment does not contain.
   `[propext, Classical.choice, Quot.sound]`; `[]` allows none). A failure by an
   axiom locates it: for each offending axiom, up to 20 roots that reach it,
   nearest first, each with the chain of constants from the root to the axiom.
-  Controls: `scripts/UnionAxiomsControls.lean`.
+  Optional clauses `native_decide_origins ["…", …]`, `bv_decide_origins ["…", …]`
+  and `implemented_by ["…", …]` also allow the kernel-authenticated, natively
+  re-evaluated `native_decide`/`bv_decide` auxiliary axioms of exactly those origin
+  declarations and `@[implemented_by]`/`@[extern]`/`@[csimp]` on exactly those
+  project declarations (`unionCheckM`); the generated whole-population audit
+  (`scripts/generate_print_axioms.py`) passes them.
+  Controls: `scripts/UnionAxiomsControls.lean` and `scripts/AxiomAuditControls.lean`.
+
+* `#print_axioms_of_roots "<names>" [ax₁, …, axₙ]` (with the same optional clauses)
+  prints, for each exact dotted name of the blob (blank and `--` lines skipped), one
+  line in the format `scripts/check_axioms.py` parses:
+
+      '<name>' depends on axioms: [<axiom>, ...]
+      '<name>' does not depend on any axioms
+
+  and fails elaboration, printing nothing, if a name is unknown, a walk reaches a
+  constant absent from the environment, or a reached axiom or compiler override is
+  not allowed (`reportPrintAxiomsForRootsM`). `PrintAxioms.lean` uses it.
 -/
 
 namespace Jaune.AxiomAudit
@@ -802,10 +819,20 @@ union contains an axiom outside the allowed list (default
 axiom names, for each offending axiom, up to 20 roots that reach it with the
 chain of constants from the root to the axiom. -/
 syntax (name := unionAxiomsOfModules)
-  "#union_axioms_of_modules " ident,+ (" [" ident,* "]")? : command
+  "#union_axioms_of_modules " ident,+ (" [" ident,* "]")?
+    (&" native_decide_origins" " [" str,* "]")? (&" bv_decide_origins" " [" str,* "]")?
+    (&" implemented_by" " [" str,* "]")? : command
+
+/-- The strings of an optional `[s₁, …, sₙ]` allowlist clause; none when absent. -/
+def allowlistStrings (xs? : Option (Syntax.TSepArray `str ",")) : Array String :=
+  match xs? with
+  | some xs => xs.getElems.map (·.getString)
+  | none => #[]
 
 elab_rules : command
-| `(#union_axioms_of_modules $ids:ident,* $[[ $axs:ident,* ]]?) => do
+| `(#union_axioms_of_modules $ids:ident,* $[[ $axs:ident,* ]]?
+      $[native_decide_origins [ $ns:str,* ]]? $[bv_decide_origins [ $bs:str,* ]]?
+      $[implemented_by [ $is:str,* ]]?) => do
   let env ← getEnv
   let pfxs : Array Name := ids.getElems.map (·.getId)
   let allowed : Array String :=
@@ -815,11 +842,36 @@ elab_rules : command
   let mr := moduleRootsOf env pfxs
   let roots := mr.1
   let modules := mr.2
-  match (← unionCheckM env (unionLabel pfxs) roots modules allowed) with
+  match (← unionCheckM env (unionLabel pfxs) roots modules allowed
+      (allowlistStrings ns) (allowlistStrings bs) (allowlistStrings is)) with
   | .error e => throwError "{e}"
   | .ok r =>
     logInfo (MessageData.ofFormat (Std.Format.text
       s!"UNION-AXIOMS '{unionLabel pfxs}': [{", ".intercalate r.axioms.toList}] \
         roots={r.roots} modules={r.modules} visited={r.visited}"))
+
+/-- `#print_axioms_of_roots "<names>" [ax₁, …, axₙ]` prints the exact from-scratch
+axiom set of every name in the blob, one `formatPrintAxiomsLine` line each, after
+`reportPrintAxiomsForRootsM` allowed all of them (axioms in the list, auxiliary axioms
+of the `native_decide_origins`/`bv_decide_origins`, compiler overrides on the
+`implemented_by` declarations); otherwise it fails elaboration and prints nothing. -/
+syntax (name := printAxiomsOfRoots)
+  "#print_axioms_of_roots " str " [" ident,* "]"
+    (&" native_decide_origins" " [" str,* "]")? (&" bv_decide_origins" " [" str,* "]")?
+    (&" implemented_by" " [" str,* "]")? : command
+
+elab_rules : command
+| `(#print_axioms_of_roots $blob:str [ $axs:ident,* ]
+      $[native_decide_origins [ $ns:str,* ]]? $[bv_decide_origins [ $bs:str,* ]]?
+      $[implemented_by [ $is:str,* ]]?) => do
+  let env ← getEnv
+  let roots := parseDottedNames blob.getString
+  let allowed : Array String := axs.getElems.map (toString ·.getId)
+  match (← reportPrintAxiomsForRootsM env roots (some allowed)
+      (allowlistStrings ns) (allowlistStrings bs) (allowlistStrings is)) with
+  | .error e => throwError "{e}"
+  | .ok lines =>
+    for line in lines do
+      liftIO <| IO.println line
 
 end Jaune.AxiomAudit

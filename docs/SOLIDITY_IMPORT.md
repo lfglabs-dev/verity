@@ -487,9 +487,10 @@ nothing lists it by hand:
   `DenoteByteExternalCalls` is not).
 
 So editing any non-test importer file changes the digest of an unchanged
-contract (`SourceDigestTest.lean` checks the closure, the directory and the
-wiring into the digest input). Lake re-elaborates an import, and so recomputes
-its digest, only when its traced inputs change. Its import graph covers the
+contract (`SourceDigestTest.lean`, an executable `make lean-checks` and CI run, checks
+the closure, the directory and the wiring into the digest input). Lake
+re-elaborates an import, and so recomputes its digest, only when its traced
+inputs change. Its import graph covers the
 closure. The `solidityImporterSources` input in Verity's `lakefile.lean` covers
 the other directory files for the smoke imports; a downstream package does the
 same with
