@@ -557,6 +557,14 @@ def revertReturndata : Contract Unit := fun state =>
         (.raw (state.rawReturndata.getD
           (Compiler.CompilationModel.Denote.returndataRevertBytes state.returndata)))
         state := rfl
+
+/-- `revert(0, 0)`: the call reverts with empty revert data, as the compiled code and the model
+(`Stmt.revertEmpty`) do. It journals no external call. -/
+def revertEmpty : Contract Unit := fun state =>
+  ContractResult.revert (.raw []) state
+
+@[simp] theorem revertEmpty_run (state : ContractState) :
+    revertEmpty.run state = ContractResult.revert (.raw []) state := rfl
 /-- Executable length surface for `arrayLength`: dynamic ABI values that
 carry a length word (`bytes`, `string`, `T[]`). Deliberately not
 instantiated for word types: `Bytes32` is a reducible abbrev of `Uint256`,

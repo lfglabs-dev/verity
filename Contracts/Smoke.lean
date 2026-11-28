@@ -39,6 +39,7 @@ import Contracts.Smoke.WholeCompositeValueSmoke
 import Contracts.Smoke.MemoryHashSmoke
 import Contracts.Smoke.ExternalCallFramesSmoke
 import Contracts.Smoke.EventCompositeLiteralSmoke
+import Contracts.Smoke.RevertEmptySmoke
 import Contracts.Smoke.RevertReturndataSmoke
 import Contracts.Smoke.StructBytesMemberCopySmoke
 import Contracts.Smoke.Create2AddressSmoke
