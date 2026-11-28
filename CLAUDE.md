@@ -39,11 +39,11 @@ Both `AGENTS.md` and `CLAUDE.md` are authoritative for all coding agents (`claud
 
 ---
 
-## 2. Turbo-Lean Season 11 (`1de15f5`) + `lean-native v0.5.0` & `tl-mcp` Productivity Protocol (Mandatory for All Lean Edits)
+## 2. Turbo-Lean (`c565f6e`) + `lean-native v0.5.0` & `tl-mcp` Productivity Protocol (Mandatory for All Lean Edits)
 
 Because each agent shell tool call runs in a fresh subshell, running `lake build <TargetFile>` or `lake env repl` in an edit loop wastes 2–10 minutes per edit re-loading `.olean` imports and bloats RAM (8–16 GiB RSS per worktree).
 
-**Every Lean agent MUST exclusively use `turbo-lean` (`1de15f5` / Season 11), its JSON-RPC 2.0 MCP server (`tl-mcp`), and its persistent in-memory Zygote REPL daemon (`TurboLean.ZygoteWorker` + `lean-native-core v0.5.0`), NEVER raw `lake build`, `lake env lean`, or `lake env repl` in edit loops:**
+**Every Lean agent MUST exclusively use `turbo-lean` (`c565f6e`, the revision `.github/workflows/turbo-lean-cache.yml` pins), its JSON-RPC 2.0 MCP server (`tl-mcp`), and its persistent in-memory Zygote REPL daemon (`TurboLean.ZygoteWorker` + `lean-native-core v0.5.0`), NEVER raw `lake build`, `lake env lean`, or `lake env repl` in edit loops:**
 
 ### Rule 1 — Mandatory Shared CAS, Worktree Deduplication & Persistent Worker Environment
 On `sandboxed-node` hosts, always export `TURBO_LEAN_HOME=/var/lib/sandboxed-node/caches/turbo-lean` and `PATH="/var/lib/sandboxed-node/caches/elan/bin:$PATH"` (falling back to `${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}` on standard local machines) in every shell invocation so all agents and worktrees share the two-level `InterfaceCAS` and `TheoremProofCAS`, the `/dev/shm` `cone_env_hash` dependency-cone cache, the per-device shared hardlink pool (`turbo-lean worktree-dedup`), and the persistent `ZygoteWorker` + `lean-native-core` JSON-RPC worker (`0.04 ms/req`):

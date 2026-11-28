@@ -51,7 +51,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 1949eaac9d790d1dd13e357d45aad010fa0be644 # v0.1.0 (Season 14 / audit-spec v2.1)
+  TURBO_LEAN_COMMIT: c565f6e23deeb9417b2076223ad6401e4d5ebc37 # v0.1.0 (main 2026-11-28)
 
 jobs:
   turbo-lean-verify:
@@ -88,7 +88,7 @@ jobs:
           disable-lake-cache-restore: "true"
 
       - name: Run turbo-lean CAS Import, Shard Check & GDSF GC
-        uses: Th0rgal/turbo-lean@1949eaac9d790d1dd13e357d45aad010fa0be644 # v0.1.0 (Season 14 / audit-spec v2.1)
+        uses: Th0rgal/turbo-lean@c565f6e23deeb9417b2076223ad6401e4d5ebc37 # v0.1.0 (main 2026-11-28)
         with:
           project-dir: "."
           command: "check"
