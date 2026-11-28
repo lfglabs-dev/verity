@@ -1608,9 +1608,8 @@ end MacroSafeMulRequireSmoke
 namespace MacroInt256LoweringSmoke
 
 open Contracts.Smoke
-open Lean
-open Lean.Elab.Command
-open Lean.Meta
+open Verity hiding pure bind
+open Verity.EVM.Uint256
 
 def divViaLocalUsesSignedDivision : Bool :=
   match Contracts.Smoke.SignedBuiltinSmoke.signedDivViaLocal_modelBody with
@@ -1640,24 +1639,31 @@ def minComparisonUsesUnsignedLowering : Bool :=
 
 example : minComparisonUsesUnsignedLowering = true := by native_decide
 
-run_cmd do
-  let valueIdent := mkIdent `value
-  let actualStx ← Verity.Macro.translatePureExpr
-    #[] #[] #[]
-    #[{ ident := valueIdent, name := "value", ty := Verity.Macro.ValueType.int256 }]
-    #[]
-    (← `($valueIdent < 0))
-  liftTermElabM do
-    let expectedStx ← `(
-      Compiler.CompilationModel.Expr.slt
-        (Compiler.CompilationModel.Expr.param "value")
-        (Compiler.CompilationModel.Expr.literal 0))
-    let actualExpr ← Lean.Elab.Term.elabTerm actualStx (some (mkConst ``Compiler.CompilationModel.Expr))
-    let expectedExpr ← Lean.Elab.Term.elabTerm expectedStx (some (mkConst ``Compiler.CompilationModel.Expr))
-    let actualExpr ← instantiateMVars actualExpr
-    let expectedExpr ← instantiateMVars expectedExpr
-    unless ← isDefEq actualExpr expectedExpr do
-      throwError m!"expected signed comparison lowering, got {actualStx}"
+verity_contract MacroInt256Comparison where
+  storage
+
+  function isNegative (value : Int256) : Bool := do
+    return (value < 0)
+
+  function isBelowZero (value : Uint256) : Bool := do
+    return (value < 0)
+
+/-- Whether a body is exactly `return slt(value, 0)`. -/
+def returnsSignedValueBelowZero : List Stmt → Bool
+  | [Stmt.return
+      (Compiler.CompilationModel.Expr.slt (Expr.param "value") (Expr.literal 0))] => true
+  | _ => false
+
+/-- `<` on an `Int256` parameter lowers to the signed `slt`, not the unsigned `lt`. -/
+def int256ComparisonUsesSignedLowering : Bool :=
+  returnsSignedValueBelowZero MacroInt256Comparison.isNegative_modelBody
+
+example : int256ComparisonUsesSignedLowering = true := by decide
+
+/-- Negative control: the same comparison on a `Uint256` parameter is not `slt`. -/
+example :
+    returnsSignedValueBelowZero MacroInt256Comparison.isBelowZero_modelBody = false := by
+  decide
 
 end MacroInt256LoweringSmoke
 

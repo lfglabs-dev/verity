@@ -151,6 +151,11 @@ jobs:
         run: >-
           "$RUNNER_TEMP/time-step" "lake build PrintAxioms" lake build PrintAxioms
 
+      - name: Run Lean check executables
+        run: |
+          "$RUNNER_TEMP/time-step" "axiom audit controls" lake exe audit-controls
+          "$RUNNER_TEMP/time-step" "importer digest test" lake exe importer-digest-test
+
       - name: Run Lean audit checks
         run: |
           "$RUNNER_TEMP/time-step" "split package builds" python3 scripts/check_split_package_builds.py

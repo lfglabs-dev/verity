@@ -13,7 +13,11 @@ every public theorem/lemma (including indented declarations inside ``mutual`` an
 2. ``PrintAxioms.lean`` — imports ``AxiomAudit`` and the same verified root
    modules, verifies the whole-population union first, and then prints exact
    from-scratch per-theorem axiom lines (no ``collectAxioms``, no per-constant
-   cycle cache) via ``Jaune.AxiomAudit.reportPrintAxiomsForRootsM``.
+   cycle cache) via ``#print_axioms_of_roots`` (``Jaune.AxiomAudit.reportPrintAxiomsForRootsM``).
+
+Both files invoke only the commands defined in ``scripts/AxiomAudit.lean`` on
+generated data (module prefixes, theorem names, allowlists): no metaprogram
+command is generated.
 
 Usage:
     python3 scripts/generate_print_axioms.py          # overwrite generated files
@@ -60,37 +64,29 @@ _SPLIT_THEOREM_RE = re.compile(rf"^(?P<prefix>{_DECL_PREFIX_RE})(?P<kind>theorem
 _SPLIT_NAME_RE = re.compile(r"^(?P<name>[^\s:({\[⦃]+)")
 
 
-def _lean_string_array(items: list[str] | tuple[str, ...]) -> str:
+def _lean_string_list(items: list[str] | tuple[str, ...]) -> str:
     if not items:
-        return "#[]"
+        return "[]"
     body = ",\n    ".join(f'"{item}"' for item in items)
-    return f"#[\n    {body}\n  ]"
+    return f"[\n    {body}\n  ]"
+
+
+def _render_allowlists() -> str:
+    """The allowed axioms and the origin/override allowlist clauses of both audit commands."""
+    allowed = ", ".join(ALLOWED_POPULATION_AXIOMS)
+    native_origins = _lean_string_list(sorted(NATIVE_DECIDE_AXIOM_ORIGINS))
+    bv_origins = _lean_string_list(sorted(BV_DECIDE_AXIOM_ORIGINS))
+    impl_overrides = _lean_string_list(sorted(ALLOWED_PROJECT_COMPILER_OVERRIDES))
+    return (
+        f" [{allowed}]\n"
+        f"  native_decide_origins {native_origins}\n"
+        f"  bv_decide_origins {bv_origins}\n"
+        f"  implemented_by {impl_overrides}\n"
+    )
 
 
 def _render_population_union_block() -> str:
-    allowed = _lean_string_array(list(ALLOWED_POPULATION_AXIOMS))
-    native_origins = _lean_string_array(sorted(NATIVE_DECIDE_AXIOM_ORIGINS))
-    bv_origins = _lean_string_array(sorted(BV_DECIDE_AXIOM_ORIGINS))
-    impl_overrides = _lean_string_array(sorted(ALLOWED_PROJECT_COMPILER_OVERRIDES))
-    return (
-        "open Jaune.AxiomAudit Lean Elab Command in\n"
-        "run_cmd do\n"
-        "  let env ← getEnv\n"
-        "  let pfxs := #[`Verity, `Compiler, `Contracts]\n"
-        "  let mr := moduleRootsOf env pfxs\n"
-        "  let roots := mr.1\n"
-        "  let modules := mr.2\n"
-        f"  let allowed := {allowed}\n"
-        f"  let allowedNativeOrigins := {native_origins}\n"
-        f"  let allowedBvOrigins := {bv_origins}\n"
-        f"  let allowedImplementedBy := {impl_overrides}\n"
-        "  match (← unionCheckM env (unionLabel pfxs) roots modules allowed allowedNativeOrigins allowedBvOrigins allowedImplementedBy) with\n"
-        '  | .error e => throwError "{e}"\n'
-        "  | .ok r =>\n"
-        "    logInfo (MessageData.ofFormat (Std.Format.text\n"
-        '      (s!"UNION-AXIOMS \'{unionLabel pfxs}\': [{", ".intercalate r.axioms.toList}] "\n'
-        '        ++ s!"roots={r.roots} modules={r.modules} visited={r.visited}")))\n'
-    )
+    return "#union_axioms_of_modules Verity, Compiler, Contracts" + _render_allowlists()
 
 
 def file_to_module(path: Path, root: Path = ROOT) -> str:
@@ -272,31 +268,10 @@ def generate(root: Path = ROOT) -> str:
         "-- Regenerate with: python3 scripts/generate_print_axioms.py\n"
     )
 
-    union_block = _render_population_union_block()
-    allowed_arr = _lean_string_array(list(ALLOWED_POPULATION_AXIOMS))
-    native_origins_arr = _lean_string_array(sorted(NATIVE_DECIDE_AXIOM_ORIGINS))
-    bv_origins_arr = _lean_string_array(sorted(BV_DECIDE_AXIOM_ORIGINS))
-    impl_overrides_arr = _lean_string_array(sorted(ALLOWED_PROJECT_COMPILER_OVERRIDES))
-    runner = f'''
-{union_block}
-open Jaune.AxiomAudit Lean Elab Command in
-private def verityAuditedTheoremBlob : String :=
-"{blob_body}"
-
-open Jaune.AxiomAudit Lean Elab Command in
-run_cmd do
-  let env ← getEnv
-  let roots := parseDottedNames verityAuditedTheoremBlob
-  let allowed := {allowed_arr}
-  let allowedNativeOrigins := {native_origins_arr}
-  let allowedBvOrigins := {bv_origins_arr}
-  let allowedImplementedBy := {impl_overrides_arr}
-  match (← reportPrintAxiomsForRootsM env roots (some allowed) allowedNativeOrigins allowedBvOrigins allowedImplementedBy) with
-  | .error e => throwError "{{e}}"
-  | .ok lines =>
-    for line in lines do
-      liftIO <| IO.println line
-'''
+    runner = (
+        f"\n{_render_population_union_block()}\n"
+        f'#print_axioms_of_roots "{blob_body}"{_render_allowlists()}'
+    )
 
     footer = (
         f"\n-- Total: {public_count + private_count + sorry_count} theorems/lemmas"

@@ -24,6 +24,8 @@ node_modules/
 .claude-session-initiated
 opencode.json
 lib/
+# A Foundry project fixture's own `lib/` (read by InferredRemappingsChecks.lean)
+!/Contracts/SolidityImportSmoke/remapping-fixtures/*/lib/
 out/
 cache/
 .sandboxed-sh_context.json

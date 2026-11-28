@@ -69,6 +69,12 @@ input_dir solidityImportSmokeSources where
   filter := .extension "sol"
   text := true
 
+/-- The Foundry fixture projects of `InferredRemappingsChecks`, every file (`.toml` and
+`.txt` too, read through symlinks): editing one rebuilds the imports. -/
+input_dir solidityImportRemappingFixtures where
+  path := "Contracts/SolidityImportSmoke/remapping-fixtures"
+  text := true
+
 /-- The importer's own sources, all hashed into `sourceDigest`: editing one
 that `Import` does not import still rebuilds the imports and their digests. -/
 input_dir solidityImporterSources where
@@ -83,7 +89,7 @@ lean_lib «SolidityImportSmoke» where
   globs := #[.submodules `Contracts.SolidityImportSmoke,
     .one `Compiler.SolidityImport.AbiByteLanes,
     .one `Compiler.SolidityImport.AbiMemory]
-  needs := #[solidityImportSmokeSources, solidityImporterSources]
+  needs := #[solidityImportSmokeSources, solidityImportRemappingFixtures, solidityImporterSources]
 
 @[default_target]
 lean_lib «Compiler» where
@@ -113,6 +119,16 @@ lean_lib «Assurance» where
     `AxiomAudit,
     `UnionAxiomsControls
   ]
+
+-- The white-box walker controls (`scripts/AxiomAuditControls.lean`), run on the
+-- environment of `UnionAxiomsControls` (`make lean-checks`, CI). It links only
+-- `AxiomAudit` (the fixtures hold an unimplemented `@[extern]`) and re-evaluates
+-- `native_decide` left-hand sides in the interpreter. Its name avoids Lean keywords
+-- (e.g. `axiom`): Turbo-Lean's static Lake gate reads target names token by token.
+lean_exe «audit-controls» where
+  srcDir := "scripts"
+  root := `AxiomAuditControls
+  supportInterpreter := true
 
 lean_lib «VerityUnionAxioms» where
   srcDir := "scripts"
@@ -158,6 +174,12 @@ lean_exe «compiler-main-test» where
   -- Mirrors `verity-compiler`: CLI regression tests evaluate typed-interface ECMs
   -- through the Lean interpreter.
   supportInterpreter := true
+
+-- Coverage of `sourceDigest`'s importer inputs (`make lean-checks`, CI). It links
+-- only `SourceDigest` and reads `Compiler.SolidityImport.Import`'s module data from
+-- its `.olean` at run time, so that module must be built first.
+lean_exe «importer-digest-test» where
+  root := `Compiler.SolidityImport.SourceDigestTest
 
 -- Emits the canonical storage-layout audit artifact (#1897). Lives at the
 -- package root because it imports both Compiler and Contracts, which the
