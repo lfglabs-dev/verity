@@ -45,6 +45,18 @@ CONTRACT = ('contract C {\n'
             '{members}'
             '}\n')
 STRUCT = '    struct Cell { uint256 v; }\n'
+# Free-pointer `bytes memory` copy of the whole return-data buffer (the shape lowered by
+# `lowerYulReturndataCopyBlock?`): it reads the buffer a prior call left, which an inlined
+# linked library call does not set.
+RETURNDATA_COPY_HELPER = (
+    '    function _returnData() internal pure returns (bytes memory result) {\n'
+    '        assembly ("memory-safe") {\n'
+    '            result := mload(0x40)\n'
+    '            mstore(result, returndatasize())\n'
+    '            returndatacopy(add(result, 0x20), 0x00, returndatasize())\n'
+    '            mstore(0x40, add(result, add(0x20, returndatasize())))\n'
+    '        }\n'
+    '    }\n')
 
 # name, library body, contract body, extra contract members, token, diagnostic (None: imports)
 CASES = [
@@ -108,6 +120,16 @@ CASES = [
      '                returndatacopy(p, 0, returndatasize())\n'
      '                revert(p, returndatasize())\n            }\n        }\n'
      '        root = S.h(a);', '', 'S.h',
+     'linked library calls in a function that reads Yul returndatasize'),
+    ('returndata-copy-helper-after-call',
+     '    function h(uint256 a) external pure returns (uint256) { return a + 1; }\n',
+     'uint256 r = S.h(a);\n        bytes memory d = _returnData();\n'
+     '        root = r + d.length + b;', RETURNDATA_COPY_HELPER, 'returndatacopy',
+     'Yul returndatasize in a function that makes a linked library call'),
+    ('returndata-copy-helper-before-call',
+     '    function h(uint256 a) external pure returns (uint256) { return a + 1; }\n',
+     'bytes memory d = _returnData();\n        uint256 r = S.h(a);\n'
+     '        root = r + d.length + b;', RETURNDATA_COPY_HELPER, 'S.h',
      'linked library calls in a function that reads Yul returndatasize'),
     ('using-for',
      '    function h(uint256 a, uint256 b) public pure returns (uint256) { return a ^ b; }\n',
@@ -401,7 +423,8 @@ MUTANTS = {
         IMPORT_LEAN,
         '  unless env.rootLinkedLibraryCalls.isEmpty do\n    failAt j ("Yul returndatasize in a function',
         '  unless true do\n    failAt j ("Yul returndatasize in a function',
-        ('returndatasize-after-call', 'bubbled-revert-after-call')),
+        ('returndatasize-after-call', 'bubbled-revert-after-call',
+         'returndata-copy-helper-after-call')),
     'alias-copy-in': (
         IMPORT_LEAN,
         'private def copyLinkedBytesBuffer (srcPtr srcLen : Expr) (fromCalldata forReturn : Bool)\n'

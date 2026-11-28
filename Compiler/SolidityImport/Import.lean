@@ -2996,6 +2996,13 @@ private def lowerYulReturndataCopyBlock? (stmts : Array Json) : M (Option (Array
   let some declId := env.yulMemoryStructs.find? resName | return none
   let some buf := env.byteBuffers.find? declId | return none
   let (.localVar ptrBinding, .localVar sizeBinding) := (buf.pointer, buf.size) | return none
+  -- The block copies whatever return data the last call left, which an inlined linked
+  -- library call's DELEGATECALL would set and the model does not (`noteReturndataRead`).
+  let isCopy (st : Json) : Bool :=
+    optStr st "nodeType" == some "YulExpressionStatement" &&
+      (((field? st "expression").bind (field? · "functionName")).bind (optStr · "name")) ==
+        some "returndatacopy"
+  noteReturndataRead ((stmts.find? isCopy).getD (stmts[0]?.getD Json.null))
   let retLen ← fresh
   let retPtr ← freshFor resName
   let retFinish ← fresh
