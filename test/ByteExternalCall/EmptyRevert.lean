@@ -10,9 +10,10 @@ private def oracle : DenoteOracle := ⟨fun _ _ => 0, fun _ _ _ => 0⟩
 def main : IO UInt32 := do
   let initial := Verity.defaultState
   let state : DenoteState :=
-    { world := { initial with returndata := [Verity.Core.Uint256.ofNat 42] }
-      bindings := []
-      rawReturndata := some [0xff, 0x01, 0x00] }
+    { world := { initial with
+        returndata := [Verity.Core.Uint256.ofNat 42]
+        rawReturndata := some [0xff, 0x01, 0x00] }
+      bindings := [] }
   let traced ← IO.ofExcept (Transactions.traceStraightLine oracle [] state [.revertEmpty])
   let frame ← IO.ofExcept (Transactions.finishFrame initial traced.outcome)
   unless !frame.success && frame.data.isEmpty do
