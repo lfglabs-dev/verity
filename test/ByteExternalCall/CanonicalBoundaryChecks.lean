@@ -47,7 +47,7 @@ def main : IO UInt32 := do
     (true, raw, [.contractSlot 23 9])
   let full := { configured with byteCallAdversary := some success }
   let next ← nextState (execStmt oracle [] full (.ecm module args))
-  check (next.rawReturndata == some raw) "oversized response buffer truncated"
+  check (next.world.rawReturndata == some raw) "oversized response buffer truncated"
   check (evalExpr oracle [] next .returndataSize == some 65) "raw returndata size differs"
   let copied ← nextState (execStmt oracle [] next
     (.returndataCopy (.literal 7) (.literal 1) (.literal 33)))
@@ -84,7 +84,7 @@ def main : IO UInt32 := do
   }
   let overwritten ← nextState (execStmt oracle [] legacy
     (.externalCallBind ["legacy"] "mock" []))
-  check (overwritten.rawReturndata.isNone) "legacy call retained stale raw buffer"
+  check (overwritten.world.rawReturndata.isNone) "legacy call retained stale raw buffer"
   check (evalExpr oracle [] overwritten .returndataSize == some 32) "legacy size did not replace raw size"
   -- Fresh transactions erase physical memory as well as word observations.
   let fresh := beginTransaction next.world
