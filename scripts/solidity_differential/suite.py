@@ -535,6 +535,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_try_catch_clauses', *flags,
             '--transactions', str(max(175, min(transactions, 220))), '--seed', str(seed),
             '--output', str(output / f'try-catch-clauses{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'msg-data-return{suffix}', ['-m',
+            'solidity_differential.check_msg_data_return', *flags,
+            '--transactions', str(max(120, min(transactions, 160))), '--seed', str(seed),
+            '--output', str(output / f'msg-data-return{suffix}')]))
+    checks.append(('msg-data-return-rejections', ['-m',
+        'solidity_differential.check_msg_data_return_rejections',
+        '--output', str(output / 'msg-data-return-rejections')]))
     checks.append(('yul-memory-call-rejections', ['-m',
         'solidity_differential.check_yul_memory_call_rejections',
         '--output', str(output / 'yul-memory-call-rejections')]))

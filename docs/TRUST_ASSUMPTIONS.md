@@ -293,9 +293,9 @@ expanded on demand into synthetic `StructMember` entries with `Panic(0x32)` boun
 guards on element reads, writes, `delete`, and memory snapshot copies, and unnamed
 root fixed-size scalar array returns (`T[L] memory`) lower to `L` ABI return words.
 `msg.data.length` and `_msgData().length` lower to `Expr.calldatasize`, and
-zero-parameter root functions returning `msg.data` or `_msgData()` emit
-`Stmt.returnValues [.literal 32, .calldatasize, .calldataload (.literal 0)]` with
-`returns := [.bytes]`. Solidity `enum` types (`1..256` members) lower to `.uintN 8`
+zero-parameter root functions returning `msg.data` or `_msgData()` copy the whole
+calldata into memory and return it through `Stmt.returnBytes` with
+`returns := [.bytes]` (`0x20 || calldatasize || data`, zero padded). Solidity `enum` types (`1..256` members) lower to `.uintN 8`
 scalars with tighter `< members.size` root calldata entry guards, `Panic(0x21)`
 bounds checks on explicit `Enum(x)` casts from integer types, and `0` / `members.size - 1`
 bounds for `type(Enum).min` / `type(Enum).max` (while rejecting fallible `Enum(x)`

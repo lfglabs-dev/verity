@@ -1,8 +1,8 @@
 """Memory-call mutants in isolated source/cache snapshots: inline-assembly `call` /
 `staticcall` over memory, typed external calls without return values and the `ecrecover`
 builtin, which share the closed memory-call transport, the Yul `calldataload` split of a
-`bytes calldata` signature in front of it, and post-CALL state-access admission and
-re-entrant callback commit semantics.
+`bytes calldata` signature in front of it, and post-CALL state-access admission,
+re-entrant callback commit semantics and the calldata copy behind `return msg.data`.
 
 Each runtime mutant must survive an unmodified positive control of its A/B/C campaign and then
 produce a divergence with a reproduced deletion-minimal witness. An admission-guard mutant must
@@ -49,6 +49,8 @@ STATICCALL = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'word', '--transactions', '180', '--seed', '2948',
     'Contracts.SolidityImportSmoke.LowLevelStaticcallSequenceModel')
+MSG_DATA = ('solidity_differential.check_msg_data_return', '--transactions', '60', '--seed', '3017',
+            'Contracts.SolidityImportSmoke.MsgDataReturnSequenceModel')
 THIS_VALUE = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'this', '--transactions', '180', '--seed', '2948',
@@ -291,6 +293,15 @@ MUTANTS = {
         positive_case('solidity_differential.check_nonview_typed_call_rejections',
                       'zero-param-word',
                       'typed interface calls to non-view functions are outside this slice')),
+    # `return msg.data` (#3017): the returned length is the calldata size, and the copy into
+    # memory covers every calldata word, not only the first.
+    'import-msgdata-return-length': (IMPORT,
+        '#[Stmt.letVar dataBinding buf.pointer, Stmt.letVar lenBinding buf.size] ++ env.rootPost).push',
+        '#[Stmt.letVar dataBinding buf.pointer, Stmt.letVar lenBinding (.literal 32)] ++ env.rootPost).push',
+        MSG_DATA),
+    'import-msgdata-buffer-words': (IMPORT,
+        'let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)',
+        'let wordCount := Expr.literal 1', MSG_DATA),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',
