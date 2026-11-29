@@ -31,7 +31,7 @@ YUL = ('solidity_differential.check_yul_memory_call', '--transactions', '64', '-
 YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value',
              '--transactions', '96', '--seed', '2531',
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
-VOID = ('solidity_differential.check_interface_void_call', '--transactions', '160', '--seed', '4219',
+VOID = ('solidity_differential.check_interface_void_call', '--transactions', '240', '--seed', '4219',
         'Contracts.SolidityImportSmoke.InterfaceVoidCallSequenceModel')
 ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '--seed', '2698',
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
@@ -122,6 +122,27 @@ MUTANTS = {
     'import-void-call-selector': (IMPORT,
         '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal selector),\n    .forEach index words [',
         '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal (selector + 1)),\n    .forEach index words [', VOID),
+    # #2719: an `enum` conversion as a whole argument panics (0x21) out of range before the
+    # call, and the selector names `enum` and `address payable` parameters `uint8` and
+    # `address`. Each mutant uses a selector of the fixture's interface with the parameter
+    # type string `INotified.Kind` / `address payable`, as a non-canonical encoder would.
+    'import-external-enum-cast-bound': (IMPORT,
+        '      [.assignVar dest a.expr] [.panicCode (.literal 0x21)]',
+        '      [.assignVar dest a.expr] [.assignVar dest a.expr]', VOID),
+    'import-void-call-enum-selector-type': (IMPORT,
+        '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal selector),\n    .forEach index words [',
+        '  pre := pre ++ #[\n    .mstore (.localVar callBase)\n      (.literal (if selector == 0xd8bf66fa then 0x3fc59b82 else selector)),\n'
+        '    .forEach index words [', VOID),
+    'import-void-call-payable-selector-type': (IMPORT,
+        '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal selector),\n    .forEach index words [',
+        '  pre := pre ++ #[\n    .mstore (.localVar callBase)\n      (.literal (if selector == 0xd8fa38a7 then 0x4f4101a4 else selector)),\n'
+        '    .forEach index words [', VOID),
+    'import-external-enum-cast-admission': (IMPORT,
+        '    checkEncodingScalar inner true\n  else\n    checkEncodingScalar arg true',
+        '    checkEncodingScalar node true\n  else\n    checkEncodingScalar arg true',
+        positive_case('solidity_differential.check_interface_word_static_call_rejections',
+                      'enum-cast-void-argument',
+                      'fallible enum conversion in ABI encoding argument is unsupported')),
     'import-void-call-calldata-start': (IMPORT,
         '    .letVar dataPtr (.add (.localVar callBase) (.literal 28)),\n    .letVar dataSize (.add payloadSize (.literal 4))]',
         '    .letVar dataPtr (.add (.localVar callBase) (.literal 27)),\n    .letVar dataSize (.add payloadSize (.literal 4))]', VOID),

@@ -67,6 +67,12 @@ contract InterfaceWordStaticCallFixture {
         return value;
     }
 
+    /// An `enum` conversion as a whole `view` call argument (#2719), after a checked
+    /// addition: both run at their argument positions, left to right, before the call.
+    function routeCast(address oracle, uint256 amount, uint8 raw) external view returns (uint256) {
+        return IWordOracle(oracle).quoteMode(amount + 1, IWordOracle.Mode(raw));
+    }
+
     function either(address first, address second) external view returns (bool) {
         return pick(first, second);
     }
