@@ -1,4 +1,5 @@
 import Lean
+import Compiler.SolidityImport.HostSha256
 
 /-!
 # Importer sources hashed into `sourceDigest`
@@ -18,8 +19,8 @@ without an edit here:
   imports them.
 
 Each file is hashed with the host's SHA-256 tool, the one that already checks
-the pinned solc binary; the importer frames the relative paths and their
-digests as JSON.
+the pinned solc binary (`sha256Files`, from a fixed list of absolute paths, never
+`PATH`); the importer frames the relative paths and their digests as JSON.
 -/
 
 namespace Compiler.CompilationModel.SolidityImport
@@ -95,27 +96,6 @@ def importerDigestSources (env : Environment) (sourceRoot : FilePath) : IO (Arra
   rels := rels ++ (← importerDirectorySources sourceRoot)
   let sorted := rels.qsort (· < ·)
   return sorted.foldl (init := #[]) fun acc r => if acc.back? == some r then acc else acc.push r
-
-/-- Lowercase hex SHA-256 of each file, in order, from one run of the host's
-SHA-256 tool (`sha256sum`, or `shasum -a 256` on macOS). -/
-def sha256Files (paths : Array FilePath) : IO (Array String) := do
-  if paths.isEmpty then return #[]
-  let (cmd, pre) :=
-    if System.Platform.isOSX then ("/usr/bin/shasum", #["-a", "256"])
-    else ("/usr/bin/sha256sum", #[])
-  let out ← IO.Process.output { cmd, args := pre ++ #["--"] ++ paths.map (·.toString) }
-  unless out.exitCode == 0 do
-    throw (IO.userError s!"{cmd} failed (exit code {out.exitCode}): {out.stderr}")
-  let lines := (out.stdout.splitOn "\n").filter (!·.isEmpty) |>.toArray
-  unless lines.size == paths.size do
-    throw (IO.userError s!"{cmd} printed {lines.size} digests for {paths.size} files")
-  lines.mapM fun line => do
-    -- A file name that needs escaping makes the tool prefix the line with `\`.
-    let line := if line.startsWith "\\" then (line.drop 1).toString else line
-    let hex := (line.take 64).toString
-    unless hex.length == 64 && hex.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
-      throw (IO.userError s!"{cmd}: unexpected output line {line}")
-    pure hex
 
 /-- The `importerSources` member of the digest input: each input's path
 relative to the source root, mapped to the SHA-256 of its bytes. -/

@@ -116,7 +116,14 @@ accessors holds for any slot derivation; it does not identify slots with Keccak.
 Install the compiler once with `python3 scripts/setup_solc_import.py --all` (a
 downstream package passes `--output .lake/solidity-import/solc-0.8.34` or `--version 0.8.10 --output .lake/solidity-import/solc-0.8.10`).
 Elaboration never downloads a compiler; it checks the binary's SHA-256 before
-and after running it.
+and after running it. The digest comes from the host's SHA-256 tool at a fixed
+absolute path, never from `PATH`: on Linux the first of `/usr/bin/sha256sum`,
+`/bin/sha256sum`, `/run/current-system/sw/bin/sha256sum` (NixOS) and
+`/run/current-system/profile/bin/sha256sum` (Guix System) that exists, on macOS
+`/usr/bin/shasum -a 256` (`HostSha256.lean`; trust statement in
+`TRUST_ASSUMPTIONS.md`). If none exists, or the tool fails, the import stops with
+`cannot compute the SHA-256 of <compiler>: …` naming the tool, not with a request
+to reinstall solc.
 
 Declare the Solidity tree as a Lake input so editing a source rebuilds the
 import:
@@ -479,8 +486,8 @@ elaboration the definitions are evaluated back and must equal those values.
 The digest (`sourceDigest`) is SHA-256 over framed JSON of the importer
 version, the solc release, the contract name, the selected signatures, the
 complete solc input (sources and settings), and `importerSources`: the SHA-256
-of each importer source file, keyed by its path relative to the importer's
-source root. `Compiler/SolidityImport/SourceDigest.lean` computes that file set;
+of each importer source file (from the same host tool as the compiler check),
+keyed by its path relative to the importer's source root. `Compiler/SolidityImport/SourceDigest.lean` computes that file set;
 nothing lists it by hand:
 
 - every module in the import closure of `Compiler.SolidityImport.Import` that
