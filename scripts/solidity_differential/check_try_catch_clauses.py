@@ -96,6 +96,9 @@ PAYLOADS = [
 ]
 
 
+# Every function reaches every responder, the account without code and the sender, then `read`.
+MINIMUM_TRANSACTIONS = (len(FUNCTIONS) + 1) * (len(PAYLOADS) + 2)
+
 def entry(sel, failed, payload):
     if len(payload) > 128:
         raise HarnessError('responder answers carry at most 128 bytes')
@@ -252,7 +255,7 @@ def main():
     parser.add_argument('--negative-control', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = (len(FUNCTIONS) + 1) * (len(PAYLOADS) + 2)
+    minimum = MINIMUM_TRANSACTIONS
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and function')
     output = (args.output.resolve() if args.output else

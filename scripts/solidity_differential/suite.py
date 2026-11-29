@@ -1,5 +1,6 @@
 """Repository/CI entry point for the stateful differential instrument."""
 from concurrent.futures import ThreadPoolExecutor
+import importlib
 from pathlib import Path
 import sys
 
@@ -56,6 +57,18 @@ STORAGE_FIXTURES = (
     'struct-nested-mappings',
     'for-loop-stride',
 )
+
+def campaign_minimum(module):
+    """`MINIMUM_TRANSACTIONS` of a campaign module, the fewest transactions it accepts. The module
+    is imported only here (it needs the differential virtualenv), so a registration can never pass
+    fewer transactions than the campaign covers."""
+    return importlib.import_module(f'solidity_differential.{module}').MINIMUM_TRANSACTIONS
+
+
+def capped(module, transactions, cap):
+    """`transactions` limited to `cap`, but never below the module's own minimum."""
+    return max(campaign_minimum(module), min(transactions, cap))
+
 
 def stateful_campaign(output, transactions, seed, jobs=1):
     if transactions < 3:
@@ -534,12 +547,12 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                           ('-negative', ['--negative-control'])):
         checks.append((f'try-named-args{suffix}', ['-m',
             'solidity_differential.check_try_named_args', *flags,
-            '--transactions', str(max(96, min(transactions, 120))), '--seed', str(seed),
-            '--output', str(output / f'try-named-args{suffix}')]))
+            '--transactions', str(capped('check_try_named_args', transactions, 120)),
+            '--seed', str(seed), '--output', str(output / f'try-named-args{suffix}')]))
         checks.append((f'try-catch-clauses{suffix}', ['-m',
             'solidity_differential.check_try_catch_clauses', *flags,
-            '--transactions', str(max(175, min(transactions, 220))), '--seed', str(seed),
-            '--output', str(output / f'try-catch-clauses{suffix}')]))
+            '--transactions', str(capped('check_try_catch_clauses', transactions, 220)),
+            '--seed', str(seed), '--output', str(output / f'try-catch-clauses{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
                           ('-negative', ['--negative-control'])):

@@ -1,9 +1,11 @@
 """Protocol, determinism and failure classification tests (stdlib only)."""
+import importlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from solidity_differential.cases import generate, canonical
@@ -214,6 +216,37 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-memory-value-call",
     "yul-narrow-result",
 )
+
+
+def importable_campaign_modules():
+    """Let campaign modules load without the differential virtualenv: stub the third-party
+    modules they import at load time, only when absent, for the duration of the context
+    (`patch.dict` also drops every module imported inside it)."""
+    stubs = {}
+    for name in ("eth_abi", "eth_utils", "rlp"):
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            stub = ModuleType(name)
+            stub.encode = lambda *args, **kwargs: b""
+            stub.keccak = lambda *args, **kwargs: bytes(32)
+            stubs[name] = stub
+    return patch.dict(sys.modules, stubs)
+
+
+def scheduled_checks(transactions):
+    """`(name, argv)` of every check `stateful_campaign` schedules for `transactions`."""
+    captured = []
+
+    def fake_run_checks(output, checks, transactions, seed, jobs):
+        captured.extend(checks)
+        return {"checks": [name for name, _ in checks], "divergences": []}
+
+    with tempfile.TemporaryDirectory() as directory, importable_campaign_modules(), \
+         patch("solidity_differential.suite.command", lambda argv, **kwargs: ""), \
+         patch("solidity_differential.suite.run_checks", fake_run_checks):
+        stateful_campaign(Path(directory) / "stateful", transactions, 2449, jobs=6)
+    return captured
 
 
 class SolidityDifferentialTests(unittest.TestCase):
@@ -475,7 +508,8 @@ class SolidityDifferentialTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "stateful"
-            with patch("solidity_differential.suite.command", fake_command), \
+            with importable_campaign_modules(), \
+                 patch("solidity_differential.suite.command", fake_command), \
                  patch("solidity_differential.suite.run_checks", fake_run_checks):
                 stateful_campaign(out, 64, 2449, jobs=6)
         self.assertEqual(
@@ -495,6 +529,30 @@ class SolidityDifferentialTests(unittest.TestCase):
         self.assertEqual(sorted(captured), sorted(EXPECTED_CAMPAIGN_CHECKS))
         for fixture in STORAGE_FIXTURES:
             self.assertIn("storage-" + fixture, captured)
+
+    def test_registered_transactions_meet_each_campaign_minimum(self):
+        # CI runs the stateful suite with `--cases 64` (verify.yml); 3 is the smallest count the
+        # suite accepts. A campaign module that declares MINIMUM_TRANSACTIONS must get at least
+        # that many, or it fails as a tool error ("at least N transactions ...") on main only.
+        declaring = {"check_try_catch_clauses", "check_try_named_args", "check_interface_static_call"}
+        for transactions in (64, 3):
+            checked = set()
+            for name, argv in scheduled_checks(transactions):
+                if "--transactions" not in argv or "-m" not in argv:
+                    continue
+                module = argv[argv.index("-m") + 1].rsplit(".", 1)[-1]
+                source = Path(__file__).parent / "solidity_differential" / f"{module}.py"
+                if "\nMINIMUM_TRANSACTIONS = " not in source.read_text():
+                    continue
+                with importable_campaign_modules():
+                    minimum = importlib.import_module(
+                        f"solidity_differential.{module}").MINIMUM_TRANSACTIONS
+                checked.add(module)
+                given = int(argv[argv.index("--transactions") + 1])
+                with self.subTest(check=name, transactions=transactions):
+                    self.assertGreaterEqual(given, minimum)
+            self.assertTrue(declaring <= checked, declaring - checked)
+
 
 if __name__ == "__main__":
     unittest.main()
