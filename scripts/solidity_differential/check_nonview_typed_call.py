@@ -85,7 +85,7 @@ WORD_HOOKS = [
 ]
 NARROW_HOOKS = WORD_HOOKS[:6] + [
     WORD_HOOKS[7],                                                # 6 short
-    WORD_HOOKS[9],                                                # 7 2^160: every narrow type dirty
+    WORD_HOOKS[9],                                                # 7 2^160: dirty but for bytes16
     WORD_HOOKS[10],                                               # 8 2: dirty bool and bytes1
     (None, 0, 0, 0, 0, returning(32, 0, NO_CALLBACK | COMPLEMENT)),     # 9 -1
     (None, 0, 0, 0, 0, returning(32, 127, NO_CALLBACK | COMPLEMENT)),   # 10 -128
@@ -170,7 +170,9 @@ CASES = {
         'fixture': 'Contracts/SolidityImportSmoke/NonviewTypedCallStatelessSequence.sol',
         'contract': 'NonviewTypedCallStatelessSequence',
         'entry_points': [address_entry(f'{name}(address)') for name in (
-            'statelessWord', 'statelessReturn', 'statelessFlag', 'statelessPair')],
+            'statelessWord', 'statelessReturn', 'statelessFlag', 'statelessPair')] + [
+            ('statelessBytes(address,bytes)',
+             lambda target: (['address', 'bytes'], [target, bytes(range(1, 38))]))],
         'callbacks': [PING, REFUSE], 'hooks': STATELESS_HOOKS, 'poke': False,
         'witness': log_check,
     },

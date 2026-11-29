@@ -15,8 +15,9 @@ positive controls only (the same transports, with no word validation for `bytes3
 The shapes left out fail with an exact `Fixture.sol:line:column` diagnostic: a dynamic (`bytes`)
 return, used (`external contract calls are outside this slice`) or discarded (solc validates
 the ABI head and tail and allocates the copy, `Panic(0x41)` included, even when the result is
-unused); a call with `{value: ...}` (no typed call-options lowering); a narrow word under ABI
-coder v1 (whose decoder does not validate it the same way); and, as for every stateful call, a
+unused); a call with `{value: ...}` (no typed call-options lowering); under ABI coder v1 a
+word that needs a check, alone or in a tuple (legacy's v1 decoder cleans it instead; via-IR still
+checks it, and is rejected too for simplicity); and, as for every stateful call, a
 state-variable operand beside the call (the existing evaluation-order guard).
 """
 import argparse
@@ -66,6 +67,11 @@ CASES = [
     ('coder-v1-narrow-word', 'last = ITarget(target).narrow();',
      ('ITarget(target).narrow', 'MemberAccess', NONVIEW)),
     ('coder-v1-zero-param-word', 'last = ITarget(target).next();', None),
+    ('coder-v1-multi-word-address',
+     '(uint256 a, address b) = ITarget(target).pair();\n        last = a + uint160(b);',
+     ('ITarget(target).pair', 'MemberAccess', NONVIEW)),
+    ('coder-v1-multi-word', '(uint256 a, uint256 b) = ITarget(target).two(value);\n        last = a + b;',
+     None),
     # A contract without state variables (`stateless-` cases drop `last`).
     ('stateless-zero-param-word', 'ITarget(target).next();', None),
     ('stateless-narrow-word', 'ITarget(target).narrow();', None),
