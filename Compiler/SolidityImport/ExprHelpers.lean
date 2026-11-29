@@ -238,6 +238,9 @@ structure Env extends BytesStructEnv where
   rootFlatStructReturn : Option (Nat × String × Array (String × String × String) × Bool) := none
   rootMsgDataReturn : Bool := false
   rootDynamicBytesReturn : Option ParamType := none
+  /-- The `rootDynamicBytesReturn` parameter is `memory`: returning a calldata
+  value converts it to memory (`calldataBytesConversionGuard`). -/
+  rootDynamicBytesReturnMemory : Bool := false
   /-- `returns (S memory)` of a struct with dynamic members: its id and schema. -/
   rootDynamicStructReturn : Option (Nat × List AbiSchema.Member × Option Nat) := none
   /-- Return parameter declarations of a root whose ABI return tuple has a

@@ -42,6 +42,12 @@ structure EncodedBytes where
   parameter copy, or a local initialized from an `ownedFresh` buffer), admitting `b[i] = x`
   and `delete b[i]`. -/
   ownedMutable : Bool := false
+  /-- When the buffer copies calldata reached through a signed tail check
+  (`CalldataBytesParam.signedTail`) without converting it: the condition via-IR's
+  conversion to memory checks, over bindings of `pre`. A `bytes`/`string memory`
+  helper parameter bound to the buffer emits it at the binding (solc converts
+  arguments after evaluating them all); binding it elsewhere rejects under via-IR. -/
+  conversionCheck : Option Expr := none
 
 inductive SPath where
   | zero (field : String)
@@ -188,6 +194,11 @@ structure CalldataBytesParam where
   memoryPointer : String := ""
   nextFreeBinding : String := ""
   copyIndexBinding : String := ""
+  /-- The calldata data pointer was admitted by a signed tail check (solc's
+  `access_calldata_tail`: a `bytes[]` element, a struct `bytes`/`string` member),
+  so it may lie past `calldatasize` with length 0; via-IR's calldata-to-memory
+  conversion then reverts (`calldataBytesConversionGuard`). -/
+  signedTail : Bool := false
 
 structure ScalarArrayParam where
   param : String

@@ -552,6 +552,109 @@ def _encode_pack_and_slice_args(
     return [off_a, off_b, mode, len_a, *words_a, len_b, *words_b]
 
 
+def _check_pipeline_routes(root: Path, output: Path, name: str, calls) -> dict:
+    """Replay `calls` (signature, raw argument words) on solc 0.8.34 and 0.8.38,
+    via-IR and legacy, each against a model imported with that pipeline (the
+    fixture's Model.lean with `viaIR := false` for legacy), as A/B/C with no
+    divergence allowed. Returns the transactions, deployed address, solc codes
+    and the per-pipeline drivers and Verity codes for fixture-specific controls."""
+    sub = output / 'pipeline-routes'
+    sub.mkdir(parents=True, exist_ok=True)
+    source_text = (root / f'Contracts/SolidityImportSmoke/{name}.sol').read_text()
+    template = (root / f'Contracts/SolidityImportSmoke/{name}Model.lean').read_text()
+    (sub / 'Sequence.sol').write_text(source_text)
+    anchor = f'from "Contracts/SolidityImportSmoke" entry "{name}.sol"'
+    drivers = {True: sub / 'DriverViaIR.lean', False: sub / 'DriverLegacy.lean'}
+    drivers[True].write_text(template.replace(anchor, f'from "{sub}" entry "Sequence.sol"'))
+    drivers[False].write_text(template.replace(anchor, f'from "{sub}" entry "Sequence.sol"')
+                              .replace('viaIR := true', 'viaIR := false'))
+    names = ['change(uint256)', 'fail()', 'read()']
+    names += [sig for sig in dict.fromkeys(sig for sig, _ in calls) if sig not in names]
+    solc_0834 = root / '.lake/solidity-import/solc-0.8.34'
+    solc_0838 = root / '.lake/solidity-import/solc-0.8.38'
+    targets = [('0.8.34-via-ir', solc_0834, '0.8.34', 'osaka', True),
+               ('0.8.34-legacy', solc_0834, '0.8.34', 'osaka', False),
+               ('0.8.38-via-ir', solc_0838, '0.8.38', 'cancun', True),
+               ('0.8.38-legacy', solc_0838, '0.8.38', 'cancun', False)]
+    codes, method_ids = {}, None
+    for label, solc_bin, version, evm_ver, via_ir in targets:
+        text = source_text.replace('pragma solidity 0.8.34;', f'pragma solidity {version};', 1)
+        evm = solc_compile({
+            'language': 'Solidity', 'sources': {'Sequence.sol': {'content': text}},
+            'settings': {'evmVersion': evm_ver, 'viaIR': via_ir,
+                         'optimizer': {'enabled': True, 'runs': 466},
+                         'outputSelection': {'*': {'*': ['evm.bytecode.object', 'evm.methodIdentifiers']}}},
+        }, sub, sub / f"solc-{label.replace('.', '_')}", solc=solc_bin)['contracts']['Sequence.sol']['SequenceFixture']['evm']
+        codes[label] = '0x' + evm['bytecode']['object']
+        if method_ids is None:
+            method_ids = evm['methodIdentifiers']
+        elif evm['methodIdentifiers'] != method_ids:
+            raise RuntimeError(f'{name} {label}: selectors differ')
+    write_json(sub / 'selectors.json', [int(method_ids[sig], 16) for sig in names])
+    verity = {}
+    for via_ir, driver in drivers.items():
+        tag = 'via-ir' if via_ir else 'legacy'
+        command(['lake', 'env', 'lean', '--run', driver, 'compile', sub / 'selectors.json',
+                 sub / f'model-{tag}.yul'], timeout=1800, log=sub / f'compile-model-{tag}.log')
+        compiled = solc_compile({
+            'language': 'Yul',
+            'sources': {'Model.yul': {'content': (sub / f'model-{tag}.yul').read_text()}},
+            'settings': {'evmVersion': 'cancun', 'optimizer': {'enabled': True, 'runs': 466},
+                         'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+        }, sub, sub / f'compiled-{tag}', solc=solc_0834)
+        verity[via_ir] = '0x' + next(iter(compiled['contracts']['Model.yul'].values()))['evm']['bytecode']['object']
+    with Anvil(sub / 'addr-probe') as probe:
+        senders = probe.rpc('eth_accounts')[:2]
+        deployed = probe.transact({'from': senders[0], 'data': codes['0.8.34-via-ir'], 'gas': hex(10_000_000)})
+        contract_addr = deployed['receipt']['contractAddress']
+    sequence = list(calls) + [('read()', []), ('fail()', [])]
+    txs = [{'id': f'{name}-{idx}', 'function': sig.partition('(')[0],
+            'sender': senders[idx % len(senders)], 'target': contract_addr, 'value': '0x0',
+            'timestamp': 1_000_000_001 + idx, 'blockNumber': 2 + idx, 'args': words,
+            'data': _call_calldata(method_ids[sig], words)} for idx, (sig, words) in enumerate(sequence)]
+    reports = {}
+    for label, _, _, _, via_ir in targets:
+        run_dir = sub / f'abc-{label}'
+        report = replay_three_routes(txs, {
+            'source': EVMAdapter(run_dir / 'source', [codes[label]]),
+            'model': DenoteAdapter(run_dir / 'model', drivers[via_ir], contract_addr),
+            'compiled': EVMAdapter(run_dir / 'compiled', [verity[via_ir]]),
+        })
+        write_json(run_dir / 'report.json', report)
+        if report['divergences']:
+            raise RuntimeError(f'{name} {label} A/B/C diverged: {report["divergences"][0]}')
+        reports[label] = report
+    return {'sub': sub, 'txs': txs, 'codes': codes, 'drivers': drivers, 'verity': verity,
+            'address': contract_addr, 'reports': reports}
+
+
+def _check_calldata_bytes_wrapped_offset_routes(root: Path, output: Path) -> None:
+    """Signed-tail calldata `bytes` at every offset boundary (no issue: the PR is
+    the record). Beyond agreement on all four pipelines: via-IR and legacy solc
+    must split on some transaction (the wrapped pointer), and the negative
+    control, via-IR solc against the legacy-imported model, must diverge."""
+    from .check_stateful import _calldata_bytes_wrapped_offset_calls
+    run = _check_pipeline_routes(root, output, 'CalldataBytesWrappedOffsetSequence',
+                                 _calldata_bytes_wrapped_offset_calls())
+    observed = {label: [(o['status'], o.get('data')) for o in r['observations']['source']]
+                for label, r in run['reports'].items()}
+    split = [i for i, (a, b) in enumerate(zip(observed['0.8.34-via-ir'], observed['0.8.34-legacy'])) if a != b]
+    if not split:
+        raise RuntimeError('calldata-bytes-wrapped-offset: via-IR and legacy solc never split')
+    if observed['0.8.34-via-ir'] != observed['0.8.38-via-ir'] or observed['0.8.34-legacy'] != observed['0.8.38-legacy']:
+        raise RuntimeError('calldata-bytes-wrapped-offset: solc 0.8.34 and 0.8.38 differ')
+    write_json(run['sub'] / 'via-ir-legacy-split.json', split)
+    neg_dir = run['sub'] / 'negative-legacy-model-vs-via-ir'
+    neg_report = replay_three_routes([run['txs'][i] for i in split[:4]], {
+        'source': EVMAdapter(neg_dir / 'source', [run['codes']['0.8.34-via-ir']]),
+        'model': DenoteAdapter(neg_dir / 'model', run['drivers'][False], run['address']),
+        'compiled': EVMAdapter(neg_dir / 'compiled', [run['verity'][False]]),
+    })
+    write_json(neg_dir / 'report.json', neg_report)
+    if not neg_report['divergences']:
+        raise RuntimeError('calldata-bytes-wrapped-offset negative control did not diverge')
+
+
 def _check_yul_buffer_mcopy_routes(root: Path, output: Path) -> None:
     """Verify buffer-to-buffer Yul `mcopy` (#2804) on Cancun across Denote (`viaIR`
     and `legacy`), pinned `solc` (`cancun`, `viaIR` and `legacy`), and Verity Yul."""
@@ -769,6 +872,7 @@ FIXTURE_CONTRACTS = {
     'array-string-params-and-context': 'ArrayStringParamsAndContextSequence',
     'array-write-order': 'FixedArrayWriteOrderSequence',
     'byte-constant-conversions': 'ByteConstantConversionSequence',
+    'calldata-bytes-wrapped-offset': 'CalldataBytesWrappedOffsetSequence',
     'bytes': 'StorageBytesSequence',
     'bytes-and-string-storage': 'BytesAndStringStorageSequence',
     'bytes-array-param': 'BytesArrayParamSequence',
@@ -1408,6 +1512,8 @@ def main():
         _check_for_loop_stride_routes(Path.cwd(), output)
     if args.fixture == 'yul-buffer-mcopy':
         _check_yul_buffer_mcopy_routes(Path.cwd(), output)
+    if args.fixture == 'calldata-bytes-wrapped-offset':
+        _check_calldata_bytes_wrapped_offset_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')
 
 

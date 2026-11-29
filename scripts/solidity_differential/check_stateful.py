@@ -465,6 +465,77 @@ def _bytes_array_param_calls():
     return calls
 
 
+def _calldata_bytes_wrapped_offset_calls():
+    """Calldata `bytes`/`string` reached through a signed tail check, at every
+    offset boundary (CalldataBytesWrappedOffsetSequence): element / member
+    offsets 2^255 (accepted, zero length, data past calldatasize: via-IR's
+    conversions revert, legacy and encodings do not), 2^255 - 1, 2^64,
+    2^64 - 1 (rejected at the access), the backwards offsets that make the
+    data pointer wrap to 0 and 31 or stay past calldatasize, the offset that
+    reads the selector word as a length, the largest in-bounds offset and one
+    past it, lengths 2^64 - 1, 2^64, exact and one past the payload, and an
+    out-of-range index (Panic(0x32)); a nested struct whose inner pointer is
+    2^255; a root `bytes calldata` parameter (unsigned entry checks)."""
+    M = 1 << 256
+    w5 = _bytes_words(_BYTE_PAYLOADS[5])
+    w3 = _bytes_words(_BYTE_PAYLOADS[3])
+    w33 = _bytes_words(_BYTE_PAYLOADS[33])
+    converting = ('elementHash', 'elementLocal', 'elementAssign',
+                  'elementMemoryArg', 'elementCalldataArg', 'elementHelperReturn',
+                  'elementSliceHash', 'elementSliceLocalHash', 'elementSliceHelperHash',
+                  'elementTernaryHash', 'elementTernaryMemoryArg',
+                  'elementSliceMemoryArg', 'elementSliceCalldataArg', 'elementStringArg',
+                  'elementMixedPacked')
+    encoding = ('elementPacked', 'elementEncoded', 'elementLength', 'elementStore', 'elementEmit')
+    calls = []
+    # `d` = [64, i, 1, rel, tail]: the array data starts at 100, its one head
+    # word sits there, so `rel` is relative to 100 and calldatasize is
+    # 4 + 32 * len(words).
+    element_offsets = (
+        (32, w5), (32, [0]), (32, w33), (1 << 255, w5), (M - 200, w5),
+        (M - 132, w5), (M - 101, w5), (M - 116, w5), (M - 32, w5), (M - 100, w5),
+        ((1 << 255) - 1, w5), (1 << 64, w5), ((1 << 64) - 1, w5), (33, [0]),
+        (32, [1 << 64]), (32, [(1 << 64) - 1]), (32, [33] + w5[1:]), (32, [32] + w5[1:]))
+    for name in converting + encoding:
+        sig = name + '(bytes[],uint256)'
+        for rel, tail in element_offsets:
+            calls.append((sig, [64, 0, 1, rel % M] + tail))
+        calls.append((sig, [64, 1, 1, 32] + w5))
+    # Argument order: `two(x, 10 / j)` converts `x` after `10 / j`, so with
+    # j = 0 Panic(0x12) wins over a wrapped pointer's conversion revert.
+    for name in ('orderElement', 'orderSlice', 'orderTernary', 'orderString', 'orderRelay'):
+        sig = name + '(bytes[],uint256,uint256)'
+        for rel, tail in ((32, w5), (1 << 255, w5), (M - 200, w5), (M - 132, w5)):
+            for j in (0, 1):
+                calls.append((sig, [96, 0, j, 1, rel % M] + tail))
+    box_sig = '(uint256,bytes,string)'
+    for off in (96, 1 << 255, M - 200):
+        for j in (0, 1):
+            calls.append(('orderMember(' + box_sig + ',uint256)', [64, j, 9, off % M, 160] + w5 + w3))
+    member_names = ('memberHash', 'memberReturn', 'memberLocal', 'memberMemoryArg',
+                    'memberCalldataArg', 'memberPacked')
+    label_names = ('labelHash', 'labelLocal', 'labelMemoryArg', 'labelBytesArg')
+    # `b` = [32, tag, payload offset, label offset, payload, label]: the struct
+    # starts at 36 and its offsets are relative to it.
+    member_offsets = (96, 1 << 255, M - 200, M - 68, M - 37, M - 32, (1 << 255) - 1,
+                      1 << 64, (1 << 64) - 1, 4096)
+    for name in member_names:
+        for off in member_offsets:
+            calls.append((name + '(' + box_sig + ')', [32, 9, off % M, 160] + w5 + w3))
+    for name in label_names:
+        for off in member_offsets:
+            calls.append((name + '(' + box_sig + ')', [32, 9, 96, (off + 64) % M if off == 96 else off % M] + w5 + w3))
+    outer = 'nestedHash((uint256,' + box_sig + '))'
+    for inner, pay in ((64, 96), (1 << 255, 96), (M - 200, 96), (64, 1 << 255), (64, M - 132),
+                       ((1 << 255) - 1, 96), (1 << 64, 96)):
+        calls.append((outer, [32, 11, inner % M, 9, pay % M, 160] + w5 + w3))
+    for name in ('rootHash', 'rootReturn'):
+        for words in ([32] + w5, [32, 0], [1 << 255] + w5, [1 << 64] + w5, [(1 << 64) - 1] + w5,
+                      [32, 1 << 64], [32, 33] + w5[1:], [64, 0, 0], [96, 0]):
+            calls.append((name + '(bytes)', words))
+    return calls
+
+
 # Root ABI parameter fixtures (#2711, #2708, #2701): every signature of each
 # call list, keyed by the call-list generator that drives it. The selectors are
 # passed to the model's `compile` in this order (first appearance in each call
@@ -512,7 +583,8 @@ def _fixed_bytes_width_calls():
 
 
 ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _bytes_array_param_calls,
-                    _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls)
+                    _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls,
+                    _calldata_bytes_wrapped_offset_calls)
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 

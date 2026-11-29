@@ -593,6 +593,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-nested-dynamic-struct-calldata-root-validation',
                    'import-nested-dynamic-struct-calldata-index-bounds',
                    'import-dynamic-root-parameter-offset',
+                   'import-calldata-bytes-conversion-pipeline',
+                   'import-calldata-bytes-element-signed-tail',
                    'import-root-param-string-member-pointer',
                    'import-root-param-string-calldata-member',
                    'import-root-param-lowering-tuple', 'import-root-param-lowering-bytes-copy',
