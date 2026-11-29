@@ -25,6 +25,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceVo
   function payTo(address,address)
   function payToWord(address,address,uint8)
   function tryPing(address,uint256)
+  function tryCast(address,uint8)
   function tryRelay(address,bytes)
   function tryPoke(address,bool)
   function read()

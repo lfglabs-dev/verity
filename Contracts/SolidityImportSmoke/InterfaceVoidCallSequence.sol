@@ -112,6 +112,13 @@ contract InterfaceVoidCallFixture {
         try INotified(target).ping(amount) {} catch {}
     }
 
+    /// An `enum` conversion as a `try` call argument runs before the call: an
+    /// out-of-range ordinal panics (0x21) uncaught, rolling back the write.
+    function tryCast(address target, uint8 raw) external {
+        calls += 1;
+        try INotified(target).notifyKind(target, calls, INotified.Kind(raw)) {} catch {}
+    }
+
     /// A `return` in the catch clause skips the continuation, which runs only after a
     /// successful call and computes with checked arithmetic on locals; calldata-bytes
     /// arguments.
