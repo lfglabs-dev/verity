@@ -323,9 +323,10 @@ example : ExternalArg.toWords (⟨#[0x11, 0x12]⟩ : ByteArray) = [2, 0x11, 0x12
 
 example : ExternalArg.toWords "ab" = [2, 0x61, 0x62] := rfl
 
+/-- `mstore` is byte-addressed: the word at `8` overlaps the one written at `7`. -/
 example :
     let post := ((Contracts.mstore 7 11).run defaultState).snd
-    post.memory 7 = 11 ∧ post.memory 8 = 0 := by
+    post.memory 7 = 11 ∧ post.memory 8 = 11 * 256 := by
   decide
 
 /-- Same-length byte content mutations are observable at the journal. -/

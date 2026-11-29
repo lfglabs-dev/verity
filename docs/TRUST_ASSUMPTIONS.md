@@ -823,21 +823,32 @@ semantics provably collapses to the plain one). Outside the proven fragment:
 
 ### Executable EDSL memory, hashing and CREATE2
 
-On the executable EDSL path (`Contracts/Common.lean`), `mload`, `calldatacopy` and
-`keccak256` act on `ContractState.memory`/`calldata` (`mloadLive`, `calldatacopyLive`,
-`keccak256Live`); the macro lowers the source forms to them. `keccak256Live` hashes the
-word-addressed memory slice with the in-tree Keccak (`Compiler.Keccak.MemorySlice.keccak`),
-proved equal by `rfl` to the proof IR's `abstractKeccakMemorySlice`. `copyBytes data dest`
+On the executable EDSL path (`Contracts/Common.lean`), memory is byte-addressed. Every
+memory write (`mstore`, `calldatacopyLive`, `copyBytes`, `returndataCopyLive`, and a raw
+call's output, `evmWriteOutput`) updates the physical bytes `ContractState.byteMemory` and
+recomputes the word view `ContractState.memory` (`installPhysicalMemory`), so overlapping and
+unaligned writes behave as on the EVM. The readers `mloadLive`, `keccak256Live` and a raw
+call's calldata (`evmCalldata`, exactly `inSize` bytes, the last word zero-padded) read that
+word view; in every `PhysicalMemory.Coherent` state (each state an EDSL write produces) they
+read the physical bytes at any offset (`Contracts.ProofKit.mloadLive_physical`,
+`keccak256Live_physical`, `evmCalldataWord_byte_physical`). A state that assigns `memory` directly is
+not coherent, and the next write replaces its word view. `keccak256Live` hashes the slice
+with the in-tree Keccak (`Compiler.Keccak.MemorySlice.keccak`), proved equal by `rfl` to the
+proof IR's `abstractKeccakMemorySlice`. `copyBytes data dest`
 / `bytesLength data` copy and measure a `Bytes` parameter, or a `Bytes` member of a struct
 parameter (`copyBytes s.field dest`, read through the checked dynamic-member helpers). `ecmCall
 Create2SSTORE2.deployModule` returns the EIP-1014 address
 (`Verity.Core.Model.Create2.create2Address` of `this`, the salt and the initcode hash);
 the deployment's effects (deployed code, its constructor) are not modelled, and a failed
-deployment (address 0 on the EVM) is not distinguished. Memory remains word-addressed:
-unaligned word reads/writes are outside this model, as in the proof IR.
-Checks: `MemoryHashSmoke` and `Create2AddressSmoke` (`native_decide` against keccak256
-and the EIP-1014 vector) and their Foundry tests (compiled code against Solidity's
-`keccak256` and `vm.computeCreate2Address`, fuzzed).
+deployment (address 0 on the EVM) is not distinguished. The proof IR writes `mstore`
+physically too, but its `calldatacopy`/`returndatacopy` still update word-keyed memory, and
+the model's raw calls (`applyRawCall`) read and write word-keyed calldata and output.
+`calldatacopyLive` takes calldata bytes from `DynamicAbi.calldataByte`, which reads the
+selector bytes 1-3 as zero.
+Checks: `MemoryHashSmoke`, `Create2AddressSmoke` and `UnalignedMemorySmoke` (executable
+checks against keccak256, the EIP-1014 vector and an independent byte-array EVM memory,
+including Safe's selector-prefixed EIP-1271 call frame) and their Foundry tests (compiled
+code against Solidity's `keccak256`, `vm.computeCreate2Address` and shifted words, fuzzed).
 
 ### Canonical `StorageKey` backing (`ContractState.storageWords`)
 Word-valued source storage is one map `StorageKey → Uint256`. The key is
@@ -1967,7 +1978,9 @@ soundness law states the actual physical update; its historical isolated-word
 helper is not asserted to model overlapping writes. Basic byte-memory laws are
 shared from `Verity.Core.ByteMemory`. Legacy word-valued external calls clear
 the raw byte-return buffer, as recorded by their complete-state success law. These carrier proofs do not expand
-the importer support set or establish physical-memory execution equivalence.
+the importer support set or establish physical-memory execution equivalence. The executable
+EDSL writes memory only through this carrier (see "Executable EDSL memory, hashing and
+CREATE2").
 
 # Byte-exact external-call boundary prototype
 

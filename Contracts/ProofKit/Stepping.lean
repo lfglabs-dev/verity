@@ -17,9 +17,10 @@ rw [getStorage_eq] at h1; injection h1 with e1 hs1; subst hs1   -- learn n, s1
 Rewriting the whole remaining block instead (`rw [...] at h`) re-elaborates it at every step and
 gets slow quickly. The `*_eq` lemmas give each executable primitive's result; `mstore_ok` and
 `copyBytes_ok` give the state after a memory write. `keccak_after_mstores`: `mstore`s of words at
-`b, b + 32, …` then `keccak256` hash `encodeWords` of them; `keccak_after_copyBytes` does the same
-for a copied byte string. Storage frames of these steps and of external calls are in
-`Contracts.ProofKit.Frames`.
+`b, b + 32, …` then `keccak256` hash `encodeWords` of them (memory is physical: frames
+between writes hold because every written state is `PhysicalMemory.Coherent`);
+`keccak_after_copyBytes` does the same for a copied byte string. Storage frames of these
+steps and of external calls are in `Contracts.ProofKit.Frames`.
 -/
 
 namespace Contracts.ProofKit
@@ -85,22 +86,15 @@ theorem contractAddress_eq (s : ContractState) :
 theorem msgSender_eq (s : ContractState) : Verity.msgSender s = .success s.sender s := rfl
 
 theorem mstore_eq (o v : Uint256) (st : ContractState) :
-    Contracts.mstore o v st =
-      .success () { st with memory := fun k => if k = o.val then v else st.memory k } := by
-  simp only [Contracts.mstore, Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWords,
-    Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWordsAt]
-  congr; funext k; split
-  · cases v with | mk n hn => simp only [Verity.Core.Uint256.ofNat]; congr; exact Nat.mod_eq_of_lt hn
-  · rfl
+    Contracts.mstore o v st = .success () (st.writePhysicalMemoryValue o.val v) := rfl
 
 theorem mstore_ok {o v : Uint256} {s s1 : ContractState} {u : Unit}
-    (h : Contracts.mstore o v s = .success u s1) :
-    s1 = { s with memory := fun k => if k = o.val then v else s.memory k } := by
+    (h : Contracts.mstore o v s = .success u s1) : s1 = s.writePhysicalMemoryValue o.val v := by
   rw [mstore_eq] at h; injection h with _ h; exact h.symm
 
 theorem copyBytes_ok {data : ByteArray} {b : Uint256} {s s1 : ContractState} {u : Unit}
     (h : Contracts.copyBytes data b s = .success u s1) :
-    s1 = { s with memory := copyMem data b.val s.memory } := by
+    s1 = s.copyPhysicalMemory (dataByte data) b.val 0 data.size := by
   rw [copyBytes_run] at h; injection h with _ h; exact h.symm
 
 theorem bytesLength_val (data : ByteArray) (h : data.size < 2 ^ 256) :
@@ -116,7 +110,7 @@ theorem keccak_after_copyBytes {data : ByteArray} {b : Uint256} {s0 s1 : Contrac
   rw [bytesLength_val data (by omega)]
   apply keccak_eq_keccakBytes
   rw [copyBytes_ok h0]
-  exact bytesBE_copyMem data b.val s0.memory hb
+  exact bytesBE_copyBytes data b.val s0 (by omega)
 
 /-- Offsets `b + 32 i` and `b + 32 j` differ mod `2^256` when `i < j` and `32 j < 2^256`. -/
 theorem word_offsets_ne (b i j : Nat) (hij : i < j) (hj : j * 32 < 2 ^ 256) :
@@ -126,6 +120,11 @@ theorem word_offsets_ne (b i j : Nat) (hij : i < j) (hj : j * 32 < 2 ^ 256) :
     have := Nat.ModEq.add_left_cancel' b h
     unfold Nat.ModEq at this
     rwa [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt hj] at this
+  omega
+
+/-- Two distinct word offsets `b + 32 i`, `b + 32 j` (mod `2^256`) are 32 bytes apart. -/
+theorem word_offsets_disjoint (b i j : Nat) {x y : Nat} (hx : x = (b + i * 32) % 2 ^ 256)
+    (hy : y = (b + j * 32) % 2 ^ 256) (hne : x ≠ y) : x + 32 ≤ y ∨ y + 32 ≤ x := by
   omega
 
 /-- After `mstore`s of `ws[0], ws[1], …` at `off 0, off 1, …` (offsets `b + 32 i`), word `i` is
@@ -144,11 +143,17 @@ theorem memory_after_mstores (b : Uint256) (ws : List Uint256) (st : Nat → Con
     intro hij hj
     rw [mstore_ok (hstep j (by omega))]
     by_cases hji : i = j
-    · subst hji; simp
+    · subst hji; exact Compiler.CompilationModel.PhysicalMemory.writePhysicalMemoryValue_at _ _ _
     · have hne : (off i).val ≠ (off j).val := by
         rw [hoff i hi, hoff j (by omega)]
         exact word_offsets_ne b.val i j (by omega) (by omega)
-      simp only [hne, if_false]
+      have hcoh : Compiler.CompilationModel.PhysicalMemory.Coherent (st j) := by
+        obtain ⟨k, rfl⟩ : ∃ k, j = k + 1 := ⟨j - 1, by omega⟩
+        rw [mstore_ok (hstep k (by omega))]
+        exact Compiler.CompilationModel.PhysicalMemory.writePhysicalMemoryValue_coherent _ _ _
+      unfold Verity.ContractState.writePhysicalMemoryValue
+      rw [Compiler.CompilationModel.PhysicalMemory.writePhysicalMemoryWord_outside _ _ _ _ hcoh
+        (word_offsets_disjoint b.val i j (hoff i hi) (hoff j (by omega)) hne)]
       exact ih (by omega) (by omega)
 
 /-- `mstore`s of `ws` at `b, b + 32, …`, then `keccak256(b, 32 * ws.length)`, hash

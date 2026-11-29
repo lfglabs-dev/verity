@@ -469,7 +469,7 @@ def calldataloadLive (offset : Uint256) : Contract Uint256 := fun state =>
 /-- Deprecated pure placeholder (ignores memory); contract code lowers `mload` to
 `mloadLive` on the executable path. Kept for downstream code that names it. -/
 def mload (offset : Uint256) : Uint256 := offset
-/-- `mload(offset)`: the word at `offset` in word-addressed memory. -/
+/-- `mload(offset)`: the word view of physical memory at `offset` (any offset). -/
 def mloadLive (offset : Uint256) : Contract Uint256 := fun state =>
   ContractResult.success (state.memory offset.val) state
 def tload (offset : Uint256) : Contract Uint256 := fun state =>
@@ -516,32 +516,22 @@ def byteArrayWordBE (data : ByteArray) (start : Nat) : Nat :=
   (List.range 32).foldl (fun acc j => acc * 256 + (data.get! (start + j)).toNat) 0
 
 /-- `copyBytes data dest`: copy a `Bytes` parameter to memory at `dest`, exactly like the
-compiled `calldatacopy(dest, data_offset, data_length)`: whole words replaced, the final
-partial word keeps its untouched low bytes (as `calldatacopyMemoryPadded`). -/
+compiled `calldatacopy(dest, data_offset, data_length)`, byte by byte in physical memory. -/
 def copyBytes (data : ByteArray) (dest : Uint256) : Contract Unit := fun state =>
-  let size := data.size
-  let d := dest.val
   ContractResult.success ()
-    { state with
-      memory := fun offset => Verity.Core.Uint256.ofNat
-        (if size % 32 ≠ 0 ∧ offset = d + (size / 32) * 32 then
-          let shift := 8 * (32 - size % 32)
-          (byteArrayWordBE data ((size / 32) * 32) / 2 ^ shift) * 2 ^ shift +
-            (state.memory offset).val % 2 ^ shift
-        else if d ≤ offset ∧ offset < d + 32 * (size / 32) ∧ (offset - d) % 32 = 0 then
-          byteArrayWordBE data (offset - d)
-        else (state.memory offset).val) }
+    (state.copyPhysicalMemory (fun i => ⟨(data.get! i).toNat, UInt8.toNat_lt _⟩)
+      dest.val 0 data.size)
 
 /-- Deprecated no-op; contract code lowers `calldatacopy` to `calldatacopyLive`. -/
 def calldatacopy (_destOffset _sourceOffset _size : Uint256) : Contract Unit := pure ()
-/-- `calldatacopy(dest, src, size)` on word-addressed memory, byte-exact on the final
-partial word (`Compiler.CompilationModel.Denote.calldatacopyMemoryPadded`). -/
+/-- `calldatacopy(dest, src, size)`: the calldata bytes
+(`Compiler.CompilationModel.DynamicAbi.calldataByte`) copied into physical memory. -/
 def calldatacopyLive (destOffset sourceOffset size : Uint256) : Contract Unit := fun state =>
   ContractResult.success ()
-    { state with
-      memory := fun offset => Verity.Core.Uint256.ofNat
-        (Compiler.CompilationModel.Denote.calldatacopyMemoryPadded state.selector state.calldata
-          destOffset.val sourceOffset.val size.val (fun a => (state.memory a).val) offset) }
+    (state.copyPhysicalMemory
+      (fun i => ⟨Compiler.CompilationModel.DynamicAbi.calldataByte state.selector state.calldata i,
+        Nat.mod_lt _ (by decide)⟩)
+      destOffset.val sourceOffset.val size.val)
 def returndataCopy (_destOffset _sourceOffset _size : Uint256) : Contract Unit := pure ()
 /-- `returndatacopy(0, 0, returndatasize())` then `revert(0, returndatasize())`: the call
 reverts with the last call's returndata bytes, as the compiled code and the model
@@ -678,10 +668,10 @@ def rawLog (topics : List Uint256) (dataOffset dataSize : Uint256) : Contract Un
       events := state.events ++
         [{ name := s!"log{topics.length}", args := [dataOffset, dataSize], indexedArgs := topics }]
     }
+/-- `mstore(offset, value)`: the 32 big-endian bytes of `value` at `offset..offset+32` in
+physical memory; the word view `memory` is recomputed, so overlapping reads are exact. -/
 def mstore (offset value : Uint256) : Contract Unit := fun state =>
-  ContractResult.success () { state with
-    memory := Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWords
-      state.memory offset.val [value.val] 32 }
+  ContractResult.success () (state.writePhysicalMemoryValue offset.val value)
 def returndataSizeLive : Contract Uint256 := fun state =>
   ContractResult.success (Core.Uint256.ofNat state.returndataSize) state
 def returndataCopyLive (destOffset sourceOffset size : Uint256) : Contract Unit := fun state =>
@@ -695,9 +685,10 @@ def returndataCopyLive (destOffset sourceOffset size : Uint256) : Contract Unit 
         ContractResult.revert "returndatacopy out of bounds" state
   | none =>
       if sourceOffset.val + size.val <= 32 * state.returndata.length then
-        ContractResult.success () { state with
-          memory := Compiler.CompilationModel.Denote.returndatacopyMemoryPaddedUint256
-            state.returndata destOffset.val sourceOffset.val size.val state.memory }
+        ContractResult.success ()
+          (state.copyPhysicalMemory
+            (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+            destOffset.val sourceOffset.val size.val)
       else
         ContractResult.revert "returndatacopy out of bounds" state
 def tstore (offset value : Uint256) : Contract Unit := fun state =>
@@ -949,20 +940,31 @@ private def resolvedLinkedCall (ctx : ExecutableCallContext) (name : String)
                       rawReturndata := post.rawReturndata }
           | .revert message _ => .revert message state
 
-private def evmCalldata (state : ContractState) (inOffset inSize : Uint256) : List Nat :=
-  Compiler.CompilationModel.DenoteFunctionCalls.readMemoryWords
-    state.memory inOffset.val inSize.val
+/-- Word `i` of a call's calldata: the memory word at `inOffset + 32 i` with its bytes at or
+past `inSize` zeroed, i.e. its low `8 * (32 - kept)` bits cleared, `kept` the bytes of word `i`
+below `inSize` (`evmCalldata`). -/
+def evmCalldataWord (state : ContractState) (inOffset inSize i : Nat) : Nat :=
+  let cut : Nat := 8 * (32 - Nat.min 32 (inSize - 32 * i))
+  (state.memory (inOffset + 32 * i)).val / 2 ^ cut * 2 ^ cut
 
+/-- The calldata a raw call sends: exactly the `inSize` memory bytes at `inOffset`, as
+32-byte big-endian words with the last one zero-padded (the callee sees nothing past
+`inSize`). Over physical memory these are the physical bytes
+(`Contracts.ProofKit.evmCalldataWord_byte_physical`). -/
+def evmCalldata (state : ContractState) (inOffset inSize : Uint256) : List Nat :=
+  (List.range ((inSize.val + 31) / 32)).map (evmCalldataWord state inOffset.val inSize.val)
+
+/-- EVM call output: the first `min outSize (32 * data.length)` returndata bytes. -/
 private def evmWriteOutput (state : ContractState) (outOffset outSize : Uint256)
     (data : List Nat) : ContractState :=
-  { state with
-    memory := Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWords
-      state.memory outOffset.val data outSize.val }
+  state.copyPhysicalMemory (Compiler.CompilationModel.DenoteMemory.wordListByte data)
+    outOffset.val 0 (min outSize.val (32 * data.length))
 
-/-- Executable result of a raw mutable EVM call. Mirrors `applyRawCall`:
-calldata is read from caller memory, value is debited before the adversary
-runs, successful returndata is copied to the output region, and an unfunded
-call returns bit 0 with an empty buffer without invoking the adversary. -/
+/-- Executable result of a raw mutable EVM call, with `applyRawCall`'s control flow:
+calldata is exactly the `inSize` caller-memory bytes (`evmCalldata`), value is debited
+before the adversary runs, successful returndata bytes are copied to the output region
+(`evmWriteOutput`, physical memory), and an unfunded call returns bit 0 with an empty
+buffer without invoking the adversary. -/
 def evmCallWords (adv : AdversaryModel)
     (gas target value inOffset inSize outOffset outSize : Uint256) :
     Contract Uint256 := fun state =>

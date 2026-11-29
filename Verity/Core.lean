@@ -411,9 +411,13 @@ structure ContractState where
   /-- 4-byte function selector for live `calldataload 0` in registry mode.
       Compiled dispatch packs it in the high 4 bytes of the first word. -/
   selector : Nat := 0
-  memory : Nat → Uint256 := fun _ => 0     -- EVM memory (word-addressed, zero-initialized)
-  /-- Byte-backed memory carrier for the physical-memory migration. Current
-      execution still uses `memory`; these views are not implicitly coherent. -/
+  /-- Word view of EVM memory: `memory o` is the 32 bytes at byte offset `o`
+      (zero-initialized). EDSL memory writes (`Contracts.mstore`, copies, call
+      output) update `byteMemory` and recompute this view, so it is exact at any
+      offset; a state that sets `memory` directly is not `PhysicalMemory.Coherent`. -/
+  memory : Nat → Uint256 := fun _ => 0
+  /-- Byte-addressed EVM memory, the carrier EDSL memory writes update
+      (`installPhysicalMemory`). `memory` agrees with it in every `Coherent` state. -/
   byteMemory : Compiler.CompilationModel.DenoteMemory.Memory :=
     Compiler.CompilationModel.DenoteMemory.Memory.empty
   knownAddresses : Nat → FiniteAddressSet  -- Tracked addresses per storage slot (for sum properties)

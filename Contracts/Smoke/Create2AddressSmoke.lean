@@ -33,7 +33,7 @@ theorem deploy_is_create2Address (initcode : ByteArray) (salt : Uint256) (s : Co
   unfold Create2AddressSmoke.deploy
   obtain ⟨u, s1, h1⟩ : ∃ u s1, Contracts.copyBytes initcode 0 s = .success u s1 :=
     ⟨_, _, copyBytes_run _ _ _⟩
-  have ht : s1.thisAddress = s.thisAddress := by rw [copyBytes_ok h1]
+  have ht : s1.thisAddress = s.thisAddress := by rw [copyBytes_ok h1]; rfl
   rw [bind_step h1, bind_step (create2Live_eq _ _ _ _ _),
     keccak_after_copyBytes h1 (by simpa using hsize), ht]
   exact ⟨s1, congrArg (ContractResult.success · s1) (wordToAddress_ofNat_val _)⟩

@@ -54,3 +54,4 @@ import Contracts.Smoke.ConstructorEventSmoke
 import Contracts.Smoke.ConstructorStringArgSmoke
 import Contracts.Smoke.InterfaceBytesCallSmoke
 import Contracts.Smoke.InternalBytesHelperSmoke
+import Contracts.Smoke.UnalignedMemorySmoke
