@@ -94,6 +94,11 @@ jobs:
         shell: bash
         run: lake build evmyul/libleanffi
 
+      # turbo-lean re-checks the Lake targets that declare file inputs, including
+      # SolidityImportSmoke, whose `solidity_import` commands run the pinned solc (as in verify.yml).
+      - name: Setup pinned solc for Solidity import
+        run: python3 scripts/setup_solc_import.py
+
       - name: Run turbo-lean CAS Import, Shard Check & GDSF GC
         uses: Th0rgal/turbo-lean@c565f6e23deeb9417b2076223ad6401e4d5ebc37 # v0.1.0 (main 2026-11-28)
         with:
