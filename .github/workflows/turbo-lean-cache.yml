@@ -56,7 +56,8 @@ env:
 jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
-    runs-on: lean-4vcpu-ubuntu-2604
+    # Current turbo-lean re-checks nearly every Lake target; 4 vCPU runs out of memory.
+    runs-on: lean-8vcpu-ubuntu-2604
     timeout-minutes: 60
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
