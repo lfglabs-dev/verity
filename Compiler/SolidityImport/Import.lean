@@ -8856,7 +8856,10 @@ private partial def sliceBaseSignedTail? (j : Json) : M Bool := do
       let ty ← mType arg
       if ty == "bytes calldata" || ty == "string calldata" || ty == "bytes calldata slice" then
         if ← sliceBaseSignedTail? arg then return true
-      else if ty.contains "calldata" then
+      else if ty.contains "calldata" && (ty.contains "bytes" || ty.contains "string" ||
+          ty.contains "struct") then
+        -- Only a calldata value holding dynamic bytes (a struct, `bytes[]`, `string[]`)
+        -- can yield a signed-tail `bytes calldata` result.
         return true
     return false
   return true
@@ -12603,6 +12606,19 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     let argNode ← argumentAt at_ i
     let argTy ← mType argNode
     let some arg := args[i]? | failAt at_ s!"missing argument {i}"
+    -- A bound `using for` receiver (one more parameter than call arguments) is
+    -- converted to a `memory` parameter when the member access is evaluated, before
+    -- the other arguments; for a signed-tail calldata receiver that order is not
+    -- modelled under via-IR.
+    if i == 0 && (← get).viaIR && !linkedCall &&
+        (optStr p "storageLocation" |>.getD "default") == "memory" &&
+        ((field? at_ "arguments").bind (·.getArr?.toOption)).any (·.size + 1 == params.size) then
+      let signed := match arg with
+        | .calldataBytes desc _ => desc.signedTail
+        | .byteBuffer buf | .stringBuffer buf => buf.conversionCheck.isSome
+        | _ => false
+      if signed then
+        failAt at_ "a calldata bytes value reached through a signed tail check, as a using-for receiver bound to a memory parameter, is outside this slice under via-IR"
     -- A string literal bound to a `bytesN` parameter is its left-aligned word;
     -- the memory buffer lowered for it at the call site is dropped.
     let arg ← match arg with
