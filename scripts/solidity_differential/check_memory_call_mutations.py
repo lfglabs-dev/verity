@@ -42,7 +42,7 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
 
 NONVIEW = ('solidity_differential.check_nonview_typed_call', '--cell', '0.8.34-via-ir',
-           '--transactions', '96', '--seed', '2842',
+           '--transactions', '144', '--seed', '2842',
            'Compiler.SolidityImport.ReentrantCallResponderMocks')
 
 STATICCALL = (

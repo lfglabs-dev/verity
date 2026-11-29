@@ -3,8 +3,11 @@
 `nonpayable` typed interface calls with return values import, under via-IR and legacy, when
 they return one `uint256`, `bytes32`, `bool` or `address` (with or without parameters, the
 result used or discarded, also as a conditional arm) or a tuple of two or more static scalar
-words; each admitted shape is a positive control here and has a stateful A/B/C campaign of the
-same shape in `check_nonview_typed_call.py`. The shapes left out fail with an exact
+words; each admitted shape is a positive control here. `check_nonview_typed_call.py` runs A/B/C
+on the `uint256`, `bool` and `address` words (used and discarded), the conditional arm and the
+`(uint256, address)` tuple in a contract with state variables; the `bytes32` word, the
+`(uint256, uint256)` tuple and the tuple in a contract without state variables are compile-time
+positive controls only (the same transports, with no word validation for `bytes32`). The shapes left out fail with an exact
 `Fixture.sol:line:column` diagnostic: a dynamic (`bytes`) return, used (`external contract calls
 are outside this slice`) or discarded (solc
 validates the ABI head and tail and allocates the copy, `Panic(0x41)` included, even when the

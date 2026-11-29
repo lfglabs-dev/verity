@@ -3,13 +3,15 @@ pragma solidity 0.8.34;
 
 // State-changing (`nonpayable`) typed interface calls with return values (#2842): a
 // parameterless call returning one word, results that are ignored, a multi-word static
-// return and a conditional whose taken arm makes the call. Every entry point reads `total`
-// after the call, which a re-entering callee writes through `poke`, and writes `seen`.
+// return, a single `address` word, a compound assignment, a mapping write keyed by storage,
+// and a conditional whose taken arm makes the call. Every entry point reads or writes `total`
+// (also as a mapping key) after the call, which a re-entering callee writes through `poke`.
 // `check_nonview_typed_call.py` runs it A/B/C against `ReentrantCallbackHook` accounts.
 
 interface INonviewTarget {
     function next() external returns (uint256);
     function flag() external returns (bool);
+    function owner() external returns (address);
     function pair() external returns (uint256, address);
     function peek() external view returns (uint256);
 }
@@ -19,6 +21,7 @@ contract NonviewTypedCallSequence {
 
     uint256 public total;
     uint256 public seen;
+    mapping(uint256 => uint256) public entries;
 
     function poke(uint256 value) external {
         total = value;
@@ -41,6 +44,19 @@ contract NonviewTypedCallSequence {
     function ignoredBool(address target) external {
         INonviewTarget(target).flag();
         seen = total + 2;
+    }
+
+    function ownerWord(address target) external {
+        address owner = INonviewTarget(target).owner();
+        seen = total + uint160(owner);
+    }
+
+    function compound(address target) external {
+        total += INonviewTarget(target).next();
+    }
+
+    function mappingKey(address target) external {
+        entries[total] = INonviewTarget(target).next();
     }
 
     function multiWord(address target) external {
