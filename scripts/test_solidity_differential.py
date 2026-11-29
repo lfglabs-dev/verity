@@ -186,6 +186,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "try-catch-clauses-negative",
     "try-catch-clauses-solc0838",
     "value-call-post-state-call-value-then-foreach-storage-read",
+    "value-call-post-state-call-value-then-foreach-storage-read-observed",
     "value-call-post-state-call-value-then-value-loop",
     "value-call-post-state-call-value-then-write",
     "value-call-post-state-value-call-before-struct-mapping-write",

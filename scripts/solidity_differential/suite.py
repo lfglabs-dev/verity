@@ -276,7 +276,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         '--output', str(output / 'stateful-comparison-struct-map-rhs-rejections')]))
     # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
     for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
-                 'call-value-then-value-loop', 'value-call-then-write',
+                 'call-value-then-foreach-storage-read-observed', 'call-value-then-value-loop', 'value-call-then-write',
                  'value-call-before-struct-mapping-write'):
         checks.append((f'value-call-post-state-{case}', ['-m',
             'solidity_differential.check_value_call_post_state', '--case', case,

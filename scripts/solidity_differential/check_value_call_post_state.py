@@ -13,7 +13,10 @@ Callees: an account without code, the sender EOA, and `ReentrantValueCallbackHoo
 callee that reverts with no data, a callee that consumes all its gas, a read-only responder that
 returns a 32-byte word, and re-entering callees that call the fixture's entry point back (which
 then writes the storage the post-call code reads or writes), once successfully, once failing so
-that the bubbled revert carries data, and once reverting after a committed callback. The caller is
+that the bubbled revert carries data, and once reverting after a committed callback. In
+`call-value-then-foreach-storage-read` no entry point writes the storage the loop reads and the
+sum is dead, so the sibling `...-observed` keeps its statements, stores the sum, and lets the
+re-entering callee write the read slot through an added entry point. The caller is
 funded with `INITIAL_BALANCE` wei and the plans send values above the remaining balance, so a
 balance divergence shows up as a different call outcome. Storage (every touched slot, both the
 caller's and the callees'), logs, return or revert data and success are compared per transaction.
@@ -98,6 +101,28 @@ def low_level_hooks(accounts):
         (call, 3, 0, failing, 1, 0),
         (call, 3, 0, inert, 7, REVERT_AFTER),
     ]
+
+
+POKE = 'poke(uint256)'
+POKED = 77
+# The foreach fixture's post-call read is unobservable (no entry point writes `counter` and `acc`
+# is dead). This sibling keeps its statements and adds what makes the read observable: an entry
+# point the callback calls to write `counter`, and a store of `acc`.
+OBSERVED_READ_MEMBERS = ('uint256 private seen;\n'
+                         '    function poke(uint256 v) external {\n        counter = v;\n    }')
+
+
+def observed_read_source():
+    _, declarations, _, statements, _ = [
+        c for c in low_level.CASES if c[0] == 'call-value-then-foreach-storage-read'][0]
+    return low_level.source(declarations, OBSERVED_READ_MEMBERS, statements + '\n        seen = acc;')
+
+
+def observed_read_hooks(accounts):
+    hooks = low_level_hooks(accounts)
+    # 4 re-enters poke(77): the post-call loop then reads counter = 77 twice.
+    hooks[4] = (selector(POKE), 1, POKED, 0, 0, 0)
+    return hooks
 
 
 def reentrant_hooks(accounts):
@@ -272,6 +297,13 @@ CASES = {
         'plan': plan_for(CHECKED3, low_level_arguments),
         # No entry point writes `counter`; the witness is that the callback really ran.
         'witness': callback_count_witness(1),
+    },
+    'call-value-then-foreach-storage-read-observed': {
+        'source': observed_read_source,
+        'contract': 'C', 'functions': [CHECKED3, POKE], 'hooks': observed_read_hooks,
+        'plan': plan_for(CHECKED3, low_level_arguments),
+        # `seen` (slot 1) = 2 * counter as the callback left it.
+        'witness': all_witnesses(counter_witness(1, 2 * POKED), callback_count_witness(1)),
     },
     'call-value-then-value-loop': {
         'source': lambda: low_level_source('call-value-then-value-loop'),
