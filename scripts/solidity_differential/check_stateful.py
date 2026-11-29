@@ -590,6 +590,9 @@ def _struct_bytes_array_param_calls():
         words = list(good)
         words[index] = value
         return [32] + words
+    # First wrapped-field case (the field-signed-tail mutant's killing input):
+    # `nodeAt` with the first `bytes` field offset 2^255 reverts only under via-IR.
+    calls.append((at_sigs[0], [64, 0] + patch(5, 1 << 255)[1:]))
     malformed = (
         [4096] + good,                                 # array offset past calldata
         [1 << 64] + good,                              # array offset beyond 64 bits
