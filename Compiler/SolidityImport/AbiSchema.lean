@@ -27,12 +27,18 @@ inductive Member where
   | nestedStruct (name : String) (structId : Nat) (structName : String) (members : List (String × String)) (schema : List Member)
   /-- A dynamic array of `bytes` (`bytes[]`); only produced for root parameters. -/
   | bytesArray (name : String)
+  /-- A dynamic array of dynamic flat structs (`S[]` where `S` has a `bytes` or
+  `string` field): every field is a `scalar` or a `bytesField`. The ABI layout
+  has one head offset per element, relative to the array data, and a tail per
+  element. Only produced for root parameters (`structArrayMember` with
+  `dynamicFields := true`). -/
+  | dynamicStructArray (name : String) (fields : List Member)
   deriving Repr
 
 def isDynamicMember : Member → Bool
   | .scalar _ => false
   | .bytesField _ _ | .scalarArray _ | .structArray _ _ | .nestedStruct _ _ _ _ _
-  | .bytesArray _ => true
+  | .bytesArray _ | .dynamicStructArray _ _ => true
 
 private def fail (node : Json) (message : String) : Except Failure α :=
   .error ⟨node, message⟩
@@ -118,11 +124,23 @@ def scalarField (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none
   return { name := ← stringField node "name",
            kind := ← scalarKind (← field node "typeName") resolveEnum }
 
+/-- A struct member declared `bytes` or `string` (an elementary type name). -/
+private def isBytesFieldDecl (member : Json) : Bool :=
+  match member.getObjVal? "typeName" with
+  | .ok ty =>
+      (ty.getObjVal? "nodeType" |>.toOption.bind (·.getStr?.toOption)) == some "ElementaryTypeName" &&
+        match ty.getObjVal? "name" |>.toOption.bind (·.getStr?.toOption) with
+        | some n => n == "bytes" || n == "string"
+        | none => false
+  | .error _ => false
+
 /-- The `structArray` member `name` for the dynamic array type node `ty` of a
 flat scalar struct (`S[]`): a struct-array member or a root `S[]` parameter.
-Resolves the declaration id, never the textual struct name. -/
+Resolves the declaration id, never the textual struct name. With
+`dynamicFields` (root parameters only), a struct with a `bytes` or `string`
+field gives a `dynamicStructArray`; its other fields stay unsigned scalars. -/
 def structArrayMember (resolve : Nat → Option Json) (name : String) (ty : Json)
-    (resolveEnum : Nat → Option Nat := fun _ => none) :
+    (resolveEnum : Nat → Option Nat := fun _ => none) (dynamicFields : Bool := false) :
     Except Failure Member := do
   unless (← stringField ty "nodeType") == "ArrayTypeName" do
     fail ty "ABI schema: expected a dynamic array type"
@@ -135,7 +153,15 @@ def structArrayMember (resolve : Nat → Option Json) (name : String) (ty : Json
   let ref ← field base "referencedDeclaration"
   let id ← ref.getNat?.mapError fun _ => ⟨base, "ABI schema: invalid struct declaration id"⟩
   let some decl := resolve id | fail base (unsupportedUserTypeMessage base id)
-  let fields ← (← members decl).mapM (scalarField · resolveEnum)
+  let items ← members decl
+  if dynamicFields && items.any isBytesFieldDecl then
+    let fields ← items.mapM fun item => do
+      if isBytesFieldDecl item then
+        let fty ← field item "typeName"
+        return .bytesField (← stringField item "name") ((← stringField fty "name") == "string")
+      else return .scalar (← scalarField item resolveEnum)
+    return .dynamicStructArray name fields
+  let fields ← items.mapM (scalarField · resolveEnum)
   return .structArray name fields
 
 /-- Schema for Market- and Offer-shaped roots: unsigned scalars, enums, dynamic bytes,
@@ -208,6 +234,7 @@ mutual
     | .structArray _ fields => .array (.tuple (fields.map fun f => scalarType f.kind))
     | .nestedStruct _ _ _ _ subSchema => .tuple (memberTypeList subSchema)
     | .bytesArray _ => .array .bytes
+    | .dynamicStructArray _ fields => .array (.tuple (memberTypeList fields))
   termination_by m => sizeOf m
 
   def memberTypeList : List Member → List ParamType
@@ -223,6 +250,7 @@ mutual
   def memberHasString : Member → Bool
     | .bytesField _ isString => isString
     | .nestedStruct _ _ _ _ subSchema => membersHaveString subSchema
+    | .dynamicStructArray _ fields => membersHaveString fields
     | _ => false
   termination_by m => sizeOf m
 
@@ -239,6 +267,7 @@ mutual
     | .scalarArray field => match field.kind with | .enum _ => true | _ => false
     | .structArray _ fields => fields.any fun f => match f.kind with | .enum _ => true | _ => false
     | .nestedStruct _ _ _ _ subSchema => membersHaveEnum subSchema
+    | .dynamicStructArray _ fields => membersHaveEnum fields
     | .bytesField _ _ | .bytesArray _ => false
   termination_by m => sizeOf m
 

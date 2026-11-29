@@ -1119,6 +1119,21 @@ MUTANTS.update({
         'lengthBinding := elemLength, dataBinding := elemData, signedTail := true }',
         'lengthBinding := elemLength, dataBinding := elemData, signedTail := false }'),
 })
+# Arrays of dynamic structs (#2841): the calldata element tail relative to the
+# array data (not its length word), the element head-size bound of
+# `access_calldata_tail`, and the 64-bit element offset bound of the eager
+# memory copy (a backwards offset must revert there).
+MUTANTS.update({
+    'import-root-param-dynamic-struct-element-base': (
+        '.letVar element (.add (.localVar data) relative)]',
+        '.letVar element (.add (.localVar header) relative)]'),
+    'import-root-param-dynamic-struct-tail-bound': (
+        '(.literal (32*fields.length - 1))',
+        '(.literal 31)'),
+    'import-root-param-lowering-dynamic-struct-offset-bound': (
+        '[guard (.le relative (.literal (2^64-1))),\n              .letVar source',
+        '[guard (.le relative (.literal (2^256-1))),\n              .letVar source'),
+})
 # Synthetic construct fixtures: a one-slot footprint for static-array struct members and the
 # nested struct mapping's member slot one word off each diverge on A/B/C. Storing the dirty
 # Yul word into a `bool` / `address` local instead of its cleanup is an equivalent mutant under
@@ -1165,6 +1180,9 @@ ROOT_PARAM_MUTANT_FIXTURES = {
     'import-root-param-lowering-memory-wrapper': 'StructArrayParamSequence',
     'import-calldata-bytes-conversion-pipeline': 'CalldataBytesWrappedOffsetSequence',
     'import-calldata-bytes-element-signed-tail': 'CalldataBytesWrappedOffsetSequence',
+    'import-root-param-dynamic-struct-element-base': 'StructBytesArrayParamSequence',
+    'import-root-param-dynamic-struct-tail-bound': 'StructBytesArrayParamSequence',
+    'import-root-param-lowering-dynamic-struct-offset-bound': 'StructBytesArrayParamSequence',
 }
 
 
@@ -1791,7 +1809,9 @@ def run(directory, output, name):
         argv.extend(['--change-prefix', *map(str, SYNTHETIC_STORAGE_PREFIX)])
     if name in ROOT_PARAM_MUTANT_FIXTURES:
         # The deterministic root-parameter call list (`check_stateful.ROOT_PARAM_CALLS`)
-        # runs first; the budget covers all of it.
+        # runs first (for StructBytesArrayParamSequence, the first 200 calls hold
+        # every registered mutant's killing input; shrinking a longer sequence
+        # exceeds MUTANT_BUILD_TIMEOUT).
         argv[argv.index('--transactions') + 1] = '200'
     environment = dict(os.environ)
     environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
