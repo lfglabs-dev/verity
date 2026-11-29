@@ -10,6 +10,7 @@ interface INotified {
     function notifyKind(address to, uint256 value, Kind kind) external;
     function notifyWord(address to, Kind kind) external returns (bytes32);
     function notifyFirst(Kind kind, uint256 value, uint256 count) external;
+    function notifyData(bytes calldata data, Kind kind, uint256 count) external;
     function notifyPayable(address payable to, uint256 value) external;
     function notifyPayableWord(address payable to, Kind kind) external returns (bytes32);
 }
@@ -82,6 +83,12 @@ contract InterfaceVoidCallFixture {
     /// 0x11), then the increment; the first failing one decides the revert.
     function castFirst(address target, uint8 raw, uint256 extra) external {
         INotified(target).notifyFirst(INotified.Kind(raw), lastAmount + extra, ++calls);
+    }
+
+    /// Beside a dynamic `bytes` argument the conversion still runs at its position, before
+    /// the increment and the encoding.
+    function castRelay(address target, bytes calldata data, uint8 raw) external {
+        INotified(target).notifyData(data, INotified.Kind(raw), ++calls);
     }
 
     /// The checked addition runs before the conversion.

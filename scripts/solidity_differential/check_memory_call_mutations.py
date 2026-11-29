@@ -31,7 +31,7 @@ YUL = ('solidity_differential.check_yul_memory_call', '--transactions', '64', '-
 YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value',
              '--transactions', '96', '--seed', '2531',
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
-VOID = ('solidity_differential.check_interface_void_call', '--transactions', '240', '--seed', '4219',
+VOID = ('solidity_differential.check_interface_void_call', '--transactions', '256', '--seed', '4219',
         'Contracts.SolidityImportSmoke.InterfaceVoidCallSequenceModel')
 ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '--seed', '2698',
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')

@@ -22,6 +22,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceVo
   function castSignalWord(address,address,uint8)
   function castFirst(address,uint8,uint256)
   function castLast(address,uint8,uint256)
+  function castRelay(address,bytes,uint8)
   function payTo(address,address)
   function payToWord(address,address,uint8)
   function tryPing(address,uint256)
