@@ -71,6 +71,10 @@ ANSWERS = [(False, word(42)), (False, word(5)[:31]), (True, ERROR), (True, PANIC
            None]
 
 
+# Eight calls (seven functions and `read`) for every responder, the account without code and the
+# sender.
+MINIMUM_TRANSACTIONS = 8 * (len(ANSWERS) + 2)
+
 def entry(sel, failed, payload):
     padded = payload + bytes(128 - len(payload))
     return [sel, FAIL if failed else 0, len(payload),
@@ -241,7 +245,7 @@ def main():
     parser.add_argument('--negative-control', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 8 * (len(ANSWERS) + 2)
+    minimum = MINIMUM_TRANSACTIONS
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and function')
     output = (args.output.resolve() if args.output else
