@@ -116,9 +116,9 @@ MUTANTS = {
     # `try` runs the success clause on a successful call and the catch clause on a failed one.
     'import-try-call-clauses': (IMPORT,
         'return some { condition := { pre, expr := .localVar success }, yes := yesStmts, '
-        'no := noStmts,\n                  noSetup }',
+        'no := noStmts,\n                  noSetup, dispatch, arms, bubble }',
         'return some { condition := { pre, expr := .localVar success }, yes := noStmts, '
-        'no := yesStmts,\n                  noSetup }', VOID),
+        'no := yesStmts,\n                  noSetup, dispatch, arms, bubble }', VOID),
     'import-void-call-selector': (IMPORT,
         '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal selector),\n    .forEach index words [',
         '  pre := pre ++ #[\n    .mstore (.localVar callBase) (.literal (selector + 1)),\n    .forEach index words [', VOID),
@@ -250,6 +250,29 @@ MUTANTS = {
         'true &&',
         guard_check_case('Contracts/SolidityImportSmoke/PostCallStateAccessChecks.lean',
                          '!onlyClosedCallStateWindows')),
+    # External `try` with typed catch clauses (#2700): each mutant must fail an Anvil-derived
+    # observation `#guard` of `TryCatchClauseChecks.lean`.
+    # `Error(string)` decoding starts at 0x43 bytes instead of 0x44 (a 67-byte payload with a
+    # zero head offset would decode).
+    'import-try-error-min-size': (IMPORT,
+        '[.ite (.lt .returndataSize (.literal 0x44)) []',
+        '[.ite (.lt .returndataSize (.literal 0x43)) []',
+        guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
+    # `Panic(uint256)` needs 37 bytes instead of 36.
+    'import-try-panic-min-size': (IMPORT,
+        '[.ite (.gt .returndataSize (.literal 0x23))',
+        '[.ite (.gt .returndataSize (.literal 0x24))',
+        guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
+    # Without a fallback clause, an untaken failure reverts with no data instead of its own.
+    'import-try-bubble': (IMPORT,
+        'if parts.bubble then pure (#[Stmt.revertReturndata], true)',
+        'if parts.bubble then pure (#[Stmt.revertEmpty], true)',
+        guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
+    # The reason's bytes start at its length word instead of after it.
+    'import-try-reason-pointer': (IMPORT,
+        'return #[.letVar size (.mload message), .letVar pointer (.add message (.literal 32))]',
+        'return #[.letVar size (.mload message), .letVar pointer message]',
+        guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',

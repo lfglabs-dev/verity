@@ -25,8 +25,8 @@ MESSAGES = {
     'external': 'external contract calls are outside this slice',
     'try-returns': 'external try/catch of a function with several return values is unsupported',
     'try-return-type': 'external try/catch of a function returning int8 is unsupported',
-    'try-clause': ('external try/catch supports exactly one catch clause: `catch { }` or '
-                   '`catch (bytes memory reason) { }`'),
+    'try-reason-reassigned': 'reassigned catch Error reason locals are outside this slice',
+    'try-returndata-reassigned': 'reassigned call return data locals are outside this slice',
     'try-shape': 'unsupported statement TryStatement',
     'try-named': 'named arguments in an external try call are unsupported',
     'try-self': 'try/catch of an external self-call `this.f(...)` requires call semantics and is outside this slice',
@@ -203,15 +203,32 @@ CASES = [
     ('void-call-then-read', HOOK, 'uint256 s;', 'IHook(oracle).hook(); return s;', None),
     ('void-call-then-log', HOOK, 'event Called();',
      'IHook(oracle).hook(); emit Called(); return 1;', None),
+    # Typed catch clauses dispatch on the revert data as solc does (`check_try_catch_clauses.py`
+    # runs them A/B/C): `Error(string)`, `Panic(uint256)`, with or without a fallback clause.
     ('try-void-error-clause', HOOK, '',
      'try IHook(oracle).hook() { return 1; } catch Error(string memory) { return 2; } '
-     'catch { return 0; }',
-     ('try', 0, 'TryStatement', 'try-clause')),
+     'catch { return 0; }', None),
+    ('try-void-error-only', HOOK, '',
+     'try IHook(oracle).hook() { return 1; } catch Error(string memory reason) '
+     '{ return bytes(reason).length; }', None),
+    ('try-error-panic-bytes',
+     'interface IPriceOracle {\n    function price() external returns (uint256);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (uint256 v) { return v; } '
+     'catch Error(string memory reason) { return bytes(reason).length; } '
+     'catch Panic(uint256 code) { return code; } catch (bytes memory data) { return data.length; }',
+     None),
+    ('try-void-error-reason-reassigned', HOOK, '',
+     'try IHook(oracle).hook() { return 1; } catch Error(string memory reason) '
+     '{ reason = "x"; return bytes(reason).length; } catch { return 0; }',
+     ('string memory reason', 0, 'VariableDeclaration', 'try-reason-reassigned')),
+    ('try-void-error-bytes-reassigned', HOOK, '',
+     'try IHook(oracle).hook() { return 1; } catch Error(string memory) { return 2; } '
+     'catch (bytes memory data) { data = ""; return data.length; }',
+     ('bytes memory data', 0, 'VariableDeclaration', 'try-returndata-reassigned')),
     ('try-void-bytes-clause', HOOK, '',
      'try IHook(oracle).hook() { return 1; } catch (bytes memory) { return 0; }', None),
     ('try-void-panic-clause', HOOK, '',
-     'try IHook(oracle).hook() { return 1; } catch Panic(uint256) { return 2; }',
-     ('try', 0, 'TryStatement', 'try-clause')),
+     'try IHook(oracle).hook() { return 1; } catch Panic(uint256) { return 2; }', None),
     ('try-void-named-arguments',
      'interface IHook {\n    function hook(uint256 amount) external;\n}\n', '',
      'try IHook(oracle).hook({amount: 1}) { return 1; } catch { return 0; }',

@@ -34,12 +34,12 @@ solidity_profile strict where
 warning: collectUnsupported: 2 of 3 roots unsupported; no model, theorem or accessor is emitted, and an unsupported root proves nothing
 status first unsupported constructs 4 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)
   CollectUnsupportedSurvey.sol:12:26 Identifier: builtin call is outside this slice (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled)
-  CollectUnsupportedSurvey.sol:13:20 Identifier: unresolved identifier 17 (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled) [possibly consequential: reads budget bound by a skipped statement]
+  CollectUnsupportedSurvey.sol:13:20 Identifier: unresolved identifier 19 (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled) [possibly consequential: reads budget bound by a skipped statement]
   CollectUnsupportedSurvey.sol:17:9 DoWhileStatement: unsupported statement DoWhileStatement (closure CollectUnsupportedSurvey.first)
   CollectUnsupportedSurvey.sol:19:18 MemberAccess: unsupported block context member prevrandao (closure CollectUnsupportedSurvey.first)
 status second unsupported constructs 2 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)
   CollectUnsupportedSurvey.sol:23:25 YulFunctionCall: unsupported Yul builtin gas (closure CollectUnsupportedSurvey.second)
-  CollectUnsupportedSurvey.sol:24:9 TryStatement: external try/catch supports exactly one catch clause: `catch { }` or `catch (bytes memory reason) { }` (closure CollectUnsupportedSurvey.second)
+  CollectUnsupportedSurvey.sol:24:9 TryStatement: external try/catch of a function with several return values is unsupported (closure CollectUnsupportedSurvey.second)
 -/
 #guard_msgs in
 solidity_import collected from "Contracts/SolidityImportSmoke" entry "CollectUnsupportedSurvey.sol"
@@ -58,12 +58,12 @@ def statusBlock (r : ImportReport) : String :=
 def expectedStatusBlock : String :=
   "status first unsupported constructs 4 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)\n" ++
   "  CollectUnsupportedSurvey.sol:12:26 Identifier: builtin call is outside this slice (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled)\n" ++
-  "  CollectUnsupportedSurvey.sol:13:20 Identifier: unresolved identifier 17 (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled) [possibly consequential: reads budget bound by a skipped statement]\n" ++
+  "  CollectUnsupportedSurvey.sol:13:20 Identifier: unresolved identifier 19 (closure CollectUnsupportedSurvey.first -> CollectUnsupportedSurvey.scaled) [possibly consequential: reads budget bound by a skipped statement]\n" ++
   "  CollectUnsupportedSurvey.sol:17:9 DoWhileStatement: unsupported statement DoWhileStatement (closure CollectUnsupportedSurvey.first)\n" ++
   "  CollectUnsupportedSurvey.sol:19:18 MemberAccess: unsupported block context member prevrandao (closure CollectUnsupportedSurvey.first)\n" ++
   "status second unsupported constructs 2 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)\n" ++
   "  CollectUnsupportedSurvey.sol:23:25 YulFunctionCall: unsupported Yul builtin gas (closure CollectUnsupportedSurvey.second)\n" ++
-  "  CollectUnsupportedSurvey.sol:24:9 TryStatement: external try/catch supports exactly one catch clause: `catch { }` or `catch (bytes memory reason) { }` (closure CollectUnsupportedSurvey.second)\n" ++
+  "  CollectUnsupportedSurvey.sol:24:9 TryStatement: external try/catch of a function with several return values is unsupported (closure CollectUnsupportedSurvey.second)\n" ++
   "status read importable denoteCovered true compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)"
 
 #guard statusBlock collected.report == expectedStatusBlock

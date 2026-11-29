@@ -17,6 +17,12 @@ checked arithmetic panics, and logs on all three routes (source EVM A, Denote B,
 - `SyntheticPostCallEvent`: `notify(hook, 3)` calling back `notify(inert, 4)` leaves
   `(count=2, failures=0)` with the callback's log preceding the caller's on A, B and C.
 
+- `TryCatchClauseReentry`: `try` with `catch Error(string)`, `catch Panic(uint256)` and a
+  fallback (or `Error` alone) whose callee's callback reverts with `Error(string)`, panics,
+  commits, or commits before the callee reverts with no data: each clause is reached through
+  re-entry, the failed frame's writes (the callback's included) roll back and an untaken
+  failure is re-raised.
+
 Negative control: each contract replays its witness prefix with every callback hook configured as
 an account that answers without calling back on the model route only, and asserts that the model
 diverges from source EVM and compiled code. That shows the agreeing campaign really re-enters
@@ -385,6 +391,90 @@ def trailing_check(caller, hooks, observations, negative_observations):
         raise HarnessError('negative control: a model route without callbacks went undetected')
 
 
+TRY_CLAUSE_ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "TryCatchClauseReentry.sol"'
+ENTER_PANIC = selector('enterThenPanic()')
+# `Error("callback failed")`, the callback's revert data, bubbled by the hook.
+CALLBACK_FAILED = ('0x08c379a0' + encode(['string'], ['callback failed']).hex())
+
+
+def try_clause_hooks(accounts):
+    del accounts
+    # 0: callback reverts with Error(string); 1: callback panics (0x11); 2: callback commits;
+    # 3: callback commits, then the hook reverts with no data; 4: no such callback (empty
+    # revert); 5: inert callee; 6: inert callee that reverts with no data.
+    return [
+        (ENTER_FAIL, 0, 0, 0, 0, 0),
+        (ENTER_PANIC, 0, 0, 0, 0, 0),
+        (ENTER, 0, 0, 0, 0, 0),
+        (ENTER, 0, 0, 0, 0, REVERT_AFTER),
+        (UNKNOWN, 0, 0, 0, 0, 0),
+        (0, 0, 0, 0, 0, NO_CALLBACK),
+        (0, 0, 0, 0, 0, NO_CALLBACK | REVERT_AFTER),
+    ]
+
+
+def try_clause_txs(count, seed, caller, hooks):
+    failing, panicking, entering, entering_revert = hooks[:4]
+    targets = [*hooks, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+    first_block = len(hooks) + 2
+
+    def add(function, types, values):
+        make_call(calls, caller, first_block, function, types, values)
+
+    # Tx 0..5: pinned witnesses (`try_clause_check`).
+    add('probe(address,uint256)', ['address', 'uint256'], [failing, 1])
+    add('probe(address,uint256)', ['address', 'uint256'], [panicking, 2])
+    add('probe(address,uint256)', ['address', 'uint256'], [entering, 3])
+    add('probe(address,uint256)', ['address', 'uint256'], [entering_revert, 4])
+    add('probeError(address,uint256)', ['address', 'uint256'], [failing, 5])
+    add('probeError(address,uint256)', ['address', 'uint256'], [panicking, 6])
+    for index, target in enumerate(targets):
+        add('probe(address,uint256)', ['address', 'uint256'], [target, 10 + index])
+        add('probeError(address,uint256)', ['address', 'uint256'], [target, 20 + index])
+    add('enter()', [], [])
+    add('enterThenFail()', [], [])
+    add('enterThenPanic()', [], [])
+    add('read()', [], [])
+    while len(calls) < count:
+        choice = rng.randrange(4)
+        target = rng.choice(targets)
+        value = rng.choice([0, 1, rng.getrandbits(64)])
+        if choice < 2:
+            add('probe(address,uint256)', ['address', 'uint256'], [target, value])
+        elif choice == 2:
+            add('probeError(address,uint256)', ['address', 'uint256'], [target, value])
+        else:
+            add('read()', [], [])
+    return calls
+
+
+def try_clause_check(caller, hooks, observations, negative_observations):
+    del hooks
+    word = lambda n: '0x' + encode(['uint256'], [n]).hex()
+    for route, rows in observations.items():
+        # The callback's Error(string) reaches the Error clause; its write is rolled back.
+        if (rows[0]['status'] != 'ok' or rows[0]['data'] != word(2)
+                or slot_word(rows[0], caller, 1) not in (None, 0)
+                or slot_word(rows[0], caller, 2) != len('callback failed')
+                or slot_word(rows[0], caller, 0) != 1):
+            raise HarnessError(f'{route}: a re-entrant Error(string) did not reach the Error clause')
+        if rows[1]['status'] != 'ok' or rows[1]['data'] != word(3) or slot_word(rows[1], caller, 2) != 0x11:
+            raise HarnessError(f'{route}: a re-entrant Panic(0x11) did not reach the Panic clause')
+        if rows[2]['status'] != 'ok' or rows[2]['data'] != word(1) or slot_word(rows[2], caller, 1) != 1:
+            raise HarnessError(f'{route}: a committed callback was not kept')
+        if rows[3]['status'] != 'ok' or rows[3]['data'] != word(4) or slot_word(rows[3], caller, 1) != 1:
+            raise HarnessError(f'{route}: a callback before an empty revert was not rolled back')
+        if rows[4]['status'] != 'ok' or rows[4]['data'] != word(2):
+            raise HarnessError(f'{route}: probeError did not catch the re-entrant Error(string)')
+        if rows[5]['status'] != 'revert' or not rows[5]['data'].startswith('0x4e487b71'):
+            raise HarnessError(f'{route}: probeError did not re-raise the re-entrant Panic')
+    if (negative_observations['source'][0]['data'] != word(2)
+            or negative_observations['model'][0]['data'] != word(1)):
+        raise HarnessError('negative control: a re-entrant Error(string) without callback went undetected')
+
+
 SPECS = {
     'ReentrantCallbackFixture': {
         'fixture': FIXTURE,
@@ -425,6 +515,16 @@ SPECS = {
         'plan': post_call_event_txs,
         'negative_prefix': 1,
         'check': post_call_event_check,
+    },
+    'TryCatchClauseReentry': {
+        'fixture': Path('Contracts/SolidityImportSmoke/TryCatchClauseReentry.sol'),
+        'driver': Path('Contracts/SolidityImportSmoke/TryCatchClauseReentryModel.lean'),
+        'anchor': TRY_CLAUSE_ANCHOR,
+        'hooks': try_clause_hooks,
+        'hook_count': 7,
+        'plan': try_clause_txs,
+        'negative_prefix': 1,
+        'check': try_clause_check,
     },
 }
 
