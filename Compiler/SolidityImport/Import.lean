@@ -8856,10 +8856,11 @@ private partial def sliceBaseSignedTail? (j : Json) : M Bool := do
       let ty ← mType arg
       if ty == "bytes calldata" || ty == "string calldata" || ty == "bytes calldata slice" then
         if ← sliceBaseSignedTail? arg then return true
-      else if ty.contains "calldata" && (ty.contains "bytes" || ty.contains "string" ||
-          ty.contains "struct") then
-        -- Only a calldata value holding dynamic bytes (a struct, `bytes[]`, `string[]`)
-        -- can yield a signed-tail `bytes calldata` result.
+      else if ty.contains "calldata" && (ty.startsWith "bytes[" || ty.startsWith "string[" ||
+          ty.startsWith "struct ") then
+        -- Only a calldata value that may hold dynamic bytes (a struct, `bytes[]`,
+        -- `string[]`; not `bytes32[]` or scalar arrays) can yield a signed-tail
+        -- `bytes calldata` result.
         return true
     return false
   return true
