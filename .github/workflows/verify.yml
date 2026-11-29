@@ -2255,7 +2255,7 @@ jobs:
             lines.push("lake build");
             lines.push("FOUNDRY_PROFILE=difftest forge test -vv");
             lines.push("```");
-            const body = lines.join("\\n");
+            const body = lines.join("\n");
 
             const owner = context.repo.owner;
             const repo = context.repo.repo;

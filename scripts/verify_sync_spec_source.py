@@ -614,7 +614,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                                    'forge test -vv");\n'
                                                                    'lines.push("```");\n'
                                                                    'const body = '
-                                                                   'lines.join("\\\\n");\n'
+                                                                   'lines.join("\\n");\n'
                                                                    '\n'
                                                                    'const owner = '
                                                                    'context.repo.owner;\n'
