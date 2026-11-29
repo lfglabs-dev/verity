@@ -274,6 +274,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('stateful-comparison-struct-map-rhs-rejections', ['-m',
         'solidity_differential.check_stateful_comparison_and_struct_map_rhs_rejections',
         '--output', str(output / 'stateful-comparison-struct-map-rhs-rejections')]))
+    # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
+    for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
+                 'call-value-then-value-loop', 'value-call-then-write',
+                 'value-call-before-struct-mapping-write'):
+        checks.append((f'value-call-post-state-{case}', ['-m',
+            'solidity_differential.check_value_call_post_state', '--case', case,
+            '--transactions', '48', '--seed', str(seed),
+            '--output', str(output / f'value-call-post-state-{case}')]))
     checks.append(('reentrant-callback-rejections', ['-m',
         'solidity_differential.check_reentrant_callback_rejections',
         '--output', str(output / 'reentrant-callback-rejections')]))

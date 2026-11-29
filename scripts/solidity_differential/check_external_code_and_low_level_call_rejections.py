@@ -29,10 +29,6 @@ MESSAGES = {
     'order': 'low-level call operands require explicit evaluation-order support',
     'this-code': 'code length of the executing contract is unsupported outside a zero test',
     'code-read': 'external contract code reads are outside this slice',
-    'post-call': ('storage reads, storage writes and logs after an external CALL are '
-                  'supported only when every external interaction of the function is a '
-                  'closed transport: another interaction follows a CALL that may re-enter '
-                  'this contract'),
 }
 
 INTERFACE = ('interface IToken {\n'
@@ -95,28 +91,28 @@ CASES = [
     ('call-value-after-write', '', '',
      'counter += 1;\n        (bool success, ) = to.call{value: amount}("");\n'
      '        require(success, TransferFailed());', None),
+    # State access and further value calls after a value call are admitted since #2997
+    # (`onlyClosedCallStateWindows` over `YulMemoryValueCall`). These three exact fixtures are
+    # checked against a re-entering, reverting, gas-exhausting and code-less callee on source EVM,
+    # Denote and compiled model, via-IR and legacy, solc 0.8.34 and 0.8.38, with a no-callback
+    # negative control (`check_value_call_post_state.py`).
     ('call-value-then-write', '', '',
      '(bool success, ) = to.call{value: amount}("");\n        counter += 1;\n'
-     '        require(success, TransferFailed());',
-     ('function checked', 0, 'FunctionDefinition', 'post-call')),
-    # Located negative controls for widened `stmtAfterTrailingCall` (`forEach` after trailing call):
-    # a storage read or a second value-call loop after a trailing call must stay rejected.
+     '        require(success, TransferFailed());', None),
     ('call-value-then-foreach-storage-read', '', '',
      '(bool success, ) = to.call{value: amount}("");\n'
      '        require(success, TransferFailed());\n'
      '        uint256 acc = 0;\n'
      '        for (uint256 i = 0; i < 2; i++) {\n'
      '            acc += counter;\n'
-     '        }',
-     ('function checked', 0, 'FunctionDefinition', 'post-call')),
+     '        }', None),
     ('call-value-then-value-loop', '', '',
      '(bool success, ) = to.call{value: amount}("");\n'
      '        require(success, TransferFailed());\n'
      '        for (uint256 i = 0; i < 2; i++) {\n'
      '            (bool ok2, ) = to.call{value: 1}("");\n'
      '            require(ok2, TransferFailed());\n'
-     '        }',
-     ('function checked', 0, 'FunctionDefinition', 'post-call')),
+     '        }', None),
     ('missing-returndata', '', '',
      f'(bool success, ) = {CALL};\n        require(success, TransferFailed());',
      ('(bool success, )', 0, 'VariableDeclarationStatement', 'bind')),

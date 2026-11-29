@@ -35,8 +35,16 @@ every immutable read as 0 and with `depth - 1` nested callback depth, so a fixtu
 callbacks read immutables, or re-enter beyond the configured depth, is outside this instrument.
 An execution error (an unsupported construct, or exceeding callback depth) is an instrumentation
 failure: the request is outside `accepts`, so the model run fails instead of producing a
-Solidity outcome that a `try` could catch. Value-bearing calls and transient-storage branches
-are modelled but not exercised by `check_reentrant_callback.py`. Answers, writes and accesses
+Solidity outcome that a `try` could catch. Transient-storage branches are modelled but not exercised by
+`check_reentrant_callback.py`.
+
+`reentrant-value-callback-v1` is the same responder for value-bearing calls, mirroring
+`ReentrantValueCallbackHook.sol` (whose fallback is payable): a `CALL` with a nonzero value is
+answered like a value-free one (the callback itself carries no value; the caller's debit and the
+refund of a failed call are Denote's), and flag bit 3 (`8`) is a callee that consumes all the
+gas it is given: an exceptional halt with empty return data that commits nothing
+(`check_value_call_post_state.py`). `reentrant-callback-v1` keeps refusing value and ignores
+bit 3. Answers, writes and accesses
 are computed from the current world and request, never copied from an EVM trace.
 
 This is a test-only instrument. It admits nothing in the importer, adds no trust assumption, and
@@ -65,6 +73,10 @@ def isNoCallback (world : Verity.ContractState) (account : Nat) : Bool :=
 /-- Flag bit 2: read-only view responder returning `arg0` (32 bytes) without writing storage. -/
 def isPureWord (world : Verity.ContractState) (account : Nat) : Bool :=
   (slotValue world account 5 / 4) % 2 == 1
+
+/-- Flag bit 3 (value responder only): a callee that consumes all its gas. -/
+def isExhausting (world : Verity.ContractState) (account : Nat) : Bool :=
+  (slotValue world account 5 / 8) % 2 == 1
 
 /-- The callback calldata: the four selector bytes, then `argumentCount` 32-byte words. -/
 def payload (world : Verity.ContractState) (account : Nat) : Bytes :=
@@ -191,15 +203,16 @@ def wellFormed (world : Verity.ContractState) (account : Nat) : Bool :=
 answer every call with empty success and touch nothing. -/
 def respondWith (model : CompilationModel) (oracle : DenoteOracle) (accounts : List Nat)
     (nestedCalls : ByteCallEnvironment) (allowCallback : Bool)
-    (request : Request) (world : Verity.ContractState) :
+    (request : Request) (world : Verity.ContractState) (valueCalls : Bool := false) :
     Response Verity.ContractState Verity.StorageKey :=
-  if request.value != 0 then .revert [] []
+  if request.value != 0 && !valueCalls then .revert [] []
   else if accounts.contains request.target then
     let account := request.target
     let touched := touchedSlots account
     if isPureWord world account then
       .success world (wordBytes (slotValue world account 2)) touched
     else if request.kind != .call then .exceptional touched
+    else if valueCalls && isExhausting world account then .exceptional touched
     else
       let counted := countCall world account
       if isNoCallback world account then
@@ -218,12 +231,12 @@ def respondWith (model : CompilationModel) (oracle : DenoteOracle) (accounts : L
 /-- A `staticcall` commits only the world it started from. -/
 theorem respondWith_staticcall_valid (model : CompilationModel) (oracle : DenoteOracle)
     (accounts : List Nat) (nestedCalls : ByteCallEnvironment) (allowCallback : Bool)
-    (request : Request) (world : Verity.ContractState)
+    (request : Request) (world : Verity.ContractState) (valueCalls : Bool)
     (hstatic : request.kind = .staticcall) :
     Response.valid request world
-      (respondWith model oracle accounts nestedCalls allowCallback request world) := by
+      (respondWith model oracle accounts nestedCalls allowCallback request world valueCalls) := by
   unfold respondWith
-  by_cases hvalue : (request.value != 0) = true
+  by_cases hvalue : (request.value != 0 && !valueCalls) = true
   · simp [hvalue, Response.valid]
   · by_cases haccount : request.target ∈ accounts
     · by_cases hpure : isPureWord world request.target = true
@@ -236,13 +249,16 @@ theorem respondWith_staticcall_valid (model : CompilationModel) (oracle : Denote
 `isNoCallback`, and `emptyAccounts` are accepted; at `depth + 1`, callback-making hooks invoke
 `runCallback` with the `depth` environment. -/
 def environmentAt (model : CompilationModel) (oracle : DenoteOracle) (accounts : List Nat)
-    (gas : Nat) (emptyAccounts : List Nat := []) : Nat → ByteCallEnvironment
+    (gas : Nat) (emptyAccounts : List Nat := []) (valueCalls : Bool := false) :
+    Nat → ByteCallEnvironment
   | 0 =>
       { gas := some gas
         adversary := some
-          { respond := respondWith model oracle accounts {} false
+          { respond := fun request world =>
+              respondWith model oracle accounts {} false request world valueCalls
             accepts := fun request world =>
-              (request.kind == .call || request.kind == .staticcall) && request.value == 0 &&
+              (request.kind == .call || request.kind == .staticcall) &&
+              (request.value == 0 || (valueCalls && request.kind == .call)) &&
               request.target != world.thisAddress.val && !reservedPrecompile request.target &&
               (emptyAccounts.contains request.target ||
                 (accounts.contains request.target && wellFormed world request.target &&
@@ -252,16 +268,18 @@ def environmentAt (model : CompilationModel) (oracle : DenoteOracle) (accounts :
               intro request world
               by_cases hstatic : request.kind = .staticcall
               · exact respondWith_staticcall_valid model oracle accounts {} false request world
-                  hstatic
-              · cases respondWith model oracle accounts {} false request world <;>
+                  valueCalls hstatic
+              · cases respondWith model oracle accounts {} false request world valueCalls <;>
                   simp [Response.valid, hstatic] } }
   | depth + 1 =>
-      let nested := environmentAt model oracle accounts gas emptyAccounts depth
+      let nested := environmentAt model oracle accounts gas emptyAccounts valueCalls depth
       { gas := some gas
         adversary := some
-          { respond := respondWith model oracle accounts nested true
+          { respond := fun request world =>
+              respondWith model oracle accounts nested true request world valueCalls
             accepts := fun request world =>
-              (request.kind == .call || request.kind == .staticcall) && request.value == 0 &&
+              (request.kind == .call || request.kind == .staticcall) &&
+              (request.value == 0 || (valueCalls && request.kind == .call)) &&
               request.target != world.thisAddress.val && !reservedPrecompile request.target &&
               (emptyAccounts.contains request.target ||
                 (accounts.contains request.target && wellFormed world request.target &&
@@ -273,15 +291,16 @@ def environmentAt (model : CompilationModel) (oracle : DenoteOracle) (accounts :
               intro request world
               by_cases hstatic : request.kind = .staticcall
               · exact respondWith_staticcall_valid model oracle accounts nested true request world
-                  hstatic
-              · cases respondWith model oracle accounts nested true request world <;>
+                  valueCalls hstatic
+              · cases respondWith model oracle accounts nested true request world valueCalls <;>
                   simp [Response.valid, hstatic] } }
 
 /-- Default re-entrant byte-call environment allowing one callback level (whose body may invoke
 inert or view callees). -/
 def environment (model : CompilationModel) (oracle : DenoteOracle) (accounts : List Nat)
-    (gas : Nat) (emptyAccounts : List Nat := []) : ByteCallEnvironment :=
-  environmentAt model oracle accounts gas emptyAccounts 1
+    (gas : Nat) (emptyAccounts : List Nat := []) (valueCalls : Bool := false) :
+    ByteCallEnvironment :=
+  environmentAt model oracle accounts gas emptyAccounts valueCalls 1
 
 private def decimal (value : Lean.Json) : Except String Nat := do
   let text ← value.getStr?
@@ -289,14 +308,17 @@ private def decimal (value : Lean.Json) : Except String Nat := do
   unless n < 2^256 do throw "reentrant callback mock word exceeds uint256"
   return n
 
-/-- Parse `reentrant-callback-v1` for `model`; every other program is configured by
+/-- Parse `reentrant-callback-v1` or `reentrant-value-callback-v1` for `model`; every other
+program is configured by
 `CallResponderMocks.configure`. The account lists are a code deployment model, not inferred
 from requested slots. -/
 def configure (model : CompilationModel) (oracle : DenoteOracle) (input : Lean.Json) :
     Except String ByteCallEnvironment := do
   let config ← input.getObjVal? "byteCallEnvironment"
   let program ← config.getObjValAs? String "program"
-  unless program == "reentrant-callback-v1" do return ← CallResponderMocks.configure input
+  let valueCalls := program == "reentrant-value-callback-v1"
+  unless program == "reentrant-callback-v1" || valueCalls do
+    return ← CallResponderMocks.configure input
   let caller ← decimal (← input.getObjVal? "account")
   let accounts ← (← (← config.getObjVal? "accounts").getArr?).toList.mapM fun entry => do
     let address ← decimal entry
@@ -314,5 +336,6 @@ def configure (model : CompilationModel) (oracle : DenoteOracle) (input : Lean.J
   unless emptyAccounts.eraseDups.length == emptyAccounts.length do
     throw "duplicate empty reentrant callback account"
   return environment model oracle accounts (← decimal (← config.getObjVal? "gas")) emptyAccounts
+    valueCalls
 
 end Compiler.CompilationModel.SolidityImport.ReentrantCallResponderMocks
