@@ -32,6 +32,8 @@ MESSAGES = {
     'try-self': 'try/catch of an external self-call `this.f(...)` requires call semantics and is outside this slice',
 }
 HOOK = 'interface IHook {\n    function hook() external;\n}\n'
+PERMIT = ('interface IERC20Permit {\n    function permit(address owner, address spender, uint256 value, '
+          'uint256 deadline, uint8 v, bytes32 r, bytes32 s) external;\n}\n')
 
 # name, interface/contract declarations, contract members, body, expected
 # expected: None (positive control) or (marker, occurrence, construct, message key)
@@ -237,6 +239,37 @@ CASES = [
      'interface IHook {\n    function hook(uint256 a, uint256 b) external;\n}\n', '',
      'uint256 x = uint256(uint160(oracle)); try IHook(oracle).hook({b: 1 / x, a: x - 1}) { return 1; } catch { return 0; }',
      ('IHook(oracle).hook({b: 1 / x, a: x - 1})', 0, 'FunctionCall', 'try-named')),
+    # Out of declaration order, solc evaluates named arguments as written under via-IR and
+    # in declaration order under legacy (`check_try_named_args.py`): an observable order
+    # rejects at the call, an unobservable one is encoded in declaration order.
+    ('try-named-two-effectful-calls',
+     'interface IHook {\n    function hook(uint256 a, uint256 b) external;\n}\n',
+     'uint256 s;\n    function bump() internal returns (uint256) { s += 1; return s; }',
+     'try IHook(oracle).hook({b: bump(), a: bump()}) { return 1; } catch { return 0; }',
+     ('IHook(oracle).hook({b: bump(), a: bump()})', 0, 'FunctionCall', 'try-named')),
+    ('try-named-in-order-effectful-calls',
+     'interface IHook {\n    function hook(uint256 a, uint256 b) external;\n}\n',
+     'uint256 s;\n    function bump() internal returns (uint256) { s += 1; return s; }',
+     'try IHook(oracle).hook({a: bump(), b: bump()}) { return 1; } catch { return 0; }', None),
+    ('try-named-out-of-order-returns',
+     'interface IHook {\n    function hook(uint256 a, uint256 b) external returns (uint256);\n}\n',
+     '', 'uint256 x = uint256(uint160(oracle)); '
+     'try IHook(oracle).hook({b: x, a: 100 / x}) returns (uint256 v) { return v; } '
+     'catch Error(string memory) { return 2; } catch { return 0; }', None),
+    # #2700's filed snippets: the positional and the named `permit` form, then the named form
+    # out of declaration order (read-only arguments: the encoded order is the declared one).
+    ('try-permit-positional', PERMIT, '',
+     'uint256 v = 1; uint256 deadline = 2; uint8 w = 27; bytes32 r = bytes32(uint256(3)); bytes32 s = bytes32(uint256(4)); '
+     'try IERC20Permit(oracle).permit(msg.sender, address(this), v, deadline, w, r, s) {} '
+     'catch {} return 1;', None),
+    ('try-permit-named', PERMIT, '',
+     'uint256 v = 1; uint256 deadline = 2; uint8 w = 27; bytes32 r = bytes32(uint256(3)); bytes32 s = bytes32(uint256(4)); '
+     'try IERC20Permit(oracle).permit({owner: msg.sender, spender: address(this), value: v, '
+     'deadline: deadline, v: w, r: r, s: s}) {} catch {} return 1;', None),
+    ('try-permit-named-out-of-order', PERMIT, '',
+     'uint256 v = 1; uint256 deadline = 2; uint8 w = 27; bytes32 r = bytes32(uint256(3)); bytes32 s = bytes32(uint256(4)); '
+     'try IERC20Permit(oracle).permit({s: s, deadline: deadline, owner: msg.sender, r: r, '
+     'value: v, v: w, spender: address(this)}) {} catch {} return 1;', None),
     ('try-void-call-options', HOOK, '',
      'try IHook(oracle).hook{gas: 50000}() { return 1; } catch { return 0; }',
      ('try', 0, 'TryStatement', 'try-shape')),

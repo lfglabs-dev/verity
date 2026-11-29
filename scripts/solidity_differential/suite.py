@@ -511,6 +511,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
                           ('-negative', ['--negative-control'])):
+        checks.append((f'try-named-args{suffix}', ['-m',
+            'solidity_differential.check_try_named_args', *flags,
+            '--transactions', str(max(96, min(transactions, 120))), '--seed', str(seed),
+            '--output', str(output / f'try-named-args{suffix}')]))
         checks.append((f'try-catch-clauses{suffix}', ['-m',
             'solidity_differential.check_try_catch_clauses', *flags,
             '--transactions', str(max(175, min(transactions, 220))), '--seed', str(seed),
