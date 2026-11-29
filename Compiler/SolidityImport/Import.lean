@@ -20060,6 +20060,10 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         if let some buf := (← get).byteBuffers.find? baseId.toNat then
           if ((← get).yulNames.contains baseName || (← get).newBytesLocals.contains baseId.toNat || buf.ownedMutable) &&
               !buf.shortStringAlloc && !(← get).shortStringBuffers.contains baseId.toNat then
+            -- Legacy codegen (up to at least solc 0.8.35) lowers `delete b[i]` on `bytes memory`
+            -- to a full zero-word `mstore` at the element (see the bytes-struct member case).
+            if deleting && !(← get).viaIR then
+              failAt target "delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)"
             modify fun env =>
               { env with bytesStructStoredSites :=
                            env.bytesStructStoredSites.push (buf.pointer, baseNode, env.currentFile, env.stack) }

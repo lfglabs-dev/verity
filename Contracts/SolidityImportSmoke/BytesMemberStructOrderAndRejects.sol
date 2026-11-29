@@ -629,3 +629,66 @@ contract BytesMemberStructR8Cases {
         return (uint256(uint8(m.payload[1])) << 8) | uint256(uint8(m.payload[31]));
     }
 }
+
+/// `delete b[i]` on every `bytes memory` binding shape: legacy codegen up to solc 0.8.35
+/// zeroes a whole word from `b[i]` (via-IR clears one byte), so each rejects outside via-IR.
+contract BytesMemoryElementDeleteCases {
+    struct S {
+        uint256 tag;
+        bytes payload;
+    }
+
+    function _clearAt(bytes memory p, uint256 i) internal pure {
+        delete p[i];
+    }
+
+    function _dup(bytes memory p) internal pure returns (bytes memory) {
+        return bytes.concat(p);
+    }
+
+    function rootParam(bytes memory p) external pure returns (uint256) {
+        delete p[1];
+        return (uint256(uint8(p[1])) << 8) | uint256(uint8(p[31]));
+    }
+
+    function helperParam(bytes memory p) external pure returns (uint256) {
+        _clearAt(p, 1);
+        return (uint256(uint8(p[1])) << 8) | uint256(uint8(p[31]));
+    }
+
+    function helperResult(bytes memory p) external pure returns (uint256) {
+        bytes memory r = _dup(p);
+        delete r[1];
+        return (uint256(uint8(r[1])) << 8) | uint256(uint8(r[31]));
+    }
+
+    function newLocal(uint256 x) external pure returns (uint256) {
+        bytes memory b = new bytes((x >> 8) + 32);
+        b[1] = bytes1(uint8(x));
+        b[31] = hex"50";
+        delete b[1];
+        return (uint256(uint8(b[1])) << 8) | uint256(uint8(b[31]));
+    }
+
+    function structAlias(uint256 x) external pure returns (uint256) {
+        bytes memory buf = new bytes((x >> 8) + 32);
+        buf[1] = bytes1(uint8(x));
+        buf[31] = hex"50";
+        S memory s = S(1, buf);
+        delete buf[1];
+        return (uint256(uint8(s.payload[1])) << 8) | uint256(uint8(s.payload[31]));
+    }
+
+    function memberAlias(bytes memory p) external pure returns (uint256) {
+        S memory s = S(1, p);
+        bytes memory q = s.payload;
+        delete q[1];
+        return (uint256(uint8(s.payload[1])) << 8) | uint256(uint8(s.payload[31]));
+    }
+
+    function packedLocal(uint256 x) external pure returns (uint256) {
+        bytes memory b = abi.encodePacked(bytes32(x), bytes32(x));
+        delete b[1];
+        return (uint256(uint8(b[1])) << 8) | uint256(uint8(b[32]));
+    }
+}
