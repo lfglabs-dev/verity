@@ -305,9 +305,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_value_call_post_state', '--case', case,
             '--transactions', '48', '--seed', str(seed),
             '--output', str(output / f'value-call-post-state-{case}')]))
-    # Four solc/pipeline cells, re-entering callees (#2842).
-    checks.append(('nonview-typed-call', ['-m', 'solidity_differential.check_nonview_typed_call',
-        '--transactions', '144', '--seed', str(seed), '--output', str(output / 'nonview-typed-call')]))
+    # Four solc/pipeline cells each, re-entering callees (#2842). The module imports only the
+    # standard library at load time, so its minimum is read here.
+    from .check_nonview_typed_call import MINIMUM_TRANSACTIONS as nonview_minimum
+    for case in ('word', 'narrow', 'stateless'):
+        checks.append((f'nonview-typed-call-{case}', ['-m',
+            'solidity_differential.check_nonview_typed_call', '--case', case,
+            '--transactions', str(max(transactions, nonview_minimum[case])), '--seed', str(seed),
+            '--output', str(output / f'nonview-typed-call-{case}')]))
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))

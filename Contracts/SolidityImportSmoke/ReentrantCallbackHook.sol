@@ -13,7 +13,8 @@ pragma solidity 0.8.34;
 //              answers `STATICCALL` as well as `CALL`).
 //   bit 4 (16): return data: instead of empty success data (inert, or after a committed
 //              callback), return `(flags >> 8) % 256` bytes whose `i`-th word is
-//              `(flags >> 16) + i`.
+//              `(flags >> 16) + i`; with bit 6 (64) each word is first shifted left by
+//              128 bits, and with bit 5 (32) it is then complemented.
 //
 // Every runtime call enters the fallback. Without bit 2, it increments slot 6, then (unless
 // bit 1 is set) calls `msg.sender` without value with the payload (the four selector bytes,
@@ -68,7 +69,10 @@ contract ReentrantCallbackHook {
                 let size := and(shr(8, flags), 0xff)
                 let base := shr(16, flags)
                 for { let i := 0 } lt(mul(i, 32), size) { i := add(i, 1) } {
-                    mstore(mul(i, 32), add(base, i))
+                    let word := add(base, i)
+                    if and(flags, 64) { word := shl(128, word) }
+                    if and(flags, 32) { word := not(word) }
+                    mstore(mul(i, 32), word)
                 }
                 return(0, size)
             }

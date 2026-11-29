@@ -15,7 +15,8 @@ pragma solidity >=0.8.34 <0.9.0;
 //              return data.
 //   bit 4 (16): return data: instead of empty success data (inert, or after a committed
 //              callback), return `(flags >> 8) % 256` bytes whose `i`-th word is
-//              `(flags >> 16) + i`.
+//              `(flags >> 16) + i`; with bit 6 (64) each word is first shifted left by
+//              128 bits, and with bit 5 (32) it is then complemented.
 //
 // A failed callback is bubbled with its exact return data. Either revert rolls back the counter
 // and everything the callback wrote.
@@ -69,7 +70,10 @@ contract ReentrantValueCallbackHook {
                 let size := and(shr(8, flags), 0xff)
                 let base := shr(16, flags)
                 for { let i := 0 } lt(mul(i, 32), size) { i := add(i, 1) } {
-                    mstore(mul(i, 32), add(base, i))
+                    let word := add(base, i)
+                    if and(flags, 64) { word := shl(128, word) }
+                    if and(flags, 32) { word := not(word) }
+                    mstore(mul(i, 32), word)
                 }
                 return(0, size)
             }

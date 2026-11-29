@@ -17,7 +17,9 @@ Flags:
 * bit 4 (`16`): return data. A call that would return empty success data (inert, or after a
   committed callback) returns instead `(flags >> 8) % 256` bytes whose `i`-th word is
   `(flags >> 16) + i`, so typed calls with return values see exact, short, long and dirty
-  return data (`check_nonview_typed_call.py`).
+  return data (`check_nonview_typed_call.py`). With bit 6 (`64`) each such word is first
+  shifted left by 128 bits (left-aligned `bytesN` words) and with bit 5 (`32`) it is then
+  complemented (sign-extended negative `intN` words).
 
 A value-free `CALL` to a configured account (without bit 2) increments the counter, then (unless
 bit 1 is set) calls the caller back with the payload (the four selector bytes, followed by
@@ -83,14 +85,19 @@ def isExhausting (world : Verity.ContractState) (account : Nat) : Bool :=
   (slotValue world account 5 / 8) % 2 == 1
 
 /-- Flag bit 4: the success return data, `(flags >> 8) % 256` bytes whose `i`-th word is
-`(flags >> 16) + i`; empty without the flag. -/
+`(flags >> 16) + i`, shifted left by 128 bits with bit 6 and then complemented with bit 5;
+empty without bit 4. -/
 def returnBytes (world : Verity.ContractState) (account : Nat) : Bytes :=
   let flags := slotValue world account 5
   if (flags / 16) % 2 == 1 then
     let size := (flags / 2 ^ 8) % 256
     let base := flags / 2 ^ 16
+    let shifted (word : Nat) : Nat :=
+      if (flags / 64) % 2 == 1 then word * 2 ^ 128 % 2 ^ 256 else word
+    let complemented (word : Nat) : Nat :=
+      if (flags / 32) % 2 == 1 then 2 ^ 256 - 1 - word else word
     ((List.range ((size + 31) / 32)).flatMap fun index =>
-      wordBytes ((base + index) % 2 ^ 256)).take size
+      wordBytes (complemented (shifted ((base + index) % 2 ^ 256)))).take size
   else []
 
 /-- The callback calldata: the four selector bytes, then `argumentCount` 32-byte words. -/
