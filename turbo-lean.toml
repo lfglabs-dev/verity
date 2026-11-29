@@ -81,3 +81,30 @@ allow = [
   "Compiler.CompilationModel.SolidityImport.evalReportUnsafe",
   "main",
 ]
+
+# Clean git-pinned dependency modules whose host reads cannot change their `.olean`
+# (`[host_effects] trust`, Th0rgal/turbo-lean#532). Without this, turbo-lean refuses every module
+# importing Mathlib (Th0rgal/turbo-lean#531). Each read runs only when its syntax is invoked, and
+# nothing in Verity or its Mathlib closure invokes `#leansearch`, `#loogle`, `#test` or
+# `#clear_deprecations`; re-check this list when bumping Mathlib.
+[host_effects]
+trust = [
+  # `#leansearch` / `#loogle`: read an API-URL env var and call `curl`; emit messages only.
+  "LeanSearchClient.Syntax",
+  "LeanSearchClient.LoogleSyntax",
+  # `says`: in CI (env `CI`) it also re-checks the suggested tactic; the proof is the same.
+  "Mathlib.Tactic.Says",
+  # `include_str` of git-tracked `widget/src/penrose/*` files of the pinned checkout.
+  "Mathlib.Tactic.Widget.StringDiagram",
+  "Mathlib.Tactic.Widget.CommDiag",
+  # `#clear_deprecations` maintenance command (file reads/writes on invocation only).
+  "Mathlib.Tactic.Linter.FindDeprecations",
+  # `#eval` of pure computations (parser / Float / list sanity checks): messages only.
+  "Mathlib.Tactic.Linter.ValidatePRTitle",
+  "Mathlib.Analysis.Real.Pi.Chudnovsky",
+  "Mathlib.Order.Interval.Lex",
+  # Defines `#test` (a macro over `#eval` of randomized testing): reports or fails only.
+  "Plausible.Testable",
+  # Components `include_str` their git-tracked `widget/js/*.js` of the pinned checkout.
+  "ProofWidgets.*",
+]
