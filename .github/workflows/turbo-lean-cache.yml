@@ -31,14 +31,14 @@ on:
   workflow_dispatch:
     inputs:
       check_file:
-        description: 'Optional .lean file for fast theorem-shard check (e.g. Verity/Core.lean)'
+        description: 'Optional .lean file for fast theorem-shard check (e.g. Verity/Core/Uint256.lean)'
         required: false
-        default: 'Verity/Core.lean'
+        default: 'Verity/Core/Uint256.lean'
         type: string
       check_decl:
-        description: 'Optional declaration for single-shard check (e.g. Uint256.add_comm)'
+        description: 'Optional declaration for single-shard check (e.g. Verity.Core.Uint256.add_comm, fully qualified)'
         required: false
-        default: 'Uint256.add_comm'
+        default: 'Verity.Core.Uint256.add_comm'
         type: string
 
 permissions:
@@ -99,8 +99,8 @@ jobs:
         with:
           project-dir: "."
           command: "check"
-          check-file: ${{ inputs.check_file || 'Verity/Core.lean' }}
-          check-decl: ${{ inputs.check_decl || 'Uint256.add_comm' }}
+          check-file: ${{ inputs.check_file || 'Verity/Core/Uint256.lean' }}
+          check-decl: ${{ inputs.check_decl || 'Verity.Core.Uint256.add_comm' }}
           cache-key-prefix: verity-turbo-lean-cas-${{ env.VERIFY_CACHE_BUCKET }}
           max-reclaimable-bytes: "10737418240"
 
@@ -117,7 +117,7 @@ jobs:
           else
             BASE_REF="HEAD~1"
           fi
-          turbo-lean --json audit-spec Verity/Core.lean --decl Uint256.add_comm
+          turbo-lean --json audit-spec Verity/Core/Uint256.lean --decl Verity.Core.Uint256.add_comm
           turbo-lean --json seed-shards --project-dir .
           turbo-lean --json check Verity/Proofs/Stdlib --project-dir .
           turbo-lean --json pr-verify --base "$BASE_REF" --project-dir . --receipt /tmp/verity-ci-receipt.json
