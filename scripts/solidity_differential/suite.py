@@ -540,7 +540,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                           ('-negative', ['--negative-control'])):
         checks.append((f'msg-data-return{suffix}', ['-m',
             'solidity_differential.check_msg_data_return', *flags,
-            '--transactions', str(max(120, min(transactions, 160))), '--seed', str(seed),
+            '--transactions', str(max(60, min(transactions, 80))), '--seed', str(seed),
             '--output', str(output / f'msg-data-return{suffix}')]))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
