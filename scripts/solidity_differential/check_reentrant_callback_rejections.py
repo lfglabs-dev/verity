@@ -21,10 +21,6 @@ import tempfile
 MESSAGES = {
     'codehash-after-call': 'code hash read after an external call or create2 is unsupported',
     'external-call': 'external contract calls are outside this slice',
-    'post-call': ('storage reads, storage writes and logs after an external CALL are '
-                  'supported only when every external interaction of the function is a '
-                  'closed transport: another interaction follows a CALL that may re-enter '
-                  'this contract'),
 }
 CALL = 'IHook(target).hook();'
 TRY = 'try IHook(target).hook() {{{success}}} catch {{{failure}}}'
@@ -47,10 +43,12 @@ CASES = [
     # Located negative controls for disallowed post-call shapes.
     ('call-then-codehash', f'{CALL}\n        lastHash = target.codehash;',
      ('target.codehash;', 'MemberAccess', 'codehash-after-call')),
+    # Admitted since #2997; this exact fixture is checked against re-entering, reverting,
+    # gas-exhausting, data-returning and code-less callees in four solc/pipeline cells
+    # (`check_value_call_post_state.py`).
     ('value-call-then-write',
      '(bool ok, bytes memory data) = target.call{value: 1}("");\n'
-     '        require(ok, Failed());\n        pending = value + data.length;',
-     ('function checked', 'FunctionDefinition', 'post-call')),
+     '        require(ok, Failed());\n        pending = value + data.length;', None),
     ('delegatecall-then-write',
      '(bool ok,) = target.delegatecall("");\n        require(ok, Failed());\n        pending = value;',
      ('target.delegatecall', 'MemberAccess', 'external-call')),

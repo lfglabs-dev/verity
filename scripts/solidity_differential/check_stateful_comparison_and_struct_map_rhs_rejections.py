@@ -99,12 +99,12 @@ CASES = [
      ('INearMissOracle(oracle).peekUint()', 'FunctionCall',
       'typed interface staticcall in an assignment to an array element or computed key is unsupported: '
       'solc evaluates the right-hand side first')),
+    # Admitted since #2997; this exact function is checked against re-entering, reverting,
+    # gas-exhausting and code-less callees in four solc/pipeline cells
+    # (`check_value_call_post_state.py`).
     ('value-call-before-struct-mapping-write', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
-     'valueCallBeforeStructMappingWrite(address,bytes32,bytes32)', PAYABLE_PROFILE,
-     ('function valueCallBeforeStructMappingWrite', 'FunctionDefinition',
-      'storage reads, storage writes and logs after an external CALL are supported only when '
-      'every external interaction of the function is a closed transport')),
+     'valueCallBeforeStructMappingWrite(address,bytes32,bytes32)', PAYABLE_PROFILE, None),
 ]
 
 
