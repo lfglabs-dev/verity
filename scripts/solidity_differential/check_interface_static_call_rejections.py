@@ -51,10 +51,11 @@ CASES = [
     ('helper-statement', ORACLE,
      'function q(address o) internal view returns (uint256) { uint256 v = IPriceOracle(o).price(); return v; }',
      'return q(oracle) + q(oracle);', None),
+    # A `nonpayable` callee in this stateless contract takes the CALL route since #2842
+    # (`check_nonview_typed_call.py --case stateless`, `statelessReturn`).
     ('non-view',
      'interface IPriceOracle {\n    function price() external returns (uint256);\n}\n', '',
-     'uint256 v = IPriceOracle(oracle).price(); return v;',
-     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'non-view')),
+     'uint256 v = IPriceOracle(oracle).price(); return v;', None),
     ('pure',
      'interface IPriceOracle {\n    function price() external pure returns (uint256);\n}\n', '',
      'uint256 v = IPriceOracle(oracle).price(); return v;',

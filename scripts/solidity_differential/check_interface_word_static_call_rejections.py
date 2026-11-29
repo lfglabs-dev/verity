@@ -146,9 +146,10 @@ CASES = [
     ('storage-enum-argument', ENUM, 'IWord.Mode m;',
      'uint256 v = IWord(oracle).f(m); return v;',
      ('m)', 0, 'Identifier', 'unsupported scalar storage type t_enum(Mode)')),
+    # A `nonpayable` callee in this stateless contract takes the CALL route since #2842
+    # (`check_nonview_typed_call.py --case stateless`, `statelessFlag`).
     ('non-view-call', 'interface IWord {\n    function f(address a) external returns (bool);\n}\n', '',
-     'bool b = IWord(oracle).f(oracle); return b ? 1 : 0;',
-     ('IWord(oracle).f', 0, 'MemberAccess', 'non-view')),
+     'bool b = IWord(oracle).f(oracle); return b ? 1 : 0;', None),
     ('value-option', 'interface IWord {\n    function f(address a) external payable returns (bool);\n}\n', '',
      'bool b = IWord(oracle).f{value: 1}(oracle); return b ? 1 : 0;',
      ('IWord(oracle).f{value: 1}', 0, 'FunctionCallOptions', 'external')),

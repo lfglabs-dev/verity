@@ -3379,6 +3379,45 @@ private def abiDecodeScalarGuard? (ty : String) (enumBound? : Option Nat) (word 
   else
     none
 
+/-- The check solc 0.8.34 and 0.8.38 (ABI coder v2, via-IR and legacy alike) apply to the one
+return word of a typed external call returning `ty`, used or discarded (#2842): `some none`
+when every word is valid (`uint256`, `int256`, `bytes32`), `some (some g)` when a word that
+fails `g` reverts with no data (`bool`, `address` and contract types, `uint8`..`uint248`,
+`int8`..`int248` sign-extended from `N` bits, `bytes1`..`bytes31` with zero low bytes, an
+`enum` below its member count `enumBound?`), and `none` for any other type. Legacy code under
+ABI coder v1 cleans such a word instead of rejecting it, so only the `some none` types may be
+admitted there. -/
+private def callWordReturnGuard? (ty : String) (enumBound? : Option Nat) (word : Expr) :
+    Option (Option Stmt) :=
+  if ty == "uint256" || ty == "int256" || ty == "bytes32" then some none
+  else if ty == "bool" || ty == "address" || ty.startsWith "contract " then
+    some (abiDecodeScalarGuard? ty none word)
+  else if ty.startsWith "enum " then
+    enumBound?.map fun bound => some (AbiLowering.guard (.lt word (.literal bound)))
+  else if ty.startsWith "bytes" then
+    match (ty.drop 5).toNat? with
+    | some n =>
+        if 0 < n && n < 32 then
+          some (some (AbiLowering.guard
+            (.eq (.bitAnd word (.literal (2 ^ (256 - 8 * n) - 1))) (.literal 0))))
+        else none
+    | none => none
+  else if ty.startsWith "uint" then
+    match bitsOf ty with
+    | some bits =>
+        if 0 < bits && bits < 256 && bits % 8 == 0 then
+          some (some (AbiLowering.guard (.lt word (.literal (2 ^ bits)))))
+        else none
+    | none => none
+  else
+    match signedBitsOf ty with
+    | some bits =>
+        if bits < 256 then
+          some (some (AbiLowering.guard
+              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))
+        else none
+    | none => none
+
 private def isSupportedBytesTupleScalarReturnType (ty : String) : Bool :=
   ["uint256", "int256", "bytes32", "bytes4", "bytes1", "bool", "address"].contains ty ||
   ty.startsWith "enum " ||
@@ -11815,10 +11854,11 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   let some decl := env.funs.find? id.toNat
     | failAt callee "unresolved interface function declaration"
   let mutability := optStr decl "stateMutability"
-  -- A `nonpayable` callee takes the same sequence through a `CALL` (#2842): the closed
-  -- value-free `YulMemoryCall` transport, which Denote answers with the byte-call adversary
-  -- (re-entry included); return data is expected, so solc omits the code-existence check.
-  let isNonpayable := mutability == some "nonpayable"
+  -- A `nonpayable` callee, or a `payable` one called without value (the same `CALL` with value
+  -- 0), takes the same sequence through a `CALL` (#2842): the closed value-free
+  -- `YulMemoryCall` transport, which Denote answers with the byte-call adversary (re-entry
+  -- included); return data is expected, so solc omits the code-existence check.
+  let isNonpayable := mutability == some "nonpayable" || mutability == some "payable"
   unless mutability == some "view" || isNonpayable do
     failAt callee "typed interface calls to non-view functions are outside this slice"
   let params ← mArr (← mField (← mField decl "parameters") "parameters")
@@ -11831,6 +11871,9 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   for rTy in returnTypes do
     unless isSupportedStaticCallReturnType rTy do
       failAt callee "typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, bytes32, bytes4, bool or address"
+    -- Legacy code under ABI coder v1 cleans a narrow word instead of reverting (#2842).
+    if isNonpayable && env.abiCoderV1 && (abiDecodeScalarGuard? rTy none (.literal 0)).isSome then
+      failAt callee "typed interface calls to non-view functions are outside this slice"
   let args ← mArr (← mField j "arguments")
   unless args.size == params.size do
     failAt j "typed interface staticcall argument count differs from its declaration"
@@ -11950,10 +11993,21 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   let args ← mArr (← mField j "arguments")
   let returnTypes := rawReturnTypes.map fun ty =>
     if ty.startsWith "contract " then "address" else ty
-  -- With or without parameters (#2842): the receiver, then the arguments, then the call.
-  let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&
-    (returnTypes == #["uint256"] || returnTypes == #["bytes32"] ||
-      returnTypes == #["bool"] || returnTypes == #["address"])
+  -- A `nonpayable` function, or a `payable` one called without value (the same `CALL` with
+  -- value 0), returning one word, with or without parameters, whatever the number of state
+  -- variables (#2842): the receiver, then the arguments, then the call. Legacy code under ABI
+  -- coder v1 cleans a narrow, `bool` or `address` word instead of reverting, so under coder v1
+  -- only words that need no check take this route.
+  let isCallMutability := mutability == some "nonpayable" || mutability == some "payable"
+  let callEnumBound? ← if isStateVarGetter || rawReturnTypes.size != 1 || !isCallMutability then
+      pure none else do
+    let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
+    validateEnumTypeIfNeeded rs[0]! rawReturnTypes[0]!
+  let callWordGuard? : Option (Option Stmt) := match returnTypes with
+    | #[ty] => callWordReturnGuard? ty callEnumBound? (.localVar "")
+    | _ => none
+  let isNonpayableCallback := isCallMutability &&
+    callWordGuard?.any fun guard => !env.abiCoderV1 || guard.isNone
   unless isNonpayableCallback || isStateVarGetter do
     unless optStr decl "stateMutability" == some "view" do
       failAt callee "typed interface calls to non-view functions are outside this slice"
@@ -11980,7 +12034,7 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
     (returnTypes[0]!).startsWith "uint" && (bitsOf (returnTypes[0]!)).any (· < 256)
   let isSupportedExtraReturn := returnTypes == #["address"] || isNarrowUnsignedReturn
   let returnType := returnTypes.getD 0 "uint256"
-  unless isSupportedExtraReturn do
+  unless isSupportedExtraReturn || isNonpayableCallback do
     unless returnTypes.size == 1 && ["uint256", "int256", "bytes32", "bytes4", "bool"].contains returnType do
       failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address"
   -- All three transports deliver the first complete return word. solc's ABI decoder
@@ -11990,6 +12044,11 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
     let word := Expr.localVar result
     let guard := if returnType == "bytes4" || isSupportedExtraReturn then
       abiDecodeScalarGuard? returnType none word else none
+    -- The call route checks its word as solc does; `bytesBoolModule` already rejects a `bool`
+    -- word above 1.
+    let guard := if !isNonpayableCallback then guard
+      else if returnType == "bool" then none
+      else (callWordReturnGuard? returnType callEnumBound? word).getD none
     { pre := pre ++ guard.toList.toArray, expr := word }
   let some hex := optStr decl "functionSelector"
     | failAt callee "interface function has no functionSelector"

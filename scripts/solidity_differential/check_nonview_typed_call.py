@@ -32,103 +32,203 @@ import random
 import sys
 import tempfile
 
-from eth_abi import encode
+# Only the standard library at import time: `suite.py` reads `MINIMUM_TRANSACTIONS` without the
+# differential virtualenv. The campaign helpers (eth_abi, eth_utils, rlp) load in `_shared`.
 
-from .anvil import SequenceAdapter as EVM
-from .denote import SequenceAdapter as Denote
-from .engine import HarnessError, command, solc_compile, write_json
-from .stateful import replay_three_routes, shrink_sequence
-from .check_value_call_post_state import (CELLS, EMPTY, SENDER, address, cell_source, hook_count,
-                                          make_call, reverts_with_data, selector, slot_word)
-
-FIXTURE = Path('Contracts/SolidityImportSmoke/NonviewTypedCallSequence.sol')
-CONTRACT = 'NonviewTypedCallSequence'
 HOOK = Path('Contracts/SolidityImportSmoke/ReentrantCallbackHook.sol')
 HOOK_CONTRACT = 'ReentrantCallbackHook'
-REVERT_AFTER, NO_CALLBACK, PURE_WORD, RETURN_DATA = 1, 2, 4, 16
-POKE, REFUSE = 'poke(uint256)', 'refuse()'
+SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
+EMPTY = '0x' + '00' * 19 + '77'
+REVERT_AFTER, NO_CALLBACK, PURE_WORD, RETURN_DATA, COMPLEMENT, SHIFTED = 1, 2, 4, 16, 32, 64
+POKE, REFUSE, PING = 'poke(uint256)', 'refuse()', 'ping()'
 POKED = 77
-TOTAL_SLOT, SEEN_SLOT = 0, 1
-ENTRY_POINTS = [
-    ('zeroParam(address)', lambda target: (['address'], [target])),
-    ('ignoredWord(address)', lambda target: (['address'], [target])),
-    ('ignoredBool(address)', lambda target: (['address'], [target])),
-    ('ownerWord(address)', lambda target: (['address'], [target])),
-    ('compound(address)', lambda target: (['address'], [target])),
-    ('mappingKey(address)', lambda target: (['address'], [target])),
-    ('multiWord(address)', lambda target: (['address'], [target])),
-    ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, True])),
-    ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, False])),
-]
-FUNCTIONS = [POKE, REFUSE] + sorted({signature for signature, _ in ENTRY_POINTS})
 WITNESS_HOOK = 4
-# The witness: `poke(77)` re-enters, then the callee returns the words (5, 6), so
-# `seen = 77 + 5`.
-WITNESS_SEEN = POKED + 5
+CELLS = [
+    # (label, solc binary, importer solc long version, viaIR)
+    ('0.8.34-via-ir', 'solc-0.8.34', '0.8.34+commit.80d5c536', True),
+    ('0.8.34-legacy', 'solc-0.8.34', '0.8.34+commit.80d5c536', False),
+    ('0.8.38-via-ir', 'solc-0.8.38', '0.8.38+commit.1835d247', True),
+    ('0.8.38-legacy', 'solc-0.8.38', '0.8.38+commit.1835d247', False),
+]
+
+
+def _shared():
+    from . import check_value_call_post_state as shared
+    return shared
 
 
 def returning(size, base, flags=0):
-    """Flag bit 4: return `size` bytes whose `i`-th word is `base + i`."""
+    """Flag bit 4: return `size` bytes whose `i`-th word is `base + i` (shifted left by 128 bits
+    with bit 6, then complemented with bit 5)."""
     return flags | RETURN_DATA | (size << 8) | (base << 16)
 
 
-def hooks():
-    poke, refuse = selector(POKE), selector(REFUSE)
-    return [
-        (0, 0, 0, 0, 0, NO_CALLBACK),                               # 0 empty success data
-        (0, 0, 0, 0, 0, NO_CALLBACK | REVERT_AFTER),                # 1 empty revert
-        (0, 0, 42, 0, 0, PURE_WORD),                                # 2 32-byte view word
-        (0, 0, 0, 0, 0, returning(64, 7, NO_CALLBACK)),             # 3 exact (7, 8)
-        (poke, 1, POKED, 0, 0, returning(64, 5)),                   # 4 re-enters, then (5, 6)
-        (refuse, 0, 0, 0, 0, returning(64, 5)),                     # 5 bubbles Refused(9)
-        (poke, 1, POKED, 0, 0, returning(64, 5, REVERT_AFTER)),     # 6 re-enters, then reverts
-        (0, 0, 0, 0, 0, returning(31, 7, NO_CALLBACK)),             # 7 short
-        (0, 0, 0, 0, 0, returning(96, 1, NO_CALLBACK)),             # 8 long (1, 2, 3)
-        (0, 0, 0, 0, 0, returning(64, 2**160, NO_CALLBACK)),        # 9 dirty address word
-        (0, 0, 0, 0, 0, returning(32, 2, NO_CALLBACK)),             # 10 dirty bool word
-        (poke, 1, POKED, 0, 0, 0),                                  # 11 re-enters, returns nothing
-    ]
+def address_entry(signature):
+    return (signature, lambda target: (['address'], [target]))
 
 
-def plan(count, seed, caller, accounts):
-    """The re-entering witness first, every entry point against every callee, then random calls."""
-    targets = [*accounts, EMPTY, SENDER]
-    rng = random.Random(seed)
-    calls = []
-    first_block = len(accounts) + 2
+# Hook configurations: (callback signature or None, argument count, arg0, arg1, arg2, flags).
+# Index WITNESS_HOOK re-enters, then returns the words (5, 6).
+WORD_HOOKS = [
+    (None, 0, 0, 0, 0, NO_CALLBACK),                              # 0 empty success data
+    (None, 0, 0, 0, 0, NO_CALLBACK | REVERT_AFTER),               # 1 empty revert
+    (None, 0, 42, 0, 0, PURE_WORD),                               # 2 32-byte view word
+    (None, 0, 0, 0, 0, returning(64, 7, NO_CALLBACK)),            # 3 exact (7, 8)
+    (POKE, 1, POKED, 0, 0, returning(64, 5)),                     # 4 re-enters, then (5, 6)
+    (REFUSE, 0, 0, 0, 0, returning(64, 5)),                       # 5 bubbles Refused(9)
+    (POKE, 1, POKED, 0, 0, returning(64, 5, REVERT_AFTER)),       # 6 re-enters, then reverts
+    (None, 0, 0, 0, 0, returning(31, 7, NO_CALLBACK)),            # 7 short
+    (None, 0, 0, 0, 0, returning(96, 1, NO_CALLBACK)),            # 8 long (1, 2, 3)
+    (None, 0, 0, 0, 0, returning(64, 2**160, NO_CALLBACK)),       # 9 dirty address word
+    (None, 0, 0, 0, 0, returning(32, 2, NO_CALLBACK)),            # 10 dirty bool word
+    (POKE, 1, POKED, 0, 0, 0),                                    # 11 re-enters, returns nothing
+]
+NARROW_HOOKS = WORD_HOOKS[:6] + [
+    WORD_HOOKS[7],                                                # 6 short
+    WORD_HOOKS[9],                                                # 7 2^160: every narrow type dirty
+    WORD_HOOKS[10],                                               # 8 2: dirty bool and bytes1
+    (None, 0, 0, 0, 0, returning(32, 0, NO_CALLBACK | COMPLEMENT)),     # 9 -1
+    (None, 0, 0, 0, 0, returning(32, 127, NO_CALLBACK | COMPLEMENT)),   # 10 -128
+    (None, 0, 0, 0, 0, returning(32, 128, NO_CALLBACK | COMPLEMENT)),   # 11 -129
+    (None, 0, 0, 0, 0, returning(32, 0xab << 120, NO_CALLBACK | SHIFTED)),  # 12 0xab << 248
+    (None, 0, 0, 0, 0, returning(32, 1, NO_CALLBACK | SHIFTED)),        # 13 1 << 128
+    (None, 0, 0, 0, 0, returning(32, 3, NO_CALLBACK)),            # 14 enum bound
+    (None, 0, 0, 0, 0, returning(32, 255, NO_CALLBACK)),          # 15 uint8 max, dirty int8
+    (None, 0, 0, 0, 0, returning(32, 256, NO_CALLBACK)),          # 16 dirty uint8
+]
+STATELESS_HOOKS = [
+    (PING, 0, 0, 0, 0, returning(64, 5)) if index == WITNESS_HOOK else
+    (PING, 0, 0, 0, 0, returning(64, 5, REVERT_AFTER)) if index == 6 else
+    (PING, 0, 0, 0, 0, 0) if index == 11 else hook
+    for index, hook in enumerate(WORD_HOOKS)]
 
-    def add(signature, types, values):
-        make_call(calls, caller, first_block, signature, types, values)
 
-    add('zeroParam(address)', ['address'], [accounts[WITNESS_HOOK]])
-    for signature, arguments in ENTRY_POINTS:
-        for target in targets:
-            add(signature, *arguments(target))
-        add(POKE, ['uint256'], [rng.getrandbits(8)])
-    while len(calls) < count:
-        if rng.random() < 0.2:
-            add(POKE, ['uint256'], [rng.getrandbits(8)])
-        else:
-            signature, arguments = rng.choice(ENTRY_POINTS)
-            add(signature, *arguments(rng.choice(targets)))
-    return calls
+def slot_check(*expected):
+    """The witness left each `(slot, value)` of the caller and the hook answered one call."""
+    def check(caller, accounts, rows):
+        shared = _shared()
+        first = rows[0]
+        if first['status'] != 'ok':
+            return f'witness {first["status"]}'
+        for slot, value in expected:
+            if shared.slot_word(first, caller, slot) != value:
+                return f'witness left slot {slot} = {shared.slot_word(first, caller, slot)}, not {value}'
+        if shared.hook_count(first, accounts[WITNESS_HOOK]) != 1:
+            return 'witness hook did not answer exactly one call'
+        return None
+    return check
 
 
-def witness(caller, accounts, rows):
+def log_check(caller, accounts, rows):
+    """The callback's `Pinged()` log precedes the caller's `Seen(5)`."""
+    from eth_utils import keccak
     first = rows[0]
     if first['status'] != 'ok':
         return f'witness {first["status"]}'
-    if slot_word(first, caller, TOTAL_SLOT) != POKED or slot_word(first, caller, SEEN_SLOT) != WITNESS_SEEN:
-        return (f'witness left total = {slot_word(first, caller, TOTAL_SLOT)}, '
-                f'seen = {slot_word(first, caller, SEEN_SLOT)}, not {POKED}, {WITNESS_SEEN}')
-    if hook_count(first, accounts[WITNESS_HOOK]) != 1:
+    pinged = '0x' + keccak(text='Pinged()').hex()
+    seen = '0x' + keccak(text='Seen(uint256)').hex()
+    topics = [event['topics'][:1] for event in first['events']]
+    if topics != [[pinged], [seen]] or int(first['events'][1]['data'], 16) != 5:
+        return f'witness logs {first["events"]} are not Pinged() then Seen(5)'
+    if _shared().hook_count(first, accounts[WITNESS_HOOK]) != 1:
         return 'witness hook did not answer exactly one call'
     return None
 
 
-def driver_text(directory, solc_version, via_ir):
+CASES = {
+    # `NonviewTypedCallSequence.sol`: total (slot 0) and seen (slot 1); the witness
+    # `zeroParam` leaves total = 77 (re-entry) and seen = 77 + 5.
+    'word': {
+        'fixture': 'Contracts/SolidityImportSmoke/NonviewTypedCallSequence.sol',
+        'contract': 'NonviewTypedCallSequence',
+        'entry_points': [
+            address_entry('zeroParam(address)'), address_entry('ignoredWord(address)'),
+            address_entry('ignoredBool(address)'), address_entry('ownerWord(address)'),
+            address_entry('compound(address)'), address_entry('mappingKey(address)'),
+            address_entry('multiWord(address)'),
+            ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, True])),
+            ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, False])),
+        ],
+        'callbacks': [POKE, REFUSE], 'hooks': WORD_HOOKS, 'poke': True,
+        'witness': slot_check((0, POKED), (1, POKED + 5)),
+    },
+    # `NonviewTypedCallNarrowSequence.sol`: total, seen, mark (slots 0-2); the witness
+    # `smallWord` leaves total = mark = 77 and seen = 5.
+    'narrow': {
+        'fixture': 'Contracts/SolidityImportSmoke/NonviewTypedCallNarrowSequence.sol',
+        'contract': 'NonviewTypedCallNarrowSequence',
+        'entry_points': [address_entry(f'{name}(address)') for name in (
+            'smallWord', 'signedSmallWord', 'signedHalfWord', 'signedWideWord', 'fixedSmallWord',
+            'fixedSelectorWord', 'fixedHalfWord', 'modeWord', 'peerWord', 'discardedSigned',
+            'discardedMode', 'paidWord', 'paidPairWords')],
+        'callbacks': [POKE, REFUSE], 'hooks': NARROW_HOOKS, 'poke': True,
+        'witness': slot_check((0, POKED), (1, 5), (2, POKED)),
+    },
+    # `NonviewTypedCallStatelessSequence.sol`: no storage; the witness `statelessWord` logs the
+    # callback's `Pinged()` before its own `Seen(5)`.
+    'stateless': {
+        'fixture': 'Contracts/SolidityImportSmoke/NonviewTypedCallStatelessSequence.sol',
+        'contract': 'NonviewTypedCallStatelessSequence',
+        'entry_points': [address_entry(f'{name}(address)') for name in (
+            'statelessWord', 'statelessReturn', 'statelessFlag', 'statelessPair')],
+        'callbacks': [PING, REFUSE], 'hooks': STATELESS_HOOKS, 'poke': False,
+        'witness': log_check,
+    },
+}
+
+
+def case_minimum(spec):
+    """The witness, every entry point against every hook, the code-less account and the EOA,
+    and (with `poke`) one `poke` after each entry point."""
+    targets = len(spec['hooks']) + 2
+    return 1 + len(spec['entry_points']) * (targets + (1 if spec['poke'] else 0))
+
+
+# The fewest transactions each case accepts; `suite.py` registers at least that many.
+MINIMUM_TRANSACTIONS = {name: case_minimum(spec) for name, spec in CASES.items()}
+
+
+def functions(spec):
+    return spec['callbacks'] + sorted({signature for signature, _ in spec['entry_points']}) + (
+        [POKE] if spec['poke'] and POKE not in spec['callbacks'] else [])
+
+
+def hook_words(spec):
+    shared = _shared()
+    return [(shared.selector(signature) if signature else 0, *rest)
+            for signature, *rest in spec['hooks']]
+
+
+def plan(spec, count, seed, caller, accounts):
+    """The re-entering witness first, every entry point against every callee, then random calls."""
+    make_call = _shared().make_call
+    targets = [*accounts, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+    first_block = len(accounts) + 2
+    entry_points = spec['entry_points']
+
+    def add(signature, types, values):
+        make_call(calls, caller, first_block, signature, types, values)
+
+    add(entry_points[0][0], *entry_points[0][1](accounts[WITNESS_HOOK]))
+    for signature, arguments in entry_points:
+        for target in targets:
+            add(signature, *arguments(target))
+        if spec['poke']:
+            add(POKE, ['uint256'], [rng.getrandbits(8)])
+    while len(calls) < count:
+        if spec['poke'] and rng.random() < 0.2:
+            add(POKE, ['uint256'], [rng.getrandbits(8)])
+        else:
+            signature, arguments = rng.choice(entry_points)
+            add(signature, *arguments(rng.choice(targets)))
+    return calls
+
+
+def driver_text(directory, spec, solc_version, via_ir):
     name = 'NonviewTypedCallModel'
-    listed = ''.join(f'  function {signature}\n' for signature in FUNCTIONS)
+    listed = ''.join(f'  function {signature}\n' for signature in functions(spec))
     return f'''import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
@@ -142,7 +242,7 @@ open Compiler.CompilationModel
 solidity_import imported from "{directory}" entry "Sequence.sol"
   using {{ solc := "{solc_version}", evmVersion := "osaka", viaIR := {str(via_ir).lower()},
           optimizerRuns := some 466, bytecodeHash := "none" }}
-  contract {CONTRACT}
+  contract {spec['contract']}
 {listed}def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end {name}
@@ -163,17 +263,24 @@ def main (args : List String) : IO UInt32 := do
 '''
 
 
-def campaign(directory, cell, transactions, seed, shrink_attempts):
-    """Run one cell and its negative control; returns (exit code, report)."""
+def campaign(directory, spec, cell, transactions, seed, shrink_attempts):
+    """Run one case in one cell and its negative control; returns (exit code, report)."""
+    from eth_abi import encode
+    from .anvil import SequenceAdapter as EVM
+    from .denote import SequenceAdapter as Denote
+    from .engine import HarnessError, command, solc_compile, write_json
+    from .stateful import replay_three_routes, shrink_sequence
+    shared = _shared()
+    address, cell_source = shared.address, shared.cell_source
     label, solc_binary, solc_version, via_ir = cell
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     root = Path.cwd()
     solc = root / '.lake/solidity-import' / solc_binary
-    source = cell_source((root / FIXTURE).read_text(), solc_binary)
+    source = cell_source((root / spec['fixture']).read_text(), solc_binary)
     (directory / 'Sequence.sol').write_text(source)
     driver = directory / 'Driver.lean'
-    driver.write_text(driver_text(directory, solc_version, via_ir))
+    driver.write_text(driver_text(directory, spec, solc_version, via_ir))
     settings = {'evmVersion': 'osaka', 'viaIR': via_ir, 'optimizer': {'enabled': True, 'runs': 466},
                 'metadata': {'bytecodeHash': 'none'}}
     compiled = solc_compile({
@@ -184,9 +291,9 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
         'settings': {**settings, 'outputSelection': {'*': {'*': [
             'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}}},
     }, directory, directory / 'solc', solc=solc)['contracts']
-    caller_contract = compiled['Sequence.sol'][CONTRACT]
+    caller_contract = compiled['Sequence.sol'][spec['contract']]
     identifiers = caller_contract['evm']['methodIdentifiers']
-    write_json(directory / 'selectors.json', [int(identifiers[s], 16) for s in FUNCTIONS])
+    write_json(directory / 'selectors.json', [int(identifiers[s], 16) for s in functions(spec)])
     command(['lake', 'env', 'lean', '--run', driver, 'compile', directory / 'selectors.json',
              directory / 'model.yul'], timeout=900, log=directory / 'compile.log')
     generated = solc_compile({
@@ -201,14 +308,14 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
     mock = compiled[HOOK.name][HOOK_CONTRACT]['evm']
     runtime = '0x' + mock['deployedBytecode']['object']
     caller = address(0)
-    configs = hooks()
+    configs = hook_words(spec)
     accounts = [address(i + 1) for i in range(len(configs))]
     deployed = ['0x' + mock['bytecode']['object'] + encode(['uint256'] * 6, list(hook)).hex()
                 for hook in configs]
     initial = [(account, '0x' + slot.to_bytes(32, 'big').hex(), '0x' + int(value).to_bytes(32, 'big').hex())
                for account, hook in zip(accounts, configs, strict=True)
                for slot, value in enumerate(hook) if value]
-    calls = plan(transactions, seed, caller, accounts)
+    calls = plan(spec, transactions, seed, caller, accounts)
     write_json(directory / 'transactions.json', calls)
     empty = [str(int(EMPTY, 16)), str(int(SENDER, 16))]
 
@@ -236,11 +343,11 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
         write_json(directory / 'reduced.json', reduced)
         write_json(directory / 'campaign.json', report)
         return 1, report
-    problem = reverts_with_data(caller, result['observations']['source'])
+    problem = shared.reverts_with_data(caller, result['observations']['source'])
     if problem:
         raise HarnessError(f'{label}: {problem}')
     for route, observed in result['observations'].items():
-        problem = witness(caller, accounts, observed)
+        problem = spec['witness'](caller, accounts, observed)
         if problem:
             raise HarnessError(f'{label} {route}: {problem}')
     # Negative control: the hooks are accounts without code on the model route only.
@@ -249,7 +356,7 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
     control = replay_three_routes(calls[:1], adapters('negative-control', skipped))
     if not control['divergences']:
         raise HarnessError(f'{label}: negative control without callbacks went undetected')
-    if witness(caller, accounts, control['observations']['model']) is None:
+    if spec['witness'](caller, accounts, control['observations']['model']) is None:
         raise HarnessError(f'{label}: negative control model still shows the re-entry witness')
     report['negativeControl'] = {'transactions': 1, 'divergences': len(control['divergences'])}
     write_json(directory / 'campaign.json', report)
@@ -257,8 +364,11 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
 
 
 def main():
+    from .engine import write_json
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=144)
+    parser.add_argument('--case', action='append', choices=sorted(CASES))
+    parser.add_argument('--transactions', type=int,
+                        help='per case; default and minimum: MINIMUM_TRANSACTIONS of the case')
     parser.add_argument('--seed', type=int, default=2842)
     parser.add_argument('--shrink-attempts', type=int, default=40)
     parser.add_argument('--cell', action='append', choices=[cell[0] for cell in CELLS])
@@ -266,28 +376,34 @@ def main():
                         help='run every selected cell and report all divergences')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 1 + len(ENTRY_POINTS) * (len(hooks()) + 3)
-    if args.transactions < minimum:
-        parser.error(f'at least {minimum} transactions cover every entry point and callee')
+    names = args.case or list(CASES)
+    for name in names:
+        if args.transactions is not None and args.transactions < MINIMUM_TRANSACTIONS[name]:
+            parser.error(f'{name}: at least {MINIMUM_TRANSACTIONS[name]} transactions cover every '
+                         'entry point and callee')
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='nonview-typed-call-', dir='.lake')).resolve())
     output.mkdir(parents=True, exist_ok=True)
     selected = [cell for cell in CELLS if not args.cell or cell[0] in args.cell]
     summary = []
     failed = False
-    for cell in selected:
-        # A single selected cell writes its campaign at `--output` itself (mutation runs).
-        directory = output if len(selected) == 1 else output / cell[0]
-        code, report = campaign(directory, cell, args.transactions, args.seed,
-                                args.shrink_attempts)
-        verdict = 'AGREE' if code == 0 else 'DIVERGE'
-        summary.append({'cell': cell[0], 'verdict': verdict, 'reduced': report.get('reduced')})
-        write_json(output / 'summary.json', summary)
-        print(f'{verdict} nonview-typed-call [{cell[0]}]', flush=True)
-        if code:
-            failed = True
-            if not args.keep_going:
-                raise SystemExit(f'nonview typed call divergence ({cell[0]}): {output}')
+    for name in names:
+        for cell in selected:
+            # A single selected case and cell writes its campaign at `--output` itself
+            # (mutation runs).
+            directory = output if len(names) == 1 and len(selected) == 1 else output / name / cell[0]
+            transactions = args.transactions or MINIMUM_TRANSACTIONS[name]
+            code, report = campaign(directory, CASES[name], cell, transactions, args.seed,
+                                    args.shrink_attempts)
+            verdict = 'AGREE' if code == 0 else 'DIVERGE'
+            summary.append({'case': name, 'cell': cell[0], 'verdict': verdict,
+                            'reduced': report.get('reduced')})
+            write_json(output / 'summary.json', summary)
+            print(f'{verdict} nonview-typed-call {name} [{cell[0]}]', flush=True)
+            if code:
+                failed = True
+                if not args.keep_going:
+                    raise SystemExit(f'nonview typed call divergence ({name}, {cell[0]}): {output}')
     if failed:
         raise SystemExit(f'nonview typed call divergence: {output}')
     print(f'nonview typed call A/B/C agree: {output}')

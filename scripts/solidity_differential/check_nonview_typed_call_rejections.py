@@ -1,19 +1,22 @@
 """Positive controls and located rejections for state-changing typed interface calls (#2842).
 
-`nonpayable` typed interface calls with return values import, under via-IR and legacy, when
-they return one `uint256`, `bytes32`, `bool` or `address` (with or without parameters, the
-result used or discarded, also as a conditional arm) or a tuple of two or more static scalar
-words; each admitted shape is a positive control here. `check_nonview_typed_call.py` runs A/B/C
-on the `uint256`, `bool` and `address` words (used and discarded), the conditional arm and the
-`(uint256, address)` tuple in a contract with state variables; the `bytes32` word, the
-`(uint256, uint256)` tuple and the tuple in a contract without state variables are compile-time
-positive controls only (the same transports, with no word validation for `bytes32`). The shapes left out fail with an exact
-`Fixture.sol:line:column` diagnostic: a dynamic (`bytes`) return, used (`external contract calls
-are outside this slice`) or discarded (solc
-validates the ABI head and tail and allocates the copy, `Panic(0x41)` included, even when the
-result is unused), a `payable` callee, and single-word return types the call route does not
-decode (`uint8`..`uint248`, `int256`, `bytes4`), the single-word form in a contract without
-state variables (the multi-word form imports there), and, as for every stateful call, a
+`nonpayable` typed interface calls, and `payable` ones called without value, import under
+via-IR and legacy when they return one word (`uint256`, `int256`, `bytes32`, `bool`, `address`
+and contract types, `uint8`..`uint248`, `int8`..`int248`, `bytes1`..`bytes31`, an `enum`), with
+or without parameters, the result used or discarded, also as a conditional arm and in a contract
+without state variables, or a tuple of two or more static scalar words. Each admitted shape is a
+positive control here. `check_nonview_typed_call.py` runs A/B/C on the `uint256`, `bool` and
+`address` words, the conditional arm and the `(uint256, address)` tuple (`word`); on `uint8`,
+`int8`, `int128`, `int256`, `bytes1`, `bytes4`, `bytes16`, an `enum`, a contract type and the
+`payable` word and tuple (`narrow`); and on a contract without state variables (`stateless`).
+The `bytes32` word and the `(uint256, uint256)` tuple of a `nonpayable` callee are compile-time
+positive controls only (the same transports, with no word validation for `bytes32`).
+
+The shapes left out fail with an exact `Fixture.sol:line:column` diagnostic: a dynamic (`bytes`)
+return, used (`external contract calls are outside this slice`) or discarded (solc validates
+the ABI head and tail and allocates the copy, `Panic(0x41)` included, even when the result is
+unused); a call with `{value: ...}` (no typed call-options lowering); a narrow word under ABI
+coder v1 (whose decoder does not validate it the same way); and, as for every stateful call, a
 state-variable operand beside the call (the existing evaluation-order guard).
 """
 import argparse
@@ -38,29 +41,42 @@ CASES = [
     ('multi-word-param', '(uint256 a, uint256 b) = ITarget(target).two(value);\n        last = a + b;',
      None),
     ('multi-word-discarded', 'ITarget(target).two(value);', None),
+    ('narrow-word', 'last = ITarget(target).narrow();', None),
+    ('narrow-word-discarded', 'ITarget(target).narrow();', None),
+    ('signed-word', 'last = uint256(ITarget(target).signed());', None),
+    ('signed-small-word', 'last = uint256(int256(ITarget(target).signedSmall()));', None),
+    ('fixed-half-word', 'last = uint256(bytes32(ITarget(target).fixedHalf()));', None),
+    ('enum-word', 'last = uint256(ITarget(target).mode());', None),
+    ('payable-word', 'last = ITarget(target).pay();', None),
+    ('payable-multi-word', '(uint256 a, uint256 b) = ITarget(target).payPair();\n        last = a + b;',
+     None),
     ('bytes-discarded', 'ITarget(target).run(value);',
      ('ITarget(target).run', 'MemberAccess', NONVIEW)),
     ('bytes-used', 'last = ITarget(target).run(value).length;',
      ('ITarget(target).run', 'MemberAccess', 'external contract calls are outside this slice')),
-    ('payable-word', 'last = ITarget(target).pay();',
-     ('ITarget(target).pay', 'MemberAccess', NONVIEW)),
-    ('narrow-word', 'last = ITarget(target).narrow();',
-     ('ITarget(target).narrow', 'MemberAccess', NONVIEW)),
-    ('signed-word', 'last = uint256(ITarget(target).signed());',
-     ('ITarget(target).signed', 'MemberAccess', NONVIEW)),
+    ('payable-value', 'last = ITarget(target).pay{value: 1}();',
+     ('ITarget(target).pay{value: 1}', 'FunctionCallOptions',
+      'external contract calls are outside this slice')),
     # A state-variable operand beside the call: legacy and via-IR read it at different times.
     ('state-operand', 'last = last + ITarget(target).next();',
      ('last + ITarget(target).next()', 'BinaryOperation',
       'stateful helper operands require explicit evaluation-order support')),
+    # ABI coder v1 (`coder-v1-` cases add `pragma abicoder v1;`): only the four words admitted
+    # before #2842 keep the call route.
+    ('coder-v1-narrow-word', 'last = ITarget(target).narrow();',
+     ('ITarget(target).narrow', 'MemberAccess', NONVIEW)),
+    ('coder-v1-zero-param-word', 'last = ITarget(target).next();', None),
     # A contract without state variables (`stateless-` cases drop `last`).
-    ('stateless-zero-param-word', 'ITarget(target).next();',
-     ('ITarget(target).next', 'MemberAccess', NONVIEW)),
+    ('stateless-zero-param-word', 'ITarget(target).next();', None),
+    ('stateless-narrow-word', 'ITarget(target).narrow();', None),
     ('stateless-multi-word', 'ITarget(target).two(value);', None),
 ]
 
 
-def source(statements, stateless=False):
-    return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
+def source(statements, stateless=False, coder_v1=False):
+    return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n'
+            + ('pragma abicoder v1;\n' if coder_v1 else '') + '\n'
+            'enum Mode { First, Second, Third }\n\n'
             'interface ITarget {\n'
             '    function next() external returns (uint256);\n'
             '    function word(uint256 x) external returns (uint256);\n'
@@ -73,6 +89,10 @@ def source(statements, stateless=False):
             '    function pay() external payable returns (uint256);\n'
             '    function narrow() external returns (uint8);\n'
             '    function signed() external returns (int256);\n'
+            '    function signedSmall() external returns (int8);\n'
+            '    function fixedHalf() external returns (bytes16);\n'
+            '    function mode() external returns (Mode);\n'
+            '    function payPair() external payable returns (uint256, uint256);\n'
             '}\n\n'
             'contract C {\n' + ('' if stateless else '    uint256 private last;\n') + '\n'
             '    function run(address target, uint256 value) external {\n'
@@ -106,7 +126,8 @@ def main():
             pipeline = 'via-ir' if via_ir else 'legacy'
             directory = output / name / pipeline
             directory.mkdir(parents=True, exist_ok=True)
-            text = source(statements, stateless=name.startswith('stateless-'))
+            text = source(statements, stateless=name.startswith('stateless-'),
+                          coder_v1=name.startswith('coder-v1-'))
             (directory / 'Fixture.sol').write_text(text)
             driver = directory / 'Check.lean'
             driver.write_text(f'''import Compiler.SolidityImport.Import

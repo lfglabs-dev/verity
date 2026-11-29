@@ -20,9 +20,11 @@ Every non-control case must declare `base_count` state variables in its base (de
 counted from solc's AST the way the importer counts them, constants and immutables included),
 so the probe moves the count from `base_count` to `base_count + 1` (`1 -> 2` across the
 `stateVars.size > 1` gates of #2830, or `0 -> 1` when `base_count=0` is set explicitly; note
-that the five separate `stateVars.isEmpty` 0-slot slice boundaries in `lowerInterfaceStaticCall`,
+that the four separate `stateVars.isEmpty` 0-slot slice boundaries in `lowerInterfaceStaticCall`,
 `bindCallArgs`, `admittedRequireInterfaceCall?` and `lowerRoot` are locked by their own
-rejection suites outside #2830). Lean prints each normalized model with its length, and a model
+rejection suites outside #2830; the state-changing call route's boundary in
+`lowerInterfaceStaticCall` was removed by #2842 and its `0 -> 1` case is
+`nonview-stateless-word`). Lean prints each normalized model with its length, and a model
 that does not arrive whole on one line is a harness error, as is a failing side without a
 `[solidity-import]` diagnostic.
 
@@ -450,6 +452,24 @@ contract C {
 }
 ''', ['run(address,uint256)'], expect='same-rejection'),
     # State-changing typed interface calls with return values (#2842).
+    # The state-changing call route without state variables (#2842): `0 -> 1`.
+    inline('nonview-stateless-word', '''interface ITarget {
+    function next() external returns (uint256);
+    function small() external returns (int8);
+}
+
+contract C {
+    event Seen(uint256 value);
+
+    function word(address target) external {
+        emit Seen(ITarget(target).next());
+    }
+
+    function signedWord(address target) external returns (int8) {
+        return ITarget(target).small();
+    }
+}
+''', ['word(address)', 'signedWord(address)'], base_count=0),
     inline('nonview-typed-calls', '''interface ITarget {
     function next() external returns (uint256);
     function pair() external returns (uint256, address);

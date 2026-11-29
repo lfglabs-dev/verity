@@ -42,7 +42,7 @@ MUTANTS = {
         '  if true then return\n', 'admission', 'computed-key-target'),
     'import-interface-static-view-guard': (IMPORT,
         'unless optStr decl "stateMutability" == some "view" do',
-        'unless true do', 'admission', 'non-view'),
+        'unless true do', 'admission', 'pure'),
     'import-interface-static-receiver-guard': (IMPORT,
         'unless convTypes == #["address"] do',
         'unless convTypes.size == 1 do', 'admission', 'payable-receiver'),

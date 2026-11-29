@@ -41,9 +41,12 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
                    '--transactions', '64', '--seed', '2911',
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
 
-NONVIEW = ('solidity_differential.check_nonview_typed_call', '--cell', '0.8.34-via-ir',
-           '--transactions', '144', '--seed', '2842',
+NONVIEW = ('solidity_differential.check_nonview_typed_call', '--case', 'word',
+           '--cell', '0.8.34-via-ir', '--transactions', '144', '--seed', '2842',
            'Compiler.SolidityImport.ReentrantCallResponderMocks')
+NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
+                  '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
+                  'Compiler.SolidityImport.ReentrantCallResponderMocks')
 
 STATICCALL = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
@@ -284,14 +287,12 @@ MUTANTS = {
     'import-nonview-multi-call-kind': (IMPORT,
         '    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)',
         '    .ecm (Compiler.ECM.YulMemoryCall.module true success)', NONVIEW),
-    # The parameterless single-word call is no longer admitted.
-    'import-nonview-zero-param-admission': (IMPORT,
-        '  let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&\n'
-        '    (returnTypes',
-        '  let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&\n'
-        '    !params.isEmpty && (returnTypes',
+    # The single-word call route is gated on the contract having state variables again.
+    'import-nonview-state-gate': (IMPORT,
+        '  let isNonpayableCallback := isCallMutability &&',
+        '  let isNonpayableCallback := !env.stateVars.isEmpty && isCallMutability &&',
         positive_case('solidity_differential.check_nonview_typed_call_rejections',
-                      'zero-param-word',
+                      'stateless-zero-param-word',
                       'typed interface calls to non-view functions are outside this slice')),
     # `return msg.data` (#3017): the returned length is the calldata size, and the copy into
     # memory covers every calldata word, not only the first.
@@ -302,6 +303,10 @@ MUTANTS = {
     'import-msgdata-buffer-words': (IMPORT,
         'let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)',
         'let wordCount := Expr.literal 1', MSG_DATA),
+    # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
+    'import-nonview-signed-word-guard': (IMPORT,
+        '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
+        '              (.literal 1)))', NONVIEW_NARROW),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',
