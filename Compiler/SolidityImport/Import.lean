@@ -24087,9 +24087,19 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               #[.ecm Compiler.ECM.SolidityReturnMemory.module [pointer.expr, returnSize.expr],
                 .revertEmpty]
           else if env.rootMsgDataReturn then
+            -- The whole calldata, copied word by word into fresh memory and returned as
+            -- `0x20 || calldatasize || data`, zero padded (#3017).
             let msgDataPre ← lowerMsgDataExpr expr
-            out := (out ++ msgDataPre ++ env.rootPost).push
-              (.returnValues [.literal 32, .calldatasize, .calldataload (.literal 0)])
+            let buf ← lowerMsgDataBuffer
+            let memStem := s!"_verity_memret_{← fresh}"
+            let dataBinding := s!"{memStem}_data_offset"
+            let lenBinding := s!"{memStem}_length"
+            if (← get).sourceNames.contains dataBinding || (← get).sourceNames.contains lenBinding then
+              failAt s s!"generated return buffer name {memStem} collides with a source identifier"
+            modify fun e => { e with bound := dataBinding :: lenBinding :: e.bound }
+            out := (out ++ msgDataPre ++ buf.pre ++
+              #[Stmt.letVar dataBinding buf.pointer, Stmt.letVar lenBinding buf.size] ++ env.rootPost).push
+              (.returnBytes memStem)
           else if let some (retSid, _, memberBindings, isNamed) := env.rootFlatStructReturn then
             let isSameNamedReturn ← if isNamed && (← mKind expr) == "Identifier" then do
               let id ← refInt expr
