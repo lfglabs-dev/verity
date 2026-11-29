@@ -55,8 +55,23 @@ solidity_import legacyLinked from "Contracts/SolidityImportSmoke" entry "LinkedL
           linkedLibrariesMatchSource := true }
   contract LinkedLibraryCallFixture
   function cleanReturnFromWide(uint256,uint256,bytes32)
-  function roundTripBytesIsolation(bytes,bytes1,bytes1,uint8)
   function duplicateDisjoint(uint8,uint8,bytes1)
+
+-- The generic legacy guard on `delete b[i]` of a `bytes memory` element (solc <= 0.8.35 legacy
+-- zeroes a whole word) fails closed on the inlined `LinkedPackLib.mutateAndTag`'s
+-- `delete payload[1]`, so `roundTripBytesIsolation` rejects outside via-IR. Here the extra
+-- cleared bytes happen not to be observable (`payload` was already copied into `buf`).
+/--
+error: LinkedLibraryCallSequence.sol:78:20: IndexAccess: [solidity-import:unsupported] delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)
+closure: LinkedLibraryCallFixture.roundTripBytesIsolation -> LinkedPackLib.mutateAndTag
+payload[1]
+-/
+#guard_msgs in
+solidity_import legacyLinkedDelete from "Contracts/SolidityImportSmoke" entry "LinkedLibraryCallSequence.sol"
+  using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none",
+          linkedLibrariesMatchSource := true }
+  contract LinkedLibraryCallFixture
+  function roundTripBytesIsolation(bytes,bytes1,bytes1,uint8)
 
 private def has (text needle : String) : Bool := (text.splitOn needle).length > 1
 
@@ -164,7 +179,8 @@ private def observesWords (model : CompilationModel) (name : String) (args words
   [0x105, 2 ^ 160 + 0x42, 0x11223344 * 2 ^ 224 + 0x99]
   [5, 0x42, 0x11223344 * 2 ^ 224]
 
--- (e) Copy-in isolation and copy-out disjointness on `bytes memory` across via-IR and legacy:
+-- (e) Copy-in isolation and copy-out disjointness on `bytes memory` (`duplicateDisjoint` across via-IR
+-- and legacy; `roundTripBytesIsolation` via-IR only, as its library deletes a byte, see above):
 -- `duplicateDisjoint(0x22, 0, 0x99)` mutates `first[0] := 0x99`; `second[0]` stays `0x22`.
 private def observesPrefix (model : CompilationModel) (name : String) (args prefixWords : List Nat) : Bool :=
   match model.functions.find? (·.name == name) with
@@ -177,9 +193,6 @@ private def observesPrefix (model : CompilationModel) (name : String) (args pref
 #guard observesPrefix withLinked.model "duplicateDisjoint" [0x22, 0, 0x99 * 2 ^ 248] [0x99, 0x22]
 #guard observesPrefix legacyLinked.model "duplicateDisjoint" [0x22, 0, 0x99 * 2 ^ 248] [0x99, 0x22]
 #guard observesPrefix withLinked.model "roundTripBytesIsolation"
-  [128, 0xff * 2 ^ 248, 0xaa * 2 ^ 248, 0x77, 2, 0x1122 * 2 ^ 240]
-  [0x11, 0x22, 0x11, 0xaa, 0x77]
-#guard observesPrefix legacyLinked.model "roundTripBytesIsolation"
   [128, 0xff * 2 ^ 248, 0xaa * 2 ^ 248, 0x77, 2, 0x1122 * 2 ^ 240]
   [0x11, 0x22, 0x11, 0xaa, 0x77]
 

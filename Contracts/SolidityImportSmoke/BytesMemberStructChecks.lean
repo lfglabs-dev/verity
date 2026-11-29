@@ -729,4 +729,150 @@ solidity_import rejDeleteMemberByteLegacy0834 from "Contracts/SolidityImportSmok
   contract BytesMemberStructR8Cases
   function deleteMemberByte(uint256)
 
+-- `delete b[i]` on a plain `bytes memory` buffer (root parameter, `new bytes(n)` local, and a
+-- local aliased by a struct member, `S(1, buf); delete buf[i]`) clears one byte under via-IR:
+solidity_import delRootParamViaIr0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0834
+  contract BytesMemoryElementDeleteCases
+  function rootParam(bytes)
+
+solidity_import delNewLocalViaIr0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0834
+  contract BytesMemoryElementDeleteCases
+  function newLocal(uint256)
+
+solidity_import delStructAliasViaIr0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0834
+  contract BytesMemoryElementDeleteCases
+  function structAlias(uint256)
+
+solidity_import delRootParamViaIr0838 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0838
+  contract BytesMemoryElementDeleteCases
+  function rootParam(bytes)
+
+solidity_import delNewLocalViaIr0838 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0838
+  contract BytesMemoryElementDeleteCases
+  function newLocal(uint256)
+
+solidity_import delStructAliasViaIr0838 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0838
+  contract BytesMemoryElementDeleteCases
+  function structAlias(uint256)
+
+private def cdBytesWord (word : Nat) : List Nat := [32, 32, word]
+
+#guard runFn delRootParamViaIr0834.model "rootParam" (cdBytesWord (0x07 * 2 ^ 240 + 0x50)) ==
+  some (true, none, [0x50])
+#guard runFn delNewLocalViaIr0834.model "newLocal" [7] == some (true, none, [0x50])
+#guard runFn delStructAliasViaIr0834.model "structAlias" [7] == some (true, none, [0x50])
+#guard runFn delRootParamViaIr0838.model "rootParam" (cdBytesWord (0x07 * 2 ^ 240 + 0x50)) ==
+  some (true, none, [0x50])
+#guard runFn delNewLocalViaIr0838.model "newLocal" [7] == some (true, none, [0x50])
+#guard runFn delStructAliasViaIr0838.model "structAlias" [7] == some (true, none, [0x50])
+
+-- Under legacy codegen (solc <= 0.8.35 zeroes a whole word; 0.8.38 legacy is rejected too, since
+-- the importer does not key on the solc release) each of them rejects at the `delete`:
+/--
+error: BytesMemberStructOrderAndRejects.sol:650:16: IndexAccess: [solidity-import:unsupported] delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)
+closure: BytesMemoryElementDeleteCases.rootParam
+p[1]
+-/
+#guard_msgs in
+solidity_import rejDelRootParamLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function rootParam(bytes)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:669:16: IndexAccess: [solidity-import:unsupported] delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)
+closure: BytesMemoryElementDeleteCases.newLocal
+b[1]
+-/
+#guard_msgs in
+solidity_import rejDelNewLocalLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function newLocal(uint256)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:678:16: IndexAccess: [solidity-import:unsupported] delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)
+closure: BytesMemoryElementDeleteCases.structAlias
+buf[1]
+-/
+#guard_msgs in
+solidity_import rejDelStructAliasLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function structAlias(uint256)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:678:16: IndexAccess: [solidity-import:unsupported] delete of a bytes memory element outside via-IR is outside this slice (legacy codegen clears a whole word)
+closure: BytesMemoryElementDeleteCases.structAlias
+buf[1]
+-/
+#guard_msgs in
+solidity_import rejDelStructAliasLegacy0838 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0838
+  contract BytesMemoryElementDeleteCases
+  function structAlias(uint256)
+
+-- Internal-helper parameters, helper results, `bytes memory q = s.payload` aliases and packed
+-- encodings never reach the byte write: they keep their pre-existing rejection on both pipelines.
+/--
+error: BytesMemberStructOrderAndRejects.sol:642:16: Identifier: [solidity-import:unsupported] encoded byte locals are limited to hash and packed encoding operands
+closure: BytesMemoryElementDeleteCases.helperParam -> BytesMemoryElementDeleteCases._clearAt
+p
+-/
+#guard_msgs in
+solidity_import rejDelHelperParamLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function helperParam(bytes)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:661:16: Identifier: [solidity-import:unsupported] encoded byte locals are limited to hash and packed encoding operands
+closure: BytesMemoryElementDeleteCases.helperResult
+r
+-/
+#guard_msgs in
+solidity_import rejDelHelperResultLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function helperResult(bytes)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:685:16: Identifier: [solidity-import:unsupported] encoded byte locals are limited to hash and packed encoding operands
+closure: BytesMemoryElementDeleteCases.memberAlias
+q
+-/
+#guard_msgs in
+solidity_import rejDelMemberAliasLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function memberAlias(bytes)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:691:16: Identifier: [solidity-import:unsupported] encoded byte locals are limited to hash and packed encoding operands
+closure: BytesMemoryElementDeleteCases.packedLocal
+b
+-/
+#guard_msgs in
+solidity_import rejDelPackedLocalLegacy0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using legacy0834
+  contract BytesMemoryElementDeleteCases
+  function packedLocal(uint256)
+
+/--
+error: BytesMemberStructOrderAndRejects.sol:642:16: Identifier: [solidity-import:unsupported] encoded byte locals are limited to hash and packed encoding operands
+closure: BytesMemoryElementDeleteCases.helperParam -> BytesMemoryElementDeleteCases._clearAt
+p
+-/
+#guard_msgs in
+solidity_import rejDelHelperParamViaIr0834 from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+  using viaIr0834
+  contract BytesMemoryElementDeleteCases
+  function helperParam(bytes)
+
 end SolidityImportSmoke.BytesMemberStructChecks
