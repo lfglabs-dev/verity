@@ -2,11 +2,13 @@ import Compiler.Keccak.Sponge
 import Verity.Core.Model.Constants
 
 /-!
-# Keccak-256 of a word-addressed memory slice
+# Keccak-256 of a memory slice read through a word view
 
-`keccak256(offset, size)` over Verity's word-addressed memory (`Nat → Nat`, one word per
-byte offset written): the words at `offset, offset + 32, …` are serialized big-endian and
-truncated to `size` bytes, then hashed with the in-tree Keccak.
+`keccak256(offset, size)` over a word view of memory (`Nat → Nat`, the 32-byte word at each
+byte offset): the words at `offset, offset + 32, …` are serialized big-endian and truncated to
+`size` bytes, then hashed with the in-tree Keccak. Over the word view of byte-addressed
+memory (`ContractState.memory` in a `PhysicalMemory.Coherent` state, which every EDSL write
+produces) these are the physical bytes at any offset (`Contracts.ProofKit.bytesBE_physical`).
 
 These mirror `Compiler.Proofs.IRGeneration.{byteWordCount, memorySliceWords,
 irWordToBytesBE, irMemorySliceBytesBE, abstractKeccakMemorySlice}` without the proof-IR

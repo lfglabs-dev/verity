@@ -1,4 +1,6 @@
 import Contracts.Common
+import Verity.Core.Model.ByteMemoryInverse
+import Verity.Core.Model.InitCodeExecution
 import Mathlib.Tactic
 
 /-!
@@ -12,18 +14,23 @@ which bytes that is after `copyBytes` and `mstore`, so a theorem can state "this
 - `toBE n x` / `fromBE`: `n`-byte big-endian encoding of `x mod 256^n` and its inverse, with
   `toBE_append`, `toBE_concat`, `toBE_congr`, `toBE_fromBE`, `getElem_toBE`.
 - `getElem_bytesBE`, `length_bytesBE`, `bytesBE_eq_flatMap`: the hashed bytes, byte by byte.
-- `bytesBE_copyMem`: after `copyBytes data dest` (memory `copyMem`), the `data.size` bytes at
-  `dest` are `data`, provided `dest + data.size + 32 < 2^256`.
+- `bytesBE_physical`: over physical memory's word view, the hashed bytes are the physical
+  slice at any offset; `bytesBE_copyBytes`: after `copyBytes data dest` they are `data`.
 - `bytesBE_of_words`: words written at `b, b + 32, …` read back as their concatenation.
 - `keccak_eq_keccakBytes`: `MemorySlice.keccak` of a slice equals `keccakBytes` of its bytes.
 - `encodeWords ws`: `abi.encode` of words; `keccak_of_words`: words at `b, b + 32, …` hash to
   `keccakBytes (encodeWords ws)`.
 - `eip712_pack`: the three aligned words for `"\x19\x01" ‖ a ‖ b` read as 66 bytes are that string.
+- Reads over physical memory, for `PhysicalMemory.Coherent` states (every state an EDSL write
+  produces): `mloadLive_physical`, `keccak256Live_physical` (over `physicalSlice`),
+  `evmCalldataWord_byte_physical`; slices after `mstore`:
+  `physicalSlice_writePhysicalMemoryValue_at`, `…_outside`, `physicalSlice_add`,
+  `physicalSlice_take`.
 - Word arithmetic: `add_val`, `shl_val`, `shr_val`, `bitOr_val_of_lt`, `ofNat_val`,
   `val_ofNat_keccakBytes`.
 
-Memory is word-addressed (`Nat → Uint256`, one word per byte offset written); unaligned reads and
-writes are outside the model.
+EDSL memory writes are physical (`ContractState.byteMemory`); `memory` is its recomputed word view,
+so the word at any offset, aligned or not, is the 32 bytes there.
 -/
 
 namespace Contracts.ProofKit
@@ -231,91 +238,58 @@ theorem digit_byteArrayWordBE (data : ByteArray) (start j : Nat) (hj : j < 32) :
   simp only [hl, List.getElem_map, List.getElem_range] at h
   rw [← h]
 
-/-- The memory `Contracts.copyBytes data dest` leaves (its definition, verbatim). -/
-def copyMem (data : ByteArray) (d : Nat) (mem : Nat → Verity.Core.Uint256) : Nat → Verity.Core.Uint256 :=
-  fun offset => Verity.Core.Uint256.ofNat
-    (if data.size % 32 ≠ 0 ∧ offset = d + (data.size / 32) * 32 then
-      let shift := 8 * (32 - data.size % 32)
-      (Contracts.byteArrayWordBE data ((data.size / 32) * 32) / 2 ^ shift) * 2 ^ shift +
-        (mem offset).val % 2 ^ shift
-    else if d ≤ offset ∧ offset < d + 32 * (data.size / 32) ∧ (offset - d) % 32 = 0 then
-      Contracts.byteArrayWordBE data (offset - d)
-    else (mem offset).val)
+open Compiler.CompilationModel.DenoteMemory in
+/-- The physical source bytes `Contracts.copyBytes data` copies: byte `i` of `data`. -/
+def dataByte (data : ByteArray) (i : Nat) : Byte :=
+  ⟨(data.get! i).toNat, UInt8.toNat_lt _⟩
 
 theorem copyBytes_run (data : ByteArray) (dest : Verity.Core.Uint256) (st : Verity.ContractState) :
-    Contracts.copyBytes data dest st = .success () { st with memory := copyMem data dest.val st.memory } :=
+    Contracts.copyBytes data dest st =
+      .success () (st.copyPhysicalMemory (dataByte data) dest.val 0 data.size) :=
   rfl
 
-/-- Keeping only the top bytes of a word: a digit above the cut is unchanged. -/
-theorem digit_of_truncated (W low sh e : Nat) (hlow : low < 2 ^ sh) (he : sh ≤ e) :
-    ((W / 2 ^ sh) * 2 ^ sh + low) / 2 ^ e = W / 2 ^ e := by
-  have hP : 0 < 2 ^ sh := by positivity
-  have hsplit : 2 ^ e = 2 ^ sh * 2 ^ (e - sh) := by rw [← pow_add]; congr 1; omega
-  rw [hsplit, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul]
-  congr 1
-  rw [Nat.add_comm, Nat.add_mul_div_right _ _ hP, Nat.div_eq_of_lt hlow, Nat.zero_add]
+open Compiler.CompilationModel.DenoteMemory in
+/-- Byte `j` of the word view at `q` is the physical byte at `q + j`. -/
+theorem digit_wordValue_readWord (m : Memory) (q j : Nat) (hj : j < 32) :
+    (wordValue (m.readWord q)).val / 256 ^ (31 - j) % 256 = (m.readByte (q + j)).val :=
+  congrArg Fin.val (congrFun (valueWord_wordValue (m.readWord q)) ⟨j, hj⟩)
 
-/-- `(W / 2^sh) * 2^sh + low` is still a word when `W` is one and `low < 2^sh`. -/
-theorem truncated_add_lt (W low sh : Nat) (hW : W < 2 ^ 256) (hsh : sh ≤ 256)
-    (hlow : low < 2 ^ sh) : W / 2 ^ sh * 2 ^ sh + low < 2 ^ 256 := by
-  have hdvd : 2 ^ sh ∣ 2 ^ 256 := pow_dvd_pow 2 hsh
-  have h1 : W / 2 ^ sh < 2 ^ 256 / 2 ^ sh := Nat.div_lt_div_of_lt_of_dvd hdvd hW
-  have h2 : (W / 2 ^ sh + 1) * 2 ^ sh ≤ 2 ^ 256 / 2 ^ sh * 2 ^ sh := Nat.mul_le_mul_right _ h1
-  rw [Nat.div_mul_cancel hdvd] at h2
-  nlinarith
+open Compiler.Keccak.MemorySlice Compiler.CompilationModel.DenoteMemory in
+/-- `keccak256(o, size)` over a physical memory's word view hashes the physical bytes
+`o … o + size - 1`, at any (unaligned) `o`. -/
+theorem bytesBE_physical (m : Memory) (o size : Nat) (ho : o + size ≤ 2 ^ 256) :
+    (bytesBE (fun a => (wordValue (m.readWord a)).val) o size).data.toList =
+      (m.slice o size).map (fun b => UInt8.ofNat b.val) := by
+  apply List.ext_getElem
+  · rw [length_bytesBE]; simp [Memory.slice]
+  intro k hk _
+  rw [length_bytesBE] at hk
+  have hkey : (o + k / 32 * 32) % Compiler.Constants.evmModulus = o + k / 32 * 32 := by
+    apply Nat.mod_eq_of_lt; unfold Compiler.Constants.evmModulus; omega
+  rw [getElem_bytesBE, hkey, digit_wordValue_readWord _ _ _ (Nat.mod_lt _ (by norm_num))]
+  simp only [Memory.slice, List.getElem_map, List.getElem_range]
+  rw [show o + k / 32 * 32 + k % 32 = o + k by omega]
 
-/-- Byte `k` of the copy, inside a whole 32-byte word of `data`. -/
-theorem digit_copyMem_full (data : ByteArray) (d : Nat) (mem : Nat → Verity.Core.Uint256)
-    (k : Nat) (hq : k / 32 < data.size / 32) :
-    UInt8.ofNat ((copyMem data d mem (d + k / 32 * 32)).val / 256 ^ (31 - k % 32) % 256) =
-      data.get! (k / 32 * 32 + k % 32) := by
-  have hj : k % 32 < 32 := Nat.mod_lt _ (by norm_num)
-  have hlt : Contracts.byteArrayWordBE data (k / 32 * 32) % Verity.Core.Uint256.modulus =
-      Contracts.byteArrayWordBE data (k / 32 * 32) := Nat.mod_eq_of_lt (byteArrayWordBE_lt _ _)
-  simp only [copyMem, Verity.Core.Uint256.val_ofNat]
-  rw [if_neg (by omega), if_pos ⟨by omega, by omega, by omega⟩,
-    show d + k / 32 * 32 - d = k / 32 * 32 by omega, hlt, ← digit_byteArrayWordBE _ _ _ hj]
-
-/-- Byte `k` of the copy, inside the final partial word of `data`. -/
-theorem digit_copyMem_partial (data : ByteArray) (d : Nat) (mem : Nat → Verity.Core.Uint256)
-    (k : Nat) (hk : k < data.size) (hq : ¬k / 32 < data.size / 32) :
-    UInt8.ofNat ((copyMem data d mem (d + k / 32 * 32)).val / 256 ^ (31 - k % 32) % 256) =
-      data.get! (k / 32 * 32 + k % 32) := by
-  have hj : k % 32 < 32 := Nat.mod_lt _ (by norm_num)
-  have hqe : k / 32 = data.size / 32 := by omega
-  simp only [copyMem, Verity.Core.Uint256.val_ofNat]
-  rw [if_pos ⟨by omega, by rw [hqe]⟩]
-  set W := Contracts.byteArrayWordBE data (data.size / 32 * 32)
-  set sh := 8 * (32 - data.size % 32)
-  have hlow : (mem (d + k / 32 * 32)).val % 2 ^ sh < 2 ^ sh := Nat.mod_lt _ (by positivity)
-  have hV : W / 2 ^ sh * 2 ^ sh + (mem (d + k / 32 * 32)).val % 2 ^ sh <
-      Verity.Core.Uint256.modulus := truncated_add_lt W _ sh (byteArrayWordBE_lt _ _) (by omega) hlow
-  rw [Nat.mod_eq_of_lt hV,
-    show (256 : Nat) ^ (31 - k % 32) = 2 ^ (8 * (31 - k % 32)) by rw [pow_mul]; norm_num,
-    digit_of_truncated _ _ _ _ hlow (by omega),
-    show (2 : Nat) ^ (8 * (31 - k % 32)) = 256 ^ (31 - k % 32) by rw [pow_mul]; norm_num,
-    ← digit_byteArrayWordBE data (k / 32 * 32) _ hj, hqe]
+open Compiler.CompilationModel.DenoteMemory in
+/-- After copying `data` to `d`, the `data.size` physical bytes at `d` are `data`. -/
+theorem slice_copyFrom_dataByte (m : Memory) (data : ByteArray) (d : Nat) :
+    ((m.copyFrom (dataByte data) d 0 data.size).slice d data.size).map
+      (fun b => UInt8.ofNat b.val) = data.data.toList := by
+  apply List.ext_getElem (by simp [Memory.slice])
+  intro k hk _
+  simp only [Memory.slice, List.length_map, List.length_range] at hk
+  simp only [Memory.slice, List.getElem_map, List.getElem_range]
+  rw [Compiler.CompilationModel.InitCodeExecution.copyFrom_readByte_at m _ d 0 _ ⟨k, hk⟩]
+  simp [dataByte, ByteArray.get!, getElem!_pos data.data k (show k < data.data.size from hk)]
 
 open Compiler.Keccak.MemorySlice in
 /-- `keccak256(dest, data.size)` after `copyBytes data dest` reads exactly `data`. -/
-theorem bytesBE_copyMem (data : ByteArray) (d : Nat) (mem : Nat → Verity.Core.Uint256)
-    (hd : d + data.size + 32 < 2 ^ 256) :
-    (bytesBE (fun a => (copyMem data d mem a).val) d data.size).data.toList = data.data.toList := by
-  apply List.ext_getElem
-  · rw [length_bytesBE]; simp
-  intro k hk _
-  rw [getElem_bytesBE]
-  rw [length_bytesBE] at hk
-  have hkey : (d + k / 32 * 32) % Compiler.Constants.evmModulus = d + k / 32 * 32 := by
-    apply Nat.mod_eq_of_lt; unfold Compiler.Constants.evmModulus; omega
-  have hget : data.data.toList[k] = data.get! (k / 32 * 32 + k % 32) := by
-    rw [show k / 32 * 32 + k % 32 = k by omega]
-    simp [ByteArray.get!]
-    rw [getElem!_pos data.data k (show k < data.data.size from hk)]
-  rw [hkey, hget]
-  by_cases hq : k / 32 < data.size / 32
-  · exact digit_copyMem_full data d mem k hq
-  · exact digit_copyMem_partial data d mem k hk hq
+theorem bytesBE_copyBytes (data : ByteArray) (d : Nat) (st : Verity.ContractState)
+    (hd : d + data.size ≤ 2 ^ 256) :
+    (bytesBE (fun a => ((st.copyPhysicalMemory (dataByte data) d 0 data.size).memory a).val)
+      d data.size).data.toList = data.data.toList := by
+  rw [← slice_copyFrom_dataByte st.byteMemory data d]
+  exact bytesBE_physical _ d data.size hd
 
 open Compiler.Keccak.MemorySlice in
 /-- Words `ws` at `b, b + 32, …` read back as their concatenation, cut to `size`. -/
@@ -421,5 +395,124 @@ theorem bitOr_val_of_lt (a b : Verity.Core.Uint256) (k q : Nat) (ha : a.val = q 
     have h2 : (q + 1) * 2 ^ k ≤ 2 ^ (256 - k) * 2 ^ k := Nat.mul_le_mul_right _ hq
     rw [← hsplit] at h2
     rw [ha]; nlinarith
+
+/-! ## Reads over physical memory
+
+`mloadLive`, `keccak256Live` and a raw call's calldata (`evmCalldata`) read the word view
+`memory`. In a `PhysicalMemory.Coherent` state, which every EDSL memory write produces, they
+read the physical bytes `byteMemory`, at any offset. -/
+
+open Compiler.CompilationModel.DenoteMemory Compiler.CompilationModel.PhysicalMemory
+
+/-- `mload(o)` in a coherent state is the 32 physical bytes at `o`. -/
+theorem mloadLive_physical (o : Verity.Core.Uint256) (s : Verity.ContractState)
+    (h : Coherent s) :
+    Contracts.mloadLive o s = .success (wordValue (s.byteMemory.readWord o.val)) s := by
+  show Verity.ContractResult.success (s.memory o.val) s = _
+  rw [h o.val]
+
+/-- The physical bytes of `memory`'s word view, as `keccakBytes` hashes them. -/
+def physicalSlice (s : Verity.ContractState) (o size : Nat) : List UInt8 :=
+  (s.byteMemory.slice o size).map fun b => UInt8.ofNat b.val
+
+@[simp] theorem length_physicalSlice (s : Verity.ContractState) (o n : Nat) :
+    (physicalSlice s o n).length = n := by
+  simp [physicalSlice, Memory.slice]
+
+/-- Physical slices split at any length. -/
+theorem physicalSlice_add (s : Verity.ContractState) (o a b : Nat) :
+    physicalSlice s o (a + b) = physicalSlice s o a ++ physicalSlice s (o + a) b := by
+  simp only [physicalSlice, Memory.slice, List.range_add, List.map_append, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro j _
+  simp only [Function.comp_apply, Nat.add_assoc]
+
+/-- A prefix of a physical slice is the shorter slice. -/
+theorem physicalSlice_take (s : Verity.ContractState) (o a b : Nat) :
+    (physicalSlice s o (a + b)).take a = physicalSlice s o a := by
+  rw [physicalSlice_add]
+  exact List.take_left' (length_physicalSlice s o a)
+
+/-- `mstore(o, v)` leaves the 32 big-endian bytes of `v` at `o`. -/
+theorem physicalSlice_writePhysicalMemoryValue_at (s : Verity.ContractState) (o : Nat)
+    (v : Verity.Core.Uint256) :
+    physicalSlice (s.writePhysicalMemoryValue o v) o 32 = toBE 32 v.val := by
+  rw [← range_map_eq_toBE]
+  unfold physicalSlice Memory.slice
+  rw [List.map_map]
+  apply List.map_congr_left
+  intro j hj
+  have hbyte := writePhysicalMemoryValue_byte_at s o v ⟨j, List.mem_range.mp hj⟩
+  unfold Verity.ContractState.physicalByte at hbyte
+  simp only [Function.comp_apply, hbyte]
+  rfl
+
+/-- `mstore(o, v)` leaves every physical byte outside `o … o + 31` unchanged. -/
+theorem physicalSlice_writePhysicalMemoryValue_outside (s : Verity.ContractState) (o : Nat)
+    (v : Verity.Core.Uint256) (q n : Nat) (h : q + n ≤ o ∨ o + 32 ≤ q) :
+    physicalSlice (s.writePhysicalMemoryValue o v) q n = physicalSlice s q n := by
+  unfold physicalSlice Memory.slice
+  rw [List.map_map, List.map_map]
+  apply List.map_congr_left
+  intro j hj
+  have hbyte := writePhysicalMemoryValue_byte_outside s o v (q + j)
+    (by have := List.mem_range.mp hj; omega)
+  unfold Verity.ContractState.physicalByte at hbyte
+  simp only [Function.comp_apply, hbyte]
+
+/-- `keccak256(o, size)` in a coherent state hashes the `size` physical bytes at `o`. -/
+theorem keccak256Live_physical (o size : Verity.Core.Uint256) (s : Verity.ContractState)
+    (h : Coherent s) (ho : o.val + size.val ≤ 2 ^ 256) :
+    Contracts.keccak256Live o size s =
+      .success (Verity.Core.Uint256.ofNat (keccakBytes (physicalSlice s o.val size.val))) s := by
+  have hmem : (fun a => (s.memory a).val) = fun a => (wordValue (s.byteMemory.readWord a)).val :=
+    funext fun a => by rw [h a]
+  show Verity.ContractResult.success (Verity.Core.Uint256.ofNat
+    (Compiler.Keccak.MemorySlice.keccak (fun a => (s.memory a).val) o.val size.val)) s = _
+  rw [hmem, keccak_eq_keccakBytes _ _ _ _ (bytesBE_physical _ _ _ ho)]
+  rfl
+
+/-- Clearing the low `8 b` bits of `w` keeps byte digit `a` (counted from the low end) when
+`b ≤ a`. -/
+theorem digit_clearLow_keep (w a b : Nat) (h : b ≤ a) :
+    w / 2 ^ (8 * b) * 2 ^ (8 * b) / 2 ^ (8 * a) = w / 2 ^ (8 * a) := by
+  have hsplit : 2 ^ (8 * a) = 2 ^ (8 * b) * 2 ^ (8 * a - 8 * b) := by
+    rw [← pow_add]; congr 1; omega
+  rw [hsplit, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul,
+    Nat.mul_div_cancel _ (by positivity)]
+
+/-- Clearing the low `8 b` bits of `w` zeroes byte digit `a` when `a < b`. -/
+theorem digit_clearLow_zero (w a b : Nat) (h : a < b) :
+    w / 2 ^ (8 * b) * 2 ^ (8 * b) / 2 ^ (8 * a) % 256 = 0 := by
+  have hsplit : 2 ^ (8 * b) = 2 ^ (8 * a) * 2 ^ (8 * b - 8 * a) := by
+    rw [← pow_add]; congr 1; omega
+  rw [hsplit, ← Nat.mul_assoc, Nat.mul_comm _ (2 ^ (8 * a)), Nat.mul_assoc,
+    Nat.mul_div_cancel_left _ (by positivity)]
+  apply Nat.mod_eq_zero_of_dvd
+  exact Dvd.dvd.mul_left (show (256 : Nat) ∣ 2 ^ (8 * b - 8 * a) from
+    (show (256 : Nat) = 2 ^ 8 by norm_num) ▸ pow_dvd_pow 2 (by omega)) _
+
+/-- Byte `j` of calldata word `i` of a raw call from a coherent state is the physical byte
+`o + 32 i + j` when it lies below `o + n`, and zero from `o + n` on: the callee receives
+exactly the `n` physical bytes at `o`. -/
+theorem evmCalldataWord_byte_physical (s : Verity.ContractState) (h : Coherent s)
+    (o n i j : Nat) (hj : j < 32) :
+    Contracts.evmCalldataWord s o n i / 256 ^ (31 - j) % 256 =
+      if 32 * i + j < n then (s.byteMemory.readByte (o + 32 * i + j)).val else 0 := by
+  have hpow : (256 : Nat) ^ (31 - j) = 2 ^ (8 * (31 - j)) := by rw [pow_mul]; norm_num
+  have hdigit := digit_wordValue_readWord s.byteMemory (o + 32 * i) j hj
+  rw [← h, hpow] at hdigit
+  have hmin : Nat.min 32 (n - 32 * i) = Min.min (32 : Nat) (n - 32 * i) := rfl
+  unfold Contracts.evmCalldataWord
+  simp only [hpow, hmin]
+  split
+  · rw [digit_clearLow_keep _ _ _ (by omega), hdigit]
+  · exact digit_clearLow_zero _ _ _ (by omega)
+
+/-- A raw call's calldata has one word per started 32 bytes of `inSize`. -/
+@[simp] theorem length_evmCalldata (s : Verity.ContractState) (o n : Verity.Core.Uint256) :
+    (Contracts.evmCalldata s o n).length = (n.val + 31) / 32 := by
+  simp [Contracts.evmCalldata]
 
 end Contracts.ProofKit

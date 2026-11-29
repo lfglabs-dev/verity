@@ -372,9 +372,8 @@ example :
 /-! ### PR3 executable `evmCallWords` memory / value close-out -/
 
 private def memState : ContractState :=
-  { Verity.defaultState with
+  { Verity.defaultState.writePhysicalMemoryValue 0 7 with
       selfBalance := 100
-      memory := fun i => if i = 0 then 7 else 0
       returndata := [3] }
 
 private def echoCallAdv :
@@ -383,10 +382,10 @@ private def echoCallAdv :
   result := fun site _ => .success site.calldata
   gasUsed := fun _ _ => 0
 
-/-- Successful raw call reads caller memory as calldata, writes returndata,
-and debits value. -/
+/-- Successful raw call reads caller memory as calldata, writes its 32 returndata
+bytes at the output offset, and debits value. -/
 example :
-    let r := (Contracts.evmCallWords echoCallAdv 1000 9 10 0 1 2 1).run memState
+    let r := (Contracts.evmCallWords echoCallAdv 1000 9 10 0 32 2 32).run memState
     r.fst = (1 : Uint256) ∧
       r.snd.selfBalance = (90 : Uint256) ∧
       r.snd.returndata = [7] ∧
@@ -490,7 +489,10 @@ example : rawCallOut .delegatecall [11, 22, 33] 32 = some [11, 0, 0, 0] := by
 private def loadOut (s : ContractState) : List Nat :=
   [256, 257, 288, 320].map fun k => ((Contracts.mloadLive (k : Uint256)).run s).fst.val
 
-/-- EDSL raw call (`evmCallWords`) with output region `[256, 256 + outSize)`. -/
+/-- EDSL raw call (`evmCallWords`) with output region `[256, 256 + outSize)`. EDSL memory is
+physical: exactly `outSize` returned bytes are copied, so the word at `257` is word 0's
+low 31 bytes followed by one byte of word 1, and a 33-byte region keeps only word 1's
+first byte (zero here). -/
 private def evmCallOut (ws : List Nat) (outSize : Uint256) : List Nat :=
   loadOut ((Contracts.evmCallWords (wordsAdversary ws) 1000 9 0 0 0 256 outSize).run
     memState).snd
@@ -500,16 +502,16 @@ private def evmStaticCallOut (ws : List Nat) (outSize : Uint256) : List Nat :=
   loadOut ((Contracts.evmStaticCallWords (wordsAdversary ws) 1000 9 0 0 256 outSize).run
     memState).snd
 
-example : evmCallOut [11, 22, 33] 96 = [11, 0, 22, 33] := by
+example : evmCallOut [11, 22, 33] 96 = [11, 11 * 256, 22, 33] := by
   decide
 
-example : evmStaticCallOut [11, 22] 64 = [11, 0, 22, 0] := by
+example : evmStaticCallOut [11, 22] 64 = [11, 11 * 256, 22, 0] := by
   decide
 
-example : evmCallOut [11, 22, 33] 33 = [11, 0, 22, 0] := by
+example : evmCallOut [11, 22, 33] 33 = [11, 11 * 256, 0, 0] := by
   decide
 
-example : evmStaticCallOut [11, 22, 33] 32 = [11, 0, 0, 0] := by
+example : evmStaticCallOut [11, 22, 33] 32 = [11, 11 * 256, 0, 0] := by
   decide
 
 end Contracts.Smoke.ExternalCallValue

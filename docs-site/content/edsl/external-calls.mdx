@@ -210,6 +210,12 @@ proof interpreters. To stay inside the proved subset, treat them as an explicit
 memory/ABI trust boundary, archive `--trust-report`, and use
 `--deny-linear-memory-mechanics` for proof-strict runs (see issue `#1411`).
 
+In the executable EDSL, memory is byte-addressed as on the EVM: `mstore`, `mload`,
+`keccak256`, `calldatacopy`, `copyBytes` and `returndataCopy` work at any offset,
+including overlapping and unaligned accesses such as a 4-byte selector followed by
+words. A raw `call` / `staticcall` / `delegatecall` sends exactly the `inSize` memory
+bytes as calldata, and copies at most `outSize` returned bytes to the output region.
+
 Any non-`view` function making such a call must declare a
 [reentrancy disposition](/edsl/functions#reentrancy-disposition).
 
