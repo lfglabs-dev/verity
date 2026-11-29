@@ -122,7 +122,7 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
             (directory / 'check.log').write_text(log)
             if expected is None:
                 if result.returncode or not artifact.exists():
-                    raise SystemExit(f'{name} [{pipeline}]: positive control failed\n{log}')
+                    raise SystemExit(f'{name}: positive control failed [{pipeline}]\n{log}')
                 diagnostic = None
             else:
                 marker, construct, message = expected
@@ -130,7 +130,8 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
                 diagnostic = (f'Fixture.sol:{line}:{column}: {construct}: '
                               f'[solidity-import:unsupported] {message}')
                 if result.returncode == 0 or artifact.exists() or diagnostic not in log:
-                    raise SystemExit(f'{name} [{pipeline}]: expected exact located rejection '
+                    # `{name}: <reason>` is the prefix `check_memory_call_mutations.py` matches.
+                    raise SystemExit(f'{name}: expected exact located rejection [{pipeline}] '
                                      f'{diagnostic!r}\n{log}')
             results.append({'case': name, 'pipeline': pipeline, 'diagnostic': diagnostic,
                             'sourceSha256': hashlib.sha256(text.encode()).hexdigest()})
