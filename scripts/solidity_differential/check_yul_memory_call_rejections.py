@@ -27,7 +27,7 @@ MESSAGES = {
                      'wrote below 0x40',
     'mload': 'Yul mload below 0x80 must read a scratch word this block wrote or the zero slot',
     'free-pointer': 'Yul reads of the free-memory pointer may only restore it or place a bubbled revert',
-    'unbound-data': 'unbound Yul identifier data',
+    'cursor-value': 'Yul byte-buffer cursor p may only be used in mcopy',
     'returndatacopy': 'unsupported Yul expression statement returndatacopy '
                       '(unsupported statement InlineAssembly)',
 }
@@ -72,9 +72,11 @@ BLOCK_CASES = [
      ('0x60, 0x20)', 'static-output', 'YulLiteral')),
     ('heap-input', '', ['ok := staticcall(gas(), token, 0x80, 0x20, 0, 0)'],
      ('0x80, 0x20, 0, 0)', 'static-input', 'YulLiteral')),
-    # The model's payload address is not solc's; it is admitted only as a call operand.
+    # The model's payload address is not solc's; it is admitted only as a call operand. Since
+    # the Yul mcopy support (55101a0b3), `add(data, 0x20)` binds a cursor that only `mcopy` may
+    # read, so using the address as a value is refused at the read of `p`.
     ('payload-address-value', 'bytes memory data = abi.encode(amount);',
-     ['let p := add(data, 0x20)', 'ok := gt(p, 0)'], ('data, 0x20)', 'unbound-data', 'YulIdentifier')),
+     ['let p := add(data, 0x20)', 'ok := gt(p, 0)'], ('p, 0)', 'cursor-value', 'YulIdentifier')),
     # A free-pointer revert outside the returndatacopy + revert bubble pair.
     ('free-pointer-revert', '', ['let fmp := mload(0x40)', 'mstore(0x00, amount)',
                                  'ok := call(gas(), token, 0, 0x00, 0x20, 0x00, 0x20)',
