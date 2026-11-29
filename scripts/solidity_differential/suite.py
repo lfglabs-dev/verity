@@ -498,7 +498,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         'solidity_differential.check_signature_calldata_rejections',
         '--output', str(output / 'signature-calldata-rejections')]))
     checks.append(('interface-void-call', ['-m', 'solidity_differential.check_interface_void_call',
-        '--transactions', str(max(240, min(transactions, 256))), '--seed', str(seed),
+        '--transactions', str(max(256, min(transactions, 288))), '--seed', str(seed),
         '--output', str(output / 'interface-void-call')]))
     checks.append(('yul-memory-call-rejections', ['-m',
         'solidity_differential.check_yul_memory_call_rejections',

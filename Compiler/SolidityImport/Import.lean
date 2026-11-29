@@ -7922,11 +7922,17 @@ An argument that is exactly an `Enum(x)` conversion of an unsigned integer is ad
 after the receiver and the earlier arguments, and panic with `0x21` when `x` is not below
 the member count (`lowerCast`), before the callee's code check and the call. The encoder's
 own range assertion then always holds. A conversion nested anywhere else in an argument
-keeps `checkEncodingScalar`'s rejection. -/
+keeps `checkEncodingScalar`'s rejection, and the identity `E(e)` with `e` already of type `E`
+stays with `checkEncodingScalar`, which admits it. -/
 private partial def checkExternalCallArgScalar (arg : Json) : M Unit := do
   let node := unparenJson arg
-  if (← mKind node) == "FunctionCall" && optStr node "kind" == some "typeConversion" &&
-      (← mType node).startsWith "enum " then
+  let isEnumConversion := (← mKind node) == "FunctionCall" &&
+    optStr node "kind" == some "typeConversion" && (← mType node).startsWith "enum "
+  let convertsToEnum ← if isEnumConversion then do
+      let convArgs ← mArr (← mField node "arguments")
+      pure !(convArgs.size == 1 && (← mType convArgs[0]!) == (← mType node))
+    else pure false
+  if convertsToEnum then
     let #[inner] ← mArr (← mField node "arguments")
       | failAt node "fallible enum conversion in ABI encoding argument is unsupported"
     let src ← mType inner

@@ -89,6 +89,8 @@ def transactions_for(count, seed, caller, responders):
             [target, index % 2, index])
         add('castLast(address,uint8,uint256)', ['address', 'uint8', 'uint256'],
             [target, (index + 1) % 2, 3 * index])
+        add('castRelay(address,bytes,uint8)', ['address', 'bytes', 'uint8'],
+            [target, bytes(range(index + 5)), index % 2])
         add('payTo(address,address)', ['address', 'address'], [target, targets[-1 - index]])
         add('payToWord(address,address,uint8)', ['address', 'address', 'uint8'],
             [target, targets[index - 1], index % 2])
@@ -118,9 +120,10 @@ def transactions_for(count, seed, caller, responders):
     add_raw('payTo(address,address)', [int(targets[0], 16), (1 << 160) | int(SENDER, 16)])
     add_raw('payToWord(address,address,uint8)', [int(targets[0], 16), 1 << 255, 0])
     add('tryCast(address,uint8)', ['address', 'uint8'], [targets[0], 2])
+    add('castRelay(address,bytes,uint8)', ['address', 'bytes', 'uint8'], [targets[0], bytes(40), 2])
     add('read()', [], [])
     while len(calls) < count:
-        choice = rng.randrange(18)
+        choice = rng.randrange(19)
         target = rng.choice(targets)
         amount = rng.choice([0, 1, 7, rng.getrandbits(8), rng.getrandbits(256)])
         if choice == 0:
@@ -158,6 +161,9 @@ def transactions_for(count, seed, caller, responders):
                 [target, rng.choice(targets), rng.choice([0, 1, 2])])
         elif choice == 17:
             add('tryCast(address,uint8)', ['address', 'uint8'], [target, rng.choice([0, 1, 2, 255])])
+        elif choice == 18:
+            add('castRelay(address,bytes,uint8)', ['address', 'bytes', 'uint8'],
+                [target, payload(), rng.choice([0, 1, 2, 255])])
         elif choice == 8:
             add('tryPing(address,uint256)', ['address', 'uint256'], [target, amount])
         elif choice == 9:
@@ -171,12 +177,12 @@ def transactions_for(count, seed, caller, responders):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=240)
+    parser.add_argument('--transactions', type=int, default=256)
     parser.add_argument('--seed', type=int, default=4219)
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 18 * (len(RESPONDERS) + 2) + 16
+    minimum = 19 * (len(RESPONDERS) + 2) + 17
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and call shape')
     output = (args.output.resolve() if args.output else

@@ -121,6 +121,11 @@ CASES = [
      's = x; bytes32 w = IWord(oracle).g(x + 1, IWord.Mode(x)); return uint256(w);', None),
     ('enum-cast-void-argument', ENUM, 'uint256 s;',
      's = x; IWord(oracle).h(oracle, IWord.Mode(x % 4)); return x;', None),
+    # The identity conversion `E(e)` of an `E` value cannot fail and stays admitted.
+    ('enum-identity-view-argument', ENUM, '',
+     'IWord.Mode m = IWord.Mode(x); uint256 v = IWord(oracle).f(IWord.Mode(m)); return v;', None),
+    ('enum-identity-void-argument', ENUM, 'uint256 s;',
+     's = x; IWord.Mode m = IWord.Mode(x); IWord(oracle).h(oracle, IWord.Mode(m)); return x;', None),
     # Anywhere else in an argument a conversion stays rejected.
     ('enum-cast-in-conditional-argument', ENUM, '',
      'uint256 v = IWord(oracle).f(x > 1 ? IWord.Mode(x) : IWord.Mode.A); return v;',
