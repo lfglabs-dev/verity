@@ -8830,6 +8830,44 @@ private partial def isParameterizedCalldataBytesCall (j : Json) : M Bool := do
              baseTy.startsWith "contract " || baseTy.startsWith "interface ")
   return false
 
+/-- The struct declaration ids named in a solc type identifier
+(`t_struct$_S_$12_calldata_ptr`, `t_array$_t_struct$_S_$12_..._$dyn_...`). -/
+private partial def structIdsOfTypeIdentifier (tid : String) : List Nat := Id.run do
+  let mut out : List Nat := []
+  for part in (tid.splitOn "t_struct$_").drop 1 do
+    match part.splitOn "_$" with
+    | _ :: rest :: _ =>
+        let digits := rest.takeWhile Char.isDigit
+        if let some n := digits.toNat? then out := out ++ [n]
+    | _ => pure ()
+  return out
+
+/-- Whether a value of the type of `node` may hold dynamic `bytes`/`string` data:
+`bytes`, `string`, arrays of them, or a struct (or struct array) with such a member,
+nested structs included (`fuel` bounds the walk; exhaustion answers true). -/
+private partial def calldataTypeHoldsBytesAt (ty tid : String) (fuel : Nat) : M Bool := do
+  if fuel == 0 then return true
+  let base := (ty.splitOn " ").headD ""
+  if base == "bytes" || base == "string" || base.startsWith "bytes[" || base.startsWith "string[" then
+    return true
+  for sid in structIdsOfTypeIdentifier tid do
+    let some decl := (← get).structs.find? sid | return true
+    let members ← match (decl.getObjVal? "members").toOption.bind (·.getArr?.toOption) with
+      | some ms => pure ms
+      | none => return true
+    for m in members do
+      let mty := (m.getObjVal? "typeDescriptions").toOption.bind (fun d =>
+        (d.getObjVal? "typeString").toOption.bind (·.getStr?.toOption)) |>.getD ""
+      let mtid := (m.getObjVal? "typeDescriptions").toOption.bind (fun d =>
+        (d.getObjVal? "typeIdentifier").toOption.bind (·.getStr?.toOption)) |>.getD ""
+      if ← calldataTypeHoldsBytesAt mty mtid (fuel - 1) then return true
+  return false
+
+private partial def calldataTypeHoldsBytes (node : Json) : M Bool := do
+  let ty ← mType node
+  let tid := (field? node "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
+  calldataTypeHoldsBytesAt ty tid 8
+
 /-- Whether the calldata slice `j` (a chain of `x[a:b]` over a calldata `bytes`
 value) may keep a pointer admitted by a signed tail check: its base is a `bytes[]`
 element, a calldata struct member, or a descriptor marked `signedTail`. A helper
@@ -8856,11 +8894,10 @@ private partial def sliceBaseSignedTail? (j : Json) : M Bool := do
       let ty ← mType arg
       if ty == "bytes calldata" || ty == "string calldata" || ty == "bytes calldata slice" then
         if ← sliceBaseSignedTail? arg then return true
-      else if ty.contains "calldata" && (ty.startsWith "bytes[" || ty.startsWith "string[" ||
-          ty.startsWith "struct ") then
-        -- Only a calldata value that may hold dynamic bytes (a struct, `bytes[]`,
-        -- `string[]`; not `bytes32[]` or scalar arrays) can yield a signed-tail
-        -- `bytes calldata` result.
+      else if ty.contains "calldata" && (← calldataTypeHoldsBytes arg) then
+        -- Only a calldata value that may hold dynamic bytes (`bytes[]`, `string[]`,
+        -- a struct with such a member; not `bytes32[]` or scalar structs) can yield
+        -- a signed-tail `bytes calldata` result.
         return true
     return false
   return true
