@@ -62,8 +62,8 @@ CASES = [
     ('state-operand', 'last = last + ITarget(target).next();',
      ('last + ITarget(target).next()', 'BinaryOperation',
       'stateful helper operands require explicit evaluation-order support')),
-    # ABI coder v1 (`coder-v1-` cases add `pragma abicoder v1;`): only the four words admitted
-    # before #2842 keep the call route.
+    # ABI coder v1 (`coder-v1-` cases add `pragma abicoder v1;`): only `uint256`, `int256` and
+    # `bytes32` words, and tuples of them, keep the call route.
     ('coder-v1-narrow-word', 'last = ITarget(target).narrow();',
      ('ITarget(target).narrow', 'MemberAccess', NONVIEW)),
     ('coder-v1-zero-param-word', 'last = ITarget(target).next();', None),
