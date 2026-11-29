@@ -93,6 +93,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "nested-dynamic-struct-abi",
     "nested-dynamic-struct-abi-rejections",
     "nested-storage-struct",
+    "nonview-typed-call",
+    "nonview-typed-call-rejections",
     "pinned-sequence",
     "pinned-sequence-corpus",
     "post-call-state-access",

@@ -11158,7 +11158,11 @@ more scalar words (`uint256`, `uint8..uint248`, `int256`, `bytes32`, `bytes4`,
 pointer, executes `staticcall(gas(), target, inPtr, inSize, outPtr, 32 * N)` via
 the closed `YulMemoryCall` static transport, forwards revert data on failure,
 reverts with no data on `returndatasize < 32 * N`, and decodes every return word
-with `abiDecodeScalarGuard?`. -/
+with `abiDecodeScalarGuard?`, also when the results are discarded, as solc 0.8.34 and
+0.8.38 do on both pipelines. A `nonpayable` function issues the same sequence as a
+value-free `call` (`YulMemoryCall.module false`, #2842); return data is expected, so
+there is no code-existence check and an account without code takes the short-return
+revert. -/
 private partial def lowerInterfaceMultiStaticCall (j : Json) :
     M (Array Stmt × Array (Expr × String)) := do
   if (← get).forwardingBytesTuple then
@@ -11191,7 +11195,11 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   let some decl := env.funs.find? id.toNat
     | failAt callee "unresolved interface function declaration"
   let mutability := optStr decl "stateMutability"
-  unless mutability == some "view" do
+  -- A `nonpayable` callee takes the same sequence through a `CALL` (#2842): the closed
+  -- value-free `YulMemoryCall` transport, which Denote answers with the byte-call adversary
+  -- (re-entry included); return data is expected, so solc omits the code-existence check.
+  let isNonpayable := mutability == some "nonpayable"
+  unless mutability == some "view" || isNonpayable do
     failAt callee "typed interface calls to non-view functions are outside this slice"
   let params ← mArr (← mField (← mField decl "parameters") "parameters")
   let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
@@ -11265,7 +11273,7 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   let success ← fresh
   pre := pre ++ (AbiEncoding.reserve outPtr outEnd (.literal outBytes)).toArray
   pre := pre ++ #[
-    .ecm (Compiler.ECM.YulMemoryCall.module true success)
+    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)
       [target.expr, .localVar dataPtr, .localVar dataSize,
        .localVar outPtr, .literal outBytes],
     .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],
@@ -11322,8 +11330,9 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   let args ← mArr (← mField j "arguments")
   let returnTypes := rawReturnTypes.map fun ty =>
     if ty.startsWith "contract " then "address" else ty
+  -- With or without parameters (#2842): the receiver, then the arguments, then the call.
   let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&
-    !params.isEmpty && (returnTypes == #["uint256"] || returnTypes == #["bytes32"] ||
+    (returnTypes == #["uint256"] || returnTypes == #["bytes32"] ||
       returnTypes == #["bool"] || returnTypes == #["address"])
   unless isNonpayableCallback || isStateVarGetter do
     unless optStr decl "stateMutability" == some "view" do
