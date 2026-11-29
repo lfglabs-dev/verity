@@ -170,6 +170,11 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('storage-calldata-bytes-wrapped-offset', ['-m', 'solidity_differential.check_storage',
         '--fixture', 'calldata-bytes-wrapped-offset', '--transactions', str(max(600, transactions)),
         '--seed', str(seed), '--output', str(output / 'storage-calldata-bytes-wrapped-offset')]))
+    # Root arrays of dynamic structs (#2841): the deterministic call list
+    # (well-formed and malformed ABI inputs) is longer than the shared budget.
+    checks.append(('storage-struct-bytes-array-param', ['-m', 'solidity_differential.check_storage',
+        '--fixture', 'struct-bytes-array-param', '--transactions', str(max(400, transactions)),
+        '--seed', str(seed), '--output', str(output / 'storage-struct-bytes-array-param')]))
     for fixture in ('dynamic-array-root-returns', 'dynamic-array-root-returns-stateless'):
         checks.append(('storage-' + fixture, ['-m', 'solidity_differential.check_storage',
             '--fixture', fixture, '--transactions', str(max(64, transactions)),

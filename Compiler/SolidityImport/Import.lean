@@ -6445,6 +6445,31 @@ private partial def lowerRef (j : Json) : M Ref := do
                   dataBinding := "", inMemory := true, memoryPointer := elemHeader }
               modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
               return .calldataBytes sid pre
+          if let some (.dynamicStructArray _ fields) := schema[memberIndex]? then
+            -- `xs[i]` of an array of dynamic structs: the bounds check, then
+            -- (calldata) `access_calldata_tail_t_struct` on the element's head
+            -- word, relative to the array data, or (memory) the element pointer.
+            let element ← fresh
+            if mem.calldataLocation then
+              let header ← fresh
+              let length ← fresh
+              let data ← fresh
+              let checks := AbiLowering.staticArrayHead (.localVar (mem.abiStem ++ "_calldata"))
+                memberIndex 1 header length data
+              let relative := Expr.calldataload (.add (.localVar data) (.mul key.expr (.literal 32)))
+              let available := Expr.sub (.sub .calldatasize (.localVar data))
+                (.literal (32*fields.length - 1))
+              let pre := pre ++ checks.toArray ++ key.pre ++ #[.ite (.lt key.expr (.localVar length))
+                [] [.panicCode (.literal 0x32)],
+                AbiLowering.guard (.slt relative available),
+                .letVar element (.add (.localVar data) relative)]
+              return .abiElement id memberIndex (.localVar element) false pre
+            else
+              let array := mem.memoryMemberWord memberIndex
+              let pre := (pre ++ key.pre).push (.ite (.lt key.expr (.mload array)) [] [.panicCode (.literal 0x32)])
+              let pre := pre.push (.letVar element
+                (.mload (.add (.add array (.literal 32)) (.mul key.expr (.literal 32)))))
+              return .abiElement id memberIndex (.localVar element) true pre
           let some (.structArray _ fields) := schema[memberIndex]?
             | failAt j "index requires a struct-array member"
           if mem.calldataLocation then
@@ -6840,7 +6865,7 @@ private partial def lowerRef (j : Json) : M Ref := do
             let some mem := (← get).mems.find? id | failAt j "unknown ABI root"
             let some schema := mem.schema | failAt j "missing ABI schema"
             let elementWords ← match schema[memberIndex]? with
-              | some (.scalarArray _) | some (.bytesArray _) => pure 1
+              | some (.scalarArray _) | some (.bytesArray _) | some (.dynamicStructArray _ _) => pure 1
               | some (.structArray _ fields) => pure fields.length
               | _ => failAt j "length requires a schema-checked ABI array"
             if mem.calldataLocation then
@@ -6856,6 +6881,50 @@ private partial def lowerRef (j : Json) : M Ref := do
         | .abiElement id memberIndex pointer inMemory pre =>
             let some mem := (← get).mems.find? id | failAt j "unknown ABI root"
             let some schema := mem.schema | failAt j "missing ABI schema"
+            if let some (.dynamicStructArray _ fields) := schema[memberIndex]? then
+              let fieldName : AbiSchema.Member → String
+                | .scalar f => f.name
+                | .bytesField n _ => n
+                | _ => ""
+              let some k := fields.findIdx? (fun f => fieldName f == member)
+                | failAt j s!"unknown struct-array member {member}"
+              match fields[k]? with
+              | some (.scalar field) =>
+                  let offset := Expr.add pointer (.literal (32*k))
+                  let value := if !inMemory then Expr.calldataload offset else Expr.mload offset
+                  let bound := SolidityAbi.scalarBound field.kind
+                  let pre := if !inMemory && bound < 2^256 then
+                    pre.push (AbiLowering.guard (.lt value (.literal bound))) else pre
+                  return .expr { pre, expr := value }
+              | some (.bytesField _ false) =>
+                  -- The field's `bytes` descriptor under a synthetic id (above
+                  -- every AST id), as for a `bytes[]` element: calldata gets
+                  -- `access_calldata_tail_t_bytes_calldata_ptr` relative to
+                  -- the element, memory the eagerly copied buffer.
+                  let sid := 2 ^ 62 + (← get).next
+                  discard fresh
+                  let elemHeader ← fresh
+                  let elemLength ← fresh
+                  let elemData ← fresh
+                  if !inMemory then
+                    let tail := AbiLowering.calldataBytesTailAt pointer
+                      (.add pointer (.literal (32*k))) elemHeader elemLength elemData
+                    -- Both the element and the field passed signed tail checks.
+                    let desc : CalldataBytesParam :=
+                      { param := "", offsetBinding := "", headerBinding := elemHeader
+                        lengthBinding := elemLength, dataBinding := elemData, signedTail := true }
+                    modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
+                    return .calldataBytes sid (pre ++ tail.toArray)
+                  else
+                    let pre := pre ++ #[
+                      .letVar elemHeader (.mload (.add pointer (.literal (32*k)))),
+                      .letVar elemLength (.mload (.localVar elemHeader))]
+                    let desc : CalldataBytesParam :=
+                      { param := "", offsetBinding := "", headerBinding := "", lengthBinding := elemLength
+                        dataBinding := "", inMemory := true, memoryPointer := elemHeader }
+                    modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
+                    return .calldataBytes sid pre
+              | _ => failAt j s!"string member {member} of a struct-array element is outside this slice"
             let some (.structArray _ fields) := schema[memberIndex]?
               | failAt j "expected a struct-array element"
             let some i := fields.findIdx? (fun f => f.name == member)
@@ -8319,11 +8388,14 @@ private partial def lowerEncodedMemBody (id : Nat) (tuple : Expr) (arg : Json) :
         pre := pre.push (.mstore destination (.sub (.localVar subTuple) tuple))
         pre := pre ++ (← lowerEncodedMemBody subId (.localVar subTuple) arg)
     | .bytesArray _ => failAt arg "bytes[] members are outside struct ABI encoding"
+    | .dynamicStructArray _ _ =>
+        failAt arg "arrays of dynamic structs are outside struct ABI encoding"
     | .scalarArray _ | .structArray _ _ =>
         let kinds : List SolidityAbi.ScalarKind := match member with
           | .scalarArray field => [field.kind]
           | .structArray _ fields => fields.map (fun (field : AbiSchema.ScalarField) => field.kind)
-          | .scalar _ | .bytesField _ _ | .nestedStruct _ _ _ _ _ | .bytesArray _ => []
+          | .scalar _ | .bytesField _ _ | .nestedStruct _ _ _ _ _ | .bytesArray _
+          | .dynamicStructArray _ _ => []
         let scalarArray := match member with
           | .scalarArray _ => true
           | _ => false
@@ -9859,8 +9931,22 @@ private partial def lowerMsgDataBuffer : M EncodedBytes := do
         (.calldataload (.mul (.localVar copyIdx) (.literal 32)))]]
   return { pre := (alloc ++ [copyStmt]).toArray, pointer := .localVar pointer, size := .calldatasize }
 
-/-- `data[i]` of a root `bytes[]` parameter: its effects and element descriptor. -/
+/-- `data[i]` of a root `bytes[]` parameter, or `xs[i].f` of a `bytes` field of a
+root array of dynamic structs: its effects and element descriptor. -/
 private partial def rootBytesElement? (j : Json) : M (Option (Array Stmt × CalldataBytesParam)) := do
+  if (← mKind j) == "MemberAccess" then
+    let element ← stripParens (← mField j "expression")
+    unless (← mKind element) == "IndexAccess" do return none
+    let base ← stripParens (← mField element "baseExpression")
+    unless (← mKind base) == "Identifier" do return none
+    let id ← refInt base
+    unless id ≥ 0 do return none
+    let some mem := (← get).mems.find? id.toNat | return none
+    let some word := mem.rootArrayWord | return none
+    let some (.dynamicStructArray _ _) := mem.schema.bind (·[word]?) | return none
+    let .calldataBytes sid pre ← lowerRef j | return none
+    let some cb := (← get).calldataBytes.find? sid | return none
+    return some (pre, cb)
   unless (← mKind j) == "IndexAccess" do return none
   let base ← stripParens (← mField j "baseExpression")
   unless (← mKind base) == "Identifier" do return none
@@ -23633,7 +23719,7 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
       let resolveEnum : Nat → Option Nat := fun eid => (env.enums.find? eid).map Array.size
       let member ← if ty == "bytes[]" then pure (.bytesArray name) else
         match AbiSchema.structArrayMember (fun id => structs.find? id) name
-            (← mField p "typeName") (resolveEnum := resolveEnum) with
+            (← mField p "typeName") (resolveEnum := resolveEnum) (dynamicFields := true) with
         | .ok member =>
             if !env.viaIR && env.abiCoderV1 && AbiSchema.memberHasEnum member then
               failAt p "enum struct array parameter under ABI coder v1 is outside this slice"

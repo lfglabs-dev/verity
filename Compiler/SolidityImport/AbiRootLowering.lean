@@ -121,6 +121,67 @@ def materializeFromCalldata (calldataPointer stem : String)
              [.mstore (.add (.add (.localVar arrayPointer) (.literal 32))
                (.mul (.localVar index) (.literal 32))) (.localVar element)])] ++
           store (.localVar arrayPointer)
+      | .dynamicStructArray _ fields =>
+        -- `abi_decode_t_array$_t_struct$_S_$dyn_memory_ptr`: the pointer
+        -- array (one head word per element), then per element the offset
+        -- bound, `abi_decode_t_struct$_S_$_memory_ptr` (head-size check, its
+        -- allocation) and each field in order, `bytes` fields eagerly copied.
+        let memberStem := stem ++ "_array" ++ toString i
+        let arrayPointer := memberArrayMemoryPointer stem i
+        let header := memberStem ++ "_header"
+        let length := memberStem ++ "_length"
+        let data := memberStem ++ "_data"
+        let next := memberStem ++ "_next"
+        let index := memberStem ++ "_index"
+        let elementStem := memberStem ++ "_element"
+        let source := elementStem ++ "_source"
+        let element := elementStem ++ "_memory"
+        let elementNext := elementStem ++ "_next"
+        let headWords := fields.length
+        let mut fieldNames : List String := []
+        let mut fieldBody : List Stmt := []
+        for (field, k) in fields.zipIdx do
+          let destination := Expr.add (.localVar element) (.literal (32*k))
+          match field with
+          | .scalar f =>
+            let value := Expr.calldataload (.add (.localVar source) (.literal (32*k)))
+            let bound := SolidityAbi.scalarBound f.kind
+            if bound < 2^256 then fieldBody := fieldBody ++ [guard (.lt value (.literal bound))]
+            fieldBody := fieldBody ++ [.mstore destination value]
+          | _ =>
+            let fieldStem := elementStem ++ "_bytes" ++ toString k
+            fieldNames := fieldNames ++ [fieldStem ++ "_memory", fieldStem ++ "_header",
+              fieldStem ++ "_length", fieldStem ++ "_data", fieldStem ++ "_next", fieldStem ++ "_index"]
+            fieldBody := fieldBody ++
+              memoryBytesField (.localVar source) k (fieldStem ++ "_memory") (fieldStem ++ "_header")
+                (fieldStem ++ "_length") (fieldStem ++ "_data") (fieldStem ++ "_next")
+                (fieldStem ++ "_index") ++
+              [.mstore destination (.localVar (fieldStem ++ "_memory"))]
+        names := names ++ [arrayPointer, header, length, data, next, index, source, element,
+          elementNext] ++ fieldNames
+        let slot := Expr.add (.localVar data) (.mul (.localVar index) (.literal 32))
+        let relative := Expr.calldataload slot
+        let allocationGuard := fun condition =>
+          Stmt.ite condition [] [.panicCode (.literal 0x41)]
+        body := body ++ [.letVar arrayPointer (.mload (.literal 64))] ++
+          memoryStaticArrayHead (.localVar calldataPointer) (.localVar arrayPointer) i 1
+            header length data next ++
+          [.mstore (.localVar arrayPointer) (.localVar length),
+           .mstore (.literal 64) (.localVar next),
+           .forEach index (.localVar length) (
+             [guard (.le relative (.literal (2^64-1))),
+              .letVar source (.add (.localVar data) relative),
+              guard (.logicalNot (.slt (.sub .calldatasize (.localVar source))
+                (.literal (32*headWords)))),
+              .letVar element (.mload (.literal 64)),
+              .letVar elementNext (.add (.localVar element) (.literal (32*headWords))),
+              allocationGuard (.le (.localVar elementNext) (.literal (2^64-1))),
+              allocationGuard (.ge (.localVar elementNext) (.localVar element)),
+              .mstore (.literal 64) (.localVar elementNext)] ++
+             fieldBody ++
+             [.mstore (.add (.add (.localVar arrayPointer) (.literal 32))
+               (.mul (.localVar index) (.literal 32))) (.localVar element)])] ++
+          store (.localVar arrayPointer)
       | .nestedStruct _ _ _ _ subSchema =>
         let memberStem := stem ++ "_struct" ++ toString i
         let subCalldata := memberStem ++ "_calldata"

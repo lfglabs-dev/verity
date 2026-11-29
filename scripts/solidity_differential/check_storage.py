@@ -655,6 +655,38 @@ def _check_calldata_bytes_wrapped_offset_routes(root: Path, output: Path) -> Non
         raise RuntimeError('calldata-bytes-wrapped-offset negative control did not diverge')
 
 
+def _check_struct_bytes_array_routes(root: Path, output: Path) -> None:
+    """Root arrays of dynamic structs (#2841) on all four pipelines
+    (`_check_pipeline_routes`), then a negative control: a source whose `nodeAt`
+    digest differs must diverge from the imported model."""
+    from .check_stateful import _struct_bytes_array_param_calls
+    name = 'StructBytesArrayParamSequence'
+    run = _check_pipeline_routes(root, output, name, _struct_bytes_array_param_calls())
+    for label, report in run['reports'].items():
+        statuses = {obs['status'] for obs in report['observations']['source']}
+        if statuses != {'ok', 'revert'}:
+            raise RuntimeError(f'struct-bytes-array {label}: expected successes and reverts, got {statuses}')
+    source_text = (root / f'Contracts/SolidityImportSmoke/{name}.sol').read_text()
+    wrong = source_text.replace('abi.encodePacked(parent, tag, size, h)', 'abi.encodePacked(parent, tag, size + 1, h)', 1)
+    if wrong == source_text:
+        raise RuntimeError('struct-bytes-array negative control anchor missing')
+    wrong_code = '0x' + solc_compile({
+        'language': 'Solidity', 'sources': {'Sequence.sol': {'content': wrong}},
+        'settings': {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, run['sub'], run['sub'] / 'solc-negative', solc=root / '.lake/solidity-import/solc-0.8.34'
+    )['contracts']['Sequence.sol']['SequenceFixture']['evm']['bytecode']['object']
+    neg_dir = run['sub'] / 'negative-nodeAt-digest'
+    neg_report = replay_three_routes([tx for tx in run['txs'] if tx['function'] == 'nodeAt'][:4], {
+        'source': EVMAdapter(neg_dir / 'source', [wrong_code]),
+        'model': DenoteAdapter(neg_dir / 'model', run['drivers'][True], run['address']),
+        'compiled': EVMAdapter(neg_dir / 'compiled', [run['verity'][True]]),
+    })
+    write_json(neg_dir / 'report.json', neg_report)
+    if not neg_report['divergences']:
+        raise RuntimeError('struct-bytes-array negative control did not diverge')
+
+
 def _check_yul_buffer_mcopy_routes(root: Path, output: Path) -> None:
     """Verify buffer-to-buffer Yul `mcopy` (#2804) on Cancun across Denote (`viaIR`
     and `legacy`), pinned `solc` (`cancun`, `viaIR` and `legacy`), and Verity Yul."""
@@ -956,6 +988,7 @@ FIXTURE_CONTRACTS = {
     'string-event-param': 'StringEventParamSequence',
     'strings-hex-arrays-bitmaps': 'StringsHexArraysBitmapsSequence',
     'struct-array-param': 'StructArrayParamSequence',
+    'struct-bytes-array-param': 'StructBytesArrayParamSequence',
     'struct-fixed-array-and-fixed-return': 'StructFixedArrayAndFixedReturnSequence',
     'struct-hash-and-domain-separator': 'StructHashAndDomainSeparatorSequence',
     'struct-mapping-and-bytes4-interface': 'StructMappingAndBytes4InterfaceSequence',
@@ -1514,6 +1547,8 @@ def main():
         _check_yul_buffer_mcopy_routes(Path.cwd(), output)
     if args.fixture == 'calldata-bytes-wrapped-offset':
         _check_calldata_bytes_wrapped_offset_routes(Path.cwd(), output)
+    if args.fixture == 'struct-bytes-array-param':
+        _check_struct_bytes_array_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')
 
 

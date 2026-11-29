@@ -536,6 +536,157 @@ def _calldata_bytes_wrapped_offset_calls():
     return calls
 
 
+def _struct_bytes_array_param_calls():
+    """Root `S[] calldata` / `S[] memory` parameters of dynamic structs (#2841):
+    `Node` is `(uint16, enum, bytes)`, `Label` is `(string, uint64)`. Empty, one
+    and several elements with zero-length, short, word-boundary and >32-byte
+    `bytes`; in- and out-of-range indices (Panic(0x32)); the array behind
+    scalar and `bytes` head words; dirty `uint16` and out-of-range enum words
+    (empty revert); malformed array heads, element offsets and `bytes` tails
+    (past calldata, beyond 64 bits, backwards: signed, so calldata accepts and
+    memory reverts), aliasing elements (two heads pointing at the same tail),
+    an element offset into the head words, unpadded and trailing data, and
+    the `Panic(0x41)` boundaries of the pointer array and of an element's
+    `bytes` allocation."""
+    def nodes(*specs, heads=None):
+        tails, offsets = [], []
+        for parent, kind, size in specs:
+            offsets.append(32 * len(specs) + 32 * len(tails))
+            tails += [parent, kind, 96] + _bytes_words(_BYTE_PAYLOADS[size])
+        return [len(specs)] + (heads if heads is not None else offsets) + tails
+    def labels(*specs):
+        tails, offsets = [], []
+        for size, weight in specs:
+            offsets.append(32 * len(specs) + 32 * len(tails))
+            tails += [64, weight] + _bytes_words(_BYTE_PAYLOADS[size])
+        return [len(specs)] + offsets + tails
+    sigs = ('count((uint16,uint8,bytes)[])', 'countMemory((uint16,uint8,bytes)[])')
+    at_sigs = ('nodeAt((uint16,uint8,bytes)[],uint256)', 'nodeAtMemory((uint16,uint8,bytes)[],uint256)')
+    all_sigs = ('digestAll((uint16,uint8,bytes)[])', 'digestAllMemory((uint16,uint8,bytes)[])')
+    label_sigs = ('weights((string,uint64)[])', 'weightsMemory((string,uint64)[])')
+    head_sig = 'afterHead(uint256,bytes,(uint16,uint8,bytes)[])'
+    calls = []
+    shapes = ((), ((7, 1, 0),), ((65535, 2, 33),), ((1, 0, 5), (2, 1, 32), (3, 2, 70)),
+              ((0, 0, 31), (9, 2, 0), (4, 1, 1), (5, 0, 40)))
+    for specs in shapes:
+        arr = nodes(*specs)
+        for sig in sigs + all_sigs:
+            calls.append((sig, [32] + arr))
+        n = len(specs)
+        for i in sorted({0, max(n - 1, 0), n, (1 << 256) - 1}):
+            for sig in at_sigs:
+                calls.append((sig, [64, i] + arr))
+        payload = _bytes_words(_BYTE_PAYLOADS[3])
+        calls.append((head_sig, [7, 96, 96 + 32 * len(payload)] + payload + arr))
+    for specs in ((), ((0, 5),), ((33, 1 << 63), (32, 2), (70, 3))):
+        for sig in label_sigs:
+            calls.append((sig, [32] + labels(*specs)))
+    good = nodes((1, 1, 5), (2, 2, 33))
+    backwards = (1 << 256) - 32
+    def at(words, index=0):
+        return [(sig, [64, index] + words[1:]) for sig in at_sigs]
+    def patch(index, value):
+        # `good` = [length, head0, head1, parent0, kind0, bytes0 offset, bytes0 length, ...].
+        words = list(good)
+        words[index] = value
+        return [32] + words
+    malformed = (
+        [4096] + good,                                 # array offset past calldata
+        [1 << 64] + good,                              # array offset beyond 64 bits
+        [32, 3] + good[1:],                            # length past the head words
+        [32, 1 << 64],                                 # length beyond 64 bits
+        [],                                            # truncated head
+        patch(2, 4096),                                # element offset past calldata
+        patch(2, 1 << 64),                             # element offset beyond 64 bits
+        patch(2, backwards),                           # backwards element offset
+        patch(2, 64 + 32 * 3),                         # element head inside the previous tail
+        [32, 1, 4096 - 64],                            # element head truncated by calldatasize
+        [32, 1, 32, 7, 1],                             # element head (3 words) past calldata after 2
+        patch(5, 1 << 64),                             # first `bytes` offset beyond 64 bits
+        patch(5, 4096),                                # first `bytes` offset past calldata
+        patch(5, backwards),                           # backwards `bytes` offset
+        patch(6, 200),                                 # `bytes` length past the payload
+        patch(6, 1 << 64),                             # `bytes` length beyond 64 bits
+        patch(3, 1 << 16),                             # dirty uint16 parent
+        patch(4, 3),                                   # out-of-range enum
+        patch(4, 255),                                 # out-of-range enum (uint8 max)
+        patch(4, 1 << 255),                            # out-of-range enum (high bit)
+        [32] + good[:-1],                              # truncated last `bytes` word
+        [32] + good + [0xdead, 0xbeef],                # trailing data
+    )
+    for words in malformed:
+        for sig in sigs + all_sigs:
+            calls.append((sig, words))
+        calls.extend(at(words, 1))
+    aliased = [2, 64, 64, 9, 1, 96] + _bytes_words(_BYTE_PAYLOADS[4])
+    into_heads = [2, 64, 0, 9, 1, 96] + _bytes_words(_BYTE_PAYLOADS[4])
+    unpadded = nodes((3, 2, 5))[:-1] + [int.from_bytes(_BYTE_PAYLOADS[5], 'big')]
+    for words in (aliased, into_heads):
+        for sig in sigs + all_sigs:
+            calls.append((sig, [32] + words))
+        calls.extend(at(words, 0) + at(words, 1))
+    raw_unpadded = [32] + unpadded
+    calls.extend((sig, raw_unpadded) for sig in sigs + all_sigs)
+    calls.extend(at(unpadded, 0))
+    # The `bytes` field returned (calldata, memory), re-encoded, indexed
+    # (`Panic(0x32)` past its length) and written to storage, then read back.
+    field_sigs = ('payloadAt((uint16,uint8,bytes)[],uint256)',
+                  'payloadAtMemory((uint16,uint8,bytes)[],uint256)',
+                  'encodedAt((uint16,uint8,bytes)[],uint256)')
+    byte_sig = 'byteAt((uint16,uint8,bytes)[],uint256,uint256)'
+    store_sig = 'storePayload((uint16,uint8,bytes)[],uint256)'
+    stored_sig = 'storedPayloadHash()'
+    for specs in shapes[1:]:
+        arr = nodes(*specs)
+        for i in sorted({0, len(specs) - 1, len(specs)}):
+            for sig in field_sigs:
+                calls.append((sig, [64, i] + arr))
+        size = specs[-1][2]
+        for j in sorted({0, max(size - 1, 0), size}):
+            calls.append((byte_sig, [96, len(specs) - 1, j] + arr))
+        calls.append((store_sig, [64, len(specs) - 1] + arr))
+        calls.append((stored_sig, []))
+    for words in (patch(5, backwards), patch(6, 200), patch(2, 1 << 64), patch(4, 3)):
+        for sig in field_sigs + (store_sig,):
+            calls.append((sig, [64, 0] + words[1:]))
+        calls.append((byte_sig, [96, 0, 0] + words[1:]))
+    calls.append((stored_sig, []))
+        # A dirty `string` field offset and a dirty `uint64` weight.
+    for words in ([32, 1, 32, 1 << 64, 2, 0], [32, 1, 32, 64, 1 << 64, 0]):
+        for sig in label_sigs:
+            calls.append((sig, words))
+    # Memory allocation boundaries. The pointer array of length L ends at
+    # 0x80 + 32*(L+1): 2**64 - 32 (fits; the payload check then reverts
+    # empty) for L = 2**59 - 6 and 2**64 (Panic(0x41)) for 2**59 - 5. The one
+    # element of a one-element array is allocated at 0xc0 (96 bytes); its
+    # `bytes` buffer at 0x120 with round_up(len) + 32 bytes ends at 2**64 - 32
+    # for len = 2**64 - 0x160 and at 2**64 for len = 2**64 - 0x140.
+    for length in ((1 << 59) - 6, (1 << 59) - 5):
+        calls.append((sigs[1], [32, length]))
+        calls.append((at_sigs[1], [64, 0, length]))
+    for length in ((1 << 64) - 0x160, (1 << 64) - 0x140):
+        calls.append((sigs[1], [32, 1, 32, 1, 1, 96, length]))
+        calls.append((all_sigs[1], [32, 1, 32, 1, 1, 96, length]))
+    # Wrapped element / field offsets (2^255, 2^256 - 300): the element or its
+    # `bytes` field passes the signed tail check with length 0 and a data pointer
+    # past calldatasize; via-IR's conversions (hash, return) revert, legacy and
+    # encodings (`abi.encode`, storage) do not, `f[j]` panics everywhere. Memory
+    # copies reject the offset at entry. Appended last: the mutation budget's
+    # killing inputs keep their indices (4, 106, 125).
+    M = 1 << 256
+    for value in (1 << 255, M - 300):
+        for index, words in ((2, patch(2, value)), (5, patch(5, value))):
+            for sig in at_sigs + field_sigs + (store_sig,):
+                calls.append((sig, [64, 0] + words[1:]))
+            calls.append((byte_sig, [96, 0, 0] + words[1:]))
+    calls.append((stored_sig, []))
+    record_sig = 'recordFromMemory((uint16,uint8,bytes)[],uint256)'
+    for specs in shapes:
+        for i in sorted({0, len(specs)}):
+            calls.append((record_sig, [64, i] + nodes(*specs)))
+    return calls
+
+
 # Root ABI parameter fixtures (#2711, #2708, #2701): every signature of each
 # call list, keyed by the call-list generator that drives it. The selectors are
 # passed to the model's `compile` in this order (first appearance in each call
@@ -584,7 +735,8 @@ def _fixed_bytes_width_calls():
 
 ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _bytes_array_param_calls,
                     _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls,
-                    _calldata_bytes_wrapped_offset_calls)
+                    _calldata_bytes_wrapped_offset_calls,
+                    _struct_bytes_array_param_calls)
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 

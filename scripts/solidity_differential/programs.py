@@ -4297,6 +4297,9 @@ ROOT_PARAM_RENAMES = {
         {'d', 'i', 'm', 'b', 'o', 's', 'part', 'x'},
         {'tag', 'payload', 'label', 'k', 'inner', 'digest', 'size', 'labelSize', 'echo', 'stored',
          'storedBytes'}),
+    'struct-bytes-array-param': (
+        {'nodes', 'labels', 'i', 'acc', 'total', 'parent', 'tag', 'size', 'h', 'a', 'b', 'x'},
+        {'parent', 'kind', 'payload', 'name', 'weight', 'stored', 'storedPayload'}),
     # Not root parameters: the same two rename axes for a memory struct fixture.
     'nested-memory-struct-return': (
         {'r', 'x', 'k', 'narrow', 'res', 'box', 'dirty', 'tagCopy', 'rawTag'},
