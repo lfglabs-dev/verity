@@ -4240,9 +4240,30 @@ private def copyLinkedBytesBuffer (srcPtr srcLen : Expr) (fromCalldata forReturn
   return { hasHeader := true, pre := headStmts ++ alloc.toArray ++ midStmts ++ tailClear,
            pointer := .localVar dataPtr, size := .localVar sizeBinding, ownedFresh := true }
 
+/-- via-IR's calldata-to-memory conversion of a `bytes`/`string` value
+(`convert_array_t_bytes_calldata_ptr_to_t_bytes_memory_ptr` →
+`abi_decode_available_length_t_bytes_memory_ptr(data, len, calldatasize())`):
+after the allocation, `if gt(add(data, len), calldatasize()) { revert(0, 0) }`.
+Only a pointer admitted by a signed tail check can fail it (length 0, data past
+`calldatasize`); legacy codegen copies with `calldatacopy` and no check. Solc
+converts for `keccak256`, `bytes memory`/`string memory` locals, assignments,
+returns, memory helper arguments and helper returns, never for ABI or packed
+encoding, `bytes.concat`, storage writes, events or call payloads. -/
+private def calldataBytesConversionGuard (convert : Bool) (data len : Expr) : M (Array Stmt) := do
+  if convert && (← get).viaIR then
+    return #[AbiLowering.guard (.le (.add data len) .calldatasize)]
+  return #[]
+
+/-- The deferred `EncodedBytes.conversionCheck` of a buffer, as a statement under via-IR. -/
+private def deferredConversionGuard (check : Option Expr) : M (Array Stmt) := do
+  match check with
+  | some condition => if (← get).viaIR then return #[AbiLowering.guard condition] else return #[]
+  | none => return #[]
+
 /-- The byte buffer of a `bytes` descriptor: its memory payload, or a word
-copy of its calldata payload into fresh memory. -/
-private def calldataBytesBuffer (cb : CalldataBytesParam) : M EncodedBytes := do
+copy of its calldata payload into fresh memory (checked as a via-IR conversion
+when `convert` and the descriptor is `signedTail`). -/
+private def calldataBytesBuffer (cb : CalldataBytesParam) (convert : Bool := false) : M EncodedBytes := do
   if cb.inMemory then
     return { hasHeader := true, pre := #[], pointer := .add (.localVar cb.memoryPointer) (.literal 32), size := .localVar cb.lengthBinding }
   let pointer ← fresh
@@ -4251,11 +4272,17 @@ private def calldataBytesBuffer (cb : CalldataBytesParam) : M EncodedBytes := do
   let wordCount := Expr.div (.add (.localVar cb.lengthBinding) (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
   let alloc := AbiEncoding.reserve pointer finish (.mul (.literal 32) wordCount)
+  let check ← calldataBytesConversionGuard (convert && cb.signedTail)
+    (.localVar cb.dataBinding) (.localVar cb.lengthBinding)
   let copyStmt := Stmt.forEach copyIdx wordCount
     [.mstore (.add (.localVar pointer) (.mul (.localVar copyIdx) (.literal 32)))
       (.calldataload (.add (.localVar cb.dataBinding) (.mul (.localVar copyIdx) (.literal 32))))]
   let tailClear ← zeroByteBufferTail (.localVar pointer) (.localVar cb.lengthBinding) wordCount
-  return { pre := (alloc ++ [copyStmt]).toArray ++ tailClear, pointer := .localVar pointer, size := .localVar cb.lengthBinding }
+  return { pre := alloc.toArray ++ check ++ #[copyStmt] ++ tailClear, pointer := .localVar pointer,
+           size := .localVar cb.lengthBinding,
+           conversionCheck := if cb.signedTail && !convert then
+             some (.le (.add (.localVar cb.dataBinding) (.localVar cb.lengthBinding)) .calldatasize)
+           else none }
 
 /-- Struct declaration id of the elements of the struct-array member
 `memberIndex` of the ABI root `mem`: recorded for a root `S[]` parameter
@@ -4445,7 +4472,8 @@ private partial def ensureHeaderedBytes (buf : EncodedBytes) : M EncodedBytes :=
            pre := buf.pre ++ copyPre ++ #[.letVar lenSnap (.mload hdr)],
            pointer := .add hdr (.literal 32),
            size := .localVar lenSnap,
-           ownedFresh := buf.ownedFresh }
+           ownedFresh := buf.ownedFresh,
+           conversionCheck := buf.conversionCheck }
 
 /-- Binds the header pointer of a `hasHeader` `EncodedBytes` buffer (`96` for
 solc's zero slot when `pointer <= 96`, otherwise `pointer - 32`). -/
@@ -5856,7 +5884,7 @@ private partial def lowerExpr (j : Json) : M Val := do
               let word := Expr.calldataload (.add (.localVar cb.dataBinding) wordOff)
               return { pre, expr := .shl (.literal 248) (.byte lane word) }
             let key ← atom (← lowerConverted "uint256" indexExpression)
-            let buf ← lowerEncodedBytes baseExpression
+            let buf ← lowerEncodedBytes baseExpression (encodeOnly := true)
             return ← finishMemoryByteIndexRead buf key j
       match ← lowerRef j with
       | .expr v => pure v
@@ -6403,7 +6431,7 @@ private partial def lowerRef (j : Json) : M Ref := do
                 [] [.panicCode (.literal 0x32)]] ++ tail.toArray
               let desc : CalldataBytesParam :=
                 { param := "", offsetBinding := "", headerBinding := elemHeader
-                  lengthBinding := elemLength, dataBinding := elemData }
+                  lengthBinding := elemLength, dataBinding := elemData, signedTail := true }
               modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
               return .calldataBytes sid pre
             else
@@ -6592,7 +6620,7 @@ private partial def lowerRef (j : Json) : M Ref := do
           let pre ← lowerMsgDataExpr base
           pure (.expr { pre, expr := .calldatasize })
         else
-          let buf ← lowerEncodedBytes base
+          let buf ← lowerEncodedBytes base (encodeOnly := true)
           pure (.expr { pre := buf.pre, expr := buf.size })
       else if member == "length" && (← mKind base) == "FunctionCall" &&
           optStr base "kind" == some "typeConversion" &&
@@ -6617,7 +6645,7 @@ private partial def lowerRef (j : Json) : M Ref := do
           return .expr val
         if (← mType base) == "bytes storage pointer" then
           failAt base "bytes() storage conversion requires a resolved storage identifier"
-        let buf ← lowerEncodedBytes arg
+        let buf ← lowerEncodedBytes arg (encodeOnly := true)
         pure (.expr { pre := buf.pre, expr := buf.size })
       else if member == "max" || member == "min" then
         lowerTypeBound j base member
@@ -8415,7 +8443,7 @@ private partial def lowerPackedArgument (j : Json) : M EncodedBytes := do
     let padded := if ty == "bytes4" || ty == "bytes1" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))
     let pre := value.pre ++ (AbiEncoding.staticWords pointer finish [padded]).toArray
     return { pre, pointer := .localVar pointer, size := .literal size }
-  lowerEncodedBytes j
+  lowerEncodedBytes j (encodeOnly := true)
 
 /-- A storage `bytes` / `string` argument `args[idx]` of a multi-argument encoding
 (`abi.encode`, `abi.encodePacked`, `bytes.concat`, `string.concat`). Both solc 0.8.34 pipelines
@@ -8802,6 +8830,37 @@ private partial def isParameterizedCalldataBytesCall (j : Json) : M Bool := do
              baseTy.startsWith "contract " || baseTy.startsWith "interface ")
   return false
 
+/-- Whether the calldata slice `j` (a chain of `x[a:b]` over a calldata `bytes`
+value) may keep a pointer admitted by a signed tail check: its base is a `bytes[]`
+element, a calldata struct member, or a descriptor marked `signedTail`. A helper
+returning `bytes calldata` can only return calldata derived from its calldata
+arguments (or `msg.data`), so its result is signed-tail when one of those arguments
+may be. A root `bytes calldata` parameter (unsigned entry checks) and `msg.data`
+are not. -/
+private partial def sliceBaseSignedTail? (j : Json) : M Bool := do
+  let j ← unwrapBytesConversion (← stripParens j)
+  if (← mKind j) == "IndexRangeAccess" then
+    return ← sliceBaseSignedTail? (← mField j "baseExpression")
+  if ← isMsgDataNode j then return false
+  if (← mKind j) == "Identifier" then
+    let id ← refInt j
+    if id ≥ 0 then
+      if let some cb := (← get).calldataBytes.find? id.toNat then
+        return cb.signedTail
+    return true
+  if (← mKind j) == "FunctionCall" && optStr j "kind" == some "functionCall" then
+    let callee ← mField j "expression"
+    let receiver := if (← mKind callee) == "MemberAccess" then
+        (field? callee "expression").toList else []
+    for arg in receiver ++ (← mArr (← mField j "arguments")).toList do
+      let ty ← mType arg
+      if ty == "bytes calldata" || ty == "string calldata" || ty == "bytes calldata slice" then
+        if ← sliceBaseSignedTail? arg then return true
+      else if ty.contains "calldata" then
+        return true
+    return false
+  return true
+
 private partial def lowerCalldataSlice? (j : Json) : M (Option (Array Stmt × Expr × Expr × Bool × Bool)) := do
   let j ← stripParens j
   unless (← mKind j) == "IndexRangeAccess" do return none
@@ -9010,7 +9069,7 @@ private partial def lowerBytesToFixedBytes (arg : Json) (byteWidth : Nat) (at_ :
         []
     ]
     return { pre := stmts, expr := .localVar word }
-  let buf ← lowerEncodedBytes arg
+  let buf ← lowerEncodedBytes arg (encodeOnly := true)
   let ptr ← fresh
   let len ← fresh
   let word ← fresh
@@ -9149,7 +9208,7 @@ private partial def lowerStorageBytesWrite (name : String) (pre : Array Stmt)
     if let some (rPre, srcName, _, _) ← resolveStorageBytesTarget? right then
       if rPre.isEmpty && srcName == name then
         return pre
-  let buf ← lowerEncodedBytes right
+  let buf ← lowerEncodedBytes right (encodeOnly := true)
   modify fun e => { e with encodingMemory := true }
   let ptr ← fresh
   let newLen ← fresh
@@ -9773,11 +9832,38 @@ private partial def rootBytesElement? (j : Json) : M (Option (Array Stmt × Call
   let some cb := (← get).calldataBytes.find? sid | return none
   return some (pre, cb)
 
-/-- Encode complete admitted byte schemas, without name-based library rules. -/
-private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
+/-- A calldata `bytes`/`string` argument whose pointer passed a signed tail
+check (`signedTail`): a `bytes[]` element or a member of a calldata struct, as
+a descriptor, so the parameter binding (not the call site) decides whether it
+is converted to memory. Other expressions return `none`. -/
+private partial def signedTailCalldataBytes? (j : Json) :
+    M (Option (Array Stmt × CalldataBytesParam)) := do
+  let j ← stripParens j
+  if let some (pre, cb) ← rootBytesElement? j then
+    return if cb.inMemory then none else some (pre, cb)
+  unless (← mKind j) == "MemberAccess" do return none
+  unless (← mType (← mField j "expression")).startsWith "struct " do return none
+  let .abiBytesField id memberIndex pre ← lowerRef j | return none
+  let some mem := (← get).mems.find? id | return none
+  if !mem.calldataLocation then return none
+  let some schema := mem.schema | return none
+  let some (.bytesField _ isString) := schema[memberIndex]? | return none
+  let header ← fresh
+  let length ← fresh
+  let data ← fresh
+  let checks := AbiLowering.calldataBytesFieldHead
+    (.localVar (mem.abiStem ++ "_calldata")) memberIndex header length data
+  return some (pre ++ checks.toArray,
+    { param := "", offsetBinding := "", headerBinding := header, lengthBinding := length,
+      dataBinding := data, isString, signedTail := true })
+
+/-- Encode complete admitted byte schemas, without name-based library rules.
+`toMemory`: the consumer is one where via-IR converts a calldata value to memory
+(`calldataBytesConversionGuard`); consumers call `lowerEncodedBytes`. -/
+private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) : M EncodedBytes := do
   let j ← stripParens j
   if let some (elemPre, cb) ← rootBytesElement? j then
-    let buffer ← calldataBytesBuffer cb
+    let buffer ← calldataBytesBuffer cb toMemory
     return { buffer with pre := elemPre ++ buffer.pre }
   if let some (slicePre, offsetExpr, lenExpr, fromCalldata, isMsgData) ← lowerCalldataSlice? j then
     let pointer ← fresh
@@ -9804,7 +9890,15 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
             (readAbiDecodeWord fromCalldata (.add offsetExpr (.mul (.localVar copyIdx) (.literal 32)))) ]
     let copyStmt := Stmt.forEach copyIdx wordCount copyBody
     let tailClear ← zeroByteBufferTail (.localVar pointer) lenExpr wordCount
-    return { pre := slicePre ++ (alloc ++ [copyStmt]).toArray ++ tailClear, pointer := .localVar pointer, size := lenExpr }
+    -- A calldata slice keeps its base's pointer: a slice of a signed-tail base
+    -- can lie past `calldatasize` (every other slice is in bounds, so the check
+    -- cannot fire for it).
+    let signed := fromCalldata && !isMsgData && (← sliceBaseSignedTail? j)
+    let check ← calldataBytesConversionGuard (toMemory && signed) offsetExpr lenExpr
+    return { pre := slicePre ++ alloc.toArray ++ check ++ #[copyStmt] ++ tailClear, pointer := .localVar pointer,
+             size := lenExpr,
+             conversionCheck := if signed && !toMemory then
+               some (.le (.add offsetExpr lenExpr) .calldatasize) else none }
   -- The whole of `msg.data`, as a helper returning it already reads it.
   if ← isMsgDataNode j then
     return ← lowerMsgDataBuffer
@@ -9812,8 +9906,13 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
     let condNode ← mField j "condition"
     unless (← mType condNode) == "bool" do failAt condNode "conditional condition must be bool"
     let condVal ← atom (← lowerExpr condNode)
-    let mut yesBuf ← lowerEncodedBytes (← mField j "trueExpression")
-    let mut noBuf ← lowerEncodedBytes (← mField j "falseExpression")
+    -- A memory-typed conditional converts a calldata branch to memory when it
+    -- evaluates it (via-IR's `convert_array_..._to_t_bytes_memory_ptr`).
+    let condMemory := !(← mType j).contains "calldata"
+    let yesNode ← mField j "trueExpression"
+    let noNode ← mField j "falseExpression"
+    let mut yesBuf ← lowerEncodedBytesCore yesNode (toMemory || (condMemory && (← mType yesNode).contains "calldata"))
+    let mut noBuf ← lowerEncodedBytesCore noNode (toMemory || (condMemory && (← mType noNode).contains "calldata"))
     let bothOrEitherHeader := yesBuf.hasHeader || noBuf.hasHeader
     if bothOrEitherHeader && !yesBuf.hasHeader then
       yesBuf ← ensureHeaderedBytes yesBuf
@@ -9821,16 +9920,24 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
       noBuf ← ensureHeaderedBytes noBuf
     let ptr ← fresh
     let size ← fresh
-    let yesStmts := yesBuf.pre ++ #[.assignVar ptr yesBuf.pointer, .assignVar size yesBuf.size]
-    let noStmts := noBuf.pre ++ #[.assignVar ptr noBuf.pointer, .assignVar size noBuf.size]
-    let stmts := condVal.pre ++ #[
+    -- A deferred conversion check of either branch, captured over the chosen branch.
+    let pending := yesBuf.conversionCheck.isSome || noBuf.conversionCheck.isSome
+    let ok ← if pending then fresh else pure ""
+    let capture := fun (check : Option Expr) =>
+      if pending then #[Stmt.assignVar ok (check.getD (.literal 1))] else #[]
+    let yesStmts := yesBuf.pre ++ #[.assignVar ptr yesBuf.pointer, .assignVar size yesBuf.size] ++
+      capture yesBuf.conversionCheck
+    let noStmts := noBuf.pre ++ #[.assignVar ptr noBuf.pointer, .assignVar size noBuf.size] ++
+      capture noBuf.conversionCheck
+    let stmts := condVal.pre ++ (if pending then #[Stmt.letVar ok (.literal 1)] else #[]) ++ #[
       .letVar ptr (.literal 0),
       .letVar size (.literal 0),
       .ite condVal.expr yesStmts.toList noStmts.toList
     ]
     return { hasHeader := yesBuf.hasHeader && noBuf.hasHeader, pre := stmts, pointer := .localVar ptr, size := .localVar size,
              shortStringAlloc := yesBuf.shortStringAlloc || noBuf.shortStringAlloc,
-             ownedFresh := yesBuf.ownedFresh && noBuf.ownedFresh }
+             ownedFresh := yesBuf.ownedFresh && noBuf.ownedFresh,
+             conversionCheck := if pending then some (.localVar ok) else none }
   if (← mKind j) == "Literal" then
     unless optStr j "kind" == some "hexString" || optStr j "kind" == some "string" ||
         optStr j "kind" == some "unicodeString" do
@@ -9867,11 +9974,15 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
           let wordCount := Expr.div (.add (.localVar length) (.literal 31)) (.literal 32)
           modify fun e => { e with encodingMemory := true }
           let alloc := AbiEncoding.reserve pointer finish (.mul (.literal 32) wordCount)
+          -- The member's pointer passed a signed tail check (`calldataBytesFieldHead`).
+          let check ← calldataBytesConversionGuard toMemory (.localVar data) (.localVar length)
           let copyStmt := Stmt.forEach copyIdx wordCount
             [.mstore (.add (.localVar pointer) (.mul (.localVar copyIdx) (.literal 32)))
               (.calldataload (.add (.localVar data) (.mul (.localVar copyIdx) (.literal 32))))]
-          return { pre := pre ++ checks.toArray ++ (alloc ++ [copyStmt]).toArray,
-                   pointer := .localVar pointer, size := .localVar length }
+          return { pre := pre ++ checks.toArray ++ alloc.toArray ++ check ++ #[copyStmt],
+                   pointer := .localVar pointer, size := .localVar length,
+                   conversionCheck := if toMemory then none else
+                     some (.le (.add (.localVar data) (.localVar length)) .calldatasize) }
         else
           let bytesPtr ← fresh
           let length ← fresh
@@ -9912,7 +10023,7 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
           modify fun e =>
             if e.unheaderedByteDataBindings.contains cb.memoryPointer then e
             else { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push cb.memoryPointer }
-        return ← calldataBytesBuffer cb
+        return ← calldataBytesBuffer cb toMemory
       if let some (name, slotExpr, _) := (← get).storageBytesVars.find? id.toNat then
         return ← lowerStorageBytesRead #[] name slotExpr j
     let some decl := (← get).stateVars.find? id.toNat
@@ -9949,7 +10060,7 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
       let args ← mArr (← mField j "arguments")
       unless args.size == 1 do failAt j s!"{ty} conversion expects one argument"
       let innerTy ← mType args[0]!
-      let res ← lowerEncodedBytes args[0]!
+      let res ← lowerEncodedBytesCore args[0]! toMemory
       if (ty == "bytes" || ty == "bytes memory") &&
           (innerTy == "string" || innerTy == "string memory") then
         let rec convPtrVars : Expr → List String
@@ -10041,7 +10152,7 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
         if ← isParameterizedCalldataBytesCall j then
           let (fnId, vals) ← resolveCallTargetAndArgs j
           let (cpre, cb) ← inlineCalldataBytesFn fnId vals j
-          let buf ← calldataBytesBuffer cb
+          let buf ← calldataBytesBuffer cb toMemory
           return { buf with pre := cpre ++ buf.pre }
         let names ← mArr (← mField j "names")
         unless names.isEmpty do failAt j "named call arguments are outside this slice"
@@ -10272,6 +10383,19 @@ private partial def lowerEncodedBytes (j : Json) : M EncodedBytes := do
     failAt callee "unsupported ABI encoding builtin"
   lowerAbiEncodeArgs args (orderedEffects := true)
 
+/-- `lowerEncodedBytesCore` for a consumer that declares what it does with the value:
+`toMemory` (it converts it to memory: the via-IR check is emitted inline) or
+`encodeOnly` (it reads, ABI-encodes or stores it without converting,
+or defers the check to a parameter binding through `EncodedBytes.conversionCheck`).
+A consumer that declares neither and copies calldata reached through a signed tail
+check rejects under via-IR: whether solc converts it there is not modelled. -/
+private partial def lowerEncodedBytes (j : Json) (toMemory : Bool := false)
+    (encodeOnly : Bool := false) : M EncodedBytes := do
+  let buf ← lowerEncodedBytesCore j toMemory
+  if buf.conversionCheck.isSome && !encodeOnly && (← get).viaIR then
+    failAt j "a calldata bytes or string value reached through a signed tail check, used where its via-IR conversion to memory is not modelled, is outside this slice"
+  return buf
+
 /-- A dynamic storage array of ABI scalars (a state variable, a storage pointer
 local or a struct member) copied into a fresh memory array, as solc copies a
 storage array it ABI-encodes (`copyStorageDynamicArrayToMemory`, the copy of
@@ -10437,7 +10561,8 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
           if (ty == "bytes" || ty == "bytes memory" || ty == "string" || ty == "string memory") &&
               (args.extract (argIdx + 1) args.size).any (memoryWriteIn · (← get)) then
             failAt arg "memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported"
-        let buf ← lowerEncodedBytes arg
+        -- A return tuple (`memoryCopy`) assigns `bytes memory` results first: not modelled.
+        let buf ← lowerEncodedBytes arg (encodeOnly := !memoryCopy)
         let ptrVal ← if isAtom buf.pointer then pure { pre := #[], expr := buf.pointer } else atom { pre := #[], expr := buf.pointer }
         let sizeVal ← if isAtom buf.size then pure { pre := #[], expr := buf.size } else atom { pre := #[], expr := buf.size }
         pre := pre ++ buf.pre ++ ptrVal.pre ++ sizeVal.pre
@@ -11064,7 +11189,10 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (spre, storageName, slotExpr, _) ← resolveStorageBytesTarget? arg then
         vals := vals.push (.storageBytes (storageName, slotExpr, spre) true)
         continue
-      let buf ← lowerEncodedBytes arg
+      if let some (cpre, cb) ← signedTailCalldataBytes? arg then
+        vals := vals.push (.calldataBytes cb cpre)
+        continue
+      let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.stringBuffer buf)
     else if argTy == "bytes calldata slice" then
       -- `data[a:b]` passed to a helper: solc's range checks (plain empty
@@ -11076,9 +11204,14 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if isMsgData then failAt arg "msg.data slices as helper arguments are unsupported"
       match fromCalldata, offExpr, lenExpr with
       | true, .localVar offBinding, .localVar lenBinding =>
+          -- The slice keeps its base's pointer (`sliceBaseSignedTail?`): the
+          -- binding of a memory parameter and later conversions of a calldata
+          -- parameter run solc's conversion check when it may have passed a
+          -- signed tail check.
+          let signedTail ← sliceBaseSignedTail? arg
           let desc : CalldataBytesParam :=
             { param := "", offsetBinding := "", headerBinding := "",
-              lengthBinding := lenBinding, dataBinding := offBinding }
+              lengthBinding := lenBinding, dataBinding := offBinding, signedTail }
           vals := vals.push (.calldataBytes desc slicePre)
       | false, _, _ =>
           -- A slice of a memory-backed `bytes calldata` value (a conditional
@@ -11106,7 +11239,10 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (spre, storageName, slotExpr, _) ← resolveStorageBytesTarget? arg then
         vals := vals.push (.storageBytes (storageName, slotExpr, spre) false)
         continue
-      let buf ← lowerEncodedBytes arg
+      if let some (cpre, cb) ← signedTailCalldataBytes? arg then
+        vals := vals.push (.calldataBytes cb cpre)
+        continue
+      let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.byteBuffer buf)
     else if argTy.startsWith "function (" then
       let (fpre, ptr) ← lowerFnPtrInit arg
@@ -11153,14 +11289,14 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
         pre := pre ++ buf.pre ++ #[.letVar ptrBinding buf.pointer, .letVar sizeBinding buf.size]
         out := out.push (.byteBuffer { hasHeader := buf.hasHeader, pre := #[], pointer := .localVar ptrBinding,
                                        size := .localVar sizeBinding, shortStringAlloc := buf.shortStringAlloc,
-                                       ownedFresh := buf.ownedFresh })
+                                       ownedFresh := buf.ownedFresh, conversionCheck := buf.conversionCheck })
     | .stringBuffer buf =>
         let ptrBinding ← fresh
         let sizeBinding ← fresh
         pre := pre ++ buf.pre ++ #[.letVar ptrBinding buf.pointer, .letVar sizeBinding buf.size]
         out := out.push (.stringBuffer { hasHeader := buf.hasHeader, pre := #[], pointer := .localVar ptrBinding,
                                          size := .localVar sizeBinding, shortStringAlloc := buf.shortStringAlloc,
-                                         ownedFresh := buf.ownedFresh })
+                                         ownedFresh := buf.ownedFresh, conversionCheck := buf.conversionCheck })
     | .calldataBytes desc cpre =>
         pre := pre ++ cpre
         out := out.push (.calldataBytes desc #[])
@@ -12108,7 +12244,7 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
   let value ← atom (← lowerConverted "uint256" valueNode)
-  let payload ← lowerEncodedBytes dataNode
+  let payload ← lowerEncodedBytes dataNode (encodeOnly := true)
   let payloadPtr ← atom { pre := payload.pre, expr := payload.pointer }
   let payloadSize ← atom { pre := #[], expr := payload.size }
   let result ← fresh
@@ -12278,7 +12414,7 @@ private partial def lowerLowLevelStaticcall (call member : Json) :
   let target ← convert "address" (← mType (← mField member "expression"))
     (← lowerExpr (← mField member "expression")) member
   let targetVar ← fresh
-  let payload ← lowerEncodedBytes payloadNode
+  let payload ← lowerEncodedBytes payloadNode (encodeOnly := true)
   let inPtr ← fresh
   let inSize ← fresh
   let success ← fresh
@@ -12325,7 +12461,7 @@ private partial def lowerCall (j : Json) : M Val := do
       if calleeId == -8 then
         let args ← mArr (← mField j "arguments")
         unless args.size == 1 do failAt j "keccak256 requires one byte buffer"
-        let bytes ← lowerEncodedBytes args[0]!
+        let bytes ← lowerEncodedBytes args[0]! (toMemory := true)
         return { pre := bytes.pre, expr := .keccak256 bytes.pointer bytes.size }
       if calleeId == -2 || calleeId == -16 then
         let isMul := calleeId == -16
@@ -12445,7 +12581,14 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
       normalized := normalized.push norm
     pure normalized
   else pure args
-  let (atomPre, args) ← if linkedCall then atomizeCallArgs args else pure (#[], args)
+  -- solc converts calldata `bytes`/`string` arguments for memory parameters after
+  -- evaluating every argument: under via-IR, a binding that may run the conversion
+  -- check (`calldataBytesConversionGuard`) runs after all argument effects.
+  let convertsLate := (← get).viaIR && args.any fun
+    | .byteBuffer buf | .stringBuffer buf => buf.conversionCheck.isSome
+    | .calldataBytes desc _ => desc.signedTail
+    | _ => false
+  let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
   let mut pre : Array Stmt := atomPre
   -- A caller's `<name>.slot` names its own storage parameter or local, which is out of
   -- scope in the callee; state variable slots are rebound per assembly block.
@@ -12673,6 +12816,13 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let location := optStr p "storageLocation" |>.getD "default"
         unless pty == "bytes" && (location == "memory" || (location == "calldata" && argTy == "bytes calldata")) do
           failAt p "byte buffer argument requires a bytes memory parameter"
+        -- A computed calldata value over a signed-tail pointer: solc converts it
+        -- here, after every argument (`EncodedBytes.conversionCheck`); bound to a
+        -- calldata parameter, the helper's later conversions would lose the check.
+        if buffer.conversionCheck.isSome && (← get).viaIR && !linkedCall && location != "memory" then
+          failAt argNode "a computed calldata bytes value reached through a signed tail check, bound to a bytes calldata parameter, is outside this slice under via-IR"
+        let deferred ← if location == "memory" && !linkedCall then
+          deferredConversionGuard buffer.conversionCheck else pure #[]
         if linkedCall && location == "memory" then
           if buffer.shortStringAlloc then
             failAt argNode "ShortStrings assembly-allocated buffer passed to or returned from a linked library call is outside this slice"
@@ -12690,7 +12840,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           let buffer ← if location == "memory" then ensureHeaderedBytes buffer else pure buffer
           let ptrBinding ← freshFor (if pname == "" then "bytes_ptr" else pname)
           let sizeBinding ← fresh
-          pre := pre ++ buffer.pre ++ #[.letVar ptrBinding buffer.pointer, .letVar sizeBinding buffer.size]
+          pre := pre ++ buffer.pre ++ deferred ++ #[.letVar ptrBinding buffer.pointer, .letVar sizeBinding buffer.size]
           let retained : EncodedBytes :=
             { hasHeader := buffer.hasHeader, pre := #[], pointer := .localVar ptrBinding, size := .localVar sizeBinding,
               shortStringAlloc := buffer.shortStringAlloc }
@@ -12733,9 +12883,10 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         else
           unless pty == "string" && location == "memory" do
             failAt p "string buffer argument requires a string memory parameter"
+          let deferred ← if !linkedCall then deferredConversionGuard buffer.conversionCheck else pure #[]
           let ptrBinding ← freshFor (if pname == "" then "str_ptr" else pname)
           let sizeBinding ← fresh
-          pre := pre ++ buffer.pre ++ #[.letVar ptrBinding buffer.pointer, .letVar sizeBinding buffer.size]
+          pre := pre ++ buffer.pre ++ deferred ++ #[.letVar ptrBinding buffer.pointer, .letVar sizeBinding buffer.size]
           let retained : EncodedBytes :=
             { hasHeader := buffer.hasHeader, pre := #[], pointer := .localVar ptrBinding, size := .localVar sizeBinding,
               shortStringAlloc := buffer.shortStringAlloc }
@@ -12787,7 +12938,13 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
                 (.calldataload (.add (.localVar descriptor.dataBinding) (.mul (.localVar copyIdx) (.literal 32))))]
             let sizeStmt := Stmt.letVar size (.localVar descriptor.lengthBinding)
             let tailClear ← zeroByteBufferTail (.localVar pointer) (.localVar size) wordCount
-            pre := pre ++ effects ++ (alloc ++ [hdrStore, ptrBind, copyStmt, sizeStmt]).toArray ++ tailClear
+            -- Binding a `bytes`/`string memory` parameter converts the calldata value
+            -- (a linked library call ABI-encodes it instead): solc's check follows
+            -- the allocation and the length store.
+            let check ← calldataBytesConversionGuard (descriptor.signedTail && !linkedCall)
+              (.localVar descriptor.dataBinding) (.localVar descriptor.lengthBinding)
+            pre := pre ++ effects ++ (alloc ++ [hdrStore, ptrBind]).toArray ++ check ++
+              #[copyStmt, sizeStmt] ++ tailClear
             pure ({ hasHeader := !descriptor.isString, pre := #[], pointer := .localVar pointer, size := .localVar size } : EncodedBytes)
           if descriptor.isString then
             modify fun e =>
@@ -13361,7 +13518,7 @@ private partial def lowerStringHelperStmts (stmts : List Json) : M EncodedBytes 
           if ← isMsgDataNode retExpr then
             lowerMsgDataBuffer
           else
-            lowerEncodedBytes retExpr
+            lowerEncodedBytes retExpr (toMemory := true)
       | "RevertStatement" =>
           let revStmts ← lowerRevert s
           return { pre := revStmts, pointer := .literal 0, size := .literal 0 }
@@ -14657,7 +14814,8 @@ private partial def lowerCalldataBytesExpr (j : Json) : M (Array Stmt × Calldat
     let some (effects, .localVar off, .localVar len, true, false) ← lowerCalldataSlice? j
       | failAt j "expected a slice of a calldata parameter"
     return (effects, { param := "", offsetBinding := "", headerBinding := "",
-                       dataBinding := off, lengthBinding := len })
+                       dataBinding := off, lengthBinding := len,
+                       signedTail := ← sliceBaseSignedTail? j })
   if ← isParameterizedCalldataBytesCall j then
     let (fnId, vals) ← resolveCallTargetAndArgs j
     return ← inlineCalldataBytesFn fnId vals j
@@ -17699,7 +17857,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
             failAt s "bare helper returns are unsupported"
         else if let some (ptrBinding, ty) := (← get).helperResult then
           if ty == namedBytesResultMarker then
-            let rawBuf ← lowerEncodedBytes expression
+            let rawBuf ← lowerEncodedBytes expression (toMemory := true)
             let buf ← ensureHeaderedBytes rawBuf
             let sizeBinding := (← get).helperBytesSize
             pure (buf.pre ++ #[.assignVar ptrBinding buf.pointer, .assignVar sizeBinding buf.size],
@@ -18402,6 +18560,10 @@ private partial def lowerBytesMemberWord (arg : Json) : M (Array Stmt × Expr) :
       | failAt arg "unsupported calldata slice struct member"
     if isMsgData then
       failAt arg "msg.data slice struct member must start at or after offset 4"
+    -- A struct constructor converts the member to memory; for a signed-tail pointer
+    -- via-IR's conversion check (and its order) is not modelled here.
+    if fromCalldata && (← get).viaIR && (← sliceBaseSignedTail? arg) then
+      failAt arg "a calldata bytes value reached through a signed tail check, as a memory struct member, is outside this slice under via-IR"
     let (copyPre, header) ← copyToLengthPrefixed fromCalldata off len
     return (slicePre ++ copyPre, header)
   if (← mKind arg) == "Conditional" then
@@ -18427,6 +18589,8 @@ private partial def lowerBytesMemberWord (arg : Json) : M (Array Stmt × Expr) :
     if cb.inMemory then
       recordStoredSite (.localVar cb.memoryPointer) inner
       return (elemPre, .localVar cb.memoryPointer)
+    if cb.signedTail && (← get).viaIR then
+      failAt inner "a calldata bytes value reached through a signed tail check, as a memory struct member, is outside this slice under via-IR"
     let (copyPre, header) ← copyToLengthPrefixed true (.localVar cb.dataBinding) (.localVar cb.lengthBinding)
     return (elemPre ++ copyPre, header)
   if (← mKind inner) == "Identifier" then
@@ -18437,6 +18601,8 @@ private partial def lowerBytesMemberWord (arg : Json) : M (Array Stmt × Expr) :
           recordStoredSite (.localVar cb.memoryPointer) inner
           return (#[], .localVar cb.memoryPointer)
         if !cb.inMemory && !cb.isString then
+          if cb.signedTail && (← get).viaIR then
+            failAt inner "a calldata bytes value reached through a signed tail check, as a memory struct member, is outside this slice under via-IR"
           return ← copyToLengthPrefixed true (.localVar cb.dataBinding) (.localVar cb.lengthBinding)
       if let some buf := (← get).byteBuffers.find? id.toNat then
         unless buf.hasHeader do
@@ -18456,6 +18622,9 @@ private partial def lowerBytesMemberWord (arg : Json) : M (Array Stmt × Expr) :
         let some (.bytesField _ false) := schema[memberIndex]?
           | failAt inner "expected a schema-checked ABI bytes field"
         if mem.calldataLocation then
+          -- A calldata struct member's pointer passed a signed tail check.
+          if (← get).viaIR then
+            failAt inner "a calldata bytes value reached through a signed tail check, as a memory struct member, is outside this slice under via-IR"
           let header ← fresh
           let length ← fresh
           let data ← fresh
@@ -19764,7 +19933,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                   rTy.startsWith "literal_string " ||
                   (isStringTarget && (rTy == "string memory" || rTy == "string calldata" ||
                     rTy == "string storage ref" || rTy.startsWith "literal_string ")) then
-                let rawRhs ← lowerEncodedBytes right
+                let rawRhs ← lowerEncodedBytes right (toMemory := true)
                 let rhsBuf ← if !isStringTarget then ensureHeaderedBytes rawRhs else pure rawRhs
                 if rhsBuf.shortStringAlloc then
                   modify fun e =>
@@ -21047,7 +21216,7 @@ private partial def lowerRevertMessageBuffer (message : Json) : M EncodedBytes :
   -- Storage string messages have no differential fixture in this slice.
   unless ty == "string memory" || ty == "string calldata" do
     failAt message s!"unsupported revert message type {ty}"
-  let buffer ← lowerEncodedBytes message
+  let buffer ← lowerEncodedBytes message (encodeOnly := true)
   let pointer ← atom { pre := #[], expr := buffer.pointer }
   let size ← atom { pre := #[], expr := buffer.size }
   return { pre := buffer.pre ++ pointer.pre ++ size.pre, pointer := pointer.expr, size := size.expr }
@@ -21808,7 +21977,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         unless (← mType dataDecl) == "bytes" &&
             optStr dataDecl "storageLocation" == some "memory" do
           failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
-      let payloadBuf ← lowerEncodedBytes payload
+      let payloadBuf ← lowerEncodedBytes payload (encodeOnly := true)
       let successVar ← if successDecl.isNull then fresh else freshFor (← mStr (← mField successDecl "name"))
       let mut out := payloadBuf.pre.push
         (.ecm (Compiler.ECM.YulMemoryDelegateCall.module successVar)
@@ -22210,7 +22379,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     -- `bytes memory data = account.code;` copies the code into a fresh buffer.
     let buffer ← if !isString && (← isAddressCodeAccess (← stripParens init)) then
         lowerExtCodeCopy (← stripParens init)
-      else lowerEncodedBytes init
+      else lowerEncodedBytes init (toMemory := true)
     let pointer ← freshFor name
     let size ← fresh
     if isString then
@@ -23839,7 +24008,8 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             else
               failAt expr "fixed-size array return requires an inline array or fixed array snapshot"
           else if env.rootDynamicBytesReturn.isSome && (← canLowerDynamicBytesReturnExpr expr) then
-            let buf ← lowerEncodedBytes expr
+            let buf ← lowerEncodedBytes expr (toMemory := env.rootDynamicBytesReturnMemory)
+              (encodeOnly := !env.rootDynamicBytesReturnMemory)
             let stem ← fresh
             let memStem := s!"_verity_memret_{stem}"
             let dataBinding := s!"{memStem}_data_offset"
@@ -24497,6 +24667,9 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   let flatStructRet? ← functionFlatStructReturnType? fn
   let msgDataRet ← functionMsgDataReturn? fn
   let dynamicBytesRet? ← functionDynamicBytesReturn? fn
+  let dynamicBytesRetMemory ← do
+    let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+    pure (rets.size == 1 && optStr rets[0]! "storageLocation" == some "memory")
   let dynamicStructRet? ← functionDynamicStructReturn? fn
   let dynamicTupleRet? ← functionDynamicTupleReturn? fn
   let rootReturnTypes ← returns.mapM mType
@@ -24594,6 +24767,7 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
              rootFlatStructReturn := rootFlatStructState?,
              rootMsgDataReturn := msgDataRet,
              rootDynamicBytesReturn := dynamicBytesRet?,
+             rootDynamicBytesReturnMemory := dynamicBytesRetMemory,
              rootDynamicStructReturn := dynamicStructRet?,
              forwardingBytesTuple := dynamicTupleRet?.isSome && rootReturnTypes.size == 2 &&
                rootReturnTypes[1]? == some "bytes" && containsForwardedReturn body,

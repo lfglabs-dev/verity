@@ -1106,6 +1106,19 @@ MUTANTS.update({
         'materializeFromCalldata calldataPointer stem schema (wrapper := false)',
         'materializeFromCalldata calldataPointer stem schema (wrapper := true)'),
 })
+# Signed-tail calldata `bytes` converted to memory: via-IR's
+# `add(data, len) <= calldatasize()` check emitted for the wrong pipeline, and a
+# `bytes[]` element not marked as signed-tail. Each is killed by the first
+# wrapped-offset call (`elementHash` with offset 2^255, the fourth call), well
+# inside the 200-transaction budget.
+MUTANTS.update({
+    'import-calldata-bytes-conversion-pipeline': (
+        'if convert && (← get).viaIR then',
+        'if convert && !(← get).viaIR then'),
+    'import-calldata-bytes-element-signed-tail': (
+        'lengthBinding := elemLength, dataBinding := elemData, signedTail := true }',
+        'lengthBinding := elemLength, dataBinding := elemData, signedTail := false }'),
+})
 # Synthetic construct fixtures: a one-slot footprint for static-array struct members and the
 # nested struct mapping's member slot one word off each diverge on A/B/C. Storing the dirty
 # Yul word into a `bool` / `address` local instead of its cleanup is an equivalent mutant under
@@ -1150,6 +1163,8 @@ ROOT_PARAM_MUTANT_FIXTURES = {
     'import-root-param-bytes-element-bound': 'BytesArrayParamSequence',
     'import-root-param-bytes-element-base': 'BytesArrayParamSequence',
     'import-root-param-lowering-memory-wrapper': 'StructArrayParamSequence',
+    'import-calldata-bytes-conversion-pipeline': 'CalldataBytesWrappedOffsetSequence',
+    'import-calldata-bytes-element-signed-tail': 'CalldataBytesWrappedOffsetSequence',
 }
 
 
