@@ -1815,13 +1815,15 @@ def run(directory, output, name):
         argv.extend(['--change-prefix', *map(str, SYNTHETIC_STORAGE_PREFIX)])
     if name in ROOT_PARAM_MUTANT_FIXTURES:
         # The deterministic root-parameter call list (`check_stateful.ROOT_PARAM_CALLS`)
-        # runs first. For StructBytesArrayParamSequence the first 200 calls hold
-        # every registered mutant's killing input, deterministically: the first
-        # `nodeAt` (call 4) kills ...-dynamic-struct-element-base, the wrapped
-        # field offset (call 63) ...-dynamic-struct-field-signed-tail, the
-        # backwards element offset under `countMemory` (call 107)
-        # ...-lowering-dynamic-struct-offset-bound, and the truncated element
-        # head under `digestAll` (call 126) ...-dynamic-struct-tail-bound.
+        # runs first. For StructBytesArrayParamSequence the 200 transactions (the
+        # `change`/`fail`/`read` prefix, then call-list position k at transaction
+        # k + 3) hold every registered mutant's killing input, deterministically:
+        # ...-dynamic-struct-element-base at call 11 (`digestAll`, one element),
+        # ...-dynamic-struct-field-signed-tail at call 63 (wrapped `bytes` field
+        # offset under `nodeAt`), ...-lowering-dynamic-struct-offset-bound at
+        # call 64 (element offset 2^256 - 64 under `countMemory`) and
+        # ...-dynamic-struct-tail-bound at call 128 (truncated element head under
+        # `digestAll`).
         # Shrinking a longer sequence exceeds MUTANT_BUILD_TIMEOUT.
         argv[argv.index('--transactions') + 1] = '200'
     environment = dict(os.environ)

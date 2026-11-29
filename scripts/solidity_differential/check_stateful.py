@@ -593,6 +593,11 @@ def _struct_bytes_array_param_calls():
     # First wrapped-field case (the field-signed-tail mutant's killing input):
     # `nodeAt` with the first `bytes` field offset 2^255 reverts only under via-IR.
     calls.append((at_sigs[0], [64, 0] + patch(5, 1 << 255)[1:]))
+    # A backwards element offset 2^256 - 64 for a memory copy: the element then
+    # starts in the head words, reads well-formed fields, and only the eager
+    # copy's 64-bit offset bound rejects it (the offset-bound mutant's killing input).
+    for sig in (sigs[1], all_sigs[1]):
+        calls.append((sig, patch(2, (1 << 256) - 64)))
     malformed = (
         [4096] + good,                                 # array offset past calldata
         [1 << 64] + good,                              # array offset beyond 64 bits
