@@ -37,6 +37,9 @@ allow = [
   "Verity.keccak256_lit_empty_val._native.native_decide.ax_*",
   "Compiler.Proofs.IRGeneration.ContractFeatureTest.*._native.native_decide.ax_*",
   "Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.*._native.native_decide.ax_*",
+  # Their `private` declarations: Lean names those `_private.<module>.0.<name>`.
+  "_private.Compiler.Proofs.IRGeneration.ContractFeatureTest.0.Compiler.Proofs.IRGeneration.ContractFeatureTest.*._native.native_decide.ax_*",
+  "_private.Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.0.Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.*._native.native_decide.ax_*",
   "KeccakEngine.Test.*._native.native_decide.ax_*",
 ]
 
