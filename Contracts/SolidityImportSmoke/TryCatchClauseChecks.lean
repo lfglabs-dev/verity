@@ -230,14 +230,7 @@ private def payloads : List (Bool × List UInt8) := [
   -- 29: panic-long
   (true, (hx ("4e487b71ffffffffffffffffffffffffffffffffffffffffffffffffffffffff" ++
     "ffffffff00000000000000000000000000000000000000000000000000000000" ++
-    "000000000000000000000000"))),
-  -- 30: error-0x43-offset-zero
-  (true, (hx ("08c379a000000000000000000000000000000000000000000000000000000000" ++
-    "0000000000000000000000000000000000000000000000000000000000000000" ++
-    "000000"))),
-  -- 31: panic-0x24-trailing-zero
-  (true, (hx ("4e487b7100000000000000000000000000000000000000000000000000000000" ++
-    "00000000")))
+    "000000000000000000000000")))
 ]
 
 private def account (index : Nat) : Nat := 0xa000 + index
@@ -696,6 +689,40 @@ private def agrees (name : String) (target : Nat)
   (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
     4, 7,
     0, 0)
+-- error-0x43-offset-zero
+#guard agrees "errorOrAll" (account 13)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000003"),
+    1, 3,
+    0, 1)
+-- error-0x43-offset-zero
+#guard agrees "errorOnly" (account 13)
+  (false, (hx ("08c379a000000000000000000000000000000000000000000000000000000000" ++
+    "0000000000000000000000000000000000000000000000000000000000000000" ++
+    "000000")),
+    0, 0,
+    0, 0)
+-- error-0x43-offset-zero
+#guard agrees "panicOrBytes" (account 13)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000813"),
+    1, 0,
+    0x46cffbce40c348db651133c1c38a90e55956791d9182c83356a667b6fc144eba, 0)
+-- error-0x43-offset-zero
+#guard agrees "three" (account 13)
+  (true, (hx "00000000000000000000000000000000000000000000000000000000000013cb"),
+    1, 0,
+    0x3b95400feba1e66416732534b257a7265d7062f3f2df5a9360ade0e4784e24eb, 0)
+-- error-0x43-offset-zero
+#guard agrees "unnamed" (account 13)
+  (false, (hx ("08c379a000000000000000000000000000000000000000000000000000000000" ++
+    "0000000000000000000000000000000000000000000000000000000000000000" ++
+    "000000")),
+    0, 0,
+    0, 0)
+-- error-0x43-offset-zero
+#guard agrees "viaHelper" (account 13)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
+    4, 7,
+    0, 0)
 -- error-0x44
 #guard agrees "errorOrAll" (account 14)
   (true, (hx "0000000000000000000000000000000000000000000000000000000000000002"),
@@ -847,6 +874,37 @@ private def agrees (name : String) (target : Nat)
     0, 0)
 -- panic-short
 #guard agrees "viaHelper" (account 18)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
+    4, 7,
+    0, 0)
+-- panic-0x24-zero
+#guard agrees "errorOrAll" (account 19)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000003"),
+    1, 3,
+    0, 1)
+-- panic-0x24-zero
+#guard agrees "errorOnly" (account 19)
+  (false, (hx ("4e487b7100000000000000000000000000000000000000000000000000000000" ++
+    "00000000")),
+    0, 0,
+    0, 0)
+-- panic-0x24-zero
+#guard agrees "panicOrBytes" (account 19)
+  (true, (hx "00000000000000000000000000000000000000000000000000000000000003e8"),
+    1, 0,
+    0, 0)
+-- panic-0x24-zero
+#guard agrees "three" (account 19)
+  (true, (hx "0000000000000000000000000000000000000000000000000000000000000fa0"),
+    1, 0,
+    0, 0)
+-- panic-0x24-zero
+#guard agrees "unnamed" (account 19)
+  (true, (hx "000000000000000000000000000000000000000000000000000000000000000a"),
+    1, 0,
+    0, 0)
+-- panic-0x24-zero
+#guard agrees "viaHelper" (account 19)
   (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
     4, 7,
     0, 0)
@@ -1163,71 +1221,6 @@ private def agrees (name : String) (target : Nat)
     0, 0)
 -- panic-long
 #guard agrees "viaHelper" (account 29)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
-    4, 7,
-    0, 0)
--- error-0x43-offset-zero
-#guard agrees "errorOrAll" (account 13)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000003"),
-    1, 3,
-    0, 1)
--- error-0x43-offset-zero
-#guard agrees "errorOnly" (account 13)
-  (false, (hx ("08c379a000000000000000000000000000000000000000000000000000000000" ++
-    "0000000000000000000000000000000000000000000000000000000000000000" ++
-    "000000")),
-    0, 0,
-    0, 0)
--- error-0x43-offset-zero
-#guard agrees "panicOrBytes" (account 13)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000813"),
-    1, 0,
-    0x46cffbce40c348db651133c1c38a90e55956791d9182c83356a667b6fc144eba, 0)
--- error-0x43-offset-zero
-#guard agrees "three" (account 13)
-  (true, (hx "00000000000000000000000000000000000000000000000000000000000013cb"),
-    1, 0,
-    0x3b95400feba1e66416732534b257a7265d7062f3f2df5a9360ade0e4784e24eb, 0)
--- error-0x43-offset-zero
-#guard agrees "unnamed" (account 13)
-  (false, (hx ("08c379a000000000000000000000000000000000000000000000000000000000" ++
-    "0000000000000000000000000000000000000000000000000000000000000000" ++
-    "000000")),
-    0, 0,
-    0, 0)
--- error-0x43-offset-zero
-#guard agrees "viaHelper" (account 13)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
-    4, 7,
-    0, 0)
--- panic-0x24-trailing-zero
-#guard agrees "errorOrAll" (account 31)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000003"),
-    1, 3,
-    0, 1)
--- panic-0x24-trailing-zero
-#guard agrees "errorOnly" (account 31)
-  (false, (hx ("4e487b7100000000000000000000000000000000000000000000000000000000" ++
-    "00000000")),
-    0, 0,
-    0, 0)
--- panic-0x24-trailing-zero
-#guard agrees "panicOrBytes" (account 31)
-  (true, (hx "00000000000000000000000000000000000000000000000000000000000003e8"),
-    1, 0,
-    0, 0)
--- panic-0x24-trailing-zero
-#guard agrees "three" (account 31)
-  (true, (hx "0000000000000000000000000000000000000000000000000000000000000fa0"),
-    1, 0,
-    0, 0)
--- panic-0x24-trailing-zero
-#guard agrees "unnamed" (account 31)
-  (true, (hx "000000000000000000000000000000000000000000000000000000000000000a"),
-    1, 0,
-    0, 0)
--- panic-0x24-trailing-zero
-#guard agrees "viaHelper" (account 31)
   (true, (hx "0000000000000000000000000000000000000000000000000000000000000007"),
     4, 7,
     0, 0)
