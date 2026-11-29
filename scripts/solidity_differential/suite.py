@@ -284,7 +284,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--output', str(output / f'value-call-post-state-{case}')]))
     # Four solc/pipeline cells, re-entering callees (#2842).
     checks.append(('nonview-typed-call', ['-m', 'solidity_differential.check_nonview_typed_call',
-        '--transactions', '96', '--seed', str(seed), '--output', str(output / 'nonview-typed-call')]))
+        '--transactions', '144', '--seed', str(seed), '--output', str(output / 'nonview-typed-call')]))
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))

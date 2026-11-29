@@ -2,9 +2,11 @@
 
 `NonviewTypedCallSequence.sol` (#2842) makes `nonpayable` typed interface calls in the shapes the
 importer admits beyond the one-parameter callback: a parameterless call returning one word
-(`zeroParam`), a discarded word and a discarded `bool` (`ignoredWord`, `ignoredBool`), a two-word
-static return `(uint256, address)` (`multiWord`) and a conditional whose arms are that call and a
-`view` call (`conditional`). Every entry point reads `total` after the call and writes `seen`.
+(`zeroParam`), a discarded word and a discarded `bool` (`ignoredWord`, `ignoredBool`), one `address`
+word (`ownerWord`), a compound assignment and a mapping write keyed by storage (`compound`,
+`mappingKey`), a two-word static return `(uint256, address)` (`multiWord`) and a conditional whose
+arms are that call and a `view` call (`conditional`). Every entry point reads or writes `total`
+(also as a mapping key) after the call.
 It runs in four cells, solc 0.8.34 and 0.8.38 (only the exact `pragma solidity 0.8.34;` line of
 the fixture and of the hook is rewritten for 0.8.38), each via-IR and legacy, as a stateful A/B/C
 campaign: solc's bytecode on Anvil (A), the imported model in Denote (B) and the model compiled to
@@ -51,6 +53,9 @@ ENTRY_POINTS = [
     ('zeroParam(address)', lambda target: (['address'], [target])),
     ('ignoredWord(address)', lambda target: (['address'], [target])),
     ('ignoredBool(address)', lambda target: (['address'], [target])),
+    ('ownerWord(address)', lambda target: (['address'], [target])),
+    ('compound(address)', lambda target: (['address'], [target])),
+    ('mappingKey(address)', lambda target: (['address'], [target])),
     ('multiWord(address)', lambda target: (['address'], [target])),
     ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, True])),
     ('conditional(address,bool)', lambda target: (['address', 'bool'], [target, False])),
@@ -253,7 +258,7 @@ def campaign(directory, cell, transactions, seed, shrink_attempts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=96)
+    parser.add_argument('--transactions', type=int, default=144)
     parser.add_argument('--seed', type=int, default=2842)
     parser.add_argument('--shrink-attempts', type=int, default=40)
     parser.add_argument('--cell', action='append', choices=[cell[0] for cell in CELLS])
