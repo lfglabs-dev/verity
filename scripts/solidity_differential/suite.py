@@ -65,9 +65,9 @@ def campaign_minimum(module):
     return importlib.import_module(f'solidity_differential.{module}').MINIMUM_TRANSACTIONS
 
 
-def capped(module, transactions, cap):
-    """`transactions` limited to `cap`, but never below the module's own minimum."""
-    return max(campaign_minimum(module), min(transactions, cap))
+def capped(module, transactions, cap, floor=0):
+    """`transactions` limited to `cap`, but never below `floor` nor the module's own minimum."""
+    return max(floor, campaign_minimum(module), min(transactions, cap))
 
 
 def stateful_campaign(output, transactions, seed, jobs=1):
@@ -547,7 +547,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                           ('-negative', ['--negative-control'])):
         checks.append((f'try-named-args{suffix}', ['-m',
             'solidity_differential.check_try_named_args', *flags,
-            '--transactions', str(capped('check_try_named_args', transactions, 120)),
+            '--transactions', str(capped('check_try_named_args', transactions, 120, floor=96)),
             '--seed', str(seed), '--output', str(output / f'try-named-args{suffix}')]))
         checks.append((f'try-catch-clauses{suffix}', ['-m',
             'solidity_differential.check_try_catch_clauses', *flags,
