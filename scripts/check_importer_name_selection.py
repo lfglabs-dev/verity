@@ -275,6 +275,9 @@ FILE_EXCEPTIONS = {
     ("Compiler/SolidityImport/ReentrantCallResponderMocks.lean", "reentrant-callback-v1"): (
         "the program id of the importer's own byte-call responder configuration, written by the "
         "differential harness; not a name in the imported code"),
+    ("Compiler/SolidityImport/ReentrantCallResponderMocks.lean", "reentrant-value-callback-v1"): (
+        "the program id of the importer's own value-call responder configuration, written by the "
+        "differential harness; not a name in the imported code"),
     ("Compiler/SolidityImport/StaticOracleMocks.lean", "multi-word-static-oracle-v1"): (
         "the program id of the importer's own multi-word static oracle configuration, written by "
         "the differential harness; not a name in the imported code"),
