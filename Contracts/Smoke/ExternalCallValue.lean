@@ -448,4 +448,68 @@ example :
     r.snd.selfBalance = (100 : Uint256) ∧ r.snd.calls.length = 1 := by
   native_decide
 
+/-! ### Raw-call output words land 32 bytes apart
+
+A call's output region is a byte range: returned word `i` lands at
+`outOffset + 32 * i`, and `outSize` bytes hold `⌈outSize / 32⌉` words (the
+last partial word is written whole). Nothing is written at `outOffset + 1`. -/
+
+private def wordsAdversary (ws : List Nat) :
+    Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel where
+  stateTransition := fun _ w => w
+  result := fun _ _ => .success ws
+  gasUsed := fun _ _ => 0
+
+example : writeMemoryWords (fun _ => 0) 0 [11, 22] 64 32 = (22 : Uint256) := by
+  decide
+
+example : writeMemoryWords (fun _ => 0) 0 [11, 22] 64 1 = (0 : Uint256) := by
+  decide
+
+/-- Model raw call (`applyRawCall`): memory at `256`, `257`, `288`, `320`. -/
+private def rawCallOut (kind : CallKind) (ws : List Nat) (outSize : Nat) :
+    Option (List Nat) :=
+  let env : CallEnv :=
+    { oracle := probeOracle, adversary := wordsAdversary ws, resolve := fun _ => none }
+  (applyRawCall env staleCaller { rawCallSite with kind := kind } 256 outSize).map
+    fun (_, post) => [256, 257, 288, 320].map fun k => (post.world.memory k).val
+
+example : rawCallOut .call [11, 22, 33] 96 = some [11, 0, 22, 33] := by
+  decide
+
+example : rawCallOut .staticcall [11, 22] 64 = some [11, 0, 22, 0] := by
+  decide
+
+example : rawCallOut .call [11, 22, 33] 33 = some [11, 0, 22, 0] := by
+  decide
+
+example : rawCallOut .delegatecall [11, 22, 33] 32 = some [11, 0, 0, 0] := by
+  decide
+
+/-- `mloadLive` at `256`, `257`, `288`, `320` in a post-call state. -/
+private def loadOut (s : ContractState) : List Nat :=
+  [256, 257, 288, 320].map fun k => ((Contracts.mloadLive (k : Uint256)).run s).fst.val
+
+/-- EDSL raw call (`evmCallWords`) with output region `[256, 256 + outSize)`. -/
+private def evmCallOut (ws : List Nat) (outSize : Uint256) : List Nat :=
+  loadOut ((Contracts.evmCallWords (wordsAdversary ws) 1000 9 0 0 0 256 outSize).run
+    memState).snd
+
+/-- EDSL `evmStaticCallWords` with output region `[256, 256 + outSize)`. -/
+private def evmStaticCallOut (ws : List Nat) (outSize : Uint256) : List Nat :=
+  loadOut ((Contracts.evmStaticCallWords (wordsAdversary ws) 1000 9 0 0 256 outSize).run
+    memState).snd
+
+example : evmCallOut [11, 22, 33] 96 = [11, 0, 22, 33] := by
+  decide
+
+example : evmStaticCallOut [11, 22] 64 = [11, 0, 22, 0] := by
+  decide
+
+example : evmCallOut [11, 22, 33] 33 = [11, 0, 22, 0] := by
+  decide
+
+example : evmStaticCallOut [11, 22, 33] 32 = [11, 0, 0, 0] := by
+  decide
+
 end Contracts.Smoke.ExternalCallValue

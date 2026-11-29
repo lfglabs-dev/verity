@@ -87,7 +87,8 @@ theorem msgSender_eq (s : ContractState) : Verity.msgSender s = .success s.sende
 theorem mstore_eq (o v : Uint256) (st : ContractState) :
     Contracts.mstore o v st =
       .success () { st with memory := fun k => if k = o.val then v else st.memory k } := by
-  simp only [Contracts.mstore, Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWords]
+  simp only [Contracts.mstore, Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWords,
+    Compiler.CompilationModel.DenoteFunctionCalls.writeMemoryWordsAt]
   congr; funext k; split
   · cases v with | mk n hn => simp only [Verity.Core.Uint256.ofNat]; congr; exact Nat.mod_eq_of_lt hn
   · rfl

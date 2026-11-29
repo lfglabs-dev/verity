@@ -42,15 +42,26 @@ structure CallEnv where
 def readMemoryWords (mem : Nat → Core.Uint256) (offset size : Nat) : List Nat :=
   (List.range ((size + 31) / 32)).map (fun i => (mem (offset + 32 * i)).val)
 
-/-- Word-addressed returndata write. Writes `min words.length outSize` words. -/
-def writeMemoryWords (mem : Nat → Core.Uint256) (offset : Nat) :
+/-- Write at most `count` of `words` into word-keyed memory, word `i` at key
+`offset + 32 * i` (each word is keyed by its byte offset). -/
+def writeMemoryWordsAt (mem : Nat → Core.Uint256) (offset : Nat) :
     List Nat → Nat → (Nat → Core.Uint256)
   | _, 0 => mem
   | [], _ => mem
   | w :: rest, n + 1 =>
-      writeMemoryWords
+      writeMemoryWordsAt
         (fun o => if o = offset then (w : Core.Uint256) else mem o)
-        (offset + 1) rest n
+        (offset + 32) rest n
+
+/-- Write returndata `words` into the byte range `[offset, offset + outSize)`
+of word-keyed memory, the dual of `readMemoryWords`: word `i` lands at
+`offset + 32 * i`, and `min words.length ⌈outSize / 32⌉` words are written.
+A trailing partial word (`outSize % 32 ≠ 0`) is written whole: memory here
+has word granularity, so the bytes past `offset + outSize` in that word are
+overwritten too. -/
+def writeMemoryWords (mem : Nat → Core.Uint256) (offset : Nat)
+    (words : List Nat) (outSize : Nat) : Nat → Core.Uint256 :=
+  writeMemoryWordsAt mem offset words ((outSize + 31) / 32)
 
 def identityAdversary : AdversaryModel where
   stateTransition := fun _ w => w
