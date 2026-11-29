@@ -598,6 +598,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-root-param-dynamic-struct-element-base',
                    'import-root-param-dynamic-struct-tail-bound',
                    'import-root-param-lowering-dynamic-struct-offset-bound',
+                   'import-root-param-dynamic-struct-field-signed-tail',
                    'import-root-param-string-member-pointer',
                    'import-root-param-string-calldata-member',
                    'import-root-param-lowering-tuple', 'import-root-param-lowering-bytes-copy',

@@ -6910,9 +6910,10 @@ private partial def lowerRef (j : Json) : M Ref := do
                     let tail := AbiLowering.calldataBytesTailAt pointer
                       (.add pointer (.literal (32*k))) elemHeader elemLength elemData
                     -- Both the element and the field passed signed tail checks.
-                    let desc : CalldataBytesParam :=
+                    let fieldDesc : CalldataBytesParam :=
                       { param := "", offsetBinding := "", headerBinding := elemHeader
-                        lengthBinding := elemLength, dataBinding := elemData, signedTail := true }
+                        lengthBinding := elemLength, dataBinding := elemData }
+                    let desc := { fieldDesc with signedTail := true }
                     modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
                     return .calldataBytes sid (pre ++ tail.toArray)
                   else

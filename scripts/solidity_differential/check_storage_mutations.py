@@ -1133,6 +1133,11 @@ MUTANTS.update({
     'import-root-param-lowering-dynamic-struct-offset-bound': (
         '[guard (.le relative (.literal (2^64-1))),\n              .letVar source',
         '[guard (.le relative (.literal (2^256-1))),\n              .letVar source'),
+    # A `bytes` field of a dynamic struct-array element not marked signed-tail:
+    # via-IR's conversion check is lost for `keccak256(xs[i].f)`.
+    'import-root-param-dynamic-struct-field-signed-tail': (
+        'let desc := { fieldDesc with signedTail := true }',
+        'let desc := { fieldDesc with signedTail := false }'),
 })
 # Synthetic construct fixtures: a one-slot footprint for static-array struct members and the
 # nested struct mapping's member slot one word off each diverge on A/B/C. Storing the dirty
@@ -1183,6 +1188,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
     'import-root-param-dynamic-struct-element-base': 'StructBytesArrayParamSequence',
     'import-root-param-dynamic-struct-tail-bound': 'StructBytesArrayParamSequence',
     'import-root-param-lowering-dynamic-struct-offset-bound': 'StructBytesArrayParamSequence',
+    'import-root-param-dynamic-struct-field-signed-tail': 'StructBytesArrayParamSequence',
 }
 
 
@@ -1809,9 +1815,14 @@ def run(directory, output, name):
         argv.extend(['--change-prefix', *map(str, SYNTHETIC_STORAGE_PREFIX)])
     if name in ROOT_PARAM_MUTANT_FIXTURES:
         # The deterministic root-parameter call list (`check_stateful.ROOT_PARAM_CALLS`)
-        # runs first (for StructBytesArrayParamSequence, the first 200 calls hold
-        # every registered mutant's killing input; shrinking a longer sequence
-        # exceeds MUTANT_BUILD_TIMEOUT).
+        # runs first. For StructBytesArrayParamSequence the first 200 calls hold
+        # every registered mutant's killing input, deterministically: the first
+        # `nodeAt` (call 4) kills ...-dynamic-struct-element-base, the wrapped
+        # field offset (call 63) ...-dynamic-struct-field-signed-tail, the
+        # backwards element offset under `countMemory` (call 107)
+        # ...-lowering-dynamic-struct-offset-bound, and the truncated element
+        # head under `digestAll` (call 126) ...-dynamic-struct-tail-bound.
+        # Shrinking a longer sequence exceeds MUTANT_BUILD_TIMEOUT.
         argv[argv.index('--transactions') + 1] = '200'
     environment = dict(os.environ)
     environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
