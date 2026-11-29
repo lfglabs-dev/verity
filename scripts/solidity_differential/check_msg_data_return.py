@@ -4,7 +4,7 @@ The fixture (`MsgDataReturnSequence.sol`) returns `msg.data` as `bytes` from roo
 directly, through an inlined `_msgData()` helper (`bytes calldata`), under a state-writing
 modifier, as a named return and in a `(bytes, uint256)` tuple, and reads it as `msg.data.length`, `keccak256(msg.data)`, `abi.encode(msg.data)`,
 `abi.encodePacked(msg.data)` and slices. Every root is called with raw calldata of exactly
-4, 5, 35, 36, 37, 68, 100 and 1028 bytes, two 4 KiB payloads and random lengths: the selector
+4, 5, 32, 33, 35, 36, 37, 68, 100 and 1028 bytes, two 4 KiB payloads and random lengths: the selector
 followed by pseudo-random bytes (solc's dispatcher accepts trailing calldata), so the
 returned `bytes` must hold the whole calldata, zero padded to a word boundary.
 
@@ -42,7 +42,7 @@ PROFILE = ('using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 COMPILERS = {'0.8.34': '0.8.34+commit.80d5c536', '0.8.38': '0.8.38+commit.1835d247'}
-LENGTHS = [4, 5, 35, 36, 37, 68, 100, 4 + 32 * 32, 4 + 32 * 128, 4 + 32 * 128 + 7]
+LENGTHS = [4, 5, 32, 33, 35, 36, 37, 68, 100, 4 + 32 * 32, 4 + 32 * 128, 4 + 32 * 128 + 7]
 # Denote's memory is a chain of word-write closures: a copy of more than about a kilobyte
 # exhausts the interpreter, so the A/B/C route stops at 1 KiB of arguments; the 4 KiB
 # payloads run on source EVM / compiled model only.
@@ -67,7 +67,7 @@ def selector(signature):
 
 
 def transactions_for(count, seed, target, functions, aligned):
-    """Every root at every fixed length, then random roots and lengths; `read()` observes."""
+    """Every root at every fixed length, then `count` calls of random roots and lengths."""
     rng = random.Random(seed)
     calls = []
 
@@ -85,7 +85,8 @@ def transactions_for(count, seed, target, functions, aligned):
     for signature in functions:
         for length in lengths:
             add(signature, length)
-    while len(calls) < count:
+    fixed = len(calls)
+    while len(calls) < fixed + count:
         length = 4 + rng.randrange(0, 320)
         if aligned:
             length = 4 + 32 * ((length - 4) // 32)
@@ -232,7 +233,7 @@ def campaign(directory, transactions, seed, shrink_attempts, solc_version, legac
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=120)
+    parser.add_argument('--transactions', type=int, default=60)
     parser.add_argument('--seed', type=int, default=3017)
     parser.add_argument('--shrink-attempts', type=int, default=100)
     parser.add_argument('--solc', choices=sorted(COMPILERS), default='0.8.34')
