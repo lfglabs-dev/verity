@@ -14,6 +14,10 @@ Flags:
 * bit 1 (`2`): inert callee (increment the counter without calling back, then return or revert).
 * bit 2 (`4`): read-only view responder (write no storage, return `arg0` as 32 bytes; answers
   both `CALL` and `STATICCALL`).
+* bit 4 (`16`): return data. A call that would return empty success data (inert, or after a
+  committed callback) returns instead `(flags >> 8) % 256` bytes whose `i`-th word is
+  `(flags >> 16) + i`, so typed calls with return values see exact, short, long and dirty
+  return data (`check_nonview_typed_call.py`).
 
 A value-free `CALL` to a configured account (without bit 2) increments the counter, then (unless
 bit 1 is set) calls the caller back with the payload (the four selector bytes, followed by
@@ -77,6 +81,17 @@ def isPureWord (world : Verity.ContractState) (account : Nat) : Bool :=
 /-- Flag bit 3 (value responder only): a callee that consumes all its gas. -/
 def isExhausting (world : Verity.ContractState) (account : Nat) : Bool :=
   (slotValue world account 5 / 8) % 2 == 1
+
+/-- Flag bit 4: the success return data, `(flags >> 8) % 256` bytes whose `i`-th word is
+`(flags >> 16) + i`; empty without the flag. -/
+def returnBytes (world : Verity.ContractState) (account : Nat) : Bytes :=
+  let flags := slotValue world account 5
+  if (flags / 16) % 2 == 1 then
+    let size := (flags / 2 ^ 8) % 256
+    let base := flags / 2 ^ 16
+    ((List.range ((size + 31) / 32)).flatMap fun index =>
+      wordBytes ((base + index) % 2 ^ 256)).take size
+  else []
 
 /-- The callback calldata: the four selector bytes, then `argumentCount` 32-byte words. -/
 def payload (world : Verity.ContractState) (account : Nat) : Bytes :=
@@ -217,7 +232,7 @@ def respondWith (model : CompilationModel) (oracle : DenoteOracle) (accounts : L
       let counted := countCall world account
       if isNoCallback world account then
         if isRevertAfter world account then .revert [] touched
-        else .success counted [] touched
+        else .success counted (returnBytes world account) touched
       else if !allowCallback then .revert instrumentationBytes touched
       else
         match runCallback model oracle counted account (payload world account) nestedCalls with
@@ -225,7 +240,7 @@ def respondWith (model : CompilationModel) (oracle : DenoteOracle) (accounts : L
         | some result =>
             if !result.success then .revert result.data touched
             else if isRevertAfter world account then .revert [] touched
-            else .success (commitCallback counted result.world) [] touched
+            else .success (commitCallback counted result.world) (returnBytes world account) touched
   else .success world [] []
 
 /-- A `staticcall` commits only the world it started from. -/

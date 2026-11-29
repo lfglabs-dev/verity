@@ -11,6 +11,9 @@ pragma solidity 0.8.34;
 //   bit 1 (2): inert callee (skip calling back, still count the call, then return/revert).
 //   bit 2 (4): read-only view responder (write no storage, return `arg0` as one 32-byte word;
 //              answers `STATICCALL` as well as `CALL`).
+//   bit 4 (16): return data: instead of empty success data (inert, or after a committed
+//              callback), return `(flags >> 8) % 256` bytes whose `i`-th word is
+//              `(flags >> 16) + i`.
 //
 // Every runtime call enters the fallback. Without bit 2, it increments slot 6, then (unless
 // bit 1 is set) calls `msg.sender` without value with the payload (the four selector bytes,
@@ -61,6 +64,14 @@ contract ReentrantCallbackHook {
                 }
             }
             if and(flags, 1) { revert(0, 0) }
+            if and(flags, 16) {
+                let size := and(shr(8, flags), 0xff)
+                let base := shr(16, flags)
+                for { let i := 0 } lt(mul(i, 32), size) { i := add(i, 1) } {
+                    mstore(mul(i, 32), add(base, i))
+                }
+                return(0, size)
+            }
             return(0, 0)
         }
     }

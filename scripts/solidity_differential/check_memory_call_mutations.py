@@ -41,6 +41,10 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
                    '--transactions', '64', '--seed', '2911',
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
 
+NONVIEW = ('solidity_differential.check_nonview_typed_call', '--cell', '0.8.34-via-ir',
+           '--transactions', '96', '--seed', '2842',
+           'Compiler.SolidityImport.ReentrantCallResponderMocks')
+
 STATICCALL = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'word', '--transactions', '180', '--seed', '2948',
@@ -93,8 +97,8 @@ MUTANTS = {
         '    outOffset 0 copied',
         REENTRANT_WRITE),
     'reentrant-callback-commit-world': (REENTRANT_MOCK,
-        'else .success (commitCallback counted result.world) [] touched',
-        'else .success counted [] touched', REENTRANT_WRITE),
+        'else .success (commitCallback counted result.world) (returnBytes world account) touched',
+        'else .success counted (returnBytes world account) touched', REENTRANT_WRITE),
     'ecm-yul-call-value': (ECM,
         'YulExpr.call "call" [gas, target, .lit 0, inOffset, inSize, outOffset, outSize]',
         'YulExpr.call "call" [gas, target, .lit 1, inOffset, inSize, outOffset, outSize]', YUL),
@@ -273,6 +277,20 @@ MUTANTS = {
         'return #[.letVar size (.mload message), .letVar pointer (.add message (.literal 32))]',
         'return #[.letVar size (.mload message), .letVar pointer message]',
         guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
+    # State-changing typed interface calls (#2842). A `nonpayable` tuple call issued as a
+    # `staticcall`: a callee that writes its counter (or re-enters) fails, the source succeeds.
+    'import-nonview-multi-call-kind': (IMPORT,
+        '    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)',
+        '    .ecm (Compiler.ECM.YulMemoryCall.module true success)', NONVIEW),
+    # The parameterless single-word call is no longer admitted.
+    'import-nonview-zero-param-admission': (IMPORT,
+        '  let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&\n'
+        '    (returnTypes',
+        '  let isNonpayableCallback := !env.stateVars.isEmpty && mutability == some "nonpayable" &&\n'
+        '    !params.isEmpty && (returnTypes',
+        positive_case('solidity_differential.check_nonview_typed_call_rejections',
+                      'zero-param-word',
+                      'typed interface calls to non-view functions are outside this slice')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',

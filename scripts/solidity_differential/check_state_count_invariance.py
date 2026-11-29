@@ -449,6 +449,37 @@ contract C {
     }
 }
 ''', ['run(address,uint256)'], expect='same-rejection'),
+    # State-changing typed interface calls with return values (#2842).
+    inline('nonview-typed-calls', '''interface ITarget {
+    function next() external returns (uint256);
+    function pair() external returns (uint256, address);
+    function peek() external view returns (uint256);
+}
+
+contract C {
+    uint256 private total;
+
+    function zeroParam(address target) external {
+        uint256 result = ITarget(target).next();
+        total = total + result;
+    }
+
+    function discarded(address target) external {
+        ITarget(target).next();
+        ITarget(target).pair();
+    }
+
+    function multiWord(address target) external {
+        (uint256 first, address second) = ITarget(target).pair();
+        total = first + uint160(second);
+    }
+
+    function conditional(address target, bool taken) external {
+        total = taken ? ITarget(target).next() : ITarget(target).peek();
+    }
+}
+''', ['zeroParam(address)', 'discarded(address)', 'multiWord(address)',
+      'conditional(address,bool)']),
     fixture('fixture-narrow-event-sequence', 'Contracts/SolidityImportSmoke/NarrowEventSequence.sol',
             'SequenceFixture', ['change(uint128)', 'fail()', 'read()']),
     fixture('fixture-yul-narrow-result', 'Contracts/SolidityImportSmoke/YulNarrowResultOneSlot.sol',
