@@ -9,6 +9,9 @@ interface INotified {
     enum Kind { First, Second }
     function notifyKind(address to, uint256 value, Kind kind) external;
     function notifyWord(address to, Kind kind) external returns (bytes32);
+    function notifyFirst(Kind kind, uint256 value, uint256 count) external;
+    function notifyPayable(address payable to, uint256 value) external;
+    function notifyPayableWord(address payable to, Kind kind) external returns (bytes32);
 }
 
 /// Typed external calls to functions without return values, as whole expression
@@ -60,6 +63,42 @@ contract InterfaceVoidCallFixture {
         INotified.Kind kind = INotified.Kind(raw);
         bytes32 word = INotified(target).notifyWord(to, kind);
         return word;
+    }
+
+    /// An `enum` conversion as a whole argument: solc converts `raw` at the argument's
+    /// position and panics with 0x21 when it is out of range, before the code check and
+    /// the call (rolling back the write above). The selector encodes the enum as `uint8`.
+    function castSignal(address target, address to, uint8 raw) external {
+        calls += 1;
+        INotified(target).notifyKind(to, lastAmount, INotified.Kind(raw));
+    }
+
+    function castSignalWord(address target, address to, uint8 raw) external returns (bytes32) {
+        calls += 1;
+        return INotified(target).notifyWord(to, INotified.Kind(raw));
+    }
+
+    /// Arguments run left to right: the conversion (Panic 0x21), checked addition (Panic
+    /// 0x11), then the increment; the first failing one decides the revert.
+    function castFirst(address target, uint8 raw, uint256 extra) external {
+        INotified(target).notifyFirst(INotified.Kind(raw), lastAmount + extra, ++calls);
+    }
+
+    /// The checked addition runs before the conversion.
+    function castLast(address target, uint8 raw, uint256 extra) external {
+        calls += 1;
+        INotified(target).notifyKind(target, lastAmount + extra, INotified.Kind(raw));
+    }
+
+    /// `address payable` parameters encode as `address` words, in the selector too.
+    function payTo(address target, address payable to) external {
+        calls += 1;
+        INotified(target).notifyPayable(to, calls);
+    }
+
+    function payToWord(address target, address to, uint8 raw) external returns (bytes32) {
+        calls += 1;
+        return INotified(target).notifyPayableWord(payable(to), INotified.Kind(raw));
     }
 
     /// `try` of a function without return values, with a catch-all clause: a successful

@@ -7545,6 +7545,28 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
         failAt j "effectful ABI encoding argument is unsupported"
   | _ => failAt j "effectful ABI encoding argument is unsupported"
 
+/-- `checkEncodingScalar` for one whole argument of a typed external call (`I(a).f(...)`),
+whose argument list is ordered: each argument is lowered and bound at its own position.
+An argument that is exactly an `Enum(x)` conversion of an unsigned integer is admitted
+(#2719), with `x` checked as an ordered scalar: both solc 0.8.34 and 0.8.38 pipelines
+(legacy and via-IR) evaluate the conversion at the argument's position, left to right
+after the receiver and the earlier arguments, and panic with `0x21` when `x` is not below
+the member count (`lowerCast`), before the callee's code check and the call. The encoder's
+own range assertion then always holds. A conversion nested anywhere else in an argument
+keeps `checkEncodingScalar`'s rejection. -/
+private partial def checkExternalCallArgScalar (arg : Json) : M Unit := do
+  let node := unparenJson arg
+  if (← mKind node) == "FunctionCall" && optStr node "kind" == some "typeConversion" &&
+      (← mType node).startsWith "enum " then
+    let #[inner] ← mArr (← mField node "arguments")
+      | failAt node "fallible enum conversion in ABI encoding argument is unsupported"
+    let src ← mType inner
+    unless src.startsWith "uint" && (bitsOf src).isSome do
+      failAt node "fallible enum conversion in ABI encoding argument is unsupported"
+    checkEncodingScalar inner true
+  else
+    checkEncodingScalar arg true
+
 private partial def checkEncodingStructArg (j : Json) : M Unit := do
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
     for arg in (← mArr (← mField j "arguments")) do
@@ -9778,7 +9800,7 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
                 if otherTy.contains "calldata" &&
                     ((scalarArrayElement? otherTy).isSome || otherTy.startsWith "struct ") then
                   failAt args[otherIdx]! "calldata array or struct ABI encoding argument beside a reverting helper is unsupported"
-        checkEncodingScalar arg externalArgs
+        if externalArgs then checkExternalCallArgScalar arg else checkEncodingScalar arg
         let raw ← convert targetTy ty (← lowerExprAs targetTy arg) arg
         -- Bind non-atom expressions (such as `.mload` comparisons or legacy `unchecked`
         -- arithmetic) at the argument's own position before any later `memoryWriteIn` sibling.
@@ -9898,7 +9920,8 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
       -- unless the arguments are `ordered` (see above).
       -- An external-call argument list is ordered even when no sibling is
       -- effectful, so a checked `a + b` is evaluated at its own position.
-      checkEncodingScalar arg (ordered || externalArgs)
+      if externalArgs then checkExternalCallArgScalar arg
+      else checkEncodingScalar arg ordered
       let raw ← convert targetTy ty (← lowerExpr arg) arg
       -- Bind non-atom expressions (such as `.mload` comparisons or legacy `unchecked`
       -- arithmetic) at the argument's own position before any later `memoryWriteIn` sibling.
@@ -11033,7 +11056,7 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
       else
         -- A staticcall argument list is ordered, so a checked `a + b` evaluates at its
         -- own position; `hoist` only decides whether the word must be frozen first.
-        checkEncodingScalar arg true
+        checkExternalCallArgScalar arg
         let converted ← convert pty argTy (← lowerExpr arg) arg
         let bound ← atom { converted with expr := cleanHelperResultExpr pty converted }
         -- Bind the word at its own position: a later argument may write what this one

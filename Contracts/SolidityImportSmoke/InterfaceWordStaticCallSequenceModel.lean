@@ -17,6 +17,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceWo
   function price(address,uint256,bytes32)
   function stamp(address,address,bool)
   function route(address,uint256,uint8)
+  function routeCast(address,uint256,uint8)
   function either(address,address)
   function readPrefix(address)
   function readSigned(address)

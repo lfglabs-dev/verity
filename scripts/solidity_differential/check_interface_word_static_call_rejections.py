@@ -21,6 +21,18 @@ WORD = ('interface IWord {\n'
         '    function tagOf(address account, bool flag) external view returns (bytes32);\n'
         '}\n')
 ERROR = 'error Gated();'
+# Enum-typed parameters (#2719): the selector encodes `Mode` as `uint8`.
+ENUM = ('interface IWord {\n'
+        '    enum Mode { A, B, C }\n'
+        '    struct Pair { Mode mode; uint256 value; }\n'
+        '    function f(Mode mode) external view returns (uint256);\n'
+        '    function g(uint256 amount, Mode mode) external returns (bytes32);\n'
+        '    function h(address to, Mode mode) external;\n'
+        '    function pair(Mode mode) external view returns (uint256, uint256);\n'
+        '    function modes(Mode[] calldata list) external view returns (uint256);\n'
+        '    function packed(Pair calldata p) external view returns (uint256);\n'
+        '}\n')
+ENUM_CAST = 'fallible enum conversion in ABI encoding argument is unsupported'
 MESSAGES = {
     'parameters': 'typed interface staticcall parameters must be address, uint256, bytes32 or bool',
     'return': 'typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address',
@@ -99,6 +111,36 @@ CASES = [
     # A helper call is evaluated before the revert data is encoded.
     ('error-argument', WORD, 'error Coded(uint256 code);',
      'require(x > 1, Coded(IWord(oracle).quote(1, bytes32(0)))); return x;', None),
+    # An `enum` conversion as a whole argument converts at its position and panics with
+    # 0x21 out of range (#2719): view, with a result and without return values.
+    ('enum-cast-view-argument', ENUM, '',
+     'uint256 v = IWord(oracle).f(IWord.Mode(x)); return v;', None),
+    ('enum-cast-parenthesized-argument', ENUM, '',
+     'uint256 v = IWord(oracle).f((IWord.Mode(uint8(x)))); return v;', None),
+    ('enum-cast-result-argument', ENUM, 'uint256 s;',
+     's = x; bytes32 w = IWord(oracle).g(x + 1, IWord.Mode(x)); return uint256(w);', None),
+    ('enum-cast-void-argument', ENUM, 'uint256 s;',
+     's = x; IWord(oracle).h(oracle, IWord.Mode(x % 4)); return x;', None),
+    # Anywhere else in an argument a conversion stays rejected.
+    ('enum-cast-in-conditional-argument', ENUM, '',
+     'uint256 v = IWord(oracle).f(x > 1 ? IWord.Mode(x) : IWord.Mode.A); return v;',
+     ('IWord.Mode(x)', 0, 'FunctionCall', ENUM_CAST)),
+    ('enum-cast-multi-return-argument', ENUM, '',
+     '(uint256 a, uint256 b) = IWord(oracle).pair(IWord.Mode(x)); return a + b;',
+     ('IWord.Mode(x)', 0, 'FunctionCall', ENUM_CAST)),
+    ('enum-cast-in-abi-encode', ENUM, '',
+     'return uint256(keccak256(abi.encode(IWord.Mode(x))));',
+     ('IWord.Mode(x)', 0, 'FunctionCall', ENUM_CAST)),
+    ('enum-array-argument', ENUM, '',
+     'IWord.Mode[] memory list = new IWord.Mode[](1); uint256 v = IWord(oracle).modes(list); return v;',
+     ('IWord.Mode[] memory list', 0, 'VariableDeclaration',
+      'unsupported dynamic memory array local type enum IWord.Mode[]')),
+    ('enum-struct-argument', ENUM, '',
+     'IWord.Pair memory p = IWord.Pair(IWord.Mode.B, x); uint256 v = IWord(oracle).packed(p); return v;',
+     ('IWord(oracle).packed(p)', 0, 'FunctionCall', 'parameters')),
+    ('storage-enum-argument', ENUM, 'IWord.Mode m;',
+     'uint256 v = IWord(oracle).f(m); return v;',
+     ('m)', 0, 'Identifier', 'unsupported scalar storage type t_enum(Mode)')),
     ('non-view-call', 'interface IWord {\n    function f(address a) external returns (bool);\n}\n', '',
      'bool b = IWord(oracle).f(oracle); return b ? 1 : 0;',
      ('IWord(oracle).f', 0, 'MemberAccess', 'non-view')),
