@@ -93,6 +93,7 @@ def transactions_for(count, seed, caller, responders):
         add('payToWord(address,address,uint8)', ['address', 'address', 'uint8'],
             [target, targets[index - 1], index % 2])
         add('tryPing(address,uint256)', ['address', 'uint256'], [target, 11 + index])
+        add('tryCast(address,uint8)', ['address', 'uint8'], [target, (index + 1) % 2])
         add('tryRelay(address,bytes)', ['address', 'bytes'], [target, bytes(range(index + 3))])
         add('tryPoke(address,bool)', ['address', 'bool'], [target, False])
         add('tryPoke(address,bool)', ['address', 'bool'], [target, True])
@@ -116,9 +117,10 @@ def transactions_for(count, seed, caller, responders):
     # A dirty `address payable` root parameter: the ABI decoder reverts with no data.
     add_raw('payTo(address,address)', [int(targets[0], 16), (1 << 160) | int(SENDER, 16)])
     add_raw('payToWord(address,address,uint8)', [int(targets[0], 16), 1 << 255, 0])
+    add('tryCast(address,uint8)', ['address', 'uint8'], [targets[0], 2])
     add('read()', [], [])
     while len(calls) < count:
-        choice = rng.randrange(17)
+        choice = rng.randrange(18)
         target = rng.choice(targets)
         amount = rng.choice([0, 1, 7, rng.getrandbits(8), rng.getrandbits(256)])
         if choice == 0:
@@ -154,6 +156,8 @@ def transactions_for(count, seed, caller, responders):
         elif choice == 16:
             add('payToWord(address,address,uint8)', ['address', 'address', 'uint8'],
                 [target, rng.choice(targets), rng.choice([0, 1, 2])])
+        elif choice == 17:
+            add('tryCast(address,uint8)', ['address', 'uint8'], [target, rng.choice([0, 1, 2, 255])])
         elif choice == 8:
             add('tryPing(address,uint256)', ['address', 'uint256'], [target, amount])
         elif choice == 9:
@@ -172,7 +176,7 @@ def main():
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 17 * (len(RESPONDERS) + 2) + 16
+    minimum = 18 * (len(RESPONDERS) + 2) + 16
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and call shape')
     output = (args.output.resolve() if args.output else
