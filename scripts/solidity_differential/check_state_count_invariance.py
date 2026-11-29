@@ -462,7 +462,8 @@ contract C {
     event Seen(uint256 value);
 
     function word(address target) external {
-        emit Seen(ITarget(target).next());
+        uint256 value = ITarget(target).next();
+        emit Seen(value);
     }
 
     function signedWord(address target) external returns (int8) {
