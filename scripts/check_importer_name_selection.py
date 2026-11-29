@@ -95,6 +95,9 @@ SOLC_AST_FIELD_VALUES = {
     "payable", "private", "public", "pure", "storage", "string", "structConstructorCall",
     "transient", "typeConversion", "unicodeString", "view", "virtual",
     "mutable",
+    # A `TryCatchClause`'s `errorName`: solc admits only "", "Error" and "Panic" (any other name
+    # is "Invalid catch clause name"), so these select a clause kind, not a user name.
+    "Error", "Panic",
 }
 # solc's `typeString` / `typeIdentifier` vocabulary.
 SOLC_TYPE_WORDS = {

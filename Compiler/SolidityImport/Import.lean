@@ -3815,10 +3815,17 @@ private def tryReturnTypeSupported (ty : String) : Bool :=
     "address payable"].contains ty ||
     ty.startsWith "contract " || (ty.startsWith "uint" && (bitsOf ty).isSome)
 
-/-- Located diagnostic for an external `try` whose catch clauses are not one admitted clause. -/
+/-- Located diagnostic for an external `try` whose catch clauses are not admitted. -/
 private def tryCatchClauseMessage : String :=
-  "external try/catch supports exactly one catch clause: `catch { }` or " ++
-    "`catch (bytes memory reason) { }`"
+  "external try/catch supports at most one `catch Error(string memory)`, one " ++
+    "`catch Panic(uint256)` and one `catch { }` or `catch (bytes memory reason) { }` clause"
+
+/-- A typed catch clause of a lowered `try`, taken when `taken` (bound by the dispatch) is
+nonzero; `setup` binds its parameter in the clause's own scope, before its body. -/
+private structure TryCatchArm where
+  taken : Expr
+  body : Array Json
+  setup : M (Array Stmt) := pure #[]
 
 /-- A lowered `try` statement: the success bit as the branch condition, the two clause
 bodies, and the statements each clause runs first. A setup may bind the clause's
@@ -3830,6 +3837,37 @@ private structure TryParts where
   no : Array Json
   yesSetup : M (Array Stmt) := pure #[]
   noSetup : M (Array Stmt) := pure #[]
+  /-- Run first on failure when there are typed clauses: solc's `return_data_selector()`
+  switch and the clauses' decoders, binding each arm's `taken` flag. -/
+  dispatch : Array Stmt := #[]
+  /-- Typed clauses (`catch Error(...)`, `catch Panic(...)`), tried in order before `no`. -/
+  arms : Array TryCatchArm := #[]
+  /-- No fallback clause: a failure that no arm takes re-raises its complete return data,
+  and `no` is unused. -/
+  bubble : Bool := false
+
+/-- The failure branch of a lowered `try`: the dispatch, each typed arm in order, then the
+fallback clause, or the re-raised return data when there is none. `lowerClause` lowers one
+clause body in the current scope and says whether it always leaves the enclosing body;
+`restore` resets the scope after each clause. Returns the statements and whether every
+path leaves. -/
+private def lowerTryFailure (parts : TryParts) (restore : M Unit)
+    (lowerClause : Array Json → M (Array Stmt × Bool)) : M (Array Stmt × Bool) := do
+  let (fallback, fallbackLeaves) ← if parts.bubble then pure (#[Stmt.revertReturndata], true)
+    else do
+      let setup ← parts.noSetup
+      let (body, leaves) ← lowerClause parts.no
+      restore
+      pure (setup ++ body, leaves)
+  let mut out := fallback
+  let mut leaves := fallbackLeaves
+  for arm in parts.arms.reverse do
+    let setup ← arm.setup
+    let (body, armLeaves) ← lowerClause arm.body
+    restore
+    out := #[.ite arm.taken (setup ++ body).toList out.toList]
+    leaves := leaves && armLeaves
+  return (parts.dispatch ++ out, leaves)
 /-- A string literal (`"…"`, `unicode"…"`, `hex"…"`) read as a `bytesN` value: its bytes
 left-aligned in one word, as solc's implicit literal conversion produces. `none` when `ty`
 is not `bytesN` or `j` is not such a literal. -/
@@ -11597,6 +11635,32 @@ private partial def bindReturndataLocal (d : Json) : M (Array Stmt) := do
       .assignVar pointer (.add (.localVar array) (.literal 32)),
       .returndataCopy (.localVar pointer) (.literal 0) (.localVar size)])]
 
+/-- Bind the `string memory` parameter `d` of a `catch Error(string memory d)` clause to the
+string solc's `try_decode_error_message` returns at `message`: the length word there and the
+bytes after it, inside the copy of the return data the decoder allocated. The local is
+registered as a string buffer, like a string parameter; an unnamed parameter binds nothing,
+and reassigning the local is rejected. -/
+private partial def bindErrorReasonLocal (d : Json) (message : Expr) : M (Array Stmt) := do
+  unless (← mType d) == "string" && optStr d "storageLocation" == some "memory" do
+    failAt d "a catch Error clause binds a string memory reason"
+  let id ← mNat (← mField d "id")
+  let name ← mStr (← mField d "name")
+  if name == "" then return #[]
+  if (← get).bodyAssigned.contains id then
+    failAt d "reassigned catch Error reason locals are outside this slice"
+  let size ← fresh
+  let pointer ← freshFor name
+  modify fun e =>
+    { e with stringBuffers := e.stringBuffers.insert id
+               { pre := #[], pointer := .localVar pointer, size := .localVar size },
+             nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then
+               e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
+             encodingMemory := true,
+             yulNames := e.yulNames.erase name,
+             yulMemoryArrays := e.yulMemoryArrays.erase name,
+             yulMemoryStructs := e.yulMemoryStructs.insert name id }
+  return #[.letVar size (.mload message), .letVar pointer (.add message (.literal 32))]
+
 /-- Bind the scalar local `d` of type `ty` to `value`, as a writable Solidity local. -/
 private partial def bindScalarLocal (d : Json) (value : Expr) : M (Array Stmt) := do
   let ty ← mType d
@@ -17268,20 +17332,21 @@ private partial def rejectThisTryCall (s : Json) : M Unit := do
     failAt extCall "named arguments in a try self-call are unsupported"
   failAt s "try/catch of an external self-call `this.f(...)` requires call semantics and is outside this slice"
 
-/-- `try I(a).f(args...) [returns (T v)] { A } catch [(bytes memory reason)] { B }` of an
-interface member, with one catch clause that is either catch-all or binds the complete
-revert data. solc 0.8.34 (via-IR) evaluates the receiver and arguments and issues the same
+/-- `try I(a).f(args...) [returns (T v)] { A } catch … { B }` of an interface member, with
+at most one each of `catch Error(string memory [s])`, `catch Panic(uint256 [c])` and a
+fallback `catch [(bytes memory reason)]`. solc 0.8.34 (via-IR) evaluates the receiver and arguments and issues the same
 call as the statement form (`lowerInterfaceCallStatus`, `staticcall` for a `view` or `pure`
 function). A function without return values first reverts with no data when
 `extcodesize(a)` is zero; with a return value the check is omitted. A failed call, whose
-own effects the EVM rolls back, runs `B`, with `reason` bound to the complete revert data
-as solc's `extract_returndata` does. A successful call of a function without return values
+own effects the EVM rolls back, dispatches on its return data as solc does (see the
+dispatch below): a typed clause whose decoder succeeds runs with its parameter bound;
+otherwise the fallback clause runs, with `reason` bound to the complete revert data as
+solc's `extract_returndata` does, or, without one, the complete return data is re-raised. A successful call of a function without return values
 runs `A` whatever its return data. A successful call of a function with one return value
 `T` decodes the first return word before `A`, whether or not the clause names it: fewer
 than 32 bytes of return data, or a word outside `T`, revert with no data in the caller
 (not caught), as solc's ABI decoder does; extra bytes are ignored; `v`, when named, is
-bound to the word. `catch Error(...)`, `catch Panic(...)`, several catch clauses, several
-return values or other return types, call options and named arguments reject. Returns
+bound to the word. A reassigned `catch Error` reason, several return values or other return types, call options and named arguments reject. Returns
 `none` when the statement is not an external try of an interface member
 (`isInterfaceExternalCall`). -/
 private partial def lowerInterfaceTryCall? (s : Json) : M (Option TryParts) := do
@@ -17306,23 +17371,115 @@ private partial def lowerInterfaceTryCall? (s : Json) : M (Option TryParts) := d
     match field? clause "parameters" with
     | some j => if j.isNull then pure #[] else mArr (← mField j "parameters")
     | none => pure #[]
-  let #[yes, no] := clauses | failAt s tryCatchClauseMessage
-  unless optStr no "errorName" == some "" do failAt s tryCatchClauseMessage
-  let reasons ← clauseParams no
-  unless reasons.size ≤ 1 && reasons.all (!·.isNull) do
-    failAt no "a catch clause binds at most the bytes memory revert data"
-  let noSetup : M (Array Stmt) := match reasons[0]? with
-    | some reason => bindReturndataLocal reason
-    | none => pure #[]
+  let some yes := clauses[0]? | failAt s tryCatchClauseMessage
+  let clauseStmts (clause : Json) : M (Array Json) := do
+    mArr (← mField (← mField clause "block") "statements")
+  -- Sort the catch clauses by kind; solc admits at most one of each, in any order.
+  let mut fallback? : Option Json := none
+  let mut error? : Option Json := none
+  let mut panic? : Option Json := none
+  for clause in clauses.extract 1 clauses.size do
+    match optStr clause "errorName" with
+    | some "" =>
+        if fallback?.isSome then failAt clause tryCatchClauseMessage
+        fallback? := some clause
+    | some "Error" =>
+        if error?.isSome then failAt clause tryCatchClauseMessage
+        error? := some clause
+    | some "Panic" =>
+        if panic?.isSome then failAt clause tryCatchClauseMessage
+        panic? := some clause
+    | _ => failAt clause tryCatchClauseMessage
+  if fallback?.isNone && error?.isNone && panic?.isNone then failAt s tryCatchClauseMessage
+  let mut noSetup : M (Array Stmt) := pure #[]
+  let mut noStmts : Array Json := #[]
+  if let some no := fallback? then
+    let reasons ← clauseParams no
+    unless reasons.size ≤ 1 && reasons.all (!·.isNull) do
+      failAt no "a catch clause binds at most the bytes memory revert data"
+    noSetup := match reasons[0]? with
+      | some reason => bindReturndataLocal reason
+      | none => pure #[]
+    noStmts ← clauseStmts no
+  -- solc 0.8.34 and 0.8.38, via-IR and legacy alike (the same Yul utility functions): on
+  -- failure, `return_data_selector()` reads the first four return bytes through scratch
+  -- word 0 when there are more than three, else 0. `Error(string)` (`0x08c379a0`) is taken
+  -- when `try_decode_error_message()` succeeds: at least `0x44` bytes; the bytes after the
+  -- selector copied to the free pointer; the head offset at most `2^64 - 1` with
+  -- `offset + 0x24 ≤ returndatasize()`; the length at most `2^64 - 1`; the string's end
+  -- within the copy; then the allocation is finalized over `offset + 32 + length` bytes
+  -- (`Panic(0x41)` past 64 bits) and the string is the one at `copy + offset`.
+  -- `Panic(uint256)` (`0x4e487b71`) is taken when `try_decode_panic_data()` succeeds: more
+  -- than `0x23` bytes, the code read through scratch word 0. Otherwise the fallback clause
+  -- runs, or the complete return data is re-raised.
+  let mut dispatch : Array Stmt := #[]
+  let mut arms : Array TryCatchArm := #[]
+  if error?.isSome || panic?.isSome then
+    let selector ← fresh
+    dispatch := #[.letVar selector (.literal 0),
+      .ite (.gt .returndataSize (.literal 3))
+        [.returndataCopy (.literal 0) (.literal 0) (.literal 4),
+         .assignVar selector (.shr (.literal 224) (.mload (.literal 0)))] []]
+    if let some clause := error? then
+      let #[reason] ← clauseParams clause
+        | failAt clause "a catch Error clause binds exactly one string memory reason"
+      if reason.isNull then failAt clause "a catch Error clause binds exactly one string memory reason"
+      let message ← fresh
+      let data ← fresh
+      let offset ← fresh
+      let length ← fresh
+      let finish ← fresh
+      let limit := Expr.literal (2 ^ 64 - 1)
+      let msg := Expr.add (.localVar data) (.localVar offset)
+      let size := Expr.add (.localVar offset) (.add (.literal 32) (.localVar length))
+      let rounded := Expr.bitAnd (.add size (.literal 31)) (.bitNot (.literal 31))
+      modify fun e => { e with encodingMemory := true }
+      dispatch := dispatch ++ #[.letVar message (.literal 0),
+        .ite (.eq (.localVar selector) (.literal 0x08c379a0))
+          [.ite (.lt .returndataSize (.literal 0x44)) []
+          [.letVar data (.mload (.literal 64)),
+           .returndataCopy (.localVar data) (.literal 4) (.sub .returndataSize (.literal 4)),
+           .letVar offset (.mload (.localVar data)),
+           .ite (.bitOr (.gt (.localVar offset) limit)
+               (.gt (.add (.localVar offset) (.literal 0x24)) .returndataSize)) []
+             [.letVar length (.mload msg),
+              .ite (.gt (.localVar length) limit) []
+                [.ite (.gt (.add (.add msg (.literal 32)) (.localVar length))
+                    (.add (.localVar data) (.sub .returndataSize (.literal 4)))) []
+                  [.letVar finish (.add (.localVar data) rounded),
+                   .ite (.bitOr (.gt (.localVar finish) limit)
+                     (.lt (.localVar finish) (.localVar data))) [.panicCode (.literal 0x41)] [],
+                   .mstore (.literal 64) (.localVar finish),
+                   .assignVar message msg]]]]] []]
+      arms := arms.push { taken := .localVar message, body := ← clauseStmts clause,
+                          setup := bindErrorReasonLocal reason (.localVar message) }
+    if let some clause := panic? then
+      let #[code] ← clauseParams clause
+        | failAt clause "a catch Panic clause binds exactly one uint256 code"
+      if code.isNull then failAt clause "a catch Panic clause binds exactly one uint256 code"
+      unless (← mType code) == "uint256" do
+        failAt code "a catch Panic clause binds exactly one uint256 code"
+      let decoded ← fresh
+      let word ← fresh
+      dispatch := dispatch ++ #[.letVar decoded (.literal 0), .letVar word (.literal 0),
+        .ite (.eq (.localVar selector) (.literal 0x4e487b71))
+          [.ite (.gt .returndataSize (.literal 0x23))
+            [.returndataCopy (.literal 0) (.literal 4) (.literal 32),
+             .assignVar decoded (.literal 1),
+             .assignVar word (.mload (.literal 0))] []] []]
+      let setup : M (Array Stmt) := do
+        if (← mStr (← mField code "name")) == "" then return #[]
+        bindScalarLocal code (.localVar word)
+      arms := arms.push { taken := .localVar decoded, body := ← clauseStmts clause, setup }
+  let bubble := fallback?.isNone
   let results ← clauseParams yes
-  let yesStmts ← mArr (← mField (← mField yes "block") "statements")
-  let noStmts ← mArr (← mField (← mField no "block") "statements")
+  let yesStmts ← clauseStmts yes
   if let some decl ← interfaceVoidCallDecl? extCall then
     unless results.isEmpty do
       failAt yes "the success clause of a function without return values declares no results"
     let (pre, success) ← lowerInterfaceVoidCallStatus extCall decl
     return some { condition := { pre, expr := .localVar success }, yes := yesStmts, no := noStmts,
-                  noSetup }
+                  noSetup, dispatch, arms, bubble }
   let id ← refInt callee
   let some decl := (← get).funs.find? id.toNat
     | failAt s "external try/catch of a public state variable getter is unsupported"
@@ -17351,7 +17508,7 @@ private partial def lowerInterfaceTryCall? (s : Json) : M (Option TryParts) := d
     | some result => return decode ++ (← bindScalarLocal result (.localVar word))
     | none => return decode
   return some { condition := { pre, expr := .localVar success }, yes := yesStmts, no := noStmts,
-                yesSetup, noSetup }
+                yesSetup, noSetup, dispatch, arms, bubble }
 
 private partial def voidHelperReturns (s : Json) : M Bool := do
   match ← mKind s with
@@ -17654,12 +17811,20 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
         let condition := parts.condition
         let yes := parts.yes
         let no := parts.no
-        let yesAll ← match yes.back? with | some b => voidHelperReturns b | none => pure false
-        let noAll ← match no.back? with | some b => voidHelperReturns b | none => pure false
+        let clauseAll (stmts : Array Json) : M Bool := match stmts.back? with
+          | some b => voidHelperReturns b
+          | none => pure false
+        let yesAll ← clauseAll yes
+        let noAll ← (do
+          let fallbackAll ← if parts.bubble then pure true else clauseAll no
+          parts.arms.foldlM (fun all arm => do pure (all && (← clauseAll arm.body))) fallbackAll)
         if yesAll && noAll then
           if let some next := rest.head? then failAt next "statement after void helper return"
         let yesAny ← listContainsReturn yes
-        let noAny ← listContainsReturn no
+        let noAny ← (do
+          let fallbackAny ← if parts.bubble then pure false else listContainsReturn no
+          parts.arms.foldlM (fun any arm => do pure (any || (← listContainsReturn arm.body)))
+            fallbackAny)
         let saved ← get
         let restore : M Unit := modify fun e =>
           { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
@@ -17669,22 +17834,21 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
           let yesSetup ← parts.yesSetup
           let yesStmts ← lowerVoidHelperFrom yes.toList (pure #[])
           restore
-          let noSetup ← parts.noSetup
-          let noStmts ← lowerVoidHelperFrom no.toList (pure #[])
-          restore
+          let (noStmts, _) ← lowerTryFailure parts restore fun stmts => do
+            pure (← lowerVoidHelperFrom stmts.toList (pure #[]), false)
           let tailStmts ← kRest
           pure (condition.pre.push (.ite condition.expr (yesSetup ++ yesStmts).toList
-            (noSetup ++ noStmts).toList) ++ tailStmts)
+            noStmts.toList) ++ tailStmts)
         else
           let kBranch : M (Array Stmt) := do restore; kRest
           let yesSetup ← parts.yesSetup
           let yesStmts ← lowerVoidHelperFrom yes.toList (if yesAll then pure #[] else kBranch)
           restore
-          let noSetup ← parts.noSetup
-          let noStmts ← lowerVoidHelperFrom no.toList (if noAll then pure #[] else kBranch)
-          restore
+          let (noStmts, _) ← lowerTryFailure parts restore fun stmts => do
+            let all ← clauseAll stmts
+            pure (← lowerVoidHelperFrom stmts.toList (if all then pure #[] else kBranch), all)
           pure (condition.pre.push (.ite condition.expr (yesSetup ++ yesStmts).toList
-            (noSetup ++ noStmts).toList))
+            noStmts.toList))
     | "PlaceholderStatement" =>
         -- Only the body of the modifier being lowered by substitution (#2846) emits a marker;
         -- `lowerSubstitutedModifiers` replaces each one and checks the count.
@@ -22840,11 +23004,10 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
           let yesSetup ← parts.yesSetup
           let (yesOut, yesReturned) ← lowerRootStatements parts.yes stmtIsTail
           restore
-          let noSetup ← parts.noSetup
-          let (noOut, noReturned) ← lowerRootStatements parts.no stmtIsTail
-          restore
+          let (noOut, noReturned) ← lowerTryFailure parts restore
+            (lowerRootStatements · stmtIsTail)
           out := out ++ condition.pre |>.push (.ite condition.expr (yesSetup ++ yesOut).toList
-            (noSetup ++ noOut).toList)
+            noOut.toList)
           returned := yesReturned && noReturned
       | "Return" =>
           returned := true
