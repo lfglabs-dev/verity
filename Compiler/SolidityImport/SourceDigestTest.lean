@@ -1,4 +1,5 @@
 import Compiler.SolidityImport.SourceDigest
+import Compiler.Sha256.Engine
 
 /-!
 Coverage of `sourceDigest`'s importer inputs (#2829), run as the executable
@@ -15,6 +16,10 @@ and CI run it (`lake exe importer-digest-test`) after building that module.
 3. In a scratch source root, editing one importer file changes its entry in the
    digest input and leaves the others unchanged; hidden entries are skipped.
 4. `Import.lean` puts that input into the digest.
+5. The host SHA-256 tool (`HostSha256.lean`) prints the FIPS 180-4 digests, agrees
+   with the independent `Sha256Engine` on inputs around the padding boundaries and
+   on a multi-megabyte input, and is resolved from its fixed absolute locations in
+   order, with a located error when none exists.
 
 The checks assert membership and differences only, never a full list or a
 digest of this checkout, so they do not change when a module is added. Each
@@ -123,7 +128,67 @@ def checkImportFramesSources : IO Unit := do
   if has "moduleText sourceRoot" then
     fail s!"Import.lean reads importer sources by hand again (moduleText)"
 
-/-- Runs the four checks, each on its own as the former per-check commands did, on
+/-- Lowercase hex of a digest. -/
+private def hexOf (b : ByteArray) : String :=
+  b.foldl (init := "") fun acc x =>
+    let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+    (acc.push (d (x.toNat / 16))).push (d (x.toNat % 16))
+
+/-- 5. The host SHA-256 tool: FIPS 180-4 vectors, agreement with `Sha256Engine`, and
+the fixed-location resolution. -/
+def checkHostSha256 : IO Unit := do
+  IO.FS.withTempDir fun tmp => do
+    let rep (n : Nat) (c : Char) : String := String.ofList (List.replicate n c)
+    -- FIPS 180-4 / NIST CSRC example messages and their SHA-256 digests.
+    let vectors : List (String × String) := [
+      ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+      ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+      ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+      ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopq" ++
+        "klmnopqrlmnopqrsmnopqrstnopqrstu",
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"),
+      (rep 1000000 'a', "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")]
+    let mut paths : Array System.FilePath := #[]
+    let mut expected : Array String := #[]
+    let mut i := 0
+    for (msg, digest) in vectors do
+      let p := tmp / s!"v{i}"
+      IO.FS.writeFile p msg
+      paths := paths.push p; expected := expected.push digest; i := i + 1
+    -- Lengths around the 55/56 (one vs two padding blocks) and 64-byte boundaries, and
+    -- a multi-megabyte input: the host tool against the pure-Lean engine.
+    for n in [1, 55, 56, 63, 64, 65, 119, 120, 3 * 1024 * 1024 + 7] do
+      let bytes := ByteArray.mk ((Array.range n).map fun k => UInt8.ofNat (k * 31 + 7))
+      let p := tmp / s!"len{n}"
+      IO.FS.writeBinFile p bytes
+      paths := paths.push p; expected := expected.push (hexOf (Sha256Engine.sha256 bytes))
+    let got ← sha256Files paths
+    unless got == expected do
+      fail s!"host SHA-256 disagrees with the reference digests: {got} vs {expected}"
+    -- Resolution: the first existing candidate wins, missing ones are skipped, and no
+    -- candidate yields an error naming every location tried.
+    let tool ← match ← resolveSha256Tool with
+      | .ok t => pure t
+      | .error e => fail e
+    let missing : Sha256Tool := { path := (tmp / "absent" / "sha256sum").toString }
+    match ← resolveSha256Tool #[missing, tool, missing] with
+    | .ok t => unless t == tool do fail s!"resolution skipped a present tool: {repr t}"
+    | .error e => fail s!"resolution ignored a present tool: {e}"
+    match ← resolveSha256Tool #[missing, { path := tmp.toString }] with
+    | .ok t => fail s!"a missing tool or a directory resolved: {repr t}"
+    | .error e =>
+      unless (e.splitOn missing.path).length > 1 && (e.splitOn "PATH").length > 1 do
+        fail s!"unexpected resolution error: {e}"
+    -- A failing tool is reported with its path, not as a digest.
+    let bad : Sha256Tool := { path := tool.path, args := tool.args ++ #["--no-such-option"] }
+    match ← (sha256FilesWith bad #[paths[0]!]).toBaseIO with
+    | .ok hs => fail s!"a failing tool produced digests {hs}"
+    | .error e =>
+      unless ((toString e).splitOn s!"the SHA-256 tool {tool.path} failed").length > 1 do
+        fail s!"unexpected tool failure message: {e}"
+
+/-- Runs the five checks, each on its own as the former per-check commands did, on
 the environment of a file importing `importerRootModule` (its module data: the
 import closure). Prints each failure; returns whether all held. -/
 def runChecks : IO Bool := do
@@ -133,7 +198,8 @@ def runChecks : IO Bool := do
   for (name, check) in [("1 (import closure)", checkImportClosure env),
       ("2 (importer directory)", checkImporterDirectory env),
       ("3 (one edit, one entry)", checkEditChangesOneEntry env),
-      ("4 (Import.lean frames the input)", checkImportFramesSources)] do
+      ("4 (Import.lean frames the input)", checkImportFramesSources),
+      ("5 (host SHA-256 tool)", checkHostSha256)] do
     try check catch e =>
       IO.eprintln s!"importer-digest-test: check {name}: {e}"
       ok := false

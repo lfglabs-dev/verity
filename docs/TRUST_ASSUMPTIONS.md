@@ -218,6 +218,23 @@ every key in `parsed["sources"]` was explicitly collected into the hashed
 standard-JSON input. `mappingSlot` in the denotation oracle is not Keccak. Numeric
 claims are about the values `structMember` reads back.
 
+The pinned-digest check of the solc binary (before and after each run) and the
+`importerSources` hashes of `sourceDigest` are computed by the host's SHA-256
+tool, run as a subprocess from a fixed absolute path
+(`Compiler/SolidityImport/HostSha256.lean`): on Linux the first of
+`/usr/bin/sha256sum`, `/bin/sha256sum`, `/run/current-system/sw/bin/sha256sum`
+(NixOS) and `/run/current-system/profile/bin/sha256sum` (Guix System) that exists
+as a file, on macOS `/usr/bin/shasum -a 256`. `PATH`, environment variables and
+the working directory are never consulted. Trusted: that tool prints the true
+SHA-256 of its input, and only the system administrator can write these
+locations (`/usr/bin` and `/bin`; `/run`, whose `current-system` link NixOS and
+Guix point into their root-owned, read-only stores, and which other systems do
+not let users create). Anyone who can replace one of these files can make a wrong
+compiler pass the check. SHA-256 is not computed in Lean: the importer runs in
+the Lean interpreter during elaboration, where the pure-Lean `Sha256Engine` takes
+about 12 s per MB (Lean 4.31.0), and every import hashes an 11–17 MB compiler
+three times.
+
 Checked `uint256` and narrower unsigned arithmetic is lowered to `Stmt.ite` plus
 `Stmt.panic`, not to a second interpreter. Explicit `uint128(x)` is truncation
 (`bitAnd` with `2^128-1`). Ternaries are `Stmt.ite`, so the untaken branch is
