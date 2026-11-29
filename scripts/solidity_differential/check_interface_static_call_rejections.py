@@ -32,6 +32,9 @@ MESSAGES = {
     'try-self': 'try/catch of an external self-call `this.f(...)` requires call semantics and is outside this slice',
 }
 HOOK = 'interface IHook {\n    function hook() external;\n}\n'
+NARROW_HOOK = ('interface IHook {\n    function hook(uint256 a, uint8 b) external returns (uint256);\n}\n')
+STRUCT_HOOK = ('interface IHook {\n    struct P { uint8 x; }\n'
+               '    function hook(uint256 a, P calldata b) external returns (uint256);\n}\n')
 PERMIT = ('interface IERC20Permit {\n    function permit(address owner, address spender, uint256 value, '
           'uint256 deadline, uint8 v, bytes32 r, bytes32 s) external;\n}\n')
 
@@ -258,6 +261,22 @@ CASES = [
      'catch Error(string memory) { return 2; } catch { return 0; }', None),
     # #2700's filed snippets: the positional and the named `permit` form, then the named form
     # out of declaration order (read-only arguments: the encoded order is the declared one).
+    # A calldata member is validated where it is read (a dirty `uint8` reverts with no data),
+    # so beside a panicking argument the order is observable: via-IR reads `p.x` first.
+    ('try-named-calldata-member-panic', NARROW_HOOK, 'struct P { uint8 x; }',
+     'try IHook(oracle).hook({b: p.x, a: 100 / y}) returns (uint256 v) { return v; } '
+     'catch { return 7; }',
+     ('IHook(oracle).hook({b: p.x, a: 100 / y})', 0, 'FunctionCall', 'try-named'),
+     'uint256', '', 'address oracle, P calldata p, uint256 y', 'address,C.P,uint256'),
+    ('try-named-calldata-member', NARROW_HOOK, 'struct P { uint8 x; }',
+     'try IHook(oracle).hook({b: p.x, a: y}) returns (uint256 v) { return v; } '
+     'catch { return 7; }', None,
+     'uint256', '', 'address oracle, P calldata p, uint256 y', 'address,C.P,uint256'),
+    ('try-named-calldata-struct-panic', STRUCT_HOOK, '',
+     'try IHook(oracle).hook({b: p, a: 100 / y}) returns (uint256 v) { return v; } '
+     'catch { return 7; }',
+     ('IHook(oracle).hook({b: p, a: 100 / y})', 0, 'FunctionCall', 'try-named'),
+     'uint256', '', 'address oracle, IHook.P calldata p, uint256 y', 'address,IHook.P,uint256'),
     ('try-permit-positional', PERMIT, '',
      'uint256 v = 1; uint256 deadline = 2; uint8 w = 27; bytes32 r = bytes32(uint256(3)); bytes32 s = bytes32(uint256(4)); '
      'try IERC20Permit(oracle).permit(msg.sender, address(this), v, deadline, w, r, s) {} '
@@ -295,9 +314,11 @@ CASES = [
 ]
 
 
-def source(declarations, members, body, result_type='uint256', bases=''):
+def source(declarations, members, body, result_type='uint256', bases='', params='address oracle',
+           signature='address'):
+    del signature
     return (f'// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n{declarations}\n'
-            f'contract C{bases} {{\n    {members}\n    function checked(address oracle) external returns ({result_type}) {{\n'
+            f'contract C{bases} {{\n    {members}\n    function checked({params}) external returns ({result_type}) {{\n'
             f'        {body}\n    }}\n}}\n')
 
 
@@ -327,13 +348,14 @@ def main():
         directory = output / name
         directory.mkdir()
         text = source(declarations, members, body, *result_type)
+        signature = result_type[3] if len(result_type) > 3 else 'address'
         (directory / 'Fixture.sol').write_text(text)
         driver = directory / 'Check.lean'
         driver.write_text(f'''import Compiler.SolidityImport.Import
 solidity_import tested from "{directory}" entry "Fixture.sol"
   using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
   contract C
-  function checked(address)
+  function checked({signature})
 ''')
         artifact = directory / 'Check.olean'
         result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],

@@ -4,12 +4,13 @@ compiled model.
 solc evaluates named call arguments in the written order under via-IR and in declaration order
 under legacy (the receiver first in both; the same in 0.8.34 and 0.8.38). The importer admits a
 named `try` call written out of order only when that order is unobservable (read-only arguments
-of which at most one can panic, or one effectful call among literals) and encodes the arguments
-in declaration order; other shapes reject at the call (`check_interface_static_call_rejections.py`).
+of which at most one can fail, a calldata read that solc validates counting as one that can,
+or one effectful call among literals) and encodes the arguments in declaration order; other shapes reject at the call (`check_interface_static_call_rejections.py`).
 The fixture (`TryNamedArgsSequence.sol`) calls `SelectorCallResponder` accounts that record the
 calldata words, so the encoded argument order is observable in their storage. They answer
 success, a short return, `Error(string)`, `Panic(uint256)`, an empty revert, or nothing (no such
-entry). One account has no code and the sender is an EOA. A divergence is shrunk to a
+entry). A calldata `uint8` struct member is passed clean and dirty (solc reverts with no data
+where it reads it). One account has no code and the sender is an EOA. A divergence is shrunk to a
 deletion-minimal sequence.
 
 `--legacy` imports and compiles with the legacy pipeline; `--solc` selects the compiler (0.8.34
@@ -53,6 +54,7 @@ def selector(signature):
 
 
 QUOTE = selector('quote(uint256,uint256)')
+NARROW = selector('narrow(uint256,uint8)')
 HIT = selector('hit(uint256,uint256,uint256)')
 
 
@@ -76,7 +78,8 @@ def entry(sel, failed, payload):
 
 
 def tables():
-    return [[] if answer is None else entry(QUOTE, *answer) + entry(HIT, *answer)
+    return [[] if answer is None else
+            entry(QUOTE, *answer) + entry(HIT, *answer) + entry(NARROW, *answer)
             for answer in ANSWERS]
 
 
@@ -88,7 +91,8 @@ def transactions_for(count, seed, caller, responders):
     def add(function, types, values):
         index = len(calls)
         signature = f'{function}({",".join(types)})'
-        encoded = encode(types, values)
+        # A `(uint8)` struct argument is encoded as its raw word, so it can be dirty.
+        encoded = encode([t.replace('(uint8)', 'uint256') for t in types], values)
         words = [int.from_bytes(encoded[i:i + 32], 'big') for i in range(0, len(encoded), 32)]
         calls.append({'id': str(index), 'function': function, 'args': words,
                       'sender': SENDER, 'target': caller,
@@ -97,6 +101,7 @@ def transactions_for(count, seed, caller, responders):
                       'blockNumber': len(responders) + 2 + index})
 
     three = ['address', 'uint256', 'uint256']
+    narrow = ['address', '(uint8)', 'uint256']
     for index, target in enumerate(targets):
         add('readOnly', three, [target, 10 + index, 20 + index])
         add('onePanic', three, [target, 30 + index, 1 + index])
@@ -104,9 +109,12 @@ def transactions_for(count, seed, caller, responders):
         add('oneCall', ['address'], [target])
         add('rotated', ['address', 'uint256', 'uint256', 'uint256'],
             [target, 50 + index, 60 + index, 70 + index])
+        # A clean `uint8` member, then a dirty one (solc reverts with no data where it reads it).
+        add('calldataMember', narrow, [target, 7 + index, 80 + index])
+        add('calldataMember', narrow, [target, 0x100 + index, 90 + index])
         add('read', [], [])
     while len(calls) < count:
-        choice = rng.randrange(5)
+        choice = rng.randrange(6)
         target = rng.choice(targets)
         a, b, c = (rng.choice([0, 1, rng.getrandbits(8), rng.getrandbits(256)]) for _ in range(3))
         if choice == 0:
@@ -117,6 +125,8 @@ def transactions_for(count, seed, caller, responders):
             add('oneCall', ['address'], [target])
         elif choice == 3:
             add('rotated', ['address', 'uint256', 'uint256', 'uint256'], [target, a, b, c])
+        elif choice == 4:
+            add('calldataMember', narrow, [target, rng.choice([1, 255, 256, a]), b])
         else:
             add('read', [], [])
     return calls
@@ -165,7 +175,10 @@ def campaign(directory, transactions, seed, shrink_attempts, solc_version, legac
     }, directory, directory / 'responder-solc', solc=SOLC)['contracts']
     caller_contract = compiled['Sequence.sol'][CONTRACT]
     identifiers = caller_contract['evm']['methodIdentifiers']
-    write_json(directory / 'selectors.json', [int(identifiers[s], 16) for s in roots(template)])
+    # The driver names the struct parameter by its Solidity type; solc keys it by ABI tuple.
+    abi_key = lambda root: root.replace('TryNamedArgsFixture.Narrow', '(uint8)')
+    write_json(directory / 'selectors.json',
+               [int(identifiers[abi_key(s)], 16) for s in roots(template)])
     command(['lake', 'env', 'lean', '--run', driver, 'compile', directory / 'selectors.json',
              directory / 'model.yul'], timeout=1800, log=directory / 'compile.log')
     generated = solc_compile({
@@ -220,7 +233,7 @@ def campaign(directory, transactions, seed, shrink_attempts, solc_version, legac
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=120)
+    parser.add_argument('--transactions', type=int, default=140)
     parser.add_argument('--seed', type=int, default=2700)
     parser.add_argument('--shrink-attempts', type=int, default=100)
     parser.add_argument('--solc', choices=sorted(COMPILERS), default='0.8.34')
@@ -228,7 +241,7 @@ def main():
     parser.add_argument('--negative-control', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 6 * (len(ANSWERS) + 2)
+    minimum = 8 * (len(ANSWERS) + 2)
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and function')
     output = (args.output.resolve() if args.output else

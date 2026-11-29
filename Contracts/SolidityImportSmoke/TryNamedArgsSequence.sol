@@ -3,15 +3,17 @@ pragma solidity ^0.8.34;
 
 interface INamedTarget {
     function quote(uint256 a, uint256 b) external returns (uint256);
+    function narrow(uint256 a, uint8 b) external returns (uint256);
     function hit(uint256 a, uint256 b, uint256 c) external;
 }
 
 /// External `try` calls whose named arguments are written out of declaration order. solc
 /// evaluates them in the written order under via-IR and in declaration order under legacy
 /// (the receiver first in both), so only shapes whose evaluation order is unobservable are
-/// admitted: read-only arguments of which at most one can panic, or a single effectful call
-/// among literals. The callee records its calldata, so the encoded argument order is
-/// observable, and success, a decoding failure and each catch clause are reachable.
+/// admitted: read-only arguments of which at most one can fail (a panic, or a calldata read
+/// that solc validates), or a single effectful call among literals. The callee records its
+/// calldata, so the encoded argument order is observable, and success, a decoding failure and
+/// each catch clause are reachable.
 contract TryNamedArgsFixture {
     uint256 private count;
     uint256 private ticks;
@@ -60,6 +62,22 @@ contract TryNamedArgsFixture {
     function rotated(address t, uint256 x, uint256 y, uint256 z) external returns (uint256 r) {
         count += 1;
         try INamedTarget(t).hit({c: x, a: z, b: y}) {
+            r = 1;
+        } catch {
+            r = 2;
+        }
+    }
+
+    struct Narrow {
+        uint8 x;
+    }
+
+    /// A calldata member, validated where it is read (a dirty `uint8` reverts with no data),
+    /// beside a read-only argument that cannot fail.
+    function calldataMember(address t, Narrow calldata p, uint256 y) external returns (uint256 r) {
+        count += 1;
+        try INamedTarget(t).narrow({b: p.x, a: y}) returns (uint256 v) {
+            last = v;
             r = 1;
         } catch {
             r = 2;

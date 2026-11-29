@@ -15,6 +15,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "TryNamedArg
   function onePanic(address,uint256,uint256)
   function oneCall(address)
   function rotated(address,uint256,uint256,uint256)
+  function calldataMember(address,TryNamedArgsFixture.Narrow,uint256)
   function read()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

@@ -24075,7 +24075,11 @@ private def namedOperand (declared : NamedDeclarations) : Nat → Json → Bool 
       else
         let read := ((field? j "referencedDeclaration").bind (·.getNat?.toOption)).any fun id =>
           declared.scalarReads.contains id || declared.refReads.contains id
-        (read, read)
+        -- solc validates calldata data where it reads or encodes it (a dirty narrow member
+        -- reverts), so a calldata reference is read-only but may fail.
+        let calldataRef := (((field? j "typeDescriptions").bind (optStr · "typeString")).getD
+          "").endsWith " calldata"
+        (read, read && !calldataRef)
   | some "MemberAccess" =>
       let base := (field? j "expression").getD .null
       let magic := (field? base "typeDescriptions").bind (optStr · "typeIdentifier")
@@ -24091,7 +24095,10 @@ private def namedOperand (declared : NamedDeclarations) : Nat → Json → Bool 
         ((field? base "referencedDeclaration").bind (·.getNat?.toOption)).any declared.refReads.contains &&
         (memName == "length" || namedWord j)
       let total := isMagic || isTypeBound || isEnumLit || isSelector || isRefMember
-      (total, total)
+      -- A calldata member other than `length` is validated when read (a dirty narrow word
+      -- reverts with no data), so it is read-only but may fail.
+      let calldataMember := isRefMember && memName != "length" && baseTy.endsWith " calldata"
+      (total, total && !calldataMember)
   | some "FunctionCall" =>
       let callee := (field? j "expression").getD .null
       let ty := ((field? j "typeDescriptions").bind (optStr · "typeString")).getD ""
