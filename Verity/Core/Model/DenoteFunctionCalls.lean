@@ -38,9 +38,29 @@ structure CallEnv where
   adversary : AdversaryModel
   resolve : String → Option LinkedExternal
 
-/-- Read the words intersecting the byte range supplied to an EVM call. -/
+/-- The word-view words at `offset, offset + 32, …` covering `size` bytes, each whole (not
+cut at `size`). The raw call reads its calldata with `readCallInput` instead. -/
 def readMemoryWords (mem : Nat → Core.Uint256) (offset size : Nat) : List Nat :=
   (List.range ((size + 31) / 32)).map (fun i => (mem (offset + 32 * i)).val)
+
+/-- Word `i` of a call's calldata: the 32 physical bytes at `offset + 32 i`, those at or past
+`offset + size` zeroed (its low `8 * (32 - kept)` bits cleared, `kept` the bytes of word `i`
+below `size`). The model's counterpart of `Contracts.evmCalldataWord`. -/
+def readCallInputWord (memory : DenoteMemory.Memory) (offset size i : Nat) : Nat :=
+  let cut : Nat := 8 * (32 - Nat.min 32 (size - 32 * i))
+  (DenoteMemory.wordValue (memory.readWord (offset + 32 * i))).val / 2 ^ cut * 2 ^ cut
+
+/-- The calldata a raw call sends: exactly the `size` physical bytes at `offset`, as 32-byte
+big-endian words with the last one zero-padded (the callee sees nothing past `size`). -/
+def readCallInput (memory : DenoteMemory.Memory) (offset size : Nat) : List Nat :=
+  (List.range ((size + 31) / 32)).map (readCallInputWord memory offset size)
+
+/-- EVM call output: the first `min outSize (32 * data.length)` returndata bytes copied to
+`outOffset` in physical memory. The model's counterpart of `Contracts.evmWriteOutput`. -/
+def writeCallOutput (world : ContractState) (outOffset outSize : Nat) (data : List Nat) :
+    ContractState :=
+  world.copyPhysicalMemory (DenoteMemory.wordListByte data) outOffset 0
+    (min outSize (32 * data.length))
 
 /-- Write at most `count` of `words` into word-keyed memory, word `i` at key
 `offset + 32 * i` (each word is keyed by its byte offset). -/
@@ -53,12 +73,10 @@ def writeMemoryWordsAt (mem : Nat → Core.Uint256) (offset : Nat) :
         (fun o => if o = offset then (w : Core.Uint256) else mem o)
         (offset + 32) rest n
 
-/-- Write returndata `words` into the byte range `[offset, offset + outSize)`
-of word-keyed memory, the dual of `readMemoryWords`: word `i` lands at
-`offset + 32 * i`, and `min words.length ⌈outSize / 32⌉` words are written.
-A trailing partial word (`outSize % 32 ≠ 0`) is written whole: memory here
-has word granularity, so the bytes past `offset + outSize` in that word are
-overwritten too. -/
+/-- Write returndata `words` into word-keyed memory, the dual of `readMemoryWords`: word
+`i` lands at key `offset + 32 * i`, and `min words.length ⌈outSize / 32⌉` words are written,
+a trailing partial word whole. The raw call writes its output with `writeCallOutput`
+(physical bytes) instead. -/
 def writeMemoryWords (mem : Nat → Core.Uint256) (offset : Nat)
     (words : List Nat) (outSize : Nat) : Nat → Core.Uint256 :=
   writeMemoryWordsAt mem offset words ((outSize + 31) / 32)
@@ -110,7 +128,8 @@ def debitEcmSelfBalance (w : ContractState) (target value : Nat) : Option Contra
 
 
 /-- Successful `call` commits the adversary transition, journals, debits
-    ETH, and writes returndata into memory. Failure / revert keeps the
+    ETH, and copies the returndata bytes into physical memory (`writeCallOutput`:
+    exactly `min outSize (32 * data.length)` bytes). Failure / revert keeps the
     pre-call balance and still journals. Every outcome installs the observed
     result data as the EIP-211 returndata buffer, matching `Denote.execStmt`
     and the source oracle lanes: success and revert carry their payload,
@@ -129,9 +148,9 @@ def applyRawCall (env : CallEnv) (state : DenoteState) (site : CallSite)
             { world := paid, gasRemaining := site.gas }
           match obs.result with
           | .success data =>
-              let mem := writeMemoryWords obs.state.world.memory outOff data outSize
-              some (1, { state with world := { obs.state.world with
-                memory := mem, returndata := data.map wordNormalize } })
+              let world := writeCallOutput obs.state.world outOff outSize data
+              some (1, { state with world := { world with
+                returndata := data.map wordNormalize } })
           | .failure _ | .revert _ =>
               some (0, { state with
                 world := { state.world with
@@ -143,9 +162,9 @@ def applyRawCall (env : CallEnv) (state : DenoteState) (site : CallSite)
         { world := state.world, gasRemaining := site.gas }
       match obs.result with
       | .success data =>
-          let mem := writeMemoryWords obs.state.world.memory outOff data outSize
-          some (1, { state with world := { obs.state.world with
-            memory := mem, returndata := data.map wordNormalize } })
+          let world := writeCallOutput obs.state.world outOff outSize data
+          some (1, { state with world := { world with
+            returndata := data.map wordNormalize } })
       | .failure _ | .revert _ =>
           some (0, { state with
             world := { state.world with
@@ -154,7 +173,8 @@ def applyRawCall (env : CallEnv) (state : DenoteState) (site : CallSite)
                 [journalEntry site obs.result] } })
 
 /-- Denote `Expr.call` / `staticcall` / `delegatecall`. Returns the EVM
-    success bit and the post-call state. Other expressions stay
+    success bit and the post-call state. The callee receives exactly the `inSize`
+    physical memory bytes at `inOffset` (`readCallInput`). Other expressions stay
     observationally silent (same as `evalExpr`). -/
 def evalExprCall (env : CallEnv) (fields : List Field) (state : DenoteState) :
     Expr → Option (Nat × DenoteState)
@@ -168,7 +188,7 @@ def evalExprCall (env : CallEnv) (fields : List Field) (state : DenoteState) :
       let osz ← evalExpr env.oracle fields state outSize
       let site : CallSite :=
         { siteId := t, kind := .call, target := t, value := v
-          calldata := readMemoryWords state.world.memory io isz, gas := g }
+          calldata := readCallInput state.world.byteMemory io isz, gas := g }
       applyRawCall env state site oo osz
   | .staticcall gas target inOff inSize outOff outSize => do
       let g ← evalExpr env.oracle fields state gas
@@ -179,7 +199,7 @@ def evalExprCall (env : CallEnv) (fields : List Field) (state : DenoteState) :
       let osz ← evalExpr env.oracle fields state outSize
       let site : CallSite :=
         { siteId := t, kind := .staticcall, target := t, value := 0
-          calldata := readMemoryWords state.world.memory io isz, gas := g }
+          calldata := readCallInput state.world.byteMemory io isz, gas := g }
       applyRawCall env state site oo osz
   | .delegatecall gas target inOff inSize outOff outSize => do
       let g ← evalExpr env.oracle fields state gas
@@ -190,7 +210,7 @@ def evalExprCall (env : CallEnv) (fields : List Field) (state : DenoteState) :
       let osz ← evalExpr env.oracle fields state outSize
       let site : CallSite :=
         { siteId := t, kind := .delegatecall, target := t, value := 0
-          calldata := readMemoryWords state.world.memory io isz, gas := g }
+          calldata := readCallInput state.world.byteMemory io isz, gas := g }
       applyRawCall env state site oo osz
   | .externalCall name args => do
       let link ← env.resolve name

@@ -8,7 +8,8 @@ import Verity.Core.Model.Constants
 byte offset): the words at `offset, offset + 32, …` are serialized big-endian and truncated to
 `size` bytes, then hashed with the in-tree Keccak. Over the word view of byte-addressed
 memory (`ContractState.memory` in a `PhysicalMemory.Coherent` state, which every EDSL write
-produces) these are the physical bytes at any offset (`Contracts.ProofKit.bytesBE_physical`).
+produces) these are the physical bytes at any offset (`bytesBE_physical`, in
+`Compiler/Keccak/PhysicalSlice.lean`).
 
 These mirror `Compiler.Proofs.IRGeneration.{byteWordCount, memorySliceWords,
 irWordToBytesBE, irMemorySliceBytesBE, abstractKeccakMemorySlice}` without the proof-IR

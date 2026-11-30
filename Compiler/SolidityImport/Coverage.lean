@@ -1076,11 +1076,8 @@ theorem execStmt_returndataCopy_arm (oracle : DenoteOracle) (fields : List Field
           | none =>
               if src + sz ≤ 32 * state.world.returndata.length then
                 .continue { state with
-                  world := { state.world with
-                    memory := returndatacopyMemoryPaddedUint256
-                      state.world.returndata dst src sz state.world.memory
-                    byteMemory := state.world.byteMemory.copyFrom
-                      (DenoteMemory.wordListByte state.world.returndata) dst src sz } }
+                  world := state.world.copyPhysicalMemory
+                    (DenoteMemory.wordListByte state.world.returndata) dst src sz }
               else .revert
       | _, _, _ => .revert) := rfl
 

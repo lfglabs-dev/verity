@@ -2741,20 +2741,16 @@ private theorem compiledStmtStep_calldatacopy_single_preserves
       hruntime hsizeIR
   have hSrcExec : SourceSemantics.execStmt fields runtime
       (.calldatacopy destOffset sourceOffset size) = .continue { runtime with
-        world := { runtime.world with
-          memory := fun o =>
-            if Compiler.Proofs.YulGeneration.calldatacopyWritesAt destNat sizeNat o then
-              Verity.Core.Uint256.ofNat
-                (Compiler.Proofs.YulGeneration.calldataloadWord
-                  runtime.selector runtime.world.calldata (sourceNat + (o - destNat)))
-            else runtime.world.memory o } } := by
+        world := runtime.world.copyPhysicalMemory
+          (DynamicAbi.calldataPhysicalByte runtime.selector runtime.world.calldata)
+          destNat sourceNat sizeNat } := by
     simp [SourceSemantics.execStmt, hDestSrc, hSourceSrc, hSizeSrc]
   have hExecStmt :
       execIRStmt (extraFuel + 1) state
         (YulStmt.exprStmt (YulExpr.call "calldatacopy" [destIR, sourceIR, sizeIR])) =
-          .continue { state with
-            memory := Compiler.Proofs.YulGeneration.calldatacopyMemory
-              state.selector state.calldata destNat sourceNat sizeNat state.memory } := by
+          .continue (state.copyPhysicalMemory
+            (DynamicAbi.calldataPhysicalByte state.selector state.calldata)
+            destNat sourceNat sizeNat) := by
     simp [execIRStmt, hIRDest, hIRSource, hIRSize]
   exact stmtStep_continue_of_vars_eq hSrcExec (execIRStmts_single_of_execIRStmt hExecStmt)
     rfl rfl (fun n hn => by simpa [stmtNextScope, collectStmtBindNames] using hn)
@@ -2803,32 +2799,26 @@ private theorem compiledStmtStep_returndatacopy_empty_single_preserves
   obtain ⟨destNat, hDestSrc, hIRDest, -⟩ :=
     exists_eval_of_compileExpr_core_of_scope hcoreDest hinScopeDest hexact hscope hbounded
       hruntime hdestIR
-  -- The zero-extent copy fits any buffer and writes no memory word, so both
-  -- the source semantics and the IR interpreter leave their states alone.
-  have hzeroNoWrite : ∀ o,
-      ¬Compiler.Proofs.YulGeneration.calldatacopyWritesAt destNat 0 o := by
-    intro o hwall
-    obtain ⟨_, h2, _⟩ := hwall
-    simp only [Nat.zero_div, Nat.mul_zero, Nat.add_zero] at h2
-    omega
+  -- The zero-extent copy fits any buffer, so both layers take the copy branch.
   have hSrcExec : SourceSemantics.execStmt fields runtime
-      (.returndataCopy destOffset (.literal 0) (.literal 0)) = .continue runtime := by
+      (.returndataCopy destOffset (.literal 0) (.literal 0)) = .continue { runtime with
+        world := runtime.world.copyPhysicalMemory
+          (Compiler.CompilationModel.DenoteMemory.wordListByte runtime.world.returndata)
+          destNat 0 0 } := by
     have hraw := FunctionBody.runtimeStateMatchesIR_rawReturndata hruntime
-    simp [SourceSemantics.execStmt, SourceSemantics.evalExpr, hDestSrc, Nat.zero_le,
-      hzeroNoWrite, hraw]
-    cases runtime with
-    | mk world =>
-      cases world
-      simp_all
+    simp [SourceSemantics.execStmt, SourceSemantics.evalExpr, hDestSrc, hraw]
   have hExecStmt :
       execIRStmt (extraFuel + 1) state
         (YulStmt.exprStmt
           (YulExpr.call "returndatacopy" [destIR, YulExpr.lit 0, YulExpr.lit 0])) =
-          .continue state := by
-    simp [execIRStmt, evalIRExpr, hIRDest, Nat.zero_le]
+          .continue (state.copyPhysicalMemory
+            (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+            destNat 0 0) := by
+    simp [execIRStmt, evalIRExpr, hIRDest]
   exact stmtStep_continue_of_vars_eq hSrcExec (execIRStmts_single_of_execIRStmt hExecStmt)
     rfl rfl (fun n hn => by simpa [stmtNextScope, collectStmtBindNames] using hn)
-    hexact hscope hbounded hruntime
+    hexact hscope hbounded
+    (FunctionBody.runtimeStateMatchesIR_returndatacopyBothMemory hruntime destNat 0 0)
 
 theorem compiledStmtStep_returndatacopy_empty_single
     {fields : List Field}
@@ -2863,12 +2853,9 @@ private theorem execStmt_returndataCopy_of_eval
     SourceSemantics.execStmt fields runtime (.returndataCopy destOffset sourceOffset size) =
       if sourceNat + sizeNat ≤ 32 * runtime.world.returndata.length then
         .continue { runtime with
-          world := { runtime.world with
-            memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256
-              runtime.world.returndata destNat sourceNat sizeNat runtime.world.memory
-            byteMemory := runtime.world.byteMemory.copyFrom
-              (Compiler.CompilationModel.DenoteMemory.wordListByte runtime.world.returndata)
-              destNat sourceNat sizeNat } }
+          world := runtime.world.copyPhysicalMemory
+            (Compiler.CompilationModel.DenoteMemory.wordListByte runtime.world.returndata)
+            destNat sourceNat sizeNat }
       else .revert .empty := by
   have hraw := FunctionBody.runtimeStateMatchesIR_rawReturndata hruntime
   by_cases hfit : sourceNat + sizeNat ≤ 32 * runtime.world.returndata.length <;>
@@ -2883,12 +2870,9 @@ private theorem execIRStmt_returndatacopy_of_eval
     execIRStmt (extraFuel + 1) state
         (YulStmt.exprStmt (YulExpr.call "returndatacopy" [destIR, sourceIR, sizeIR])) =
       if sourceNat + sizeNat ≤ 32 * state.returndata.length then
-        .continue { state with
-          memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded
-            state.returndata destNat sourceNat sizeNat state.memory
-          byteMemory := state.byteMemory.copyFrom
-            (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
-            destNat sourceNat sizeNat }
+        .continue (state.copyPhysicalMemory
+          (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+          destNat sourceNat sizeNat)
       else .revert state := by
   by_cases hfit : sourceNat + sizeNat ≤ 32 * state.returndata.length <;>
     simp [execIRStmt, hIRDest, hIRSource, hIRSize, hfit]
@@ -2903,7 +2887,7 @@ private theorem execIRStmts_single_revert_of_execIRStmt
 
 /-- Both layers branch on the same fit guard (the buffers agree by
 `runtimeStateMatchesIR_returndata`), so the step corresponds in either branch: the
-in-bounds copy continues with the same bytes and words, the out-of-bounds extent reverts on
+in-bounds copy continues with the same physical bytes, the out-of-bounds extent reverts on
 both sides. -/
 private theorem compiledStmtStep_returndatacopy_bounded_single_preserves
     {fields : List Field} {scope : List String} {destOffset sourceOffset size : Expr}
@@ -2951,7 +2935,7 @@ private theorem compiledStmtStep_returndatacopy_bounded_single_preserves
 /-- Bounded `returndataCopy` correspondence: the compiled single
 `returndatacopy(destIR, sourceIR, sizeIR)` step agrees with the source
 semantics for every extent — in-bounds copies continue with the same
-word-granular memory (via `runtimeStateMatchesIR_returndatacopyBothMemory`),
+physical memory (via `runtimeStateMatchesIR_returndatacopyBothMemory`),
 out-of-bounds extents revert on both layers. This is the ready-made consumer
 for the follow-up fragment-widening slice; no supported-surface predicate is
 relaxed here. -/

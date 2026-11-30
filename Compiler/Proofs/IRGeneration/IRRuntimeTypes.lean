@@ -19,10 +19,11 @@ structure IRState where
   storage : IRStorageSlot → IRStorageWord
   /-- Transient storage slots (slot -> value). -/
   transientStorage : Nat → Nat := fun _ => 0
-  /-- Memory words (offset -> value). -/
+  /-- Memory words (offset -> value): the word view of `byteMemory`, the 32 bytes at each
+      byte offset, recomputed by every memory write (`installPhysicalMemory`). -/
   memory : Nat → Nat
-  /-- Physical byte-backed memory carrier.  The word view above is kept as an
-      executable compatibility projection until all IR proofs have migrated. -/
+  /-- Physical byte-backed memory carrier, written by `mstore`, `calldatacopy` and
+      `returndatacopy`. -/
   byteMemory : Memory := Memory.empty
   /-- Calldata words. -/
   calldata : List Nat
@@ -84,9 +85,43 @@ def IRState.installPhysicalMemory (state : IRState) (physical : Memory) : IRStat
       byteMemory := physical
       memory := fun query => (wordValue (physical.readWord query)).val }
 
+/-- EVM `mstore(offset, value)`: the 32 big-endian bytes of `value` at `offset`. -/
 def IRState.writePhysicalMemoryValue (state : IRState) (offset value : Nat) : IRState :=
   state.installPhysicalMemory
     (state.byteMemory.writeWord offset (valueWord (Uint256.ofNat value)))
+
+/-- EVM `calldatacopy` / `returndatacopy`: the `size` bytes of `source` from `sourceOffset`
+land at `destOffset` in the byte carrier, and the word view is recomputed from it. -/
+def IRState.copyPhysicalMemory (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) : IRState :=
+  state.installPhysicalMemory (state.byteMemory.copyFrom source destOffset sourceOffset size)
+
+@[simp] theorem IRState.copyPhysicalMemory_byteMemory (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).byteMemory =
+      state.byteMemory.copyFrom source destOffset sourceOffset size := rfl
+
+@[simp] theorem IRState.copyPhysicalMemory_vars (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).vars = state.vars := rfl
+
+@[simp] theorem IRState.copyPhysicalMemory_storage (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).storage = state.storage := rfl
+
+@[simp] theorem IRState.copyPhysicalMemory_events (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).events = state.events := rfl
+
+@[simp] theorem IRState.copyPhysicalMemory_revertData (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).revertData =
+      state.revertData := rfl
+
+@[simp] theorem IRState.copyPhysicalMemory_returndata (state : IRState) (source : Nat → Byte)
+    (destOffset sourceOffset size : Nat) :
+    (state.copyPhysicalMemory source destOffset sourceOffset size).returndata =
+      state.returndata := rfl
 
 @[simp] theorem IRState.writePhysicalMemoryValue_at (state : IRState) (offset value : Nat) :
     (state.writePhysicalMemoryValue offset value).memory offset = (Uint256.ofNat value).val := by

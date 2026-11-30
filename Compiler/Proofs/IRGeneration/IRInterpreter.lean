@@ -20,6 +20,7 @@ import Compiler.Proofs.IRGeneration.IRStorageWord
 import Compiler.Proofs.MappingSlot
 import Compiler.Proofs.YulGeneration.LogNames
 import Compiler.Proofs.IRGeneration.Returndata
+import Verity.Core.Model.DynamicAbi
 import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanBuiltinSemantics
 import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanPureBuiltinLemmas
 import Compiler.Keccak.Sponge
@@ -112,10 +113,11 @@ def irWordToBytesBE (word : Nat) : ByteArray :=
   ⟨((List.range 32).map
     (fun index => UInt8.ofNat ((word / (256 ^ (31 - index))) % 256))).toArray⟩
 
-/-- Exact byte slice read by `keccak256(offset, size)` from the proof IR's
-word-addressed memory.  Verity emits word-aligned memory regions, so each
-successive cell is based at `offset + 32 * index`; the final cell is truncated
-to the requested byte length. -/
+/-- Byte slice read by `keccak256(offset, size)` through the proof IR's word view
+(`IRState.memory`, the 32 bytes at each byte offset): the words at
+`offset + 32 * index`, serialized big-endian and cut to `size` bytes. Over the word
+view of physical memory these are the physical bytes at any offset
+(`IRPhysicalMemory.abstractKeccakMemorySlice_physical`). -/
 def irMemorySliceBytesBE (memory : Nat → Nat) (offset size : Nat) : ByteArray :=
   let bytes := (memorySliceWords memory offset size).foldl
     (fun acc word => acc ++ irWordToBytesBE word)
@@ -678,11 +680,9 @@ def execIRStmtWithInternals
           | .call "calldatacopy" [dstExpr, srcExpr, sizeExpr] =>
               match evalIRExprsWithInternals contract fuel state [dstExpr, srcExpr, sizeExpr] with
               | .values [dst, src, size] state' =>
-                  .continue {
-                    state' with
-                    memory := Compiler.Proofs.YulGeneration.calldatacopyMemory
-                      state'.selector state'.calldata dst src size state'.memory
-                  }
+                  .continue (state'.copyPhysicalMemory
+                    (Compiler.CompilationModel.DynamicAbi.calldataPhysicalByte
+                      state'.selector state'.calldata) dst src size)
               | .values _ state' => .revert state'
               | .stop state' => .stop state'
               | .return value' state' => .return value' state'
@@ -691,14 +691,9 @@ def execIRStmtWithInternals
               match evalIRExprsWithInternals contract fuel state [dstExpr, srcExpr, sizeExpr] with
               | .values [dst, src, size] state' =>
                   if src + size ≤ 32 * state'.returndata.length then
-                    .continue {
-                      state' with
-                      memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded
-                        state'.returndata dst src size state'.memory
-                      byteMemory := state'.byteMemory.copyFrom
-                        (Compiler.CompilationModel.DenoteMemory.wordListByte state'.returndata)
-                        dst src size
-                    }
+                    .continue (state'.copyPhysicalMemory
+                      (Compiler.CompilationModel.DenoteMemory.wordListByte state'.returndata)
+                      dst src size)
                   else .revert state'
               | .values _ state' => .revert state'
               | .stop state' => .stop state'
@@ -1008,25 +1003,18 @@ def execIRStmt : Nat → IRState → YulStmt → IRExecResult
               match evalIRExpr state dstExpr, evalIRExpr state srcExpr,
                   evalIRExpr state sizeExpr with
               | some dst, some src, some size =>
-                .continue {
-                  state with
-                  memory := Compiler.Proofs.YulGeneration.calldatacopyMemory
-                    state.selector state.calldata dst src size state.memory
-                }
+                .continue (state.copyPhysicalMemory
+                  (Compiler.CompilationModel.DynamicAbi.calldataPhysicalByte
+                    state.selector state.calldata) dst src size)
               | _, _, _ => .revert state
           | .call "returndatacopy" [dstExpr, srcExpr, sizeExpr] =>
               match evalIRExpr state dstExpr, evalIRExpr state srcExpr,
                   evalIRExpr state sizeExpr with
               | some dst, some src, some size =>
                 if src + size ≤ 32 * state.returndata.length then
-                  .continue {
-                    state with
-                    memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded
-                      state.returndata dst src size state.memory
-                    byteMemory := state.byteMemory.copyFrom
-                      (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
-                      dst src size
-                  }
+                  .continue (state.copyPhysicalMemory
+                    (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+                    dst src size)
                 else .revert state
               | _, _, _ => .revert state
           | .call "stop" [] => .stop state
@@ -1714,7 +1702,7 @@ theorem IRStmtPreservesObsAt_of_mstore8
   simp [execIRStmt, isYulLogName, hv]
 
 /-- Cross-cast for `.exprStmt (.call "calldatacopy" [dst, src, sz])`: the IR
-model performs the word-granular calldata→memory copy, so the stmt continues
+copies the calldata bytes into physical memory, so the stmt continues
 into the copied state whenever all three arguments evaluate. -/
 theorem IRStmtPreservesObsAt_of_calldatacopy
     (state : IRState) (dstExpr srcExpr sizeExpr : YulExpr)
@@ -1726,15 +1714,15 @@ theorem IRStmtPreservesObsAt_of_calldatacopy
   obtain ⟨dst, hdst⟩ := hDst
   obtain ⟨src, hsrc⟩ := hSrc
   obtain ⟨size, hsize⟩ := hSize
-  refine ⟨{ state with
-      memory := Compiler.Proofs.YulGeneration.calldatacopyMemory
-        state.selector state.calldata dst src size state.memory }, fun _ => ?_⟩
+  refine ⟨state.copyPhysicalMemory
+      (Compiler.CompilationModel.DynamicAbi.calldataPhysicalByte state.selector state.calldata)
+      dst src size, fun _ => ?_⟩
   simp [execIRStmt, hdst, hsrc, hsize]
 
 /-- Cross-cast for `.exprStmt (.call "returndatacopy" [dst, src, sz])`.
 
-The in-bounds copy continues with the byte-carrier and word-granular memory
-updates — the source semantics writes the same bytes and words (see
+The in-bounds copy continues with the returndata bytes copied into physical
+memory — the source semantics writes the same bytes (see
 `FunctionBody.runtimeStateMatchesIR_returndatacopyBothMemory`). Every
 out-of-bounds extent is conservatively modelled as the EVM's exceptional halt,
 `.revert`, matching the source semantics, so the preservation cross-cast is
@@ -1747,12 +1735,9 @@ theorem IRStmtPreservesObsAt_of_returndatacopy
     (hFit : src + size ≤ 32 * state.returndata.length) :
     IRStmtPreservesObsAt state
       (.exprStmt (.call "returndatacopy" [dstExpr, srcExpr, sizeExpr])) := by
-  refine ⟨{ state with
-      memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded
-        state.returndata dst src size state.memory
-      byteMemory := state.byteMemory.copyFrom
-        (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
-        dst src size }, fun _ => ?_⟩
+  refine ⟨state.copyPhysicalMemory
+      (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+      dst src size, fun _ => ?_⟩
   simp [execIRStmt, hDst, hSrc, hSize, hFit]
 
 /-- Cross-cast for `.exprStmt (.call "log0" [offset, size])`. Updates events by

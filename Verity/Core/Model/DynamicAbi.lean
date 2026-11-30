@@ -129,6 +129,11 @@ calldataload(offset))`. -/
 def calldataByte (selector : Nat) (calldata : List Nat) (offset : Nat) : Nat :=
   calldataloadWord selector calldata offset / (2 ^ 248) % 256
 
+/-- `calldataByte` as a physical memory byte: the source `calldatacopy` copies into byte
+memory in the EDSL, the model and the proof IR. -/
+def calldataPhysicalByte (selector : Nat) (calldata : List Nat) (offset : Nat) : Fin 256 :=
+  ⟨calldataByte selector calldata offset, Nat.mod_lt _ (by decide)⟩
+
 /-- Byte-for-byte equality over two calldata regions.  This is the functional
 counterpart of `dynamicBytesEqCalldataHelper`; unequal lengths short-circuit to
 `false`. -/

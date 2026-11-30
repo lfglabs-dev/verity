@@ -90,7 +90,7 @@ private def staleCaller : Compiler.CompilationModel.Denote.DenoteState :=
 private def rawCallSite : CallSite :=
   { siteId := 0, kind := .call, target := 9, value := 0, calldata := [7], gas := 1000 }
 
-/-- Raw-call memory operands are byte ranges: one 32-byte region denotes one
+/-- `readMemoryWords` reads byte ranges of the word view: one 32-byte region denotes one
 word, and consecutive words are read at 32-byte offsets. -/
 example : readMemoryWords (fun i => if i = 0 then 7 else if i = 32 then 9 else 11) 0 32 = [7] := by
   native_decide
@@ -447,11 +447,13 @@ example :
     r.snd.selfBalance = (100 : Uint256) ∧ r.snd.calls.length = 1 := by
   native_decide
 
-/-! ### Raw-call output words land 32 bytes apart
+/-! ### Raw-call output lands as bytes
 
 A call's output region is a byte range: returned word `i` lands at
-`outOffset + 32 * i`, and `outSize` bytes hold `⌈outSize / 32⌉` words (the
-last partial word is written whole). Nothing is written at `outOffset + 1`. -/
+`outOffset + 32 * i`, and exactly `min outSize (32 * words)` bytes are copied into
+physical memory, so the word at `outOffset + 1` is word 0's low 31 bytes followed by one
+byte of word 1, and a 33-byte region keeps only word 1's first byte. The word-keyed
+helper `writeMemoryWords` writes whole words. -/
 
 private def wordsAdversary (ws : List Nat) :
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel where
@@ -465,7 +467,8 @@ example : writeMemoryWords (fun _ => 0) 0 [11, 22] 64 32 = (22 : Uint256) := by
 example : writeMemoryWords (fun _ => 0) 0 [11, 22] 64 1 = (0 : Uint256) := by
   decide
 
-/-- Model raw call (`applyRawCall`): memory at `256`, `257`, `288`, `320`. -/
+/-- Model raw call (`applyRawCall`, physical memory like the EDSL's `evmCallWords`):
+memory at `256`, `257`, `288`, `320`. -/
 private def rawCallOut (kind : CallKind) (ws : List Nat) (outSize : Nat) :
     Option (List Nat) :=
   let env : CallEnv :=
@@ -473,16 +476,16 @@ private def rawCallOut (kind : CallKind) (ws : List Nat) (outSize : Nat) :
   (applyRawCall env staleCaller { rawCallSite with kind := kind } 256 outSize).map
     fun (_, post) => [256, 257, 288, 320].map fun k => (post.world.memory k).val
 
-example : rawCallOut .call [11, 22, 33] 96 = some [11, 0, 22, 33] := by
+example : rawCallOut .call [11, 22, 33] 96 = some [11, 11 * 256, 22, 33] := by
   decide
 
-example : rawCallOut .staticcall [11, 22] 64 = some [11, 0, 22, 0] := by
+example : rawCallOut .staticcall [11, 22] 64 = some [11, 11 * 256, 22, 0] := by
   decide
 
-example : rawCallOut .call [11, 22, 33] 33 = some [11, 0, 22, 0] := by
+example : rawCallOut .call [11, 22, 33] 33 = some [11, 11 * 256, 0, 0] := by
   decide
 
-example : rawCallOut .delegatecall [11, 22, 33] 32 = some [11, 0, 0, 0] := by
+example : rawCallOut .delegatecall [11, 22, 33] 32 = some [11, 11 * 256, 0, 0] := by
   decide
 
 /-- `mloadLive` at `256`, `257`, `288`, `320` in a post-call state. -/
