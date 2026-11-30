@@ -58,3 +58,4 @@ import Contracts.Smoke.UnalignedMemorySmoke
 import Contracts.Smoke.IRMemoryCopySmoke
 import Contracts.Smoke.MemoryFrameElaborationSmoke
 import Contracts.Smoke.ViewFrameRevertSmoke
+import Contracts.Smoke.ViewFrameLoopSmoke
