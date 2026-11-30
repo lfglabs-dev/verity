@@ -529,6 +529,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-mapping-bool-read', 'import-logical-and-branch',
                    'import-logical-or-branch', 'import-logical-initial-value',
                    'import-yul-empty-revert-drop',
+                   'import-yul-switch-drop-default',
                    'import-yul-revert-memory-empty', 'import-yul-revert-memory-offset',
                    'import-yul-mcopy-snapshot', 'import-yul-mcopy-keep', 'import-yul-mcopy-direction',
                    'import-yul-buffer-mcopy-direction',
