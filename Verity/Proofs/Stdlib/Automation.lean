@@ -25,6 +25,7 @@
 
 import Verity.Core
 import Verity.Specs.Common
+import Verity.Specs.StatePreserving
 import Verity.Macro.EffectAnalysis
 import Verity.Stdlib.Math
 import Verity.EVM.Uint256
@@ -257,42 +258,53 @@ macro_rules
   | `(tactic| verity_view_frame) =>
       `(tactic|
         (try intros
-         simp only [verity_unfold_simps]
-         try exact Verity.Specs.viewPreservesState_rfl _
-         all_goals (try split) <;> (try split) <;>
-           try exact Verity.Specs.viewPreservesState_rfl _
-         try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
-           Verity.Specs.sameContext, Verity.Specs.sameEvents,
-           Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
-           Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
-           Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
-           Verity.Specs.sameStorageArray]))
+         first
+         | (apply Verity.Specs.viewPreservesState_run_snd_of_statePreserving
+            state_preserving)
+         | (simp only [verity_unfold_simps]
+            try exact Verity.Specs.viewPreservesState_rfl _
+            all_goals (try split) <;> (try split) <;>
+              try exact Verity.Specs.viewPreservesState_rfl _
+            try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
+              Verity.Specs.sameContext, Verity.Specs.sameEvents,
+              Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
+              Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
+              Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
+              Verity.Specs.sameStorageArray])))
   | `(tactic| verity_view_frame $fn:simpLemma) =>
       `(tactic|
         (try intros
-         simp only [verity_unfold_simps, $fn]
-         try exact Verity.Specs.viewPreservesState_rfl _
-         all_goals (try split) <;> (try split) <;>
-           try exact Verity.Specs.viewPreservesState_rfl _
-         try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
-           Verity.Specs.sameContext, Verity.Specs.sameEvents,
-           Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
-           Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
-           Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
-           Verity.Specs.sameStorageArray]))
+         first
+         | (apply Verity.Specs.viewPreservesState_run_snd_of_statePreserving
+            simp only [$fn]
+            state_preserving)
+         | (simp only [verity_unfold_simps, $fn]
+            try exact Verity.Specs.viewPreservesState_rfl _
+            all_goals (try split) <;> (try split) <;>
+              try exact Verity.Specs.viewPreservesState_rfl _
+            try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
+              Verity.Specs.sameContext, Verity.Specs.sameEvents,
+              Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
+              Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
+              Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
+              Verity.Specs.sameStorageArray])))
   | `(tactic| verity_view_frame $fn:simpLemma with $extra,*) =>
       `(tactic|
         (try intros
-         simp only [verity_unfold_simps, $fn, $extra,*]
-         try exact Verity.Specs.viewPreservesState_rfl _
-         all_goals (try split) <;> (try split) <;>
-           try exact Verity.Specs.viewPreservesState_rfl _
-         try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
-           Verity.Specs.sameContext, Verity.Specs.sameEvents,
-           Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
-           Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
-           Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
-           Verity.Specs.sameStorageArray]))
+         first
+         | (apply Verity.Specs.viewPreservesState_run_snd_of_statePreserving
+            simp only [$fn, $extra,*]
+            state_preserving)
+         | (simp only [verity_unfold_simps, $fn, $extra,*]
+            try exact Verity.Specs.viewPreservesState_rfl _
+            all_goals (try split) <;> (try split) <;>
+              try exact Verity.Specs.viewPreservesState_rfl _
+            try simp [Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
+              Verity.Specs.sameContext, Verity.Specs.sameEvents,
+              Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
+              Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
+              Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
+              Verity.Specs.sameStorageArray])))
 
 /-!
 ## Index Normalization Helpers

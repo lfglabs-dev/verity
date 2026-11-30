@@ -5,5 +5,6 @@ import Verity.Macro.Elaborate
 import Verity.Core.Model.CallbackBridge
 import Verity.Core.Model.NonReentrantGuard
 import Verity.Macro.SpecGen
+import Verity.Specs.StatePreserving
 import Verity.Macro.KeccakLit
 import Verity.Macro.KeccakString

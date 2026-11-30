@@ -1,5 +1,6 @@
 import Lean
 import Verity.Macro.Translate
+import Verity.Specs.StatePreservingTactic
 
 namespace Verity.Macro
 
@@ -99,35 +100,42 @@ def mkViewFrameTheoremCommand (fnDecl : FunctionDecl) (functions : Array Functio
     /-- Auto-generated execution frame: this `view` function preserves state. -/
     theorem $viewFrameName : $prop := by
       intros
-      simp only [$[$functionIdents:ident],*]
-      simp [Verity.require, Verity.bind, Pure.pure, Bind.bind,
-        getStorage, getStorageAddr, msgSender, setStorage, setStorageAddr,
-        getMapping, setMapping, setMapping2, getMappingUint, setMappingUint,
-        getMapping2, ContractState.readSlot, ContractState.writeSlot,
-        ContractState.readAddrSlot, ContractState.writeAddrSlot,
-        ContractState.readMap, ContractState.writeMap, ContractState.readMapUint,
-        ContractState.writeMapUint, ContractState.readMap2, ContractState.writeMap2,
-        ContractState.storage, ContractState.storageAddr, ContractState.storageMap,
-        ContractState.storageMapUint, ContractState.storageMap2, ContractState.transientStorage,
-        Verity.pure,
-        Contracts.externalStaticCallContractWords,
-        Contracts.externalStaticCallContractWordsResolved,
-        Contracts.externalStaticCallContractWordsTo,
-        Contracts.externalStaticCallEffectWords,
-        Contracts.externalStaticCallEffectWordsResolved,
-        Contracts.externalStaticCallEffectWordsTo,
-        Contracts.commonExternalCall,
-        Compiler.CompilationModel.DenoteExternalCalls.externalCall,
-        Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
-        Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
-        Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
-        Verity.Specs.sameContext, Verity.Specs.sameEvents,
-        Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
-        Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
-        Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
-        Verity.Specs.sameStorageArray]
-      try exact Verity.Specs.viewPreservesState_rfl _
-      all_goals (try split) <;> try exact Verity.Specs.viewPreservesState_rfl _)
+      -- Compositional proof first (`Verity.Specs.StatePreserving`): one closure step per
+      -- bind, `if`, read or revert helper, so revert paths cost nothing. A body with a
+      -- primitive the closure does not know falls back to unfolding.
+      first
+      | apply Verity.Specs.viewPreservesState_run_snd_of_statePreserving
+        simp only [$[$functionIdents:ident],*]
+        state_preserving
+      | simp only [$[$functionIdents:ident],*]
+        simp [Verity.require, Verity.bind, Pure.pure, Bind.bind,
+          getStorage, getStorageAddr, msgSender, setStorage, setStorageAddr,
+          getMapping, setMapping, setMapping2, getMappingUint, setMappingUint,
+          getMapping2, ContractState.readSlot, ContractState.writeSlot,
+          ContractState.readAddrSlot, ContractState.writeAddrSlot,
+          ContractState.readMap, ContractState.writeMap, ContractState.readMapUint,
+          ContractState.writeMapUint, ContractState.readMap2, ContractState.writeMap2,
+          ContractState.storage, ContractState.storageAddr, ContractState.storageMap,
+          ContractState.storageMapUint, ContractState.storageMap2, ContractState.transientStorage,
+          Verity.pure,
+          Contracts.externalStaticCallContractWords,
+          Contracts.externalStaticCallContractWordsResolved,
+          Contracts.externalStaticCallContractWordsTo,
+          Contracts.externalStaticCallEffectWords,
+          Contracts.externalStaticCallEffectWordsResolved,
+          Contracts.externalStaticCallEffectWordsTo,
+          Contracts.commonExternalCall,
+          Compiler.CompilationModel.DenoteExternalCalls.externalCall,
+          Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
+          Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
+          Verity.Specs.viewPreservesState, Verity.Specs.sameAllStorage,
+          Verity.Specs.sameContext, Verity.Specs.sameEvents,
+          Verity.Specs.sameKnownAddresses, Verity.Specs.sameStorage,
+          Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
+          Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
+          Verity.Specs.sameStorageArray]
+        try exact Verity.Specs.viewPreservesState_rfl _
+        all_goals (try split) <;> try exact Verity.Specs.viewPreservesState_rfl _)
 
 /-- Auto-generated `_is_pure` theorem for pure functions.
     Emits a `@[simp]` lemma stating the model's `isPure` flag is `true`, making this
