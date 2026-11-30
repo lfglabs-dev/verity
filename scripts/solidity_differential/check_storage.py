@@ -110,6 +110,7 @@ from .programs import (
     stateful_yul_block_mulmod_tstore_source,
     stateful_yul_builtins_and_encode_selector_source,
     stateful_yul_empty_revert_source,
+    stateful_yul_switch_source,
     stateful_yul_revert_memory_source,
     stateful_yul_mcopy_source,
     stateful_yul_buffer_mcopy_source,
@@ -1007,6 +1008,7 @@ FIXTURE_CONTRACTS = {
     'yul-block-mulmod-tstore': 'YulBlockMulmodTstoreSequence',
     'yul-builtins-and-encode-selector': 'YulBuiltinsAndEncodeSelectorSequence',
     'yul-empty-revert': 'YulEmptyRevertSequence',
+    'yul-switch': 'YulSwitchSequence',
     'yul-buffer-mcopy': 'YulBufferMcopySequence',
     'yul-mcopy': 'YulMcopySequence',
     'yul-revert-memory': 'YulRevertMemorySequence',
@@ -1211,6 +1213,8 @@ def main():
         variants = ('baseline', 'renamed', 'literal-initializers')
     if args.fixture == 'yul-empty-revert':
         variants = ('baseline', 'renamed', 'offsets')
+    if args.fixture == 'yul-switch':
+        variants = ('baseline', 'renamed', 'computed')
     if args.fixture == 'yul-revert-memory':
         variants = ('baseline', 'renamed', 'reordered')
     if args.fixture == 'yul-mcopy':
@@ -1329,6 +1333,7 @@ def main():
                           else stateful_signed_struct_compound_source(fixture, variant) if args.fixture == "signed-struct-compound"
                           else stateful_byte_constant_conversions_source(fixture, variant) if args.fixture == "byte-constant-conversions"
                           else stateful_yul_empty_revert_source(fixture, variant) if args.fixture == "yul-empty-revert"
+                          else stateful_yul_switch_source(fixture, variant) if args.fixture == "yul-switch"
                           else stateful_yul_revert_memory_source(fixture, variant) if args.fixture == "yul-revert-memory"
                           else stateful_yul_mcopy_source(fixture, variant) if args.fixture == "yul-mcopy"
                           else stateful_yul_buffer_mcopy_source(fixture, variant) if args.fixture == "yul-buffer-mcopy"
@@ -1365,6 +1370,10 @@ def main():
         if args.fixture == 'yul-empty-revert':
             # Both zero-size revert branches (x % 5 == 0 and 1) and a call that stores.
             extra = ['--change-prefix', '10', '11', '12', '15', '16', '17']
+        if args.fixture == 'yul-switch':
+            # Every `x % 8` arm, the no-`default` switch, and all three `x % 3` arms.
+            extra = ['--change-prefix', *map(str, list(range(16)) + [19, 23, 31, 32, 33, 65535,
+                                                                    (1 << 256) - 1])]
         if args.fixture == 'yul-revert-memory':
             # Every revert shape (x % 8 in 0..5), with small and high-bit payload words, and
             # calls that store (x % 8 in 6, 7).

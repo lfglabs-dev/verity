@@ -569,6 +569,10 @@ MUTANTS.update({
         '      pure { pre := #[], expr := raw }'),
     'import-yul-empty-revert-drop': ('            out := out ++ offVal.pre |>.push .revertEmpty\n',
                                      '            out := out ++ offVal.pre\n'),
+    # Drops the `default` arm: every unmatched selector silently takes the empty else.
+    'import-yul-switch-drop-default': (
+        '        let mut chain : Array Stmt := defaultArm\n',
+        '        let mut chain : Array Stmt := #[]\n'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
@@ -1371,6 +1375,8 @@ def run(directory, output, name):
         fixture = "DynamicArrayRootReturnStatelessSequence"
     if name.startswith("import-yul-empty-revert-"):
         fixture = "YulEmptyRevertSequence"
+    if name.startswith("import-yul-switch-"):
+        fixture = "YulSwitchSequence"
     if name.startswith("import-yul-mcopy-"):
         fixture = "YulMcopySequence"
     if name.startswith("import-yul-buffer-mcopy-"):

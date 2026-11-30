@@ -1221,6 +1221,25 @@ def stateful_yul_mcopy_source(fixture: str, variant: str) -> str:
     raise ValueError(f'unknown yul-mcopy variant: {variant}')
 
 
+def stateful_yul_switch_source(fixture: str, variant: str) -> str:
+    """Yul `switch`: renamed state variables, and the same selector written as a computed
+    expression instead of a local."""
+    if variant == 'baseline':
+        return fixture
+    if variant == 'renamed':
+        out = fixture
+        for old, new in (('total', 'totalRenamed'), ('last', 'lastRenamed')):
+            if len(re.findall(rf'\b{old}\b', out)) < 2:
+                raise ValueError(f'missing yul-switch anchor {old}')
+            out = re.sub(rf'\b{old}\b', new, out)
+        return out
+    if variant == 'computed':
+        if fixture.count('switch v\n') < 1:
+            raise ValueError('missing yul-switch anchor switch v')
+        return fixture.replace('switch v\n', 'switch mod(x, 8)\n', 1)
+    raise ValueError(f'unknown yul-switch variant: {variant}')
+
+
 def stateful_yul_buffer_mcopy_source(fixture: str, variant: str) -> str:
     """Yul `mcopy` between modelled byte buffers: renamed identifiers, and commuted `add(...)`
     operand order on cursor and payload offsets, agree."""

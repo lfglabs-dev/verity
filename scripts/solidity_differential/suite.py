@@ -33,6 +33,7 @@ STORAGE_FIXTURES = (
     'fixed-bytes-widths',
     'msg-sig',
     'yul-empty-revert',
+    'yul-switch',
     'yul-revert-memory',
     'yul-mcopy',
     'yul-buffer-mcopy',
