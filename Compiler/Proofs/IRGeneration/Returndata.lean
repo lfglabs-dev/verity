@@ -4,10 +4,12 @@ import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanBuiltinSemantics
 /-!
 # Returndata readback helpers
 
-Bounded `returndatacopy` on the abstract word-addressed memory shared by the
-source semantics and the IR interpreter, mirroring the `calldatacopy` model in
-`Compiler.Proofs.YulGeneration.Calldata` (reached here through the sanctioned
-EvmYulLean bridge import, exactly like the interpreter's own calldata lane).
+Bounded `returndatacopy` on a word grid at the destination, mirroring the
+`calldatacopy` word model in `Compiler.Proofs.YulGeneration.Calldata` (reached here
+through the sanctioned EvmYulLean bridge import). The source semantics, `Denote` and
+the IR interpreter copy the buffer's bytes (`DenoteMemory.wordListByte`) into physical
+memory instead; these word functions describe the result on the destination's word
+grid.
 
 The EIP-211 returndata buffer is carried as `List Nat`, one entry per 32-byte
 big-endian word (see `Verity.ContractState.returndata` and `IRState.returndata`).
@@ -17,7 +19,7 @@ the end. Unlike calldata there is no 4-byte selector prefix, so byte 0 of the
 buffer is the high byte of word 0.
 
 EVM `RETURNDATACOPY(dst, src, size)` exceptionally halts when `src + size`
-exceeds `returndatasize()`. The in-bounds copy is modelled here; the callers
+exceeds `returndatasize()`. The callers
 (`SourceSemantics.execStmt`, `Denote.execStmt`, and the IR interpreter) guard
 the extent with `src + size ≤ 32 * buffer.length` and observe every
 out-of-bounds extent as a reverting frame, identically on all layers.

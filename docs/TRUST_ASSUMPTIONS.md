@@ -463,12 +463,13 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
 - **Audit surface**: machine-readable trust reports now emit the explicit primitive assumption `keccak256_memory_slice_matches_evm` whenever a contract uses `Expr.keccak256`.
 - **Source-semantics realization**: the executable source interpreter
   (`Compiler/Proofs/IRGeneration/SourceSemantics.lean`) now evaluates
-  `Expr.keccak256 offset size` via `keccakMemorySlice` — reading word-aligned
-  `RuntimeState` memory, concatenating big-endian, truncating to `size`, and
-  hashing with the in-tree `KeccakEngine.keccak256` (previously it returned
-  `none`/revert). The trust assumption `keccak256_memory_slice_matches_evm` is the
-  word-aligned-access faithfulness of that memory slice; the model is word-keyed
-  and does not represent sub-word memory aliasing. See AXIOMS.md
+  `Expr.keccak256 offset size` via `keccakMemorySlice` — reading the `RuntimeState`
+  word view at `offset, offset + 32, …`, concatenating big-endian, truncating to
+  `size`, and hashing with the in-tree `KeccakEngine.keccak256` (previously it
+  returned `none`/revert). `mstore`, `calldatacopy` and `returndatacopy` write
+  physical bytes and recompute that word view, so after them the slice is the
+  physical bytes at any offset. The trust assumption
+  `keccak256_memory_slice_matches_evm` is the faithfulness of that memory slice. See AXIOMS.md
   "Kernel-computable source-semantics `keccak256(offset, size)`".
 
 ### 6. EVM/Yul Semantics and Gas
@@ -857,15 +858,31 @@ parameter (`copyBytes s.field dest`, read through the checked dynamic-member hel
 Create2SSTORE2.deployModule` returns the EIP-1014 address
 (`Verity.Core.Model.Create2.create2Address` of `this`, the salt and the initcode hash);
 the deployment's effects (deployed code, its constructor) are not modelled, and a failed
-deployment (address 0 on the EVM) is not distinguished. The proof IR writes `mstore`
-physically too, but its `calldatacopy`/`returndatacopy` still update word-keyed memory, and
-the model's raw calls (`applyRawCall`) read and write word-keyed calldata and output.
-`calldatacopyLive` takes calldata bytes from `DynamicAbi.calldataByte`, which reads the
-selector bytes 1-3 as zero.
-Checks: `MemoryHashSmoke`, `Create2AddressSmoke` and `UnalignedMemorySmoke` (executable
-checks against keccak256, the EIP-1014 vector and an independent byte-array EVM memory,
-including Safe's selector-prefixed EIP-1271 call frame) and their Foundry tests (compiled
-code against Solidity's `keccak256`, `vm.computeCreate2Address` and shifted words, fuzzed).
+deployment (address 0 on the EVM) is not distinguished.
+
+The proof IR (`execIRStmt`), the source semantics and the model (`Denote.execStmt`) write
+memory the same way: `mstore` (`IRState.writePhysicalMemoryValue`,
+`ContractState.writePhysicalMemoryValue`), `calldatacopy` and `returndatacopy`
+(`IRState.copyPhysicalMemory`, `ContractState.copyPhysicalMemory`) update the physical bytes
+and recompute the word view. In a coherent IR state (`IRPhysicalMemory.Coherent`, which
+these writes produce) the IR's `mload` and `keccak256` read the physical bytes at any offset
+(`IRPhysicalMemory.evalIRCall_mload_physical`, `evalIRCall_keccak256_physical`). The model's
+raw calls (`DenoteFunctionCalls.evalExprCall`, `applyRawCall`) send exactly the `inSize`
+physical bytes at `inOffset` (`readCallInput`) and copy exactly `min(outSize, returndata)`
+output bytes into physical memory (`writeCallOutput`), as the EDSL's `evmCalldata` and
+`evmWriteOutput` do. The byte-slice lemmas (`toBE`, `bytesBE_physical`, `physicalSlice`, …)
+live in `Compiler/Keccak/PhysicalSlice.lean` and are re-exported by `Contracts.ProofKit`.
+Not physical: the IR evaluates `mstore8` as a no-op, and the model's SHA-256 precompile
+output (`DenoteSha256.writeDigest`) writes the word view only.
+`calldatacopyLive` and the IR/model `calldatacopy` take calldata bytes from
+`DynamicAbi.calldataByte` (`calldataPhysicalByte`), which reads the selector bytes 1-3 as
+zero.
+Checks: `MemoryHashSmoke`, `Create2AddressSmoke`, `UnalignedMemorySmoke` and
+`IRMemoryCopySmoke` (executable checks against keccak256, the EIP-1014 vector and an
+independent byte-array EVM memory, including Safe's selector-prefixed EIP-1271 call frame,
+unaligned IR `calldatacopy`/`returndatacopy` and an unaligned model raw-call frame) and their
+Foundry tests (compiled code against Solidity's `keccak256`, `vm.computeCreate2Address` and
+shifted words, fuzzed).
 
 ### Canonical `StorageKey` backing (`ContractState.storageWords`)
 Word-valued source storage is one map `StorageKey → Uint256`. The key is

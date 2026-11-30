@@ -802,6 +802,17 @@ private def stateWithReturndataAndMemory (ws : List Nat) (m : Nat) :
     externalCallOracle := fun _ => ⟨false, [], none, []⟩
     externalCallIndex := 0 }
 
+/-- `stateWithReturndataAndMemory` with the words at `0` and `32` written physically, so
+a copy's untouched destination bytes are the bytes of `m`. -/
+private def stateWithReturndataAndPhysicalWords (ws : List Nat) (m : Nat) :
+    SourceSemantics.RuntimeState :=
+  { world := Verity.ContractState.writePhysicalMemoryValue
+      (Verity.ContractState.writePhysicalMemoryValue { Verity.defaultState with returndata := ws }
+        0 (m : Verity.Core.Uint256)) 32 (m : Verity.Core.Uint256)
+    bindings := []
+    externalCallOracle := fun _ => ⟨false, [], none, []⟩
+    externalCallIndex := 0 }
+
 private def denoteStateWithReturndataAndMemory (ws : List Nat) (m : Nat) :
     Compiler.CompilationModel.Denote.DenoteState :=
   { world := worldWithReturndataAndMemory ws m, bindings := [] }
@@ -911,17 +922,17 @@ preserves its remaining 31 bytes. -/
 private theorem returndataCopy_one_byte_merges_ceiling_word :
     resultMemoryAt
       (SourceSemantics.execStmt []
-        (stateWithReturndataAndMemory [2 ^ 248] 42)
+        (stateWithReturndataAndPhysicalWords [2 ^ 248] 42)
         (.returndataCopy (.literal 0) (.literal 0) (.literal 1))) 0 =
       some (2 ^ 248 + 42) := by
-  decide
+  decide +kernel
 
 /-- The same merge applies after complete words: byte 33 comes from the high
 byte of returndata word one while the low 31 destination bytes survive. -/
 private theorem returndataCopy_unaligned_extent_merges_ceiling_word :
     resultMemoryAt
       (SourceSemantics.execStmt []
-        (stateWithReturndataAndMemory [5, 2 ^ 248] 42)
+        (stateWithReturndataAndPhysicalWords [5, 2 ^ 248] 42)
         (.returndataCopy (.literal 0) (.literal 0) (.literal 33))) 32 =
       some (2 ^ 248 + 42) := by
   native_decide

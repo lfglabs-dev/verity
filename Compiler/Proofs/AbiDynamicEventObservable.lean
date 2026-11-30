@@ -48,9 +48,9 @@ Two gaps remain and are deliberately *not* claimed here; both are recorded in
       low bytes; the readback carries a fresh-memory premise `hpad`);
   (2) an accumulator invariant for `__evt_data_tail`; and
   (3) connecting the ceiling-word model `calldatacopyMemoryPadded` to the
-      IR interpreter's `calldatacopyMemory` (the base model writes only
-      `⌊size/32⌋` full words; the ceiling-word extension is a separate
-      composition layer).
+      IR interpreter's `calldatacopy`, which copies the calldata bytes into
+      physical memory (`IRState.copyPhysicalMemory`; byte-level readback in
+      `IRPhysicalMemory`).
 * Indexed dynamic arguments are hashed into a topic by `keccak256` over a
   copied region; the observable model has no lemma pinning that hash, so the
   indexed side here stays scalar (`scalarEventIndexedTopicParts`).

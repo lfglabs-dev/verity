@@ -872,9 +872,7 @@ theorem execStmt_eq (fields : List Field) :
   | _, .setStorageArrayElement .., _ | _, .tstore .., _
   | _, .return .., _ | _, .emit .., _ | _, .calldatacopy .., _
   | _, .returnValues .., _ | _, .require .., _ | _, .panicCode .., _
-  | _, .panic .., _ => by denote_stmt_arm
-  -- The raw lanes coincide; the word lanes use definitionally equal padded-copy mirrors.
-  | _, .returndataCopy _ _ _, _ => by denote_stmt_arm; rfl
+  | _, .panic .., _ | _, .returndataCopy .., _ => by denote_stmt_arm
   | st, .requireError c n a, _ => execStmt_requireError_eq fields st c n a
   | st, .revertError n a, _ => execStmt_revertError_eq fields st n a
   | st, .ite c t e, hb =>

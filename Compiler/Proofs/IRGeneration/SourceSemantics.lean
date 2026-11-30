@@ -1923,18 +1923,9 @@ mutual
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
             evalExpr fields state size with
         | some dst, some src, some sz =>
-            .continue {
-              state with
-              world := {
-                state.world with
-                memory := fun o =>
-                  if Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst sz o then
-                    Verity.Core.Uint256.ofNat
-                      (Compiler.Proofs.YulGeneration.calldataloadWord
-                        state.selector state.world.calldata (src + (o - dst)))
-                  else state.world.memory o
-              }
-            }
+            .continue { state with
+              world := state.world.copyPhysicalMemory
+                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
         | _, _, _ => .revert .empty
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
@@ -1943,9 +1934,8 @@ mutual
             -- RETURNDATACOPY copies the bytes `[src, src + size)` of the EIP-211
             -- buffer into memory when the extent fits, and exceptionally halts
             -- otherwise; the halt is observed as a reverting frame. The byte
-            -- carrier receives exactly those bytes; in the word view, complete
-            -- words are replaced and a final partial word is merged with its
-            -- untouched low bytes, as in EVM memory.
+            -- carrier receives exactly those bytes and the word view is
+            -- recomputed from it (`copyPhysicalMemory`), as in EVM memory.
             match state.world.rawReturndata with
             | some bytes =>
                 if src + sz ≤ bytes.length then
@@ -1955,17 +1945,9 @@ mutual
                 else .revert .empty
             | none =>
                 if src + sz ≤ 32 * state.world.returndata.length then
-                  .continue {
-                    state with
-                    world := {
-                      state.world with
-                      memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256
-                        state.world.returndata dst src sz state.world.memory
-                      byteMemory := state.world.byteMemory.copyFrom
-                        (Compiler.CompilationModel.DenoteMemory.wordListByte state.world.returndata)
-                        dst src sz
-                    }
-                  }
+                  .continue { state with
+                    world := state.world.copyPhysicalMemory
+                      (DenoteMemory.wordListByte state.world.returndata) dst src sz }
                 else .revert .empty
         | _, _, _ => .revert .empty
     | state, .require cond message =>
@@ -2347,18 +2329,9 @@ mutual
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
             evalExpr fields state size with
         | some dst, some src, some sz =>
-            .continue {
-              state with
-              world := {
-                state.world with
-                memory := fun o =>
-                  if Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst sz o then
-                    Verity.Core.Uint256.ofNat
-                      (Compiler.Proofs.YulGeneration.calldataloadWord
-                        state.selector state.world.calldata (src + (o - dst)))
-                  else state.world.memory o
-              }
-            }
+            .continue { state with
+              world := state.world.copyPhysicalMemory
+                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
         | _, _, _ => .revert .empty
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
@@ -2367,9 +2340,8 @@ mutual
             -- RETURNDATACOPY copies the bytes `[src, src + size)` of the EIP-211
             -- buffer into memory when the extent fits, and exceptionally halts
             -- otherwise; the halt is observed as a reverting frame. The byte
-            -- carrier receives exactly those bytes; in the word view, complete
-            -- words are replaced and a final partial word is merged with its
-            -- untouched low bytes, as in EVM memory.
+            -- carrier receives exactly those bytes and the word view is
+            -- recomputed from it (`copyPhysicalMemory`), as in EVM memory.
             match state.world.rawReturndata with
             | some bytes =>
                 if src + sz ≤ bytes.length then
@@ -2379,17 +2351,9 @@ mutual
                 else .revert .empty
             | none =>
                 if src + sz ≤ 32 * state.world.returndata.length then
-                  .continue {
-                    state with
-                    world := {
-                      state.world with
-                      memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256
-                        state.world.returndata dst src sz state.world.memory
-                      byteMemory := state.world.byteMemory.copyFrom
-                        (Compiler.CompilationModel.DenoteMemory.wordListByte state.world.returndata)
-                        dst src sz
-                    }
-                  }
+                  .continue { state with
+                    world := state.world.copyPhysicalMemory
+                      (DenoteMemory.wordListByte state.world.returndata) dst src sz }
                 else .revert .empty
         | _, _, _ => .revert .empty
     | state, .require cond message =>
@@ -4058,18 +4022,9 @@ mutual
             evalExprWithHelpers spec fields fuel state sourceOffset,
             evalExprWithHelpers spec fields fuel state size with
         | some dst, some src, some sz =>
-            .continue {
-              state with
-              world := {
-                state.world with
-                memory := fun o =>
-                  if Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst sz o then
-                    Verity.Core.Uint256.ofNat
-                      (Compiler.Proofs.YulGeneration.calldataloadWord
-                        state.selector state.world.calldata (src + (o - dst)))
-                  else state.world.memory o
-              }
-            }
+            .continue { state with
+              world := state.world.copyPhysicalMemory
+                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
         | _, _, _ => .revert .empty
     | .returndataCopy destOffset sourceOffset size =>
         match evalExprWithHelpers spec fields fuel state destOffset,
@@ -4077,8 +4032,8 @@ mutual
             evalExprWithHelpers spec fields fuel state size with
         | some dst, some src, some sz =>
             -- Same bounded-copy semantics as `execStmt`: in-bounds extents copy
-            -- the bytes, complete words and the merged final partial word;
-            -- out-of-bounds extents revert identically on the IR layer.
+            -- the bytes into physical memory; out-of-bounds extents revert
+            -- identically on the IR layer.
             match state.world.rawReturndata with
             | some bytes =>
                 if src + sz ≤ bytes.length then
@@ -4088,17 +4043,9 @@ mutual
                 else .revert .empty
             | none =>
                 if src + sz ≤ 32 * state.world.returndata.length then
-                  .continue {
-                    state with
-                    world := {
-                      state.world with
-                      memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256
-                        state.world.returndata dst src sz state.world.memory
-                      byteMemory := state.world.byteMemory.copyFrom
-                        (Compiler.CompilationModel.DenoteMemory.wordListByte state.world.returndata)
-                        dst src sz
-                    }
-                  }
+                  .continue { state with
+                    world := state.world.copyPhysicalMemory
+                      (DenoteMemory.wordListByte state.world.returndata) dst src sz }
                 else .revert .empty
         | _, _, _ => .revert .empty
     | .require cond message =>

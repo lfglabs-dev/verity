@@ -46,18 +46,18 @@ theorem calldataloadWord_lt_modulus (selector : Nat) (calldata : List Nat) (offs
   · exact Nat.mod_lt _ hmod
   · exact Nat.mod_lt _ hmod
 
-/-- Memory word offsets written by `calldatacopy dst src size` under the
-word-addressed memory model used by the source semantics and the IR
-interpreter: the `size / 32` aligned words `dst, dst + 32, …`. -/
+/-- The `size / 32` complete words `dst, dst + 32, …` that `calldatacopy dst src size`
+writes, on the word grid at `dst`. (The source semantics and the IR interpreter copy
+the calldata bytes into physical memory, `DynamicAbi.calldataPhysicalByte`.) -/
 def calldatacopyWritesAt (dst size offset : Nat) : Prop :=
   dst ≤ offset ∧ offset < dst + 32 * (size / 32) ∧ (offset - dst) % 32 = 0
 
 instance (dst size offset : Nat) : Decidable (calldatacopyWritesAt dst size offset) := by
   unfold calldatacopyWritesAt; infer_instance
 
-/-- Word-granular `calldatacopy(dst, src, size)` on an abstract word-addressed
-memory. Each written word is the calldata word at the corresponding source
-byte offset, so the result is expressible with `calldataloadWord` alone. -/
+/-- Word-granular `calldatacopy(dst, src, size)` on the word grid at `dst`: each
+complete written word is the calldata word at the corresponding source byte offset,
+so the result is expressible with `calldataloadWord` alone. -/
 def calldatacopyMemory (selector : Nat) (calldata : List Nat)
     (dst src size : Nat) (memory : Nat → Nat) : Nat → Nat :=
   fun offset =>

@@ -2417,10 +2417,32 @@ private theorem calldataloadWord_lt_evmModulus
       · -- unaligned (r ≠ 0): composed hi/lo window reduced mod evmModulus
         exact Nat.mod_lt _ (by norm_num [Compiler.Constants.evmModulus])
 
-/-- `calldatacopy` writes the same words on both sides of the runtime/IR
-correspondence: the source world stores `Uint256`-wrapped calldata words while
-the IR stores their `Nat` values, and every copied word is already below the EVM
-modulus, so the wrapping is the identity on the copied region. -/
+/-- Both sides copy the same bytes into physical memory; the recomputed word views agree. -/
+theorem runtimeStateMatchesIR_copyPhysicalMemory
+    {fields : List Field}
+    {runtime : SourceSemantics.RuntimeState}
+    {state : IRState}
+    (hmatch : runtimeStateMatchesIR fields runtime state)
+    (source : Nat → Compiler.CompilationModel.DenoteMemory.Byte) (dst src size : Nat) :
+    runtimeStateMatchesIR fields
+      { runtime with world := runtime.world.copyPhysicalMemory source dst src size }
+      (state.copyPhysicalMemory source dst src size) := by
+  obtain ⟨hstor, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
+    -, hret, hevt, hcode, hrd, hbytes, hrevert⟩ := hmatch
+  refine ⟨?_, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
+    ?_, hret, hevt, hcode, hrd, ?_, hrevert⟩
+  · show state.storage = _
+    rw [hstor]
+    funext slot
+    exact congrArg _ (SourceSemantics.encodeStorageAt_congr rfl rfl rfl)
+  · funext o
+    simp only [IRState.copyPhysicalMemory, IRState.installPhysicalMemory,
+      Verity.ContractState.copyPhysicalMemory, Verity.ContractState.installPhysicalMemory, hbytes]
+  · simp only [IRState.copyPhysicalMemory, IRState.installPhysicalMemory,
+      Verity.ContractState.copyPhysicalMemory, Verity.ContractState.installPhysicalMemory, hbytes]
+
+/-- `calldatacopy` copies the same calldata bytes into physical memory on both sides of the
+runtime/IR correspondence: both read the same selector and calldata words. -/
 theorem runtimeStateMatchesIR_calldatacopyBothMemory
     {fields : List Field}
     {runtime : SourceSemantics.RuntimeState}
@@ -2429,41 +2451,19 @@ theorem runtimeStateMatchesIR_calldatacopyBothMemory
     (dst src size : Nat) :
     runtimeStateMatchesIR fields
       { runtime with
-          world := {
-            runtime.world with
-            memory := fun o =>
-              if Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst size o then
-                Verity.Core.Uint256.ofNat
-                  (Compiler.Proofs.YulGeneration.calldataloadWord
-                    runtime.selector runtime.world.calldata (src + (o - dst)))
-              else runtime.world.memory o } }
-      { state with
-          memory := Compiler.Proofs.YulGeneration.calldatacopyMemory
-            state.selector state.calldata dst src size state.memory } := by
-  cases runtime
-  cases state
-  simp only [runtimeStateMatchesIR] at hmatch ⊢
-  obtain ⟨hstor, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    hmem, hret, hevt⟩ := hmatch
-  refine ⟨?_, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    ?_, hret, hevt⟩
-  · rw [hstor]
-    funext slot
-    exact congrArg _ (SourceSemantics.encodeStorageAt_congr rfl rfl rfl)
-  · funext o
-    simp only [Compiler.Proofs.YulGeneration.calldatacopyMemory, hsel, hcd]
-    by_cases hw : Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst size o
-    · simp only [hw, if_true, Verity.Core.Uint256.ofNat]
-      exact (Nat.mod_eq_of_lt (calldataloadWord_lt_evmModulus _ _ _)).symm
-    · simp only [hw, if_false]
-      exact congrFun hmem o
+          world := runtime.world.copyPhysicalMemory
+            (DynamicAbi.calldataPhysicalByte runtime.selector runtime.world.calldata)
+            dst src size }
+      (state.copyPhysicalMemory
+        (DynamicAbi.calldataPhysicalByte state.selector state.calldata) dst src size) := by
+  have hsel : state.selector = runtime.selector := hmatch.2.2.2.2.2.2.2.2.2.2.1
+  have hcd : state.calldata = runtime.world.calldata := hmatch.2.2.2.2.2.2.2.2.2.2.2.1
+  rw [hsel, hcd]
+  exact runtimeStateMatchesIR_copyPhysicalMemory hmatch _ dst src size
 
-/-- `returndatacopy` writes the same bytes and words on both sides of the runtime/IR
-correspondence: the source world stores `Uint256`-wrapped buffer words while
-the IR stores their `Nat` values, and every copied word is already below the
-EVM modulus, so the wrapping is the identity on the copied region. The buffer
-itself is pinned equal by the returndata conjunct of `runtimeStateMatchesIR`,
-so both sides read the same words. -/
+/-- `returndatacopy` copies the same returndata bytes into physical memory on both sides of
+the runtime/IR correspondence: the buffer is pinned equal by the returndata conjunct of
+`runtimeStateMatchesIR`. -/
 theorem runtimeStateMatchesIR_returndatacopyBothMemory
     {fields : List Field}
     {runtime : SourceSemantics.RuntimeState}
@@ -2472,44 +2472,16 @@ theorem runtimeStateMatchesIR_returndatacopyBothMemory
     (dst src size : Nat) :
     runtimeStateMatchesIR fields
       { runtime with
-          world := {
-            runtime.world with
-            memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256
-              runtime.world.returndata dst src size runtime.world.memory
-            byteMemory := runtime.world.byteMemory.copyFrom
-              (Compiler.CompilationModel.DenoteMemory.wordListByte runtime.world.returndata)
-              dst src size } }
-      { state with
-          memory := Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded
-            state.returndata dst src size state.memory
-          byteMemory := state.byteMemory.copyFrom
-            (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
-            dst src size } := by
-  cases runtime
-  cases state
-  simp only [runtimeStateMatchesIR] at hmatch ⊢
-  obtain ⟨hstor, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    hmem, hret, hevt⟩ := hmatch
-  have hrd := hevt.2.2.1
-  refine ⟨?_, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    ?_, hret, hevt.1, hevt.2.1, hrd, by rw [hevt.2.2.2.1, hrd], hevt.2.2.2.2⟩
-  · rw [hstor]
-    funext slot
-    exact congrArg _ (SourceSemantics.encodeStorageAt_congr rfl rfl rfl)
-  · funext o
-    simp only [Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256,
-      Verity.Core.Uint256.ofNat]
-    rw [hrd, hmem]
-    by_cases hceil : size % 32 ≠ 0 ∧ o = dst + size / 32 * 32
-    · simp [Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded, hceil,
-        Nat.mod_mod]
-    · simp only [Compiler.Proofs.IRGeneration.returndatacopyMemoryPadded, hceil,
-        if_false, Compiler.Proofs.IRGeneration.returndatacopyMemory]
-      by_cases hw : Compiler.Proofs.YulGeneration.calldatacopyWritesAt dst size o
-      · simp [hw, Nat.mod_eq_of_lt
-          (Compiler.Proofs.IRGeneration.returndataloadWord_lt_evmModulus _ _)]
-      · simp only [hw, if_false]
-        exact (Nat.mod_eq_of_lt (Verity.Core.Uint256.isLt _)).symm
+          world := runtime.world.copyPhysicalMemory
+            (Compiler.CompilationModel.DenoteMemory.wordListByte runtime.world.returndata)
+            dst src size }
+      (state.copyPhysicalMemory
+        (Compiler.CompilationModel.DenoteMemory.wordListByte state.returndata)
+        dst src size) := by
+  have hrd : state.returndata = runtime.world.returndata :=
+    hmatch.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  rw [hrd]
+  exact runtimeStateMatchesIR_copyPhysicalMemory hmatch _ dst src size
 
 theorem compileExpr_calldataload_ok
     {fields : List Field}

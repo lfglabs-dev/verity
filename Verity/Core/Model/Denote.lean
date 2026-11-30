@@ -166,8 +166,9 @@ instance (dst size offset : Nat) : Decidable (calldatacopyWritesAt dst size offs
 
 /-- Mirrors `Compiler.Proofs.YulGeneration.calldatacopyMemoryPadded` (equal by
 `Compiler.Proofs.YulGeneration.calldatacopyMemoryPadded_eq_denote`): EVM
-`CALLDATACOPY(dst, src, size)` on word-addressed memory; complete destination words
-are replaced and a final partial word preserves its untouched low bytes. -/
+`CALLDATACOPY(dst, src, size)` on a word grid at `dst`; complete destination words
+are replaced and a final partial word preserves its untouched low bytes. `execStmt`
+copies physical bytes instead (`ContractState.copyPhysicalMemory`). -/
 def calldatacopyMemoryPadded (selector : Nat) (calldata : List Nat)
     (dst src size : Nat) (memory : Nat → Nat) (offset : Nat) : Nat :=
   if size % 32 ≠ 0 ∧ offset = dst + (size / 32) * 32 then
@@ -194,7 +195,8 @@ def returndataloadWord (returndata : List Nat) (offset : Nat) : Nat :=
 
 /-- Mirrors `Compiler.Proofs.IRGeneration.returndatacopyMemoryPaddedUint256`:
 complete destination words are replaced and a final partial word preserves its
-untouched low bytes. -/
+untouched low bytes. `execStmt` copies physical bytes instead
+(`ContractState.copyPhysicalMemory`). -/
 def returndatacopyMemoryPaddedUint256 (returndata : List Nat)
     (dst src size : Nat) (memory : Nat → Verity.Core.Uint256) :
     Nat → Verity.Core.Uint256 :=
@@ -2187,17 +2189,9 @@ mutual
         match evalExpr oracle fields state destOffset, evalExpr oracle fields state sourceOffset,
             evalExpr oracle fields state size with
         | some dst, some src, some sz =>
-            .continue {
-              state with
-              world := {
-                state.world with
-                memory := fun o =>
-                  if calldatacopyWritesAt dst sz o then
-                    Verity.Core.Uint256.ofNat
-                      (calldataloadWord state.selector state.world.calldata (src + (o - dst)))
-                  else state.world.memory o
-              }
-            }
+            .continue { state with
+              world := state.world.copyPhysicalMemory
+                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
         | _, _, _ => .revert
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr oracle fields state destOffset, evalExpr oracle fields state sourceOffset,
@@ -2211,20 +2205,12 @@ mutual
                 else .revert
             | none =>
                 -- Same bounded-copy semantics as `SourceSemantics.execStmt` and the
-                -- IR interpreter: in-bounds extents copy the bytes, complete words
-                -- and a merged final partial word; out-of-bounds extents revert
-                -- identically.
+                -- IR interpreter: in-bounds extents copy the bytes into physical
+                -- memory; out-of-bounds extents revert identically.
                 if src + sz ≤ 32 * state.world.returndata.length then
-                  .continue {
-                    state with
-                    world := {
-                      state.world with
-                      memory := returndatacopyMemoryPaddedUint256
-                        state.world.returndata dst src sz state.world.memory
-                      byteMemory := state.world.byteMemory.copyFrom
-                        (DenoteMemory.wordListByte state.world.returndata) dst src sz
-                    }
-                  }
+                  .continue { state with
+                    world := state.world.copyPhysicalMemory
+                      (DenoteMemory.wordListByte state.world.returndata) dst src sz }
                 else .revert
         | _, _, _ => .revert
     | state, .require cond message =>
