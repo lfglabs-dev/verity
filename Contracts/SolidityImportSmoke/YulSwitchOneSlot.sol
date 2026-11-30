@@ -7,8 +7,10 @@ pragma solidity 0.8.34;
 // these functions pin the parts a naive lowering gets wrong: a dropped `default` (initial 99 is
 // distinct from `default` 9), an arm that reassigns the selector's source variable, arm-local
 // `let` declarations, assignment to an enclosing Yul local, a nested switch and a computed
-// selector. The contract has one state variable so the pair with `YulSwitchTwoSlots` checks that
-// the body the importer produces does not depend on the contract's state-variable count.
+// selector. `rawStorage` writes and reads raw storage inside an arm, which must keep the model's
+// whole-root raw-storage field alive. The contract has one state variable so the pair with
+// `YulSwitchTwoSlots` checks that the body the importer produces does not depend on the contract's
+// state-variable count.
 contract YulSwitchOneSlot {
     uint256 internal stored;
 
@@ -122,5 +124,19 @@ contract YulSwitchOneSlot {
             default { result := 43 }
         }
         return result;
+    }
+
+    function rawStorage(uint256 x, uint256 v) external returns (uint256 r) {
+        assembly {
+            switch x
+            case 0 {
+                sstore(0, v)
+                r := sload(0)
+            }
+            default {
+                sstore(0, add(v, 1))
+                r := sload(0)
+            }
+        }
     }
 }

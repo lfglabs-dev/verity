@@ -9,7 +9,10 @@ Yul evaluates the selector once and runs exactly one arm: the first `case` whose
 equals the selector, else `default` when that arm exists. The importer binds the selector to one
 fresh word and tests it with one exclusive chain of `ite` statements, so an arm that reassigns the
 variable the selector read cannot change which arm runs, a missing `default` leaves the
-destination untouched, and an arm's own `let` declarations stay inside it.
+destination untouched, and an arm's own `let` declarations stay inside it. Only the block-scoped
+Yul fields are rewound between arms: whole-root state an arm records (raw storage, encoding
+memory, mcopy/create2 sites, code-read sites, narrow-read sites, return-data reads) survives, and
+so do the fresh-name counters.
 
 Expected values are solc 0.8.34 on Anvil (osaka, 466 optimizer runs): the two contracts differ
 only by one unrelated state variable and one unused function, and the same bodies must import
@@ -30,6 +33,7 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulSwitchO
   function armLocal(uint256)
   function maxWord(uint256)
   function revertArm(uint256)
+  function rawStorage(uint256,uint256)
 
 solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulSwitchTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -43,6 +47,7 @@ solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulSwitchT
   function armLocal(uint256)
   function maxWord(uint256)
   function revertArm(uint256)
+  function rawStorage(uint256,uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulSwitchOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -56,6 +61,7 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulSwitchOneSl
   function armLocal(uint256)
   function maxWord(uint256)
   function revertArm(uint256)
+  function rawStorage(uint256,uint256)
 
 solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulSwitchTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -69,6 +75,7 @@ solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulSwitchTwoSl
   function armLocal(uint256)
   function maxWord(uint256)
   function revertArm(uint256)
+  function rawStorage(uint256,uint256)
 
 private def body (model : CompilationModel) (name : String) : String :=
   match model.functions.find? (·.name == name) with
@@ -137,6 +144,12 @@ private def maxWordOk (m : CompilationModel) : Bool :=
 private def revertArmOk (m : CompilationModel) : Bool :=
   reverts m "revertArm" [0] [0xde, 0xad, 0xbe, 0xef] && returns m "revertArm" [1] 43
 
+/-- Raw storage written and read inside an arm: the arm's `usedRawStorage` must survive the
+switch, or the model would not carry the raw-storage field this body writes through. -/
+private def rawStorageOk (m : CompilationModel) : Bool :=
+  returns m "rawStorage" [0, 5] 5 && returns m "rawStorage" [1, 5] 6 &&
+  returns m "rawStorage" [3, 0] 1
+
 #guard sameEverywhere "pick"
 #guard sameEverywhere "noDefault"
 #guard sameEverywhere "nested"
@@ -146,6 +159,7 @@ private def revertArmOk (m : CompilationModel) : Bool :=
 #guard sameEverywhere "armLocal"
 #guard sameEverywhere "maxWord"
 #guard sameEverywhere "revertArm"
+#guard sameEverywhere "rawStorage"
 
 #guard everywhere pickOk
 #guard everywhere noDefaultOk
@@ -156,10 +170,12 @@ private def revertArmOk (m : CompilationModel) : Bool :=
 #guard everywhere armLocalOk
 #guard everywhere maxWordOk
 #guard everywhere revertArmOk
+#guard everywhere rawStorageOk
 
--- Rejections. A `case` label outside the supported word subset is refused at its case node, and a
--- statement the importer does not lower at all is refused inside its arm: the importer never
--- imports only the arms an example input would select.
+-- Rejections. A `case` label outside the supported word subset is refused at its case node, a
+-- statement the importer does not lower at all is refused inside its arm, and a whole-root
+-- restriction still applies to a read inside an arm. The importer never imports only the arms an
+-- example input would select.
 
 /--
 error: YulSwitchRejections.sol:15:13: YulCase: [solidity-import:unsupported] a Yul switch case label must be an untyped Yul number literal or `default`
@@ -173,7 +189,18 @@ solidity_import stringCase from "Contracts/SolidityImportSmoke" entry "YulSwitch
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:29:17: YulForLoop: [solidity-import:unsupported] unsupported Yul statement YulForLoop
+error: YulSwitchRejections.sol:27:13: YulCase: [solidity-import:unsupported] a Yul switch case label must be an untyped Yul number literal or `default`
+closure: BoolCaseC.run
+case true { r := 1 }
+-/
+#guard_msgs in
+solidity_import boolCase from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract BoolCaseC
+  function run(uint256)
+
+/--
+error: YulSwitchRejections.sol:41:17: YulForLoop: [solidity-import:unsupported] unsupported Yul statement YulForLoop
 closure: LoopArmC.run
 for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
 -/
@@ -181,6 +208,28 @@ for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
 solidity_import loopArm from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract LoopArmC
+  function run(uint256)
+
+/--
+error: YulSwitchRejections.sol:57:13: YulFunctionCall: [solidity-import:unsupported] Yul revert with revert data is supported only for a literal range below 0x40 that this Yul block wrote on every path
+closure: ConditionalRevertDataC.run
+revert(0x1c, 4)
+-/
+#guard_msgs in
+solidity_import conditionalRevert from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract ConditionalRevertDataC
+  function run(uint256)
+
+/--
+error: YulSwitchRejections.sol:68:27: YulFunctionCall: [solidity-import:unsupported] code length of an account that may be the executing contract is unsupported
+closure: CodeReadArmC.run
+extcodesize(address())
+-/
+#guard_msgs in
+solidity_import codeReadArm from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract CodeReadArmC
   function run(uint256)
 
 end SolidityImportSmoke.YulSwitchChecks

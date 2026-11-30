@@ -2998,17 +2998,41 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
         let selVar ← fresh
         let cases ← mArr (← mField stmt "cases")
         unless cases.size > 0 do failAt stmt "Yul switch has no cases"
-        -- Every arm lowers from the same post-selector environment, so an arm's declarations and
-        -- scratch/cursor effects stay inside it.
+        -- Only the block-scoped Yul fields are rewound between arms. Whole-root state an arm
+        -- records (`usedRawStorage`, `encodingMemory`, `mcopySites`, `create2Sites`,
+        -- `initcodeTemplates`, `codeReadSites`, the narrow-read and byte-load site lists,
+        -- `rootReturndataRead`) and the fresh-name counters must survive: they describe the
+        -- model, not the path taken, and resetting them would drop the prologue a site needs or
+        -- reuse a binding name in a sibling arm.
         let base ← get
+        let rewind : M Unit := modify fun e =>
+          { e with yulNames := base.yulNames,
+                   yulMemoryArrays := base.yulMemoryArrays,
+                   yulMemoryStructs := base.yulMemoryStructs,
+                   yulScratch0 := base.yulScratch0,
+                   yulScratch32 := base.yulScratch32,
+                   yulWrittenBytes := base.yulWrittenBytes,
+                   yulBufCursors := base.yulBufCursors,
+                   yulDeclaredNames := base.yulDeclaredNames,
+                   yulCursorOnlyNames := base.yulCursorOnlyNames }
         let mut arms : Array (Option Nat × Array Stmt) := #[]
         let mut labels : Array Nat := #[]
+        let mut defaultArm : Array Stmt := #[]
+        let mut sawDefault := false
         for c in cases do
           unless (← mKind c) == "YulCase" do failAt c "unsupported Yul switch case"
           let label? : Option Nat ←
-            if optStr c "value" == some "default" then pure none
-            else match ← yulNumber? ((field? c "value").getD .null) with
-              | some n => pure (some n)
+            if optStr c "value" == some "default" then do
+              if sawDefault then failAt c "Yul switch has more than one `default` arm"
+              sawDefault := true
+              pure none
+            else do
+              if sawDefault then failAt c "a Yul switch case cannot follow `default`"
+              match ← yulNumber? ((field? c "value").getD .null) with
+              | some n =>
+                  unless n < 2 ^ 256 do
+                    failAt c "a Yul switch case label must be below 2^256"
+                  pure (some n)
               | none =>
                   failAt c ("a Yul switch case label must be an untyped Yul number literal or " ++
                     "`default`")
@@ -3016,13 +3040,15 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
             unless !labels.contains n do failAt c s!"duplicate Yul switch case label {n}"
             labels := labels.push n
           let bodyStmts ← mArr (← mField (← mField c "body") "statements")
-          set base
+          rewind
           let armOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
-          arms := arms.push (label?, armOut)
+          match label? with
+          | some _ => arms := arms.push (label?, armOut)
+          | none => defaultArm := armOut
         -- The arms are mutually exclusive and, without `default`, the switch may run none of them,
         -- so no arm's conditionally established facts may hold afterwards.
-        set base
-        let mut chain : Array Stmt := #[]
+        rewind
+        let mut chain : Array Stmt := defaultArm
         for (label?, armOut) in arms.reverse do
           match label? with
           | some n => chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]

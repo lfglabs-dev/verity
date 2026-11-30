@@ -18,6 +18,18 @@ contract StringCaseC {
     }
 }
 
+// solc also accepts the boolean literals as case values (`kind: "bool"`); they are not words, and
+// the importer refuses them rather than reading `true` as 1.
+contract BoolCaseC {
+    function run(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            switch x
+            case true { r := 1 }
+            default { r := 2 }
+        }
+    }
+}
+
 // A loop in an arm is a statement the importer does not lower at all; it fails inside the arm
 // whether or not the selector selects it.
 contract LoopArmC {
@@ -29,6 +41,32 @@ contract LoopArmC {
                 for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
             }
             default { r := 2 }
+        }
+    }
+}
+
+// The arms write the scratch word, but not on every path, so the revert data is not established
+// after the switch. The importer must reject the range instead of treating an arm's write as
+// unconditional.
+contract ConditionalRevertDataC {
+    function run(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            switch x
+            case 0 { mstore(0, 0xdeadbeef) }
+            default { mstore(0, 0xcafebabe) }
+            revert(0x1c, 4)
+        }
+    }
+}
+
+// A code read of the executing contract's own address is a whole-root restriction; it must still
+// be enforced when the read sits inside a switch arm.
+contract CodeReadArmC {
+    function run(uint256 x) external view returns (uint256 r) {
+        assembly {
+            switch x
+            case 0 { r := extcodesize(address()) }
+            default { r := 1 }
         }
     }
 }
