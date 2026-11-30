@@ -287,6 +287,14 @@ MUTANTS = {
     'import-nonview-multi-call-kind': (IMPORT,
         '    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)',
         '    .ecm (Compiler.ECM.YulMemoryCall.module true success)', NONVIEW),
+    # The parameterless single-word call is no longer admitted: the route requires a parameter
+    # again (#3022's mutant, retargeted onto the route's current condition).
+    'import-nonview-zero-param-admission': (IMPORT,
+        '    callWordGuard?.any fun guard => !env.abiCoderV1 || guard.isNone',
+        '    !params.isEmpty && callWordGuard?.any fun guard => !env.abiCoderV1 || guard.isNone',
+        positive_case('solidity_differential.check_nonview_typed_call_rejections',
+                      'zero-param-word',
+                      'typed interface calls to non-view functions are outside this slice')),
     # The single-word call route is gated on the contract having state variables again.
     'import-nonview-state-gate': (IMPORT,
         '  let isNonpayableCallback := isCallMutability &&',
