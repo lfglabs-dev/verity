@@ -408,4 +408,43 @@ private def agrees (name : String) (args : List Nat) (expected : Bool × List UI
     "000000016d000000000000000000000000000000000000000000000000000000" ++
     "00000000")))
 
+/-! `require(c, E(args))` evaluates the condition before the arguments
+(`CustomErrorDynamicRequireOrder.sol`): a condition that writes `counter` and the storage
+string `note` is seen by both arguments, on every profile and on Anvil. -/
+solidity_import reporterOrder from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicRequireOrder.sol"
+  using reporterProfile
+  contract CustomErrorDynamicRequireOrder
+  function requireOrder()
+
+solidity_import viaIR34Order from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicRequireOrder.sol"
+  using viaIR34Profile
+  contract CustomErrorDynamicRequireOrder
+  function requireOrder()
+
+solidity_import legacy34Order from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicRequireOrder.sol"
+  using legacy34Profile
+  contract CustomErrorDynamicRequireOrder
+  function requireOrder()
+
+solidity_import viaIR38Order from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicRequireOrder.sol"
+  using viaIR38Profile
+  contract CustomErrorDynamicRequireOrder
+  function requireOrder()
+
+solidity_import legacy38Order from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicRequireOrder.sol"
+  using legacy38Profile
+  contract CustomErrorDynamicRequireOrder
+  function requireOrder()
+
+-- requireOrder(): Mixed(1, "after", sender)
+#guard [reporterOrder.model, viaIR34Order.model, legacy34Order.model, viaIR38Order.model,
+    legacy38Order.model].all fun model =>
+  observe model "requireOrder" [] == some (false, (hx (
+    "9754c6cf00000000000000000000000000000000000000000000000000000000" ++
+    "0000000100000000000000000000000000000000000000000000000000000000" ++
+    "00000060000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cf" ++
+    "ffb9226600000000000000000000000000000000000000000000000000000000" ++
+    "0000000561667465720000000000000000000000000000000000000000000000" ++
+    "00000000")))
+
 end SolidityImportSmoke.CustomErrorDynamicChecks
