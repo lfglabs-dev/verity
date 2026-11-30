@@ -186,8 +186,11 @@ def case_minimum(spec):
     return 1 + len(spec['entry_points']) * (targets + (1 if spec['poke'] else 0))
 
 
-# The fewest transactions each case accepts; `suite.py` registers at least that many.
-MINIMUM_TRANSACTIONS = {name: case_minimum(spec) for name, spec in CASES.items()}
+# The fewest transactions each case accepts.
+MINIMUM_TRANSACTIONS_BY_CASE = {name: case_minimum(spec) for name, spec in CASES.items()}
+# The fewest the module accepts whatever the case; `suite.py` registers every case with at least
+# that many (`campaign_minimum`, #3026).
+MINIMUM_TRANSACTIONS = max(MINIMUM_TRANSACTIONS_BY_CASE.values())
 
 
 def functions(spec):
@@ -370,7 +373,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', action='append', choices=sorted(CASES))
     parser.add_argument('--transactions', type=int,
-                        help='per case; default and minimum: MINIMUM_TRANSACTIONS of the case')
+                        help='per case; default and minimum: MINIMUM_TRANSACTIONS_BY_CASE of the case')
     parser.add_argument('--seed', type=int, default=2842)
     parser.add_argument('--shrink-attempts', type=int, default=40)
     parser.add_argument('--cell', action='append', choices=[cell[0] for cell in CELLS])
@@ -380,8 +383,8 @@ def main():
     args = parser.parse_args()
     names = args.case or list(CASES)
     for name in names:
-        if args.transactions is not None and args.transactions < MINIMUM_TRANSACTIONS[name]:
-            parser.error(f'{name}: at least {MINIMUM_TRANSACTIONS[name]} transactions cover every '
+        if args.transactions is not None and args.transactions < MINIMUM_TRANSACTIONS_BY_CASE[name]:
+            parser.error(f'{name}: at least {MINIMUM_TRANSACTIONS_BY_CASE[name]} transactions cover every '
                          'entry point and callee')
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='nonview-typed-call-', dir='.lake')).resolve())
@@ -394,7 +397,7 @@ def main():
             # A single selected case and cell writes its campaign at `--output` itself
             # (mutation runs).
             directory = output if len(names) == 1 and len(selected) == 1 else output / name / cell[0]
-            transactions = args.transactions or MINIMUM_TRANSACTIONS[name]
+            transactions = args.transactions or MINIMUM_TRANSACTIONS_BY_CASE[name]
             code, report = campaign(directory, CASES[name], cell, transactions, args.seed,
                                     args.shrink_attempts)
             verdict = 'AGREE' if code == 0 else 'DIVERGE'
