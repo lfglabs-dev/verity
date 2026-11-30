@@ -197,6 +197,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-yul-buffer-mcopy",
     "storage-yul-revert-memory",
     "storage-yul-numeric",
+    "storage-yul-switch",
     "struct-abi",
     "struct-abi-rejections",
     "struct-copy-write-order",
