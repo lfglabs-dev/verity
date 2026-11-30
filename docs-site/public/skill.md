@@ -1,76 +1,105 @@
 # Verity Agent Skill
 
-Use this skill when working in the Verity repository or docs. Verity is a Lean 4 framework for writing smart contracts that compile to EVM bytecode with machine-checked correctness proofs.
+Verity is a Lean 4 framework for smart contracts: contracts are written or
+imported as Lean code, compiled to EVM bytecode, and shipped with
+machine-checked correctness proofs. Docs base URL: `https://veritylang.com`
+(read `/llms.txt` for the compact working model and `/guarantees.md` +
+`/trust-model.md` for what each step establishes).
 
-## First Principles
+When a user asks to get started with Verity, do two things: set up the
+tool, then present the options and let the user choose.
 
-- Treat Lean files in `Contracts/<Name>/` as the source of truth.
-- Keep specs, EDSL implementation, generated artifacts, and proofs aligned.
-- Do not use `sorry`, `admit`, new `axiom`s, or unchecked assumptions to make proofs pass.
-- Prefer existing Verity primitives and proof patterns before adding abstractions.
-- Read `/llms.txt` first for the compact working model, then fetch `/llms-full.txt` when broader context is needed.
+## 1. Look at the user's project
 
-## Import an existing Solidity function
+- Solidity? Which versions (`pragma solidity`, `foundry.toml`)? Main
+  contracts, their sizes, and any obvious importer blockers (e.g. inline
+  `assembly`, `delegatecall`, `do-while`)?
+- Report your findings briefly before installing anything.
 
-1. Fetch [the importer quickstart](/solidity-import.md) for a runnable fixture and [the importer reference](/solidity-import-reference.md) for full `solidity_profile` / `solidity_import` inputs, commands, outputs, limits, and diagnostics.
-2. Review the report, digest, included helpers and exclusions. A located unsupported construct blocks the model; do not substitute a manual rewrite without changing the stated scope.
-3. State and check a theorem about execution of the imported model. `covered` is instruction coverage, not the theorem or a bytecode equivalence certificate.
+## 2. Set up the tool
 
-## Add A Contract
+Verity is a Lean dependency, like forge is a dependency of a Foundry
+project. Do not clone the verity repository and do not edit files inside
+`.lake/packages/verity/` or the user's `<project>/`. Create a small Lean
+package next to the user's project:
 
-1. Scaffold with `python3 scripts/generate_contract.py <Name> --fields ... --functions ...` when the contract shape fits the generator.
-2. Implement storage, specs, and EDSL functions under `Contracts/<Name>/`.
-3. Register compiler integration following the existing contract examples.
-4. Prove each public operation with the `_meets_spec` convention.
-5. Run `lake build`.
-6. If compiler behavior changes, run the relevant Foundry and property tests.
+    <parent>/
+    ├── <project>/                  # user's code — read only
+    └── <project>-verification/     # the only place you write files
 
-Primary docs:
+If `lake` is missing, install the Lean toolchain first:
+`curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh`
 
-- `/first-contract.md`
-- `/guides/add-contract.md`
-- `/edsl.md` (EDSL reference hub; subpages `/edsl/storage.md`, `/edsl/computation.md`, `/edsl/control-flow.md`, `/edsl/functions.md`, `/edsl/external-calls.md`)
-- `/proof-techniques.md`
-- `/guides/debugging-proofs.md`
+Initialize the sibling package with a Lean lakefile (`lib.lean` avoids
+`lakefile.toml`):
 
-## Port Solidity To Verity
+    mkdir -p <project>-verification && cd <project>-verification
+    lake init <project>-verification lib.lean
 
-1. Map Solidity state to Verity storage spaces before writing code.
-2. Translate modifiers into explicit guard predicates and `require` checks.
-3. Model external calls, precompiles, or oracle inputs as explicit trust-boundary assumptions unless the repo already has a verified surface.
-4. Use `/guides/production-solidity-patterns.md` for ERC-7201 namespaces, proxy patterns, ECMs, events, and low-level mechanics.
-5. Validate emitted trust, assumption, layout, and layout-compat reports.
+In its `lakefile.lean`:
 
-Primary docs:
+    require verity from git "https://github.com/lfglabs-dev/verity.git" @ "main"
+    -- and in the lean_lib's needs:
+    input_dir verityImporter where
+      path := ".lake/packages/verity/Compiler/SolidityImport"
+      filter := .extension "lean"
 
-- `/guides/solidity-to-verity.md`
-- `/guides/production-solidity-patterns.md`
-- `/compiler.md`
-- `/trust-model.md`
+Fetch dependencies and verify the package setup:
 
-## Prove Specs
+    lake update   # fetches Verity + Mathlib's prebuilt olean cache (~2–3 min)
+    lake build    # verifies the package; do NOT pre-build all of `Verity` yet
 
-- The default theorem shape is `<operation>_meets_spec`.
-- Most storage-only operations close by unfolding the operation, slot names, and spec, then using `simp`.
-- For guard-protected operations, unfold `bind`, `Contract.run`, and `ContractResult.snd`, then pass the guard hypothesis to `simp`.
-- For list or aggregate invariants, isolate helper lemmas near the proof instead of growing tactic scripts blindly.
-- When stuck, inspect generated goals before changing the spec. A failing proof often means the spec, state shape, or revert path is underspecified.
+If `lake` reports a toolchain mismatch, copy the version line from
+`.lake/packages/verity/lean-toolchain` into your own `lean-toolchain` and
+re-run `lake update && lake build`.
 
-## Audit Trust
+If the project has Solidity, install the pinned importer `solc` for each
+supported version found in step 1 (supported pins: `0.8.34`, `0.8.38`,
+`0.8.35`, `0.8.28`, `0.8.26`, `0.8.10`, `0.7.6`):
 
-- `lake build` verifies Lean proofs.
-- Use compiler report flags for trust-sensitive changes: `--trust-report`, `--assumption-report`, `--layout-report`, and `--layout-compat-report`.
-- Use deny flags to fail closed in CI or release builds. `--deny-unsafe` is the broad catch-all.
-- Cross-check trust reports against `AXIOMS.md`, `/trust-model.md`, and `/guarantees.md` (what importing, a stated proof, and compiled-code certification each establish).
+    python3 .lake/packages/verity/scripts/setup_solc_import.py \
+      --version <X> --output .lake/solidity-import/solc-<X>
 
-## Useful Agent URLs
+If the project pins an unsupported Solidity version (e.g. `=0.8.24` or
+`0.8.30`), do **not** substitute a system `solc` (the importer checks
+SHA-256 pins) and do **not** edit the user's pragma — flag the version gap
+and present the options below.
 
-- `/llms.txt`: compact agent index.
-- `/llms-full.txt`: all docs concatenated as Markdown.
-- `/api/docs/_index`: JSON documentation index.
-- `/api/docs/_all`: all docs concatenated through the API.
-- `/<page>.md`: raw Markdown for any docs page.
-- `/.well-known/llms.txt`: discovery alias.
-- `/.well-known/llms-full.txt`: discovery alias.
-- `/.well-known/skill.md`: discovery alias.
-- `/.well-known/agent-skills`: skill discovery index.
+## 3. Present the options and ask the user
+
+1. **Import** existing Solidity functions automatically, then prove
+   properties about them — `https://veritylang.com/solidity-import.md`
+2. **Write** contracts directly in Verity, proved and compiled to EVM —
+   `https://veritylang.com/first-contract.md`
+3. **Port** existing Solidity to Verity manually, for constructs the
+   importer does not support — `https://veritylang.com/guides/solidity-to-verity.md`
+
+You can combine Option 1 and Option 2/3 as separate modules in the same
+`<project>-verification/` package. Ask which option they want before
+starting any of them.
+
+## 4. Mental model & trust boundaries (never conflate these)
+
+- **Importing Solidity (Option 1)** lowers selected functions into a Lean
+  `CompilationModel` (`model`) with a provenance hash (`sourceDigest`).
+  - `covered` (`denoteCovered true`) means every instruction in `model`
+    has an explicit case in Verity's execution semantics (`Denote`). It is
+    **not** a correctness theorem, **not** a compiler-correctness proof,
+    **not** gas accuracy, and **not** a bytecode-equivalence certificate.
+  - `compilerProof unavailable` is **expected** for every import (no
+    `SupportedSpec` witness is built). Importing trusts `solc`'s AST and
+    storage layout, the importer's lowering, `Denote`/oracle semantics,
+    and `solc`'s compilation to deployed bytecode.
+  - Solidity remains the source of truth for imported contracts: edits
+    happen in Solidity, invalidate `sourceDigest`, and require re-import
+    and re-checking proofs/invariants.
+- **Native / Ported Verity (Options 2 & 3)** uses Lean EDSL as source of
+  truth and compiles to Yul with generic machine-checked compiler
+  preservation (`EDSL ↔ CompilationModel → IR → Yul` for the supported
+  fragment), while still trusting the Lean 4 kernel, `solc --strict-assembly`
+  (Yul → bytecode), the EVM runtime, deployment tooling, and any assumptions
+  surfaced by `--trust-report` / `--assumption-report` (ECMs,
+  `local_obligations`, `reentrancy_trusted`, `unsafeYul`, constructors/proxies).
+- **No shortcuts:** never use `sorry`, `admit`, or new `axiom`s. The
+  deliverable is always a proved property over the model, not just setup
+  or an import.
