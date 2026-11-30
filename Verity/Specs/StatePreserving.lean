@@ -6,7 +6,8 @@ import Verity.Stdlib.Math
 # State-preserving contract computations
 
 `StatePreserving c` says that every successful step of `c` ends in a state that
-`viewPreservesState` relates to its start. It is closed under `bind` and `if`, and holds for
+`viewPreservesState` relates to its start. It is closed under `bind`, `if` and `List.foldlM`
+(the loops `forEach` lowers to, `Contracts.loopList`), and holds for
 reads, `pure`, and the revert helpers (`require`, `requireWith`, `revertWith`,
 `requireSomeUint`, the checked-arithmetic `*Panic` operations). A revert needs no case:
 `Contract.run` rolls every revert back to the pre-state.
@@ -15,7 +16,7 @@ The `_view_frame` theorem `verity_contract` generates for a parameterless `view`
 proves `StatePreserving` of the body with `state_preserving`, one closure step per
 constructor, instead of unfolding the body and case-splitting on every revert.
 `state_preserving` (`Verity.Specs.StatePreservingTactic`) is extensible: a module adds a `macro_rules` alternative for its own
-primitives (`Contracts.Common` does so for custom errors).
+primitives (`Contracts.Common` does so for custom errors and `loopList`).
 -/
 
 namespace Verity.Specs
@@ -117,6 +118,12 @@ theorem requireSomeInt (opt : Option Int256) (message : Verity.Core.RevertPayloa
   cases opt with
   | none => exact bind (requireWith false message) fun _ => pure 0
   | some value => exact pure value
+
+/-- A left fold whose every step preserves state: the loops `forEach` lowers to. -/
+theorem foldlM {σ ι : Type} {f : σ → ι → Contract σ} (hf : ∀ acc i, StatePreserving (f acc i)) :
+    ∀ (l : List ι) (init : σ), StatePreserving (List.foldlM (m := Contract) f init l)
+  | [], init => pure init
+  | i :: l, init => bind (hf init i) fun acc => foldlM hf l acc
 
 end StatePreserving
 

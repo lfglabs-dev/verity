@@ -2576,6 +2576,16 @@ executable of a contract `forEach`/`forEachSetBit` (`Verity/Macro/Translate.lean
 def loopList {σ : Type} (indices : List Nat) (init : σ) (body : Nat → σ → Contract σ) :
     Contract σ :=
   List.foldlM (m := Contract) (fun acc i => body i acc) init indices
+
+theorem statePreserving_loopList {σ : Type} (indices : List Nat) (init : σ)
+    {body : Nat → σ → Contract σ} (h : ∀ i acc, Verity.Specs.StatePreserving (body i acc)) :
+    Verity.Specs.StatePreserving (loopList indices init body) :=
+  Verity.Specs.StatePreserving.foldlM (fun acc i => h i acc) indices init
+
+-- `state_preserving` closure step for `loopList` (a `forEach` threading `let mut` locals).
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| refine Contracts.statePreserving_loopList _ _ fun _ _ => ?_)
 /-- The set bits of `bitmap`, highest first: the order the compiled `Stmt.forEachSetBit` loop
 visits them (`255 - clz`, or an index counting down from 255). -/
 def setBitsDesc (bitmap : Uint256) : List Nat :=
