@@ -537,7 +537,8 @@ class SolidityDifferentialTests(unittest.TestCase):
         # CI runs the stateful suite with `--cases 64` (verify.yml); 3 is the smallest count the
         # suite accepts. A campaign module that declares MINIMUM_TRANSACTIONS must get at least
         # that many, or it fails as a tool error ("at least N transactions ...") on main only.
-        declaring = {"check_try_catch_clauses", "check_try_named_args", "check_interface_static_call"}
+        declaring = {"check_try_catch_clauses", "check_try_named_args", "check_interface_static_call",
+                     "check_nonview_typed_call"}
         for transactions in (64, 3):
             checked = set()
             for name, argv in scheduled_checks(transactions):
