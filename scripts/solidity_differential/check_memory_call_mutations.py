@@ -282,6 +282,18 @@ MUTANTS = {
         'return #[.letVar size (.mload message), .letVar pointer (.add message (.literal 32))]',
         'return #[.letVar size (.mload message), .letVar pointer message]',
         guard_check_case('Contracts/SolidityImportSmoke/TryCatchClauseChecks.lean', 'agrees')),
+    # Custom errors with `string` / `bytes` parameters (#3029): each mutant must fail an
+    # Anvil-derived observation `#guard` of `CustomErrorDynamicChecks.lean`.
+    # The revert data starts with another selector than the declaration's `errorSelector`.
+    'import-custom-error-dynamic-selector': (IMPORT,
+        '        [.literal (selector * 2 ^ 224)]).toArray,',
+        '        [.literal ((selector + 1) * 2 ^ 224)]).toArray,',
+        guard_check_case('Contracts/SolidityImportSmoke/CustomErrorDynamicChecks.lean', 'agrees')),
+    # `require(c, E(s))` reverts when `c` holds instead of when it fails.
+    'import-custom-error-dynamic-require-branch': (IMPORT,
+        '      return condition.pre.push (.ite condition.expr [] stmts.toList)',
+        '      return condition.pre.push (.ite condition.expr stmts.toList [])',
+        guard_check_case('Contracts/SolidityImportSmoke/CustomErrorDynamicChecks.lean', 'agrees')),
     # State-changing typed interface calls (#2842). A `nonpayable` tuple call issued as a
     # `staticcall`: a callee that writes its counter (or re-enters) fails, the source succeeds.
     'import-nonview-multi-call-kind': (IMPORT,

@@ -21551,6 +21551,8 @@ private partial def lowerRequireWith (statement : Json) (lowerCondition : Json �
   let message := args[1]!
   if signature == "function (bool,error) pure" then
     let condition ← atom (← lowerCondition args[0]!)
+    if let some stmts ← lowerDynamicErrorRevert? message (inRequire := true) then
+      return condition.pre.push (.ite condition.expr [] stmts.toList)
     let (pre, name, values) ← lowerErrorArguments message
     return condition.pre ++ pre |>.push (.requireError condition.expr name values)
   unless ← isStaticStringMessage message do
@@ -21638,6 +21640,7 @@ private partial def lowerBuiltinRevert (statement : Json) : M (Array Stmt) := do
 
 private partial def lowerRevert (statement : Json) : M (Array Stmt) := do
   let call ← mField statement "errorCall"
+  if let some stmts ← lowerDynamicErrorRevert? call then return stmts
   let (pre, name, values) ← lowerErrorArguments call
   return pre.push (.requireError (.literal 0) name values)
 
@@ -21987,6 +21990,66 @@ private partial def lowerErrorArguments (call : Json) : M (Array Stmt × String 
     | failAt callee "custom error does not resolve to an error declaration"
   let arguments ← mArr (← mField call "arguments")
   lowerErrorArgumentsForDecl callee declaration arguments
+
+/-- `revert E(args)` / `require(c, E(args))` for an error with a `string` or `bytes`
+parameter: the declaration's `errorSelector` followed by `abi.encode(args)` against the
+declared parameter types, built by the existing dynamic ABI encoder (`lowerAbiEncodeArgs`,
+`prefixSelector`, as for `abi.encodeWithSelector`) and reverted by the closed memory revert
+transport. Both solc pipelines evaluate the arguments left to right and then ABI-encode them
+with the same encoder as `abi.encode`. Every other parameter is a scalar of the custom-error
+fragment; arrays, structs and nested dynamic types reject at the parameter. `none` when no
+parameter is `string` or `bytes`: the scalar `revertError` form. -/
+private partial def lowerDynamicErrorRevert? (call : Json) (inRequire : Bool := false) :
+    M (Option (Array Stmt)) := do
+  unless (← mKind call) == "FunctionCall" && optStr call "kind" == some "functionCall" do
+    return none
+  let callee ← mField call "expression"
+  let id ← refInt callee
+  let some declaration := (← get).errorDecls.find? id.toNat | return none
+  let parameters ← mArr (← mField (← mField declaration "parameters") "parameters")
+  let isDynamic (ty : String) : Bool := ty == "string" || ty == "bytes"
+  unless ← parameters.anyM (fun parameter => return isDynamic (← mType parameter)) do
+    return none
+  unless (← mArr (← mField call "names")).isEmpty do
+    failAt call "named custom-error arguments are unsupported"
+  let arguments ← mArr (← mField call "arguments")
+  unless parameters.size == arguments.size do failAt callee "custom-error argument count differs"
+  for parameter in parameters do
+    let ty ← mType parameter
+    unless isDynamic ty do
+      discard (validateEnumTypeIfNeeded parameter ty)
+      let some modelType := localParamType ty
+        | failAt parameter s!"unsupported custom-error parameter type {ty}"
+      unless (Denote.customErrorScalarType modelType).isSome do
+        failAt parameter s!"unsupported custom-error parameter type {ty}"
+  -- `require(c, E(args))` evaluates `args` whatever `c` is but encodes them (reading a
+  -- storage `string` / `bytes`: `Panic(0x22)`) only when `c` is false. The encoding is lowered
+  -- in the failing branch, so each argument's evaluation must have no effect: a `string` /
+  -- `bytes` variable or literal, or an order-inert scalar.
+  if inRequire then
+    for index in [:arguments.size] do
+      let argument := arguments[index]!
+      let inert ← if isDynamic (← mType parameters[index]!) then
+          pure (["Identifier", "Literal"].contains (← mKind (← stripParens argument)))
+        else orderInert argument
+      unless inert do
+        failAt argument "require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments"
+  let some hex := optStr declaration "errorSelector"
+    | failAt declaration "custom error declaration has no errorSelector"
+  let some selector := (if hex.length == 8 then Compiler.Hex.parseHexNat? ("0x" ++ hex) else none)
+    | failAt declaration s!"invalid errorSelector {hex}"
+  let selectorPointer ← fresh
+  let selectorFinish ← fresh
+  modify fun e => { e with encodingMemory := true }
+  let selBuffer : EncodedBytes :=
+    { pre := (AbiEncoding.staticWords selectorPointer selectorFinish
+        [.literal (selector * 2 ^ 224)]).toArray,
+      pointer := .localVar selectorPointer, size := .literal 4 }
+  let payload ← lowerAbiEncodeArgs arguments (some parameters)
+  let buffer ← prefixSelector selBuffer payload
+  -- The unreachable `revertEmpty` states termination, as in `revertErrorStringBuffer`.
+  return some (buffer.pre ++ #[.ecm Compiler.ECM.SolidityRevertMemory.module
+    [buffer.pointer, buffer.size], .revertEmpty])
 
 /-- In a whole scalar return, a bytes4 call compared with a type-qualified function
 selector has no competing evaluation: the other operand lowers to a literal. -/

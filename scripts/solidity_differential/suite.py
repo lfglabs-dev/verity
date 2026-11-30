@@ -563,6 +563,15 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--seed', str(seed), '--output', str(output / f'try-catch-clauses{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28',
+                                                '--evm-version', 'cancun']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'custom-error-dynamic{suffix}', ['-m',
+            'solidity_differential.check_custom_error_dynamic', *flags,
+            '--transactions', str(capped('check_custom_error_dynamic', transactions, 320)),
+            '--seed', str(seed), '--output', str(output / f'custom-error-dynamic{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'msg-data-return{suffix}', ['-m',
             'solidity_differential.check_msg_data_return', *flags,
