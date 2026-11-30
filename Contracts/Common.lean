@@ -340,6 +340,37 @@ def requireSomeUintCustomError (opt : Option Uint256) (name : String)
     let _ ← revertCustomError name args
     return 0
 
+theorem statePreserving_revertCustomError (name : String) (args : List CustomErrorEncoded) :
+    Verity.Specs.StatePreserving (revertCustomError name args) :=
+  Verity.Specs.StatePreserving.requireWith _ _
+
+theorem statePreserving_requireCustomError (condition : Bool) (name : String)
+    (args : List CustomErrorEncoded) :
+    Verity.Specs.StatePreserving (requireCustomError condition name args) :=
+  Verity.Specs.StatePreserving.ite (Verity.Specs.StatePreserving.pure ())
+    (statePreserving_revertCustomError name args)
+
+theorem statePreserving_requireSomeUintCustomError (opt : Option Uint256) (name : String)
+    (args : List CustomErrorEncoded) :
+    Verity.Specs.StatePreserving (requireSomeUintCustomError opt name args) := by
+  cases opt with
+  | none =>
+    exact Verity.Specs.StatePreserving.bind (statePreserving_revertCustomError name args)
+      fun _ => Verity.Specs.StatePreserving.pure 0
+  | some value => exact Verity.Specs.StatePreserving.pure value
+
+-- `state_preserving` closure steps for the custom-error helpers (`requireError`,
+-- `revertError`, `requireSomeUintError`).
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| exact Contracts.statePreserving_requireSomeUintCustomError _ _ _)
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| exact Contracts.statePreserving_revertCustomError _ _)
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| exact Contracts.statePreserving_requireCustomError _ _ _)
+
 /-- Solidity-style explicit narrowing conversions. Unsigned and signed casts
 keep the low `bits`; fixed-bytes casts interpret the ABI word as left-aligned. -/
 def narrowUInt (bits : Nat) (value : Uint256) : UIntN bits :=
