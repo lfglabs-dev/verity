@@ -84,7 +84,7 @@ SOLC_AST_NODE_TYPES = {
     "TupleExpression", "UnaryOperation", "UncheckedBlock", "UserDefinedTypeName",
     "UserDefinedValueTypeDefinition", "VariableDeclaration", "VariableDeclarationStatement",
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
-    "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration",
+    "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -165,7 +165,7 @@ SOLIDITY_LITERAL_SYNTAX = {"E", "e"}
 DRIVER_COMMANDS = {"status", "describe", "run"}
 # Keys of solc's AST and storage-layout JSON read as data, and of solc's standard JSON input.
 SOLC_JSON_FIELDS = {
-    "AST", "Solidity", "arguments", "ast", "baseType", "body", "bytecodeHash", "components",
+    "AST", "Solidity", "arguments", "ast", "baseType", "body", "bytecodeHash", "cases", "components",
     "condition", "content", "declarations", "enabled", "evmVersion", "expression", "falseBody",
     "indexed", "initialValue", "initializationExpression", "isInlineArray", "label", "language",
     "leftHandSide", "members", "metadata", "names", "optimizer", "options", "outputSelection",

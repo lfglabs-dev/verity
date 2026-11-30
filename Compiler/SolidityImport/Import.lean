@@ -2628,8 +2628,12 @@ private partial def mentionsYulBufferIdent (refs : Array Json) : Json → M Bool
       return false
   | _ => return false
 
-private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String) (atRootAbiExit := false) : M (Array Stmt) := do
-  let mut yulLocals : RBMap String String compare := RBMap.empty
+private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String)
+    (atRootAbiExit := false) (outerLocals : RBMap String String compare := RBMap.empty) :
+    M (Array Stmt) := do
+  -- A nested Yul block inherits its enclosing block's `let` bindings, so an arm or an `if` body
+  -- can assign an outer local; its own declarations live in this copy and do not escape.
+  let mut yulLocals : RBMap String String compare := outerLocals
   let mut out : Array Stmt := #[]
   -- The zero slot must hold zero again when the block ends if the block wrote it, and the
   -- free-memory pointer must hold the value the block saved.
@@ -2975,7 +2979,7 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
         let bodyNode ← mField stmt "body"
         let bodyStmts ← mArr (← mField bodyNode "statements")
         let before ← get
-        let bodyOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit
+        let bodyOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
         modify fun e =>
           { e with yulScratch0 := before.yulScratch0,
                    yulScratch32 := before.yulScratch32,
@@ -2984,6 +2988,47 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
                    yulDeclaredNames := before.yulDeclaredNames,
                    yulCursorOnlyNames := before.yulCursorOnlyNames }
         out := out ++ condVal.pre |>.push (.ite (.logicalNot (.eq condVal.expr (.literal 0))) bodyOut.toList [])
+    | "YulSwitch" =>
+        -- Yul evaluates the selector once and runs exactly one arm: the first `case` whose word
+        -- literal equals it, else `default` when that arm exists. Bind the selector to one fresh
+        -- word before any comparison, so an arm that reassigns a variable the selector read cannot
+        -- change which arm runs, then test it with one exclusive chain of `ite` statements rather
+        -- than independent guards that could re-read a variable an earlier arm changed.
+        let selVal ← lowerYul (← mField stmt "expression")
+        let selVar ← fresh
+        let cases ← mArr (← mField stmt "cases")
+        unless cases.size > 0 do failAt stmt "Yul switch has no cases"
+        -- Every arm lowers from the same post-selector environment, so an arm's declarations and
+        -- scratch/cursor effects stay inside it.
+        let base ← get
+        let mut arms : Array (Option Nat × Array Stmt) := #[]
+        let mut labels : Array Nat := #[]
+        for c in cases do
+          unless (← mKind c) == "YulCase" do failAt c "unsupported Yul switch case"
+          let label? : Option Nat ←
+            if optStr c "value" == some "default" then pure none
+            else match ← yulNumber? ((field? c "value").getD .null) with
+              | some n => pure (some n)
+              | none =>
+                  failAt c ("a Yul switch case label must be an untyped Yul number literal or " ++
+                    "`default`")
+          if let some n := label? then
+            unless !labels.contains n do failAt c s!"duplicate Yul switch case label {n}"
+            labels := labels.push n
+          let bodyStmts ← mArr (← mField (← mField c "body") "statements")
+          set base
+          let armOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
+          arms := arms.push (label?, armOut)
+        -- The arms are mutually exclusive and, without `default`, the switch may run none of them,
+        -- so no arm's conditionally established facts may hold afterwards.
+        set base
+        let mut chain : Array Stmt := #[]
+        for (label?, armOut) in arms.reverse do
+          match label? with
+          | some n => chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
+          | none => chain := armOut
+        out := out ++ selVal.pre |>.push (.letVar selVar selVal.expr)
+        out := out ++ chain
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
   if zeroSlotDirty then
     failAt j "inline assembly must restore the zero slot at 0x60 to zero before it ends"
