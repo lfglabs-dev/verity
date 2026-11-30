@@ -3015,7 +3015,7 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
                    yulBufCursors := base.yulBufCursors,
                    yulDeclaredNames := base.yulDeclaredNames,
                    yulCursorOnlyNames := base.yulCursorOnlyNames }
-        let mut arms : Array (Option Nat × Array Stmt) := #[]
+        let mut arms : Array (Nat × Array Stmt) := #[]
         let mut labels : Array Nat := #[]
         let mut defaultArm : Array Stmt := #[]
         let mut sawDefault := false
@@ -3043,16 +3043,14 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
           rewind
           let armOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
           match label? with
-          | some _ => arms := arms.push (label?, armOut)
+          | some n => arms := arms.push (n, armOut)
           | none => defaultArm := armOut
         -- The arms are mutually exclusive and, without `default`, the switch may run none of them,
         -- so no arm's conditionally established facts may hold afterwards.
         rewind
         let mut chain : Array Stmt := defaultArm
-        for (label?, armOut) in arms.reverse do
-          match label? with
-          | some n => chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
-          | none => chain := armOut
+        for (n, armOut) in arms.reverse do
+          chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
         out := out ++ selVal.pre |>.push (.letVar selVar selVal.expr)
         out := out ++ chain
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
