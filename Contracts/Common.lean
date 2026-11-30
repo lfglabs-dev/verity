@@ -722,6 +722,53 @@ def returndataCopyLive (destOffset sourceOffset size : Uint256) : Contract Unit 
             destOffset.val sourceOffset.val size.val)
       else
         ContractResult.revert "returndatacopy out of bounds" state
+
+/-- Installing a new physical memory changes only memory, which a `view` may write. -/
+theorem viewPreservesState_installPhysicalMemory (s : ContractState)
+    (m : Compiler.CompilationModel.DenoteMemory.Memory) :
+    Verity.Specs.viewPreservesState s (s.installPhysicalMemory m) := by
+  cases s
+  exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
+
+/-- A step that, when it succeeds, only installs a new physical memory. -/
+theorem statePreserving_of_installPhysicalMemory {α : Type} {c : Contract α}
+    (h : ∀ s a s', c s = ContractResult.success a s' → ∃ m, s' = s.installPhysicalMemory m) :
+    Verity.Specs.StatePreserving c := by
+  intro s a s' hc
+  obtain ⟨m, rfl⟩ := h s a s' hc
+  exact viewPreservesState_installPhysicalMemory s m
+
+theorem statePreserving_mstore (offset value : Uint256) :
+    Verity.Specs.StatePreserving (mstore offset value) :=
+  statePreserving_of_installPhysicalMemory fun _ _ _ h => by
+    cases h
+    exact ⟨_, rfl⟩
+
+theorem statePreserving_calldatacopyLive (destOffset sourceOffset size : Uint256) :
+    Verity.Specs.StatePreserving (calldatacopyLive destOffset sourceOffset size) :=
+  statePreserving_of_installPhysicalMemory fun _ _ _ h => by
+    cases h
+    exact ⟨_, rfl⟩
+
+theorem statePreserving_returndataCopyLive (destOffset sourceOffset size : Uint256) :
+    Verity.Specs.StatePreserving (returndataCopyLive destOffset sourceOffset size) :=
+  statePreserving_of_installPhysicalMemory fun s _ _ h => by
+    unfold returndataCopyLive at h
+    split at h <;> split at h <;> first | (cases h; exact ⟨_, rfl⟩) | cases h
+
+-- `state_preserving` closure steps for the memory writers: a `view` may write memory. They
+-- match at reducible transparency: a failed match must not unfold the goal's computation
+-- into byte memory.
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_mstore _ _)
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_calldatacopyLive _ _ _)
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_returndataCopyLive _ _ _)
+
 def tstore (offset value : Uint256) : Contract Unit := fun state =>
   ContractResult.success () (state.writeTransient (offset : Nat) value)
 /-- Canonical journal-word encoding for executable external-call arguments.
