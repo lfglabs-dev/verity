@@ -1,6 +1,11 @@
 [build]
 module_timeout_secs = 900
 
+[zygote]
+# Per-request budget of turbo-lean's checker (default 90 s). With Mathlib loaded, checking
+# Verity/Proofs/Stdlib uses it all and the shard fallback starts with 0 ms left.
+timeout_secs = 900
+
 [project]
 # experiments/*/ hold standalone scripts outside every Lake target, built and checked by
 # their own check_*.py drivers (they import modules no Lake target defines).
