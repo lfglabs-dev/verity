@@ -232,4 +232,49 @@ solidity_import codeReadArm from "Contracts/SolidityImportSmoke" entry "YulSwitc
   contract CodeReadArmC
   function run(uint256)
 
+/-- The imported function with the given name, or an empty spec if it is absent. -/
+private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
+  (model.functions.find? (·.name == name)).getD
+    { name := "", params := [], returnType := none, body := [] }
+
+/-- The imported `pick` returns the `default` arm's value for every input below `2^256`, not only
+for the example inputs the guards above check: the lowered body is one bound selector and an
+exclusive chain of comparisons, and this runs that body on an arbitrary oracle, world, sender and
+selector. -/
+theorem pick_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle oneIr.model (fnOf oneIr.model "pick")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [if x = 0 then 7 else if x = 1 then 11 else 9] := by
+  have h1 : ("pick" == "pick") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, h1, Denote.denoteFunction, Option.getD,
+    Denote.bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    FunctionSpec.bindingParams, Denote.effectiveFields, DynamicAbi.decodeSupportedParamWord,
+    DynamicAbi.wordNormalize, Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS]
+  by_cases h0 : x = 0 <;> by_cases h2 : x = 1 <;>
+    simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+      Denote.successResult, Denote.lookupValue, Denote.bindValue, Denote.boolWord,
+      Denote.wordNormalize, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS,
+      Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx]
+
+/-- Without a `default` arm the same body leaves the destination untouched, for every input. -/
+theorem noDefault_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle oneIr.model (fnOf oneIr.model "noDefault")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [if x = 0 then 7 else if x = 1 then 11 else 99] := by
+  have h1 : ("pick" == "noDefault") = false := by decide
+  have h2 : ("noDefault" == "noDefault") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, h1, h2, Denote.denoteFunction, Option.getD,
+    Denote.bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    FunctionSpec.bindingParams, Denote.effectiveFields, DynamicAbi.decodeSupportedParamWord,
+    DynamicAbi.wordNormalize, Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS]
+  by_cases h0 : x = 0 <;> by_cases h3 : x = 1 <;>
+    simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+      Denote.successResult, Denote.lookupValue, Denote.bindValue, Denote.boolWord,
+      Denote.wordNormalize, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS,
+      Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx]
+
 end SolidityImportSmoke.YulSwitchChecks
