@@ -1,9 +1,9 @@
 import Verity.Core
 import Verity.Core.Model.ByteMemoryRoundtrip
 
-/-! Physical byte-memory/world bridge. These APIs are preparation for canonical
-Denote/source memory integration. They are not used by existing statements yet,
-and do not admit raw Yul pointers, CREATE2 or overlapping memory in the importer.
+/-! Physical byte-memory/world bridge. EDSL memory writes (`Contracts.mstore`, copies,
+call output) go through these APIs; they do not admit raw Yul pointers, CREATE2 or
+overlapping memory in the importer.
 The legacy word observation is recomputed from byte memory, never approximated.
 A caller preserving pre-existing word observations must supply Coherent. -/
 namespace Compiler.CompilationModel.PhysicalMemory
@@ -21,9 +21,27 @@ namespace Verity.ContractState
 open Compiler.CompilationModel.DenoteMemory
 
 /-- Install an explicit physical memory and its complete, overlapping word view.
-This is a replacement operation, not a reconstruction from a legacy word map. -/
+This is a replacement operation, not a reconstruction from a legacy word map.
+
+The match on `world` keeps definitional unfolding linear: a stack of writes reduces to one
+constructor whose other fields are those of the bottom state, so a failed comparison of
+that stack with another state (as a `rfl` proof of `(write s).storage = s.storage`
+attempts first) is not repeated, field by field, at every write below. With
+`{ world with .. }` each field is a projection of the previous write and that
+comparison is exponential in the number of writes. `installPhysicalMemory_eq` states the
+record update. -/
 def installPhysicalMemory (world : ContractState) (memory : Memory) : ContractState :=
-  { world with byteMemory := memory, memory := fun offset => wordValue (memory.readWord offset) }
+  match world with
+  | current@(ContractState.mk ..) =>
+    { current with
+      byteMemory := memory, memory := fun offset => wordValue (memory.readWord offset) }
+
+/-- `installPhysicalMemory` as the record update it computes. -/
+theorem installPhysicalMemory_eq (world : ContractState) (memory : Memory) :
+    world.installPhysicalMemory memory =
+      { world with
+        byteMemory := memory, memory := fun offset => wordValue (memory.readWord offset) } :=
+  rfl
 
 def writePhysicalMemoryWord (world : ContractState) (offset : Nat) (word : Word) : ContractState :=
   world.installPhysicalMemory (world.byteMemory.writeWord offset word)
@@ -53,8 +71,7 @@ theorem installPhysicalMemory_identity (world : Verity.ContractState)
     world.installPhysicalMemory world.byteMemory = world := by
   have words : (fun offset => wordValue (world.byteMemory.readWord offset)) = world.memory :=
     funext fun offset => (coherent offset).symm
-  unfold Verity.ContractState.installPhysicalMemory
-  rw [words]
+  rw [Verity.ContractState.installPhysicalMemory_eq, words]
 
 theorem copyPhysicalMemory_zero (world : Verity.ContractState) (source : Nat → Byte)
     (destOffset sourceOffset : Nat) (coherent : Coherent world) :
@@ -153,8 +170,8 @@ theorem physicalZeroPrefix_step (initial world : Verity.ContractState)
 theorem writePhysicalMemoryByte_at (world : Verity.ContractState) (offset : Nat)
     (byte : Byte) :
     (world.writePhysicalMemoryByte offset byte).byteMemory.readByte offset = byte := by
-  unfold Verity.ContractState.writePhysicalMemoryByte
-    Verity.ContractState.installPhysicalMemory
+  rw [Verity.ContractState.writePhysicalMemoryByte,
+    Verity.ContractState.installPhysicalMemory_eq]
   have hcover := expandedLength_covers (offset + 1)
   have hsize : expandedLength (offset + 1) ≤
       (world.byteMemory.expand (offset + 1)).size := by
