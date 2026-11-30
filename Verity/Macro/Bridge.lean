@@ -89,7 +89,13 @@ def mkViewFrameTheoremCommand (fnDecl : FunctionDecl) (functions : Array Functio
   let functionIdents := functions.map (fun fn => fn.ident)
   let prop ← mkFunctionStateForall fnDecl
     (← `(Verity.Specs.viewPreservesState s (($fnApp).run s).snd))
+  -- The closing `exact` compares the post-state with `s`; that comparison fails at the
+  -- word view `memory` when the body writes memory, and unfolding `wordValue` there
+  -- reads the word's bytes through every write below (ten `mstore`s exceed the default
+  -- `maxHeartbeats`). The frame never depends on a word's value, so `wordValue` stays
+  -- folded (`Contracts.Smoke.MemoryFrameElaborationSmoke`).
   some <$> `(command|
+    attribute [local irreducible] Compiler.CompilationModel.DenoteMemory.wordValue in
     /-- Auto-generated execution frame: this `view` function preserves state. -/
     theorem $viewFrameName : $prop := by
       intros

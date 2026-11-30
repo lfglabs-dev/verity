@@ -56,3 +56,4 @@ import Contracts.Smoke.InterfaceBytesCallSmoke
 import Contracts.Smoke.InternalBytesHelperSmoke
 import Contracts.Smoke.UnalignedMemorySmoke
 import Contracts.Smoke.IRMemoryCopySmoke
+import Contracts.Smoke.MemoryFrameElaborationSmoke
