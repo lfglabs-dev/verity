@@ -39,6 +39,12 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "create2-parent-opcode",
     "create2-struct-emit",
     "create2-struct-emit-rejections",
+    "custom-error-dynamic",
+    "custom-error-dynamic-legacy",
+    "custom-error-dynamic-legacy-solc0828",
+    "custom-error-dynamic-legacy-solc0838",
+    "custom-error-dynamic-negative",
+    "custom-error-dynamic-solc0838",
     "dispatched-spill",
     "early-return",
     "ecrecover",
@@ -537,8 +543,13 @@ class SolidityDifferentialTests(unittest.TestCase):
         # CI runs the stateful suite with `--cases 64` (verify.yml); 3 is the smallest count the
         # suite accepts. A campaign module that declares MINIMUM_TRANSACTIONS must get at least
         # that many, or it fails as a tool error ("at least N transactions ...") on main only.
-        declaring = {"check_try_catch_clauses", "check_try_named_args", "check_interface_static_call",
-                     "check_nonview_typed_call"}
+        declaring = {
+            "check_custom_error_dynamic",
+            "check_interface_static_call",
+            "check_nonview_typed_call",
+            "check_try_catch_clauses",
+            "check_try_named_args",
+        }
         for transactions in (64, 3):
             checked = set()
             for name, argv in scheduled_checks(transactions):
