@@ -16,7 +16,8 @@ The `_view_frame` theorem `verity_contract` generates for a parameterless `view`
 proves `StatePreserving` of the body with `state_preserving`, one closure step per
 constructor, instead of unfolding the body and case-splitting on every revert.
 `state_preserving` (`Verity.Specs.StatePreservingTactic`) is extensible: a module adds a `macro_rules` alternative for its own
-primitives (`Contracts.Common` does so for custom errors and `loopList`).
+primitives (`Contracts.Common` does so for custom errors, `loopList` and the memory writers
+`mstore`, `calldatacopy` and `returndatacopy`, which change only memory).
 -/
 
 namespace Verity.Specs

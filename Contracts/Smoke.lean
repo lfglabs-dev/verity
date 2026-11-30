@@ -60,3 +60,4 @@ import Contracts.Smoke.MemoryFrameElaborationSmoke
 import Contracts.Smoke.ViewFrameRevertSmoke
 import Contracts.Smoke.ViewFrameLoopSmoke
 import Contracts.Smoke.PayableFallbackNonReentrantSmoke
+import Contracts.Smoke.ViewFrameMemorySmoke
