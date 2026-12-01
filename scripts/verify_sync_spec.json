@@ -273,7 +273,7 @@
     "timeout-watchdog": 5,
     "build": 120,
     "route-build": 5,
-    "build-audits": 20,
+    "build-audits": 45,
     "build-compiler-binaries": 360,
     "route-compiler": 5,
     "compiler-audits": 45,

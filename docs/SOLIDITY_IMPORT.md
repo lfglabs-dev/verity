@@ -13,12 +13,13 @@ cache (`https://verity.lfg.rs`, no credentials required) before elaborating
 `solidity_import`:
 
 ```sh
-lake cache get --mappings-only
-LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake build Compiler.SolidityImport.Import
 ```
 
-With `--mappings-only`, keep `LAKE_CONFIG=./lake-cache.toml` set during
+`--fetch --mappings-only` registers prebuilt mappings for `verity` plus every
+pinned workspace dependency (`evmyul`, `mathlib`, and transitive packages) from
+`https://verity.lfg.rs`. Keep `LAKE_CONFIG=./lake-cache.toml` set during
 `lake build` so Lake resolves the `verity` cache service on demand, downloads
 only the `.olean` closure your build touches, and backtracks up to
 `--max-revs=100` commits if `HEAD` skipped CI (locally compiling only changed
