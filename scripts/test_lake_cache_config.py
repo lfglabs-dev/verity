@@ -184,6 +184,23 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertGreaterEqual(len(payload["results"]), 1)
         self.assertEqual(payload["results"][0]["status"], "supported")
 
+        # Foundry project directory auto-discovery with remappings.txt (no manual --remapping)
+        foundry_proc = subprocess.run(
+            [
+                str(IMPORT_CHECK_BIN),
+                str(ROOT / "Contracts" / "SolidityImportSmoke" / "inferred-remappings"),
+                "--json",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(foundry_proc.returncode, 0, foundry_proc.stderr + foundry_proc.stdout)
+        foundry_payload = json.loads(foundry_proc.stdout)
+        self.assertTrue(foundry_payload["allSupported"])
+        self.assertGreaterEqual(len(foundry_payload["results"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
