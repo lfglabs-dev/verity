@@ -528,6 +528,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-mapping-delete',
                    'import-mapping-bool-literal',
                    'import-mapping-bool-read', 'import-logical-and-branch',
+                   'import-stateful-binary-swap-order', 'import-stateful-binary-drop-hoist',
+                   'import-stateful-call-args-swap-order',
                    'import-logical-or-branch', 'import-logical-initial-value',
                    'import-yul-empty-revert-drop',
                    'import-yul-switch-drop-default',
