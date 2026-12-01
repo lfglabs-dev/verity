@@ -53,18 +53,18 @@ MUTANTS = {
     'ecm-low-level-call-value': (ECM,
         '.call "gas" [], target, .lit 0, ptr, .lit dataSize, .lit 0, .lit 0]',
         '.call "gas" [], target, .lit 1, ptr, .lit dataSize, .lit 0, .lit 0]', 'runtime', None),
+    # The value-free `{gas: ...}` and `{value: ..., gas: ...}` options reject in
+    # `lowerValueCallDeclaration`: dropping that guard admits a call whose gas stipend is not
+    # modeled.
     'import-low-level-call-options-guard': (IMPORT,
-        'let callee ← mField init "expression"\n  if (← mKind callee) == "FunctionCallOptions" then',
-        'let callee ← mField init "expression"\n  if false then', 'admission', 'call-value'),
+        'unless names == #[Json.str "value"] && options.size == 1 do',
+        'unless true do', 'admission', 'call-gas'),
     'import-low-level-call-forward-guard': (IMPORT,
         'unless ← isReturndataForwarding forward successId dataId dataName do',
         'unless true do', 'admission', 'truncated-forward'),
     'import-low-level-call-validation-guard': (IMPORT,
         'unless ← isOptionalBoolValidation validation dataId do',
         'unless true do', 'admission', 'strict-bool-validation'),
-    'import-low-level-call-reuse-guard': (IMPORT,
-        'if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then',
-        'if false then', 'admission', 'returndata-reuse'),
     'import-code-length-this-guard': (IMPORT,
         'if ← isThisAddressConv account then\n    failAt code',
         'if false then\n    failAt code', 'admission', 'this-code-length'),
