@@ -602,6 +602,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('yul-array-length-shrink-rejections', ['-m',
         'solidity_differential.check_yul_array_length_shrink_rejections',
         '--output', str(output / 'yul-array-length-shrink-rejections')]))
+    checks.append(('batch-permit-approval', ['-m', 'solidity_differential.check_batch_permit_approval',
+        '--transactions', str(capped('check_batch_permit_approval', transactions, 64)), '--seed', str(seed),
+        '--output', str(output / 'batch-permit-approval')]))
+    checks.append(('batch-permit-approval-negative', ['-m',
+        'solidity_differential.check_batch_permit_approval', '--negative-control',
+        '--transactions', str(capped('check_batch_permit_approval', transactions, 48)), '--seed', str(seed),
+        '--output', str(output / 'batch-permit-approval-negative')]))
+    checks.append(('batch-permit-approval-rejections', ['-m',
+        'solidity_differential.check_batch_permit_approval_rejections',
+        '--output', str(output / 'batch-permit-approval-rejections')]))
     checks.append(('dispatched-spill', ['-m',
         'solidity_differential.check_dispatched_spill',
         '--output', str(output / 'dispatched-spill')]))

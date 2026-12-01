@@ -30,6 +30,7 @@ from solidity_differential.check_extcodecopy_struct_decode_mutations import (
     MUTANTS as EXTCODECOPY_STRUCT_DECODE_MUTANTS)
 from solidity_differential.check_extcodehash_mutations import MUTANTS as EXTCODEHASH_MUTANTS
 from solidity_differential.check_self_code_length_mutations import MUTANTS as SELF_CODE_LENGTH_MUTANTS
+from solidity_differential.check_batch_permit_approval_mutations import MUTANTS as BATCH_PERMIT_APPROVAL_MUTANTS
 from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_CALL_MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -932,6 +933,16 @@ def self_code_length_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def batch_permit_approval_mutant(mutant: str) -> None:
+    result = module_campaign("check_batch_permit_approval_mutations", mutant,
+                             2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"batch permit approval mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
 def tasks(update_golden: bool) -> list:
     """Independent work items, most expensive first (each runs in its own snapshot).
 
@@ -983,6 +994,7 @@ def tasks(update_golden: bool) -> list:
               for m in EXTCODECOPY_STRUCT_DECODE_MUTANTS]
     items += [(m, 2, (lambda m=m: extcodehash_mutant(m))) for m in EXTCODEHASH_MUTANTS]
     items += [(m, 2, (lambda m=m: self_code_length_mutant(m))) for m in SELF_CODE_LENGTH_MUTANTS]
+    items += [(m, 2, (lambda m=m: batch_permit_approval_mutant(m))) for m in BATCH_PERMIT_APPROVAL_MUTANTS]
     items += [(m, 2, (lambda m=m: memory_call_mutant(m))) for m in MEMORY_CALL_MUTANTS]
     return items
 
