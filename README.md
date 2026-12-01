@@ -29,22 +29,20 @@ no credentials required) before building:
 ```sh
 lake cache get --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
-```
-
-`--mappings-only` delays downloading `.olean` files until `lake build` needs them, and
-automatically backtracks up to `--max-revs=100` commits if `HEAD` has not finished CI yet
-(recompiling only changed files locally).
-
-```sh
-lake build     # check every proof (uses cached .oleans)
+LAKE_CONFIG=./lake-cache.toml lake build     # downloads only needed .oleans on demand
 make check     # repository checks run in CI (no Lean build)
 make test-foundry
 ```
 
+`--mappings-only` delays downloading `.olean` files until `LAKE_CONFIG=./lake-cache.toml lake build`
+needs them (keeping `LAKE_CONFIG=./lake-cache.toml` set so Lake can resolve the `verity` cache
+service on demand), and automatically backtracks up to `--max-revs=100` commits if `HEAD` has not
+finished CI yet (recompiling only changed files locally).
+
 To survey a Solidity file or Foundry/Hardhat repo natively (without Lean's bytecode interpreter):
 
 ```sh
-lake build verity-importer-check
+LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 .lake/build/bin/verity-import-check ./my-foundry-repo
 ```
 
