@@ -184,6 +184,46 @@ CASES = [
         }
     }
 ''', ('mload(0x40)', 'YulFunctionCall', FREE_PTR_MSG)),
+    # Unsafe near-miss 8: transitive alias of a mutated `signature.length` local
+    ('transitive-mutated-length-alias',
+     '''    function f(address signer, bytes32 hash, bytes calldata signature) external view returns (bool result) {
+        bytes4 selector = IERC1271.isValidSignature.selector;
+        uint256 a = signature.length;
+        a = 1000;
+        uint256 b = a;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(ptr, selector)
+            mstore(add(ptr, 0x04), hash)
+            mstore(add(ptr, 0x24), 0x40)
+            mstore(add(ptr, 0x44), b)
+            calldatacopy(add(ptr, 0x64), signature.offset, b)
+            let success := staticcall(gas(), signer, ptr, add(b, 0x64), 0x00, 0x20)
+            result := and(success, and(gt(returndatasize(), 0x1f), eq(mload(0x00), selector)))
+        }
+    }
+''', ('mload(0x40)', 'YulFunctionCall', FREE_PTR_MSG)),
+    # Unsafe near-miss 9: loop re-entry with in-place `length` round-up of a loop-outer local
+    ('loop-reentry-inplace-length',
+     '''    function f(address signer, bytes32 hash, bytes calldata signature) external view returns (bool result) {
+        bytes4 selector = IERC1271.isValidSignature.selector;
+        uint256 length = signature.length;
+        for (uint256 i = 0; i < 2; i++) {
+            assembly ("memory-safe") {
+                let ptr := mload(0x40)
+                mstore(ptr, selector)
+                mstore(add(ptr, 0x04), hash)
+                mstore(add(ptr, 0x24), 0x40)
+                mstore(add(ptr, 0x44), length)
+                calldatacopy(add(ptr, 0x64), signature.offset, length)
+                mstore(add(add(ptr, 0x64), length), 0)
+                length := shl(5, shr(5, add(length, 0x1F)))
+                let success := staticcall(gas(), signer, ptr, add(length, 0x64), 0x00, 0x20)
+                result := and(success, and(gt(returndatasize(), 0x1f), eq(mload(0x00), selector)))
+            }
+        }
+    }
+''', ('mload(0x40)', 'YulFunctionCall', FREE_PTR_MSG)),
 ]
 
 

@@ -75,7 +75,7 @@ REGISTRY_FILE = IMPORTER_DIR / "InlineAssemblyShims.lean"
 SOLC_AST_NODE_TYPES = {
     "ArrayTypeName", "Assignment", "BinaryOperation", "Block", "Break", "Conditional", "Continue",
     "ContractDefinition", "ElementaryTypeName", "ElementaryTypeNameExpression", "EmitStatement",
-    "EnumDefinition", "ErrorDefinition", "EventDefinition", "ExpressionStatement", "ForStatement",
+    "DoWhileStatement", "EnumDefinition", "ErrorDefinition", "EventDefinition", "ExpressionStatement", "ForStatement",
     "FunctionCall", "FunctionCallOptions", "FunctionDefinition", "FunctionTypeName", "Identifier",
     "IfStatement", "IndexAccess", "IndexRangeAccess", "InlineAssembly", "Literal", "Mapping",
     "MemberAccess", "ModifierDefinition", "ModifierInvocation", "NewExpression",

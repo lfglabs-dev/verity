@@ -3180,7 +3180,7 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   -- Verify `cdcLen` equals `cb.lengthBinding` of the exact same `bytes calldata` parameter.
   -- Track: `lenSource` = `inl (yulName, yulBind)` | `inr (some (solName, solBind))` | `inr none` (direct `p.length`).
   let mut lenIsYul : Option (String × String) := none
-  let mut lenIsSol : Option (String × String) := none
+  let mut lenIsSol : Option (String × String × Nat) := none
   let lenMatched : Bool ← do
     if optStr cdcLen "nodeType" != some "YulIdentifier" then pure false
     else
@@ -3202,7 +3202,7 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
                   match envNow.stack.head?.bind envNow.funs.find? with
                   | some fnJson =>
                       if !(bodyAssignedIdsOutside asmSrc fnJson).contains solDeclId then
-                        lenIsSol := some (nm, b)
+                        lenIsSol := some (nm, b, solDeclId)
                         pure true
                       else pure false
                   | none => pure false
@@ -3212,7 +3212,7 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   unless lenMatched do return ← fail
   let matchesOrigLen (node : Json) : M Bool := do
     if let some (ln, _) := lenIsYul then return isIdent node ln
-    if let some (sn, _) := lenIsSol then return isIdent node sn
+    if let some (sn, _, _) := lenIsSol then return isIdent node sn
     if let some (lDecl, lCb) ← resolveCalldataRef? node false "length" then
       return lDecl == cbDeclId && lCb.lengthBinding == cb.lengthBinding
     return false
@@ -3249,7 +3249,7 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   let mut finalLenExpr : Expr :=
     match lenIsYul, lenIsSol with
     | some (_, lb), _ => .localVar lb
-    | none, some (_, sb) => .localVar sb
+    | none, some (_, sb, _) => .localVar sb
     | none, none => .localVar cb.lengthBinding
   let isRoundUp32 (node : Json) : M Bool := do
     -- `shl(5, shr(5, add(len, 0x1F)))`
@@ -3288,8 +3288,14 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
               finalLenIdent? := some ln
               finalLenExpr := .localVar lb
               idx := idx + 1
-          else if let some (sn, sb) := lenIsSol then
+          else if let some (sn, sb, solDeclId) := lenIsSol then
             if vname == sn then
+              -- Reject in-place mutation of a loop-outer `signature.length` local: on a second
+              -- loop iteration `sn` would hold the rounded-up value rather than `signature.length`.
+              let inLoop := match (← get).stack.head?.bind (← get).funs.find? with
+                | some fnJson => asmInsideLoopOutsideDecl asmSrc solDeclId fnJson
+                | none => true
+              if inLoop then return ← fail
               let assignStmt ← lowerYulDirectAssignmentTarget j stmts[idx]! vars[0]! refs retName
                 { pre := #[], expr := roundedExpr } atRootAbiExit
               out := out.push assignStmt
@@ -3340,7 +3346,10 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   unless lastVars.size == 1 do return ← fail
   let resVarNode := lastVars[0]!
   let resName ← mStr (← mField resVarNode "name")
-  if resName == ptrName || resName == succName then return ← fail
+  if resName == ptrName || resName == succName ||
+      some resName == (lenIsSol.map Prod.fst) ||
+      some resName == (lenIsYul.map Prod.fst) ||
+      some resName == finalLenIdent? then return ← fail
   let lastVal ← mField lastStmt "value"
   let conjuncts := flattenYulAnd lastVal
   unless conjuncts.size == 3 do return ← fail
@@ -23344,10 +23353,9 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       if converted.pre.isEmpty && ty == "uint256" then
         match converted.expr with
         | .localVar src =>
-            let eNow := env
-            if eNow.calldataBytes.toList.any (fun (_, cb) => !cb.inMemory && cb.lengthBinding == src) then
+            if env.calldataBytes.toList.any (fun (_, cb) => !cb.inMemory && cb.lengthBinding == src) then
               some src
-            else (eNow.calldataLengthAliases.find? src).map Prod.snd
+            else none
         | _ => none
       else none
     modify fun e =>
