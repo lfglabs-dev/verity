@@ -114,6 +114,7 @@ from .programs import (
     stateful_yul_revert_memory_source,
     stateful_yul_mcopy_source,
     stateful_yul_buffer_mcopy_source,
+    stateful_yul_for_loop_source,
     stateful_yul_numeric_source,
 )
 
@@ -1010,6 +1011,7 @@ FIXTURE_CONTRACTS = {
     'yul-empty-revert': 'YulEmptyRevertSequence',
     'yul-switch': 'YulSwitchSequence',
     'yul-buffer-mcopy': 'YulBufferMcopySequence',
+    'yul-for-loop': 'YulForLoopSequence',
     'yul-mcopy': 'YulMcopySequence',
     'yul-revert-memory': 'YulRevertMemorySequence',
     'yul-numeric': 'YulNumericSequence',
@@ -1221,6 +1223,8 @@ def main():
         variants = ('baseline', 'renamed', 'reordered')
     if args.fixture == 'yul-buffer-mcopy':
         variants = ('baseline', 'renamed', 'commuted-add')
+    if args.fixture == 'yul-for-loop':
+        variants = ('baseline', 'renamed', 'division')
     if args.fixture == 'signed-struct-member-read':
         variants = ('baseline', 'renamed', 'local-reads')
     if args.fixture == 'storage-string-members':
@@ -1337,6 +1341,7 @@ def main():
                           else stateful_yul_revert_memory_source(fixture, variant) if args.fixture == "yul-revert-memory"
                           else stateful_yul_mcopy_source(fixture, variant) if args.fixture == "yul-mcopy"
                           else stateful_yul_buffer_mcopy_source(fixture, variant) if args.fixture == "yul-buffer-mcopy"
+                          else stateful_yul_for_loop_source(fixture, variant) if args.fixture == "yul-for-loop"
                           else stateful_signed_struct_member_read_source(fixture, variant) if args.fixture == "signed-struct-member-read"
                           else stateful_storage_string_member_source(fixture, variant) if args.fixture == "storage-string-members"
                           else stateful_packed_signed_int_source(fixture, variant) if args.fixture == "packed-signed-int"

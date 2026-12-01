@@ -37,6 +37,7 @@ STORAGE_FIXTURES = (
     'yul-revert-memory',
     'yul-mcopy',
     'yul-buffer-mcopy',
+    'yul-for-loop',
     'signed-struct-member-read',
     'packed-signed-int',
     'fixed-memory-arrays',
