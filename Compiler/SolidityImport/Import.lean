@@ -18497,6 +18497,52 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     out := out ++ (← bindScalarLocal success (.localVar result))
   return out
 
+/-- The `abi.encodeCall(f, (args...))` payload of the Solady/OpenZeppelin optional-bool
+low-level call: the callee's `functionSelector`, the callee's parameters, and the encoded
+tuple components. `none` for any other payload the general declaration lowering admits as
+an encoded buffer (`abi.encodeWithSelector`, `abi.encodeWithSignature`, a `bytes` local or
+parameter, a literal), and for a callee parameter outside `address`, `bool`, `bytes32` and
+`uint256` (which that lowering ABI-encodes from the declaration instead). -/
+private partial def lowLevelEncodeCallParts? (init : Json) :
+    M (Option (Nat × Array Json × Array Json)) := do
+  let args ← mArr (← mField init "arguments")
+  unless args.size == 1 do return none
+  let encoded := args[0]!
+  unless optStr encoded "nodeType" == some "FunctionCall" &&
+      optStr encoded "kind" == some "functionCall" do
+    return none
+  let some encoder := field? encoded "expression" | return none
+  unless optStr encoder "nodeType" == some "MemberAccess" &&
+      optStr encoder "memberName" == some "encodeCall" &&
+      (field? encoder "expression").bind (optStr · "name") == some "abi" do
+    return none
+  let some abi := field? encoder "expression" | return none
+  unless (field? abi "referencedDeclaration").isSome do return none
+  unless (← refInt abi) == -1 do return none
+  let encodedArgs ← mArr (← mField encoded "arguments")
+  unless encodedArgs.size == 2 do return none
+  let function := encodedArgs[0]!
+  unless (field? function "referencedDeclaration").isSome do return none
+  let id ← refInt function
+  unless id ≥ 0 do return none
+  let some declaration := (← get).funs.find? id.toNat | return none
+  let some hex := optStr declaration "functionSelector" | return none
+  unless hex.length == 8 do return none
+  let mut selector := 0
+  for c in hex.toList do
+    let some digit := Compiler.Hex.hexCharToNat? c | return none
+    selector := selector * 16 + digit
+  let params ← mArr (← mField (← mField declaration "parameters") "parameters")
+  for param in params do
+    let ty ← mType param
+    unless ["address", "bool", "bytes32", "uint256"].contains ty do return none
+  let tuple := encodedArgs[1]!
+  let isTuple := optStr tuple "nodeType" == some "TupleExpression" &&
+    (field? tuple "isInlineArray").bind (·.getBool?.toOption) == some false
+  let components ← if isTuple then mArr (← mField tuple "components") else pure #[tuple]
+  unless components.size == params.size && components.all (!·.isNull) do return none
+  return some (selector, params, components)
+
 /-- The Solady/OpenZeppelin `SafeTransferLib` sequence over a value-free low-level call:
 
     (bool success, bytes memory returndata) = target.call(abi.encodeCall(f, (args...)));
@@ -18507,42 +18553,32 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
 two lower to the closed optional-bool transport, which forwards a failed call's
 returndata, reverts empty on malformed returndata and binds the decoded `bool`
 (`1` for empty returndata); the `require` becomes the same `reason` check of that
-result. Neither local may be read anywhere else. `none` when `s` is not a
-low-level call declaration. -/
-private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json) :
-    M (Option (Array Stmt × Nat)) := do
-  let some init := (field? s "initialValue").filter (!·.isNull) | return none
-  let some member ← lowLevelCallMember? init | return none
-  let callee ← mField init "expression"
-  if (← mKind callee) == "FunctionCallOptions" then
-    return some (← lowerValueCallDeclaration s init member, 0)
+result. Neither local may be read anywhere else. `none` when the declaration is not
+this exact sequence, which then lowers as an ordinary value-free low-level call
+(`lowerValueFreeCallDeclaration`); `none` when `s` is not a low-level call
+declaration at all. -/
+private partial def lowerOptionalBoolCallSequence? (s init member : Json)
+    (following : List Json) : M (Option (Array Stmt × Nat)) := do
   let declarations ← mArr (← mField s "declarations")
-  unless declarations.size == 2 && declarations.all (!·.isNull) do
-    failAt s "low-level call must bind both success and returndata, and validate the returndata"
+  unless declarations.size == 2 && declarations.all (!·.isNull) do return none
   let success := declarations[0]!
   let data := declarations[1]!
   unless (← mType success) == "bool" && (← mType data) == "bytes" &&
       optStr data "storageLocation" == some "memory" do
-    failAt s "low-level call must bind (bool success, bytes memory returndata)"
+    return none
+  let some (selector, params, components) ← lowLevelEncodeCallParts? init | return none
   let successId ← mNat (← mField success "id")
   let dataId ← mNat (← mField data "id")
   let dataName ← mStr (← mField data "name")
-  let (selector, params, components) ← lowLevelEncodeCallParts init
-  let forward :: validation :: rest := following
-    | failAt s "low-level call must be followed by returndata forwarding and optional-bool validation"
-  unless ← isReturndataForwarding forward successId dataId dataName do
-    failAt forward ("a failed low-level call must forward its returndata: " ++
-      "if (!success) { assembly { revert(add(returndata, 0x20), mload(returndata)) } }")
-  unless ← isOptionalBoolValidation validation dataId do
-    failAt validation ("low-level call returndata must be validated by " ++
-      "require(returndata.length == 0 || abi.decode(returndata, (bool)), ...)")
+  let forward :: validation :: rest := following | return none
+  unless ← isReturndataForwarding forward successId dataId dataName do return none
+  unless ← isOptionalBoolValidation validation dataId do return none
   for later in rest do
-    if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then
-      failAt later "low-level call results are read only by the returndata forwarding and validation"
+    if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then return none
   let base ← mField member "expression"
   for operand in #[base] ++ components do
     if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then
-      failAt operand "low-level call operands require explicit evaluation-order support"
+      return none
   -- solc evaluates the receiver, then the encoded arguments in source order.
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
@@ -18559,6 +18595,66 @@ private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json
     (target.expr :: words.toList)
   let check ← lowerRequireWith validation fun _ => pure { pre := #[], expr := .localVar result }
   return some (pre.push call ++ check, 2)
+
+/-- `(bool success, bytes memory returndata) = target.call(data);`, either component
+possibly omitted, for a value-free call that is not the two-statement
+Solady/OpenZeppelin optional-bool sequence (`lowerOptionalBoolCallSequence?`). solc
+evaluates the receiver and then the `bytes` argument; sends `data` as the complete
+calldata with `call(gas(), target, 0, p, len, 0, 0)` through the closed value-free
+memory call; binds the success bit; and, when the second component is named,
+materializes the complete return (or revert) data as solc's `extract_returndata`
+(`bindReturndataLocal`). Nothing reverts by itself: `success` is an ordinary `bool`
+local and the caller decides what a failure means, so a 2-statement forwarding and
+optional-bool validation that follow, and every other use of either local, lower as
+ordinary statements. Effectful operands reject (evaluation order). -/
+private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Array Stmt) := do
+  let args ← mArr (← mField init "arguments")
+  unless args.size == 1 do failAt init "low-level call takes exactly one bytes argument"
+  let dataNode := args[0]!
+  let declarations ← mArr (← mField s "declarations")
+  unless declarations.size == 2 do
+    failAt s "low-level call must be destructured as (bool success, bytes memory returndata)"
+  let success := declarations[0]!
+  let data := declarations[1]!
+  unless success.isNull do
+    unless (← mType success) == "bool" do
+      failAt success "low-level call success must be bound to a bool local"
+  let base ← mField member "expression"
+  for operand in #[base, dataNode] do
+    if statefulCallIn operand (← get) || assignmentIn operand then
+      failAt operand "low-level call operands require explicit evaluation-order support"
+  let rawTarget ← lowerExpr base
+  let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
+  let payload ← lowerEncodedBytes dataNode (encodeOnly := true)
+  let payloadPtr ← atom { pre := payload.pre, expr := payload.pointer }
+  let payloadSize ← atom { pre := #[], expr := payload.size }
+  let result ← fresh
+  modify fun e => { e with encodingMemory := true }
+  let mut out := target.pre ++ payloadPtr.pre ++ payloadSize.pre |>.push
+    (.ecm (Compiler.ECM.YulMemoryCall.module false result)
+      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
+  unless data.isNull do
+    out := out ++ (← bindReturndataLocal data)
+  unless success.isNull do
+    out := out ++ (← bindScalarLocal success (.localVar result))
+  return out
+
+/-- A low-level `<address>.call` declaration: the value-carrying form
+(`lowerValueCallDeclaration`) when the callee is a `FunctionCallOptions` node, else the
+optional-bool Solady/OpenZeppelin sequence when the declaration and the statements that
+follow it are exactly that shape (`lowerOptionalBoolCallSequence?`), else the general
+value-free declaration (`lowerValueFreeCallDeclaration`). `none` when `s` is not a
+low-level call declaration. -/
+private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json) :
+    M (Option (Array Stmt × Nat)) := do
+  let some init := (field? s "initialValue").filter (!·.isNull) | return none
+  let some member ← lowLevelCallMember? init | return none
+  let callee ← mField init "expression"
+  if (← mKind callee) == "FunctionCallOptions" then
+    return some (← lowerValueCallDeclaration s init member, 0)
+  if let some fast ← lowerOptionalBoolCallSequence? s init member following then
+    return some fast
+  return some (← lowerValueFreeCallDeclaration s init member, 0)
 
 /-- The global `ecrecover(hash, v, r, s)` builtin in solc's via-IR shape: the four
 arguments are evaluated left to right, ABI-encoded at the free memory pointer
