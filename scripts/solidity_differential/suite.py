@@ -643,7 +643,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         'solidity_differential.check_signature_checker_calldata_rejections',
         '--output', str(output / 'signature-checker-calldata-rejections')]))
     checks.append(('interface-void-call', ['-m', 'solidity_differential.check_interface_void_call',
-        '--transactions', str(max(256, min(transactions, 288))), '--seed', str(seed),
+        '--transactions', str(max(320, min(transactions, 384))), '--seed', str(seed),
         '--output', str(output / 'interface-void-call')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
