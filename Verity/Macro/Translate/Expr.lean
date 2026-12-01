@@ -3342,7 +3342,13 @@ partial def translateConstantExpr
   | some constant =>
       if visiting.contains name then
         throwError s!"constant '{name}' depends on itself recursively"
-      translatePureExprWithTypes fields constDecls immutableDecls #[] #[] constant.body (name :: visiting)
+      let raw ← translatePureExprWithTypes fields constDecls immutableDecls #[] #[]
+        constant.body (name :: visiting)
+      -- A `BytesN` constant denotes its left-aligned word, like a `BytesN`
+      -- parameter; a numeric literal body is the right-aligned payload.
+      match constant.ty with
+      | .bytesN bytes => normalizeTranslatedExprForType (.bytesN bytes) constant.body raw
+      | _ => pure raw
 
 partial def translateLeanExprFromDef
     (fields : Array StorageFieldDecl)

@@ -91,6 +91,11 @@ term and `keccakString "literal"` / `keccak256_lit "literal"` (Keccak-256 of a
 UTF-8 string literal, materialized at macro-expansion time) are permitted in
 pure constant expressions.
 
+A fixed-bytes constant (`selector : Bytes4 := 0x12345678`) denotes its value
+left-aligned in the 32-byte word, as Solidity's `bytes4 constant` and a `Bytes4`
+parameter do, so returning it or comparing a `Bytes4` argument with it matches
+Solidity.
+
 Immutables lower to bytecode immutables via Yul `loadimmutable` /
 `setimmutable` — they are **not** stored in `__immutable_*` storage slots.
 `setImmutable` is valid only in constructor / deploy code; runtime writes are
