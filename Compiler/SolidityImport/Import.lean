@@ -2928,10 +2928,11 @@ private def lowerYulForLoopStmt (stmt : Json) (retName : String)
   -- guaranteed to reach `0` in at most 256 steps for every `0 <= v < 2^256`.
   if let some vname := yulNonzeroLoopCondVar? afterPre condNode then
     if let some vBinding := resolveYulLoopProgressVar? afterPre preLocals retName vname then
-      if !(afterPost.yulCleanedNarrowBindings.contains vBinding) then
+      if !(afterPost.yulCleanedNarrowBindings.contains vBinding) &&
+          afterPost.yulNames.find? vname == some (.localVar vBinding) then
         let mut stepIdxs : Array Nat := #[]
         for idx in [:postStmts.size] do
-          if isYulDivOrShrStep afterPre vname postStmts[idx]! then
+          if isYulDivOrShrStep afterPost vname postStmts[idx]! then
             stepIdxs := stepIdxs.push idx
         if stepIdxs.size == 1 && (uniquePostStepOk vname stepIdxs[0]!).isSome then
           if assignedBody.contains vname then
@@ -2956,12 +2957,13 @@ private def lowerYulForLoopStmt (stmt : Json) (retName : String)
   if let some (iNode, boundNode) := ascPair? then
     if let some iname := optStr iNode "name" then
       if let some iBinding := resolveYulLoopProgressVar? afterPre preLocals retName iname then
-        if !(afterPost.yulCleanedNarrowBindings.contains iBinding) then
+        if !(afterPost.yulCleanedNarrowBindings.contains iBinding) &&
+            afterPost.yulNames.find? iname == some (.localVar iBinding) then
           let forbidden := iname :: (assignedBody ++ assignedPost)
           if yulExprLoopInvariant forbidden 4096 boundNode then
             let mut steps : Array (Nat × Nat) := #[]
             for idx in [:postStmts.size] do
-              if let some stp := matchYulAddStep? afterPre iname postStmts[idx]! then
+              if let some stp := matchYulAddStep? afterPost iname postStmts[idx]! then
                 steps := steps.push (idx, stp)
             if steps.size == 1 && (uniquePostStepOk iname steps[0]!.1).isSome then
               let step := steps[0]!.2

@@ -452,6 +452,28 @@ solidity_import dirtyAddressReadViaIrInFor from "Contracts/SolidityImportSmoke" 
   contract DirtyAddressReadViaIrInForC
   function run(uint256,uint256)
 
+/--
+error: YulForLoopRejections.sol:239:13: YulForLoop: [solidity-import:unsupported] Yul for loop requires a proven-terminating division/right-shift step or monotone ascending lt(i, bound) counter
+closure: NestedHelperPostShadowsDivConstC.run -> NestedHelperPostShadowsDivConstC.outerHelper -> NestedHelperPostShadowsDivConstC.innerHelper
+for {} n { let k := 1  n := div(n, k) } { r := add(r, 1) }
+-/
+#guard_msgs in
+solidity_import nestedHelperPostShadowsDivConst from "Contracts/SolidityImportSmoke" entry "YulForLoopRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract NestedHelperPostShadowsDivConstC
+  function run(uint256)
+
+/--
+error: YulForLoopRejections.sol:255:13: YulForLoop: [solidity-import:unsupported] Yul for loop requires a proven-terminating division/right-shift step or monotone ascending lt(i, bound) counter
+closure: NestedHelperPostShadowsAscStepC.run -> NestedHelperPostShadowsAscStepC.outerHelper -> NestedHelperPostShadowsAscStepC.innerHelper
+for { let i := 0 } lt(i, bound) { let k := 2  i := add(i, k) } { r := add(r, 1) }
+-/
+#guard_msgs in
+solidity_import nestedHelperPostShadowsAscStep from "Contracts/SolidityImportSmoke" entry "YulForLoopRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract NestedHelperPostShadowsAscStepC
+  function run(uint256)
+
 -- Universal specification theorems over imported models.
 
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=

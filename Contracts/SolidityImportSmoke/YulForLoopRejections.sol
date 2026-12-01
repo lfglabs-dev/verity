@@ -228,3 +228,35 @@ contract DirtyAddressReadViaIrInForC {
         }
     }
 }
+
+contract NestedHelperPostShadowsDivConstC {
+    function outerHelper(uint256 k, uint256 n) internal pure returns (uint256) {
+        return innerHelper(n) + k;
+    }
+
+    function innerHelper(uint256 n) internal pure returns (uint256 r) {
+        assembly {
+            for {} n { let k := 1  n := div(n, k) } { r := add(r, 1) }
+        }
+    }
+
+    function run(uint256 n) external pure returns (uint256) {
+        return outerHelper(2, n);
+    }
+}
+
+contract NestedHelperPostShadowsAscStepC {
+    function outerHelper(uint256 k, uint256 bound) internal pure returns (uint256) {
+        return innerHelper(bound) + k;
+    }
+
+    function innerHelper(uint256 bound) internal pure returns (uint256 r) {
+        assembly {
+            for { let i := 0 } lt(i, bound) { let k := 2  i := add(i, k) } { r := add(r, 1) }
+        }
+    }
+
+    function run(uint256 bound) external pure returns (uint256) {
+        return outerHelper(1, bound);
+    }
+}
