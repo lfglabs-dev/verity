@@ -15,11 +15,14 @@ interface ITarget {
     function ping(address to, uint256 amount) external returns (bool);
 }
 
-/// A token-safety library in the shape of the delegated-withdrawal path: bubble a
-/// failed call's complete returndata, then require an empty or `true` return word.
+/// A call-checking library over an arbitrary `bytes` payload: a failed call bubbles its
+/// complete revert data, a successful call accepts empty returndata or a `true` word, and
+/// every other answer is rejected with the caller's own error.
 library CallHelpers {
+    error EmptyError();
     error ReturnedFalse();
 
+    /// Bubble `errMsg` verbatim; a zero-length buffer is not a revert of its own.
     function revertBytes(bytes memory errMsg) internal pure {
         if (errMsg.length > 0) {
             assembly ("memory-safe") {
@@ -28,27 +31,35 @@ library CallHelpers {
         }
     }
 
+    /// Empty returndata is accepted (a non-standard token or an account without code); a word
+    /// is decoded only when the buffer holds at least one, so a short buffer is never read past
+    /// its own bytes.
     function isEmptyOrTrueReturn(bytes memory data) internal pure returns (bool) {
-        return data.length == 0 || abi.decode(data, (bool));
+        return data.length == 0 || (data.length >= 32 && abi.decode(data, (bool)));
     }
 
-    function bubbleOrError(bool ok, bytes memory data) internal pure {
-        if (!ok) revertBytes(data);
-        if (!isEmptyOrTrueReturn(data)) revert ReturnedFalse();
+    /// The delegated failure policy: bubble a failed call's data (or reject an empty failure),
+    /// and bubble the answer of a successful call that is neither empty nor `true`.
+    function checkCall(bool ok, bytes memory data) internal pure {
+        if (!ok) {
+            revertBytes(data);
+            revert EmptyError();
+        }
+        if (!isEmptyOrTrueReturn(data)) revertBytes(data);
     }
 
     /// The declaration inside an inlined void helper: the payload is a `bytes` parameter,
     /// not an `abi.encodeCall`, so it takes the general value-free path.
     function callAndCheck(address target, bytes calldata payload) internal {
         (bool ok, bytes memory data) = target.call(payload);
-        bubbleOrError(ok, data);
+        checkCall(ok, data);
     }
 }
 
 contract ValueFreeLowLevelCallFixture {
     uint256 private calls;
     uint256 private writes;
-    mapping(address => uint256) private tally;
+    uint256 private remembered;
 
     event Forwarded(address indexed target, bool ok, uint256 size);
 
@@ -63,11 +74,18 @@ contract ValueFreeLowLevelCallFixture {
         return success;
     }
 
-    /// The same declaration inside an inlined void helper, followed by state writes.
+    /// The same declaration inside an inlined void helper, with the library's failure policy.
     function delegated(address target, bytes calldata payload) external {
         CallHelpers.callAndCheck(target, payload);
         writes += 1;
-        tally[target] += 1;
+    }
+
+    /// A strict optional-bool validation: empty returndata is *not* accepted, so this root
+    /// diverges from the two-statement Solady/OpenZeppelin sequence on an empty answer.
+    function strictBool(address target, bytes calldata payload) external {
+        (bool success, bytes memory data) = target.call(payload);
+        if (!success) CallHelpers.revertBytes(data);
+        if (!abi.decode(data, (bool))) revert CallHelpers.ReturnedFalse();
     }
 
     /// Only the success bit is bound; nothing reverts by itself.
@@ -82,10 +100,10 @@ contract ValueFreeLowLevelCallFixture {
         return data.length;
     }
 
-    /// Returndata length written to storage after the call.
+    /// The returndata length is written to storage after the call.
     function remember(address target, bytes calldata payload) external {
         (, bytes memory data) = target.call(payload);
-        tally[target] = data.length;
+        remembered = data.length;
     }
 
     /// `abi.encodeWithSelector` payload (not an `abi.encodeCall`), assembled in the root.
@@ -96,7 +114,7 @@ contract ValueFreeLowLevelCallFixture {
         if (!CallHelpers.isEmptyOrTrueReturn(data)) revert CallHelpers.ReturnedFalse();
     }
 
-    function stored(address account) external view returns (uint256, uint256, uint256) {
-        return (calls, writes, tally[account]);
+    function stored() external view returns (uint256, uint256, uint256) {
+        return (calls, writes, remembered);
     }
 }

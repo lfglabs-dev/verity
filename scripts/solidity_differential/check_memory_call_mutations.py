@@ -34,6 +34,9 @@ YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value'
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
 VOID = ('solidity_differential.check_interface_void_call', '--transactions', '256', '--seed', '4219',
         'Contracts.SolidityImportSmoke.InterfaceVoidCallSequenceModel')
+VALUE_FREE = ('solidity_differential.check_yul_memory_call', '--variant', 'value-free',
+              '--transactions', '96', '--seed', '2531',
+              'Contracts.SolidityImportSmoke.ValueFreeLowLevelCallSequenceModel')
 ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '--seed', '2698',
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
 SIGNATURE = ('solidity_differential.check_signature_calldata', '--transactions', '200', '--seed', '2920',
@@ -391,6 +394,33 @@ MUTANTS = {
         guard_check_case('Contracts/SolidityImportSmoke/CustomErrorDynamicChecks.lean', 'agrees')),
     # State-changing typed interface calls (#2842). A `nonpayable` tuple call issued as a
     # `staticcall`: a callee that writes its counter (or re-enters) fails, the source succeeds.
+    # Value-free `target.call(payload)` declarations: the transport is the closed value-free
+    # memory call, so a `staticcall` mutant fails against responders whose fallback writes
+    # storage, a payload-size mutant changes the calldata the recording responder sees, a
+    # returndata-size mutant changes every `data.length` read, admitting a strict validation into
+    # the two-statement optional-bool sequence makes an empty answer pass, and dropping the
+    # reassigned-returndata guard turns its located rejection into a successful import.
+    'import-value-free-call-kind': (IMPORT,
+        '    (.ecm (Compiler.ECM.YulMemoryCall.module false result)',
+        '    (.ecm (Compiler.ECM.YulMemoryCall.module true result)', VALUE_FREE),
+    'import-value-free-call-payload-size': (IMPORT,
+        '      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
+        '      [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)), .literal 0,'
+        ' .literal 0])', VALUE_FREE),
+    'import-value-free-call-returndata-size': (IMPORT,
+        '  return #[\n    .letVar size .returndataSize,\n    .letVar pointer (.literal 0x80),',
+        '  return #[\n    .letVar size (.add .returndataSize (.literal 1)),\n'
+        '    .letVar pointer (.literal 0x80),', VALUE_FREE),
+    'import-value-free-call-validation-guard': (IMPORT,
+        'unless ← isOptionalBoolValidation validation dataId do',
+        'unless true do', VALUE_FREE),
+    'import-value-free-call-reassigned-guard': (IMPORT,
+        '  if (← get).bodyAssigned.contains id then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        '  if false then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        ('rejection', 'solidity_differential.check_external_code_and_low_level_call_rejections',
+         'reassigned-returndata')),
     'import-nonview-multi-call-kind': (IMPORT,
         '    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)',
         '    .ecm (Compiler.ECM.YulMemoryCall.module true success)', NONVIEW),

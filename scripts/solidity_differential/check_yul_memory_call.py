@@ -31,6 +31,8 @@ FIXTURE = Path('Contracts/SolidityImportSmoke/YulMemoryCallSequence.sol')
 DRIVER = Path('Contracts/SolidityImportSmoke/YulMemoryCallSequenceModel.lean')
 VALUE_FIXTURE = Path('Contracts/SolidityImportSmoke/ValueCallSequence.sol')
 VALUE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueCallSequenceModel.lean')
+VALUE_FREE_FIXTURE = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSequence.sol')
+VALUE_FREE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSequenceModel.lean')
 RESPONDER = Path('Contracts/SolidityImportSmoke/ExternalCodeAndLowLevelCallResponder.sol')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 RECEIVER = '0x' + '00' * 19 + '99'
@@ -55,6 +57,8 @@ SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True,
             'metadata': {'bytecodeHash': 'none'}}
 ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "YulMemoryCallSequence.sol"'
 VALUE_ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "ValueCallSequence.sol"'
+VALUE_FREE_ANCHOR = ('from "Contracts/SolidityImportSmoke" '
+                     'entry "ValueFreeLowLevelCallSequence.sol"')
 
 
 def address(nonce):
@@ -187,6 +191,61 @@ def value_transactions_for(count, seed, caller, responders):
     return calls
 
 
+def value_free_transactions_for(count, seed, caller, responders):
+    """Every value-free declaration shape against every responder answer: an empty answer, a
+    `true` word, a `false` word, a short answer, a non-canonical word, reverts with and without
+    data, an account without code and the sender EOA."""
+    targets = [*responders, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+    payloads = [b'', b'\x01', bytes(range(3)), bytes(range(31)), bytes(range(32)), bytes(range(40))]
+
+    def add(function, types, values):
+        index = len(calls)
+        selector = keccak(text=function)[:4].hex()
+        name = function[:function.index('(')]
+        encoded = encode(types, values)
+        # The model's argument words are the calldata words after the selector, tails included.
+        words = [int.from_bytes(encoded[i:i + 32], 'big') for i in range(0, len(encoded), 32)]
+        calls.append({'id': str(index), 'function': name, 'args': words, 'sender': SENDER,
+                      'target': caller, 'data': '0x' + selector + encoded.hex(),
+                      'value': '0x0', 'timestamp': 1000000100 + index,
+                      'blockNumber': len(responders) + 2 + index})
+
+    for index, target in enumerate(targets):
+        for offset, shape in enumerate(payloads):
+            add('forward(address,bytes)', ['address', 'bytes'], [target, shape])
+            add('delegated(address,bytes)', ['address', 'bytes'], [target, shape])
+            if offset == index % len(payloads):
+                add('strictBool(address,bytes)', ['address', 'bytes'], [target, shape])
+                add('probe(address,bytes)', ['address', 'bytes'], [target, shape])
+                add('remember(address,bytes)', ['address', 'bytes'], [target, shape])
+        add('fire(address,bytes)', ['address', 'bytes'],
+            [target, payloads[index % len(payloads)]])
+        add('pingViaSelector(address,address,uint256)', ['address', 'address', 'uint256'],
+            [target, SENDER, 7 + index])
+    add('stored()', [], [])
+    while len(calls) < count:
+        choice = rng.randrange(7)
+        target = rng.choice(targets)
+        shape = rng.choice(payloads)
+        if choice == 0:
+            add('forward(address,bytes)', ['address', 'bytes'], [target, shape])
+        elif choice == 1:
+            add('delegated(address,bytes)', ['address', 'bytes'], [target, shape])
+        elif choice == 2:
+            add('strictBool(address,bytes)', ['address', 'bytes'], [target, shape])
+        elif choice == 3:
+            add('fire(address,bytes)', ['address', 'bytes'], [target, shape])
+        elif choice == 4:
+            add('probe(address,bytes)', ['address', 'bytes'], [target, shape])
+        elif choice == 5:
+            add('remember(address,bytes)', ['address', 'bytes'], [target, shape])
+        else:
+            add('stored()', [], [])
+    return calls
+
+
 def campaign(directory, source, template, transactions, seed, shrink_attempts, solc=SOLC, *,
              contract='YulMemoryCallFixture', anchor=ANCHOR, plan=transactions_for,
              responder=RESPONDER, responder_contract='RecordingCallResponder',
@@ -278,12 +337,33 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=('memory', 'value'), default='memory')
+    parser.add_argument('--variant', choices=('memory', 'value', 'value-free'),
+                        default='memory')
     parser.add_argument('--transactions', type=int, default=None)
     parser.add_argument('--seed', type=int, default=2531)
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if args.variant == 'value-free':
+        minimum = 6 * (len(RESPONDERS) + 2) + 1
+        transactions = args.transactions if args.transactions is not None else 96
+        if transactions < minimum:
+            parser.error(f'at least {minimum} transactions cover every account and call shape')
+        output = (args.output.resolve() if args.output else
+                  Path(tempfile.mkdtemp(prefix='yul-memory-value-free-call-', dir='.lake')).resolve())
+        output.mkdir(parents=True, exist_ok=args.output is None)
+        code, _ = campaign(output, VALUE_FREE_FIXTURE.read_text(), VALUE_FREE_DRIVER.read_text(),
+                           transactions, args.seed, args.shrink_attempts,
+                           contract='ValueFreeLowLevelCallFixture', anchor=VALUE_FREE_ANCHOR,
+                           plan=value_free_transactions_for)
+        if code:
+            raise SystemExit(f'Yul memory value-free call divergence: {output}')
+        write_json(output / 'summary.json', {'passed': True, 'variant': 'value-free',
+            'transactions': transactions, 'seed': args.seed,
+            'scope': 'imported value-free low-level call(payload) declarations: '
+                     'source EVM / Denote / compiled model'})
+        print(f'Yul memory value-free call A/B/C agree: {output}')
+        return 0
     if args.variant == 'value':
         minimum = 7 * (len(RESPONDERS) + 2) + 4
         transactions = args.transactions if args.transactions is not None else 96

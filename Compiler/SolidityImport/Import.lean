@@ -6368,49 +6368,6 @@ private def isOptionalBoolValidation (s : Json) (dataId : Nat) : M Bool := do
   return optStr typeNode "nodeType" == some "ElementaryTypeNameExpression" &&
     (field? typeNode "typeName").bind (optStr · "name") == some "bool"
 
-/-- `abi.encodeCall(f, (args...))` of an external function whose parameters are
-all full-word static types: its selector, parameters and argument expressions. -/
-private def lowLevelEncodeCallParts (init : Json) : M (Nat × Array Json × Array Json) := do
-  let unsupported := "low-level call data must be abi.encodeCall of an external function " ++
-    "with address, bool, bytes32 or uint256 parameters"
-  let args ← mArr (← mField init "arguments")
-  let some encoded := args[0]? | failAt init "low-level call takes one calldata argument"
-  unless args.size == 1 do failAt init "low-level call takes one calldata argument"
-  unless optStr encoded "nodeType" == some "FunctionCall" && optStr encoded "kind" == some "functionCall" do
-    failAt encoded unsupported
-  let some encoder := field? encoded "expression" | failAt encoded unsupported
-  unless optStr encoder "nodeType" == some "MemberAccess" && optStr encoder "memberName" == some "encodeCall" &&
-      (field? encoder "expression").bind (optStr · "name") == some "abi" do
-    failAt encoded unsupported
-  unless (← refInt (← mField encoder "expression")) == -1 do failAt encoded unsupported
-  let encodedArgs ← mArr (← mField encoded "arguments")
-  unless encodedArgs.size == 2 do failAt encoded unsupported
-  let function := encodedArgs[0]!
-  let id ← refInt function
-  unless id ≥ 0 do failAt function unsupported
-  let some declaration := (← get).funs.find? id.toNat
-    | failAt function "unresolved low-level call function declaration"
-  let some hex := optStr declaration "functionSelector"
-    | failAt function "low-level call function has no functionSelector"
-  unless hex.length == 8 do failAt function s!"invalid functionSelector hex length {hex.length}"
-  let mut selector := 0
-  for c in hex.toList do
-    let some digit := Compiler.Hex.hexCharToNat? c
-      | failAt function "invalid functionSelector hex digit"
-    selector := selector * 16 + digit
-  let params ← mArr (← mField (← mField declaration "parameters") "parameters")
-  for param in params do
-    let ty ← mType param
-    unless ["address", "bool", "bytes32", "uint256"].contains ty do
-      failAt param s!"unsupported low-level call parameter type {ty}"
-  let tuple := encodedArgs[1]!
-  let isTuple := optStr tuple "nodeType" == some "TupleExpression" &&
-    (field? tuple "isInlineArray").bind (·.getBool?.toOption) == some false
-  let components ← if isTuple then mArr (← mField tuple "components") else pure #[tuple]
-  unless components.size == params.size && components.all (!·.isNull) do
-    failAt tuple "low-level call arguments differ from the encoded function parameters"
-  return (selector, params, components)
-
 /-- Address of element `index` of a fixed-size memory array: `T[N] memory`
 has no length word, so element `i` lives at `pointer + 32 * i`. -/
 private def fixedMemElementAddr (arr : FixedMemArray) (index : Expr) : Expr :=
