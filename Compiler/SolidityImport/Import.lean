@@ -9036,6 +9036,42 @@ private partial def lowerPackedArgument (j : Json) : M EncodedBytes := do
     let padded := if ty == "bytes4" || ty == "bytes1" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))
     let pre := value.pre ++ (AbiEncoding.staticWords pointer finish [padded]).toArray
     return { pre, pointer := .localVar pointer, size := .literal size }
+  if let some (elemStr, _, _) := scalarArrayElement? ty then
+    unless elemStr == "bytes32" || elemStr == "uint256" || elemStr == "uint" ||
+        elemStr == "int256" || elemStr == "int" do
+      failAt j s!"abi.encodePacked of {ty} is outside this slice"
+    if ty.endsWith " memory" then
+      let (arrPre, desc) ← lowerDynArrayValue j elemStr
+      let byteLen ← fresh
+      let dataPtr ← fresh
+      let pre := arrPre ++ #[
+        .letVar byteLen (.mul (.localVar desc.lengthBinding) (.literal 32)),
+        .letVar dataPtr (.add (.localVar desc.memoryPointer) (.literal 32))
+      ]
+      return { pre, pointer := .localVar dataPtr, size := .localVar byteLen }
+    else if ty.endsWith " calldata" then
+      let .scalarArray id refPre ← lowerRef j
+        | failAt j s!"abi.encodePacked of {ty} requires a supported array reference"
+      let some desc := (← get).scalarArrays.find? id
+        | failAt j "unknown scalar array argument"
+      unless !desc.inMemory do
+        failAt j s!"abi.encodePacked of {ty} requires a calldata array"
+      let byteLen ← fresh
+      let pointer ← fresh
+      let finish ← fresh
+      let copyIdx ← fresh
+      modify fun e => { e with encodingMemory := true }
+      let pre := refPre ++ #[
+        .letVar byteLen (.mul (.localVar desc.lengthBinding) (.literal 32))
+      ] ++ (AbiEncoding.reserve pointer finish (.localVar byteLen)).toArray ++ #[
+        .forEach copyIdx (.localVar desc.lengthBinding) [
+          .mstore (.add (.localVar pointer) (.mul (.localVar copyIdx) (.literal 32)))
+            (.calldataload (.add (.localVar desc.dataBinding) (.mul (.localVar copyIdx) (.literal 32))))
+        ]
+      ]
+      return { pre, pointer := .localVar pointer, size := .localVar byteLen }
+    else
+      failAt j s!"abi.encodePacked of {ty} is outside this slice"
   lowerEncodedBytes j (encodeOnly := true)
 
 /-- A storage `bytes` / `string` argument `args[idx]` of a multi-argument encoding
@@ -9107,7 +9143,8 @@ private partial def lowerPacked (args : Array Json) (sourceOrder : Bool := false
         deferred := deferred.push (idx, name, slot, arg)
         continue
       let argTy ← mType arg
-      if (argTy == "bytes" || argTy == "bytes memory" || argTy == "string" || argTy == "string memory") &&
+      if (argTy == "bytes" || argTy == "bytes memory" || argTy == "string" || argTy == "string memory" ||
+          ((scalarArrayElement? argTy).isSome && argTy.endsWith " memory")) &&
           (args.extract (idx + 1) args.size).any (memoryWriteIn · (← get)) then
         failAt arg "memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported"
     let buffer ← lowerPackedArgument arg
@@ -10166,7 +10203,8 @@ private partial def lowerAbiDecodeDataSource (rawNode callee : Json) : M (Array 
     let innerTy ← mType inner
     if innerTy == "bytes" || innerTy == "bytes memory" || innerTy == "bytes calldata" then
       if (← mType (← mField inner "expression")).startsWith "struct " then
-        if let .abiBytesField rootId memberIndex refPre ← lowerRef inner then
+        match ← lowerRef inner with
+        | .abiBytesField rootId memberIndex refPre =>
           let some mem := (← get).mems.find? rootId | failAt inner "unknown ABI root"
           let some schema := mem.schema | failAt inner "missing ABI schema"
           let some (.bytesField _ _) := schema[memberIndex]?
@@ -10188,6 +10226,21 @@ private partial def lowerAbiDecodeDataSource (rawNode callee : Json) : M (Array 
               .letVar dataPtr (.add (.localVar bytesPtr) (.literal 32))
             ]
             return (refPre ++ loadStmts, false, .localVar dataPtr, .localVar length)
+        | .calldataBytes sid refPre =>
+          if let some cb := (← get).calldataBytes.find? sid then
+            let ptrVar ← fresh
+            let lenVar ← fresh
+            if cb.inMemory then
+              return (refPre ++ #[
+                .letVar ptrVar (.add (.localVar cb.memoryPointer) (.literal 32)),
+                .letVar lenVar (.localVar cb.lengthBinding)
+              ], false, .localVar ptrVar, .localVar lenVar)
+            else
+              return (refPre ++ #[
+                .letVar ptrVar (.localVar cb.dataBinding),
+                .letVar lenVar (.localVar cb.lengthBinding)
+              ], true, .localVar ptrVar, .localVar lenVar)
+        | _ => pure ()
   if (← mKind inner) == "FunctionCall" && optStr inner "kind" == some "functionCall" then
     let innerTy ← mType inner
     if innerTy == "bytes memory" || innerTy == "bytes" then
@@ -10452,11 +10505,20 @@ private partial def lowerMsgDataBuffer : M EncodedBytes := do
         (.calldataload (.mul (.localVar copyIdx) (.literal 32)))]]
   return { pre := (alloc ++ [copyStmt]).toArray, pointer := .localVar pointer, size := .calldatasize }
 
-/-- `data[i]` of a root `bytes[]` parameter, or `xs[i].f` of a `bytes` field of a
-root array of dynamic structs: its effects and element descriptor. -/
+/-- `data[i]` of a root `bytes[]` parameter, or `xs[i].f` / `elem.f` of a `bytes`
+field of a root array of dynamic structs: its effects and element descriptor. -/
 private partial def rootBytesElement? (j : Json) : M (Option (Array Stmt × CalldataBytesParam)) := do
   if (← mKind j) == "MemberAccess" then
     let element ← stripParens (← mField j "expression")
+    if (← mKind element) == "Identifier" then
+      let id ← refInt element
+      unless id ≥ 0 do return none
+      let some bound := (← get).abiElements.find? id.toNat | return none
+      let some mem := (← get).mems.find? bound.rootId | return none
+      let some (.dynamicStructArray _ _) := mem.schema.bind (·[bound.memberIndex]?) | return none
+      let .calldataBytes sid pre ← lowerRef j | return none
+      let some cb := (← get).calldataBytes.find? sid | return none
+      return some (pre, cb)
     unless (← mKind element) == "IndexAccess" do return none
     let base ← stripParens (← mField element "baseExpression")
     unless (← mKind base) == "Identifier" do return none
@@ -11560,9 +11622,15 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     nodes.size > 1 && receiver?.isNone &&
     nodes.any assignmentIn && nodes.all (fun n =>
       pureScalar n || calldataLeaf (unparenJson n) || scalarUpdate n)
-  let singleEffect := field? j "reorderedScalarArguments" == some (.bool true) &&
-    (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1 &&
-    receiver?.isNone
+  let pureImmutableScalarLeaf := fun (n : Json) =>
+    let u := unparenJson n
+    scalarLeaf u && (optStr u "nodeType" == some "Literal" ||
+      ((field? u "referencedDeclaration").bind (·.getNat?.toOption)).any
+        (fun id => env.values.contains id && !env.writableLocals.contains id))
+  let singleEffect := receiver?.isNone && (
+    (field? j "reorderedScalarArguments" == some (.bool true) &&
+      (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1) ||
+    (nodes.filter (fun n => !pureImmutableScalarLeaf n)).size == 1)
   let mut vals : Array CallArg := #[]
   for arg in nodes do
     let argTy ← mType arg
@@ -11715,7 +11783,13 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       vals := vals.push (.scalarArray desc arrPre)
     else if argTy.startsWith "struct " && argTy.contains "[]" then
       let ref ← lowerRef arg
-      if let some (pre, fieldName, slotExpr, elemTy, _, _, some elemSid) ← resolveStorageDynamicArrayTarget ref arg then
+      if let .abiArray id memberIndex pre := ref then
+        let some mem := (← get).mems.find? id
+          | failAt arg "unknown struct dynamic array argument"
+        unless mem.calldataLocation && mem.rootArrayWord == some memberIndex && mem.rootArrayStructId.isSome do
+          failAt arg "only calldata root or storage struct dynamic array arguments are supported"
+        vals := vals.push (.memory mem pre)
+      else if let some (pre, fieldName, slotExpr, elemTy, _, _, some elemSid) ← resolveStorageDynamicArrayTarget ref arg then
         let (spre, frozenSlot) ← do
           let env ← get
           let writable := match slotExpr with
@@ -13322,6 +13396,27 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           if pname != "" then
             yul := yul.insert pname bound.expr
     | .memory descriptor effects =>
+        if let some elemSid := descriptor.rootArrayStructId then
+          unless pty.startsWith "struct " && pty.contains "[]" do
+            failAt p "struct array argument requires a struct array parameter"
+          let typeName ← mField p "typeName"
+          unless (← mKind typeName) == "ArrayTypeName" do
+            failAt p "struct array argument requires an array parameter type"
+          let baseType ← mField typeName "baseType"
+          let sid ← refInt baseType
+          unless sid >= 0 && sid.toNat == elemSid do
+            failAt p "reference argument struct declaration differs"
+          let location := optStr p "storageLocation" |>.getD "default"
+          unless descriptor.calldataLocation && location == "calldata" do
+            failAt p "reference argument location conversion is unsupported"
+          if (bodyDirectAssignedIds body).contains pid then
+            failAt p "reassigned calldata struct array parameter is outside this slice"
+          pre := pre ++ effects
+          let arrayDesc : MemParam := { descriptor with param := pname }
+          modify fun e => { e with mems := e.mems.insert pid arrayDesc }
+          if pname != "" then
+            yul := yul.erase pname
+          continue
         unless pty.startsWith "struct " && !pty.contains "[" do
           failAt p "reference argument requires a struct parameter"
         let sid ← refInt (← mField p "typeName")
@@ -13367,8 +13462,14 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let sid ← refInt (← mField p "typeName")
         let some mem := (← get).mems.find? bound.rootId | failAt p "unknown ABI root"
         let some schema := mem.schema | failAt p "missing ABI schema"
-        let some (.structArray _ fields) := schema[bound.memberIndex]?
-          | failAt p "expected a struct-array element"
+        let staticFields? : Option (List AbiSchema.ScalarField) := match schema[bound.memberIndex]? with
+          | some (.structArray _ fields) => some fields
+          | _ => none
+        let isDynamicStructArray : Bool := match schema[bound.memberIndex]? with
+          | some (.dynamicStructArray _ _) => true
+          | _ => false
+        unless staticFields?.isSome || isDynamicStructArray do
+          failAt p "expected a struct-array element"
         let elemSid ← abiElementStructId mem bound.memberIndex p
         unless sid >= 0 && elemSid >= 0 && elemSid.toNat == sid.toNat do
           failAt p "reference argument struct declaration differs"
@@ -13376,12 +13477,16 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         if location == "calldata" then
           unless !bound.inMemory do
             failAt p "reference argument location conversion is unsupported"
+          if (bodyDirectAssignedIds body).contains pid then
+            failAt p "reassigned calldata struct parameter is outside this slice"
           let ptrAtom ← atom { pre := #[], expr := bound.pointer }
           let elemBound : AbiElementLocal := { bound with pointer := ptrAtom.expr, inMemory := false }
           pre := pre ++ effects ++ ptrAtom.pre
           modify fun e => { e with abiElements := e.abiElements.insert pid elemBound }
         else if location == "memory" then
           if !bound.inMemory then
+            let some fields := staticFields?
+              | failAt p "calldata-to-memory conversion of a dynamic struct-array element is outside this slice"
             let ptrAtom ← atom { pre := #[], expr := bound.pointer }
             let elemStem ← freshAbiElementStem fields
             let (matPtr, _, matStmts) := AbiRootLowering.materializeElementFromCalldata ptrAtom.expr elemStem fields
@@ -23478,8 +23583,14 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           failAt d "reassigned struct locals are outside this slice"
         let some mem := (← get).mems.find? rootId | failAt d "unknown ABI root"
         let some schema := mem.schema | failAt d "missing ABI schema"
-        let some (.structArray _ fields) := schema[memberIndex]?
-          | failAt d "expected a struct-array element"
+        let staticFields? : Option (List AbiSchema.ScalarField) := match schema[memberIndex]? with
+          | some (.structArray _ fields) => some fields
+          | _ => none
+        let isDynamicStructArray : Bool := match schema[memberIndex]? with
+          | some (.dynamicStructArray _ _) => true
+          | _ => false
+        unless staticFields?.isSome || isDynamicStructArray do
+          failAt d "expected a struct-array element"
         let elemSid ← abiElementStructId mem memberIndex d
         unless elemSid ≥ 0 && elemSid.toNat == sid.toNat do
           failAt d "struct local declaration differs from initializer"
@@ -23494,6 +23605,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                      yulNames := e.yulNames.erase name }
           return effects ++ ptrAtom.pre
         else if !inMemory then
+          let some fields := staticFields?
+            | failAt d "calldata-to-memory conversion of a dynamic struct-array element is outside this slice"
           let ptrAtom ← atom { pre := #[], expr := pointer }
           let elemStem ← freshAbiElementStem fields
           let (matPtr, _, matStmts) := AbiRootLowering.materializeElementFromCalldata ptrAtom.expr elemStem fields
