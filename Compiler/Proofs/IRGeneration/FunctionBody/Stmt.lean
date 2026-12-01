@@ -1396,6 +1396,11 @@ private theorem stmtOkAnyScope_of_lt
       rintro ⟨ir, hir⟩
       simp [CompilationModel.compileStmt, CompilationModel.compileStmtWithFork, lookupAdtTypeDef,
         Except.bind, bind] at hir
+  | returnArray _ =>
+      -- The copy source depends on the scope; success does not.
+      intro _
+      simp only [CompilationModel.compileStmt, CompilationModel.compileStmtWithFork]
+      exact ⟨_, rfl⟩
   | _ =>
       intro hok
       simp only [CompilationModel.compileStmt, CompilationModel.compileStmtWithFork] at hok ⊢

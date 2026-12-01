@@ -85,6 +85,31 @@ private def requireSelfCallAttemptForPayload (attempt : Term) (errName : Ident) 
       throwErrorAt errName
         "`catch err =>` needs a `selfCall` attempt: a word attempt has no revert payload"
 
+/-- A typed memory-array allocation `let x : Array T ← allocArray n` (`let mut` too): the
+binder, the element type `T` (a single-word static type) and the untyped bind the rest of
+the translation handles. An untyped `allocArray` allocates `Array Uint256`. -/
+private def typedAllocArrayDoElem? (elem : TSyntax `doElem) :
+    CommandElabM (Option (Ident × ValueType × TSyntax `doElem)) := do
+  let (name, ty, rhs) ← match elem with
+    | `(doElem| let $name:ident : $ty:term ← $rhs:term)
+    | `(doElem| let mut $name:ident : $ty:term ← $rhs:term) => pure (name, ty, rhs)
+    | _ => return none
+  let `(term| allocArray $len:term) := stripParens rhs | return none
+  match ← valueTypeFromSyntax #[] #[] #[] ty with
+  | .array elemTy =>
+      unless isSingleWordStaticValueType elemTy do
+        throwErrorAt ty s!"allocArray supports only Array<wordLike>, got Array {renderValueType elemTy}"
+      pure (some (name, elemTy, ← `(doElem| let $name:ident ← allocArray $len)))
+  | other => throwErrorAt ty s!"allocArray allocates an Array, got {renderValueType other}"
+
+/-- Give the memory-array local `name` the element type `elemTy`. -/
+private def retypeMemoryArrayLocal (locals : Array TypedLocal) (name : String)
+    (elemTy : ValueType) : Array TypedLocal :=
+  locals.map fun l =>
+    match l.source with
+    | .memoryArray => if l.name == name then { l with ty := .array elemTy } else l
+    | _ => l
+
 mutual
 private partial def returnTypeContainsEnum : ValueType → Bool
   | .enum _ _ => true
@@ -215,6 +240,10 @@ private partial def validateDoElemExprTypes
       if let some desugared ← SSADesugar.desugarDiscardDoElem? "discard" "discard" params (typedLocalNames locals) #[] elem then
         validateDoElemExprTypes ownerName returnTy fields constDecls immutableDecls externalDecls
           errorDecls eventDecls functions params locals desugared
+      else if let some (name, elemTy, untyped) ← typedAllocArrayDoElem? elem then
+        let locals ← validateDoElemExprTypes ownerName returnTy fields constDecls immutableDecls
+          externalDecls errorDecls eventDecls functions params locals untyped
+        pure (retypeMemoryArrayLocal locals (toString name.getId) elemTy)
       else if let some desugared ← SSADesugar.desugarTypedDoElem? elem then
         validateDoElemExprTypes ownerName returnTy fields constDecls immutableDecls externalDecls
           errorDecls eventDecls functions params locals desugared
@@ -1171,9 +1200,16 @@ private def translateEffectStmt
         `(Compiler.CompilationModel.Expr.add
             $dataOffsetExpr
             (Compiler.CompilationModel.Expr.mul $indexExpr (Compiler.CompilationModel.Expr.literal 32)))
+      -- Bounds-checked like `Contracts.setMemoryArrayElement`: an out-of-range index would
+      -- write past the array, into memory the next allocation hands out.
+      let lengthExpr : Term ←
+        `(Compiler.CompilationModel.Expr.localVar $(strTerm (memoryArrayLengthName arrayName)))
       `(Compiler.CompilationModel.Stmt.unsafeBlock
-          "write memory-backed uint256 array element"
-          [Compiler.CompilationModel.Stmt.mstore $elementOffsetExpr $valueExpr])
+          "write memory-backed word array element"
+          [Compiler.CompilationModel.Stmt.require
+            (Compiler.CompilationModel.Expr.lt $indexExpr $lengthExpr)
+            "Array index out of bounds",
+           Compiler.CompilationModel.Stmt.mstore $elementOffsetExpr $valueExpr])
   | `(term| mstore $offset:term $value:term) | `(term| memoryStore($offset, $value)) =>
       `(Compiler.CompilationModel.Stmt.mstore
           $(← translateDeclaredPureExpr fields constDecls immutableDecls externalDecls params locals offset)
@@ -1520,6 +1556,10 @@ private partial def translateDoElem
   | none =>
       if let some desugared ← SSADesugar.desugarDiscardDoElem? "discard" "discard" params localNames mutableLocals elem then
         translateDoElem fields constDecls immutableDecls externalDecls errorDecls functions returnTy params locals mutableLocals desugared
+      else if let some (name, elemTy, untyped) ← typedAllocArrayDoElem? elem then
+        let (stmts, locals, mutableLocals) ← translateDoElem fields constDecls immutableDecls
+          externalDecls errorDecls functions returnTy params locals mutableLocals untyped
+        pure (stmts, retypeMemoryArrayLocal locals (toString name.getId) elemTy, mutableLocals)
       else if let some desugared ← SSADesugar.desugarTypedDoElem? elem then
         translateDoElem fields constDecls immutableDecls externalDecls errorDecls functions returnTy params locals mutableLocals desugared
       else if let some desugared ← SSADesugar.desugarOneArmedIfDoElem? elem then
@@ -2505,6 +2545,52 @@ private def loopExecutableDoElem (loopIdent : Ident) (indices : Term)
       let body := #[bindIdx] ++ inner ++ #[← `(doElem| pure ())]
       `(doElem| let _ ← _root_.Contracts.loopList $indices () (fun __loopIdx _ => do $[$body:doElem]*))
 
+/-- The executable of a memory-array allocation keeps its element type (`Array Uint256` when
+the source gives none): `allocArray` is polymorphic in the element. -/
+private def allocArrayExecutableDoElem? (elem : TSyntax `doElem) :
+    CommandElabM (Option (TSyntax `doElem)) := do
+  let (isMut, name, ty?, rhs) ← match elem with
+    | `(doElem| let $name:ident ← $rhs:term) => pure (false, name, none, rhs)
+    | `(doElem| let mut $name:ident ← $rhs:term) => pure (true, name, none, rhs)
+    | `(doElem| let $name:ident : $ty:term ← $rhs:term) => pure (false, name, some ty, rhs)
+    | `(doElem| let mut $name:ident : $ty:term ← $rhs:term) => pure (true, name, some ty, rhs)
+    | _ => return none
+  let `(term| allocArray $len:term) := stripParens rhs | return none
+  let ty ← match ty? with
+    | some ty => pure ty
+    | none => `(term| Array Uint256)
+  if isMut then
+    some <$> `(doElem| let mut $name:ident : $ty ← _root_.Contracts.allocArray $len)
+  else
+    some <$> `(doElem| let $name:ident : $ty ← _root_.Contracts.allocArray $len)
+
+/-- The memory-array locals a body writes with `setMemoryArrayElement`. -/
+private partial def memoryArrayWrittenNames (stx : Syntax) : Array Name :=
+  let here :=
+    if stx.getKind == ``Lean.Parser.Term.app && stx[0].isIdent &&
+        stx[0].getId.eraseMacroScopes == `setMemoryArrayElement && stx[1][0].isIdent then
+      #[stx[1][0].getId.eraseMacroScopes]
+    else #[]
+  stx.getArgs.foldl (fun acc arg => acc ++ memoryArrayWrittenNames arg) here
+
+/-- Bind every memory-array local the body writes as `let mut`: its executable write
+rebinds it (`arr ← setMemoryArrayElement arr i v`), inside loops and branches too. -/
+private def mutateWrittenMemoryArrays (body : Term) : CommandElabM Term := do
+  let written := memoryArrayWrittenNames body.raw
+  if written.isEmpty then return body
+  let out ← body.raw.replaceM fun stx => do
+    match (⟨stx⟩ : TSyntax `doElem) with
+    | `(doElem| let $name:ident ← $rhs:term) =>
+        if written.contains name.getId.eraseMacroScopes then
+          some <$> `(doElem| let mut $name:ident ← $rhs:term)
+        else pure none
+    | `(doElem| let $name:ident : $ty:term ← $rhs:term) =>
+        if written.contains name.getId.eraseMacroScopes then
+          some <$> `(doElem| let mut $name:ident : $ty ← $rhs:term)
+        else pure none
+    | _ => pure none
+  pure ⟨out⟩
+
 mutual
 
 private partial def rewriteForEachExecutableDoSeq
@@ -2539,7 +2625,9 @@ private partial def rewriteForEachExecutableDoElem
     (params : Array ParamDecl)
     (locals : Array TypedLocal)
     (elem : TSyntax `doElem) : CommandElabM (Array (TSyntax `doElem) × Array TypedLocal) := do
-  if let some desugared ← SSADesugar.desugarDiscardDoElem? "__discard" "__discard" params (typedLocalNames locals) #[] elem then
+  if let some alloc ← allocArrayExecutableDoElem? elem then
+    pure (#[alloc], locals)
+  else if let some desugared ← SSADesugar.desugarDiscardDoElem? "__discard" "__discard" params (typedLocalNames locals) #[] elem then
     rewriteForEachExecutableDoElem fields externalDecls params locals desugared
   else if let some desugared ← SSADesugar.desugarTypedDoElem? elem then
     rewriteForEachExecutableDoElem fields externalDecls params locals desugared
@@ -2785,6 +2873,9 @@ private partial def rewriteForEachExecutableDoElem
       -- a void typed interface call in statement position is compiler-only;
       -- drop it from the executable wrapper (it returns nothing to bind).
       match stripParens stmt with
+      | `(term| setMemoryArrayElement $name:ident $index:term $value:term) =>
+          pure (#[← `(doElem| $name:ident ←
+            _root_.Contracts.setMemoryArrayElement $name:ident $index:term $value:term)], locals)
       | `(term| setStorageArrayElement $field:ident $index:term $value:term) =>
           match fields.find? (fun candidate => candidate.name == toString field.getId) with
           | some { ty := .scalar (.fixedArray (.uintN 128) size), .. } =>
@@ -2867,7 +2958,7 @@ private partial def rewriteForEachExecutableDoElem
 end
 
 private def rewriteForEachExecutableBody (fields : Array StorageFieldDecl) (externalDecls : Array ExternalDecl) (params : Array ParamDecl) (body : Term) : CommandElabM Term := do
-  match body with
+  match ← mutateWrittenMemoryArrays body with
   | `(term| do $[$elems:doElem]*) =>
       let (elems, _) ← rewriteForEachExecutableDoElems fields externalDecls params #[] elems
       `(do $[$elems:doElem]*)

@@ -609,13 +609,19 @@ def arrayElementChecked {α : Type} (values : Array α) (index : Uint256) : Cont
     ContractResult.success (values[(index : Nat)]'h) state
   else
     ContractResult.revert "Array index out of bounds" state
-def allocArray (len : Uint256) : Contract (Array Uint256) :=
-  pure (Array.replicate (len : Nat) 0)
-def setMemoryArrayElement (values : Array Uint256) (index value : Uint256) : Contract Unit :=
-  let _ := values
-  let _ := index
-  let _ := value
-  pure ()
+/-- A memory array of `len` zero words (`let arr : Array T ← allocArray len`; `T` defaults to
+`Uint256`, and the zero word of an address or a bool is `default`). -/
+def allocArray {α : Type} [Inhabited α] (len : Uint256) : Contract (Array α) :=
+  pure (Array.replicate (len : Nat) (Inhabited.default : α))
+/-- `values` with element `index` set to `value`, reverting out of bounds like the compiled
+bounds check. The macro rebinds the memory-array local to the result
+(`arr ← setMemoryArrayElement arr i v`), so later reads and `returnArray` see the write. -/
+def setMemoryArrayElement {α : Type} (values : Array α) (index : Uint256) (value : α) :
+    Contract (Array α) := fun state =>
+  if (index : Nat) < values.size then
+    ContractResult.success (values.setIfInBounds (index : Nat) value) state
+  else
+    ContractResult.revert "Array index out of bounds" state
 def returnArray {α : Type} (values : Array α) : Contract (Array α) := pure values
 def returnValues (_values : List Uint256) : Contract Unit := pure ()
 def returnBytes {α : Type} (value : α) : Contract α := pure value
@@ -755,6 +761,21 @@ theorem statePreserving_returndataCopyLive (destOffset sourceOffset size : Uint2
   statePreserving_of_installPhysicalMemory fun s _ _ h => by
     unfold returndataCopyLive at h
     split at h <;> split at h <;> first | (cases h; exact ⟨_, rfl⟩) | cases h
+
+/-- Writing a memory-array element (a Lean value) leaves the state unchanged. -/
+theorem statePreserving_setMemoryArrayElement {α : Type} (values : Array α)
+    (index : Uint256) (value : α) :
+    Verity.Specs.StatePreserving (setMemoryArrayElement values index value) :=
+  Verity.Specs.StatePreserving.of_success_eq fun _ _ _ h => by
+    unfold setMemoryArrayElement at h
+    split at h
+    · injection h with _ hs
+      exact hs.symm
+    · cases h
+
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_setMemoryArrayElement _ _ _)
 
 -- `state_preserving` closure steps for the memory writers: a `view` may write memory. They
 -- match at reducible transparency: a failed match must not unfold the goal's computation

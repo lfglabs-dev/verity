@@ -557,10 +557,17 @@ def compileStmtWithFork (fields : List Field) (events : List EventDef := [])
         | _ =>
             throw s!"Compilation error: internal array return target is missing offset/length registers"
       else
+        -- A memory-array local (`allocArray`, an internal array return) binds its
+        -- `{name}_data_offset` in the body; a parameter is decoded before it and lives
+        -- in the function's `dynamicSource` (ScopeValidation's `returnArray` case).
+        let copySource :=
+          if !inScopeNames.contains name && inScopeNames.contains s!"{name}_data_offset" then
+            DynamicDataSource.memory
+          else dynamicSource
         pure ([
           YulStmt.exprStmt (YulExpr.call "mstore" [YulExpr.lit 0, YulExpr.lit 32]),
           YulStmt.exprStmt (YulExpr.call "mstore" [YulExpr.lit 32, lenIdent]),
-        ] ++ dynamicCopyData dynamicSource (YulExpr.lit 64) dataOffset byteLen ++ [
+        ] ++ dynamicCopyData copySource (YulExpr.lit 64) dataOffset byteLen ++ [
           YulStmt.exprStmt (YulExpr.call "return" [YulExpr.lit 0, YulExpr.call "add" [YulExpr.lit 64, byteLen]])
         ])
   | Stmt.returnBytes name => do

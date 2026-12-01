@@ -2402,8 +2402,10 @@ def compactAmountsWritesMemoryArray : Bool :=
           | Stmt.ite _ thenBranch _ =>
               thenBranch.any (fun branchStmt =>
                 match branchStmt with
-                | Stmt.unsafeBlock "write memory-backed uint256 array element"
-                    [Stmt.mstore
+                | Stmt.unsafeBlock "write memory-backed word array element"
+                    [Stmt.require (Expr.lt (Expr.localVar "j") (Expr.localVar "compacted_length"))
+                      "Array index out of bounds",
+                     Stmt.mstore
                       (Expr.add (Expr.localVar "compacted_data_offset")
                         (Expr.mul (Expr.localVar "j") (Expr.literal 32)))
                       (Expr.localVar "value")] =>

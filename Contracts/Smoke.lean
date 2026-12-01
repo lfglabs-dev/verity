@@ -62,3 +62,4 @@ import Contracts.Smoke.ViewFrameLoopSmoke
 import Contracts.Smoke.PayableFallbackNonReentrantSmoke
 import Contracts.Smoke.ViewFrameMemorySmoke
 import Contracts.Smoke.BytesNConstantSmoke
+import Contracts.Smoke.ReturnMemoryArraySmoke
