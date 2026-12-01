@@ -27,11 +27,13 @@ private unsafe def expectErrorContains (label : String) (args : List String) (ne
     if !contains msg needle then
       throw (IO.userError s!"✗ {label}: expected '{needle}', got:\n{msg}")
     IO.println s!"✓ {label}"
+    (← IO.getStdout).flush
 
 private def expectTrue (label : String) (ok : Bool) : IO Unit := do
   if !ok then
     throw (IO.userError s!"✗ {label}")
   IO.println s!"✓ {label}"
+  (← IO.getStdout).flush
 
 private def fileExists (path : String) : IO Bool := do
   try
@@ -842,20 +844,55 @@ unsafe def runMechanicsAndProxyTests : IO Unit := do
     ]
     "field 'admin' moved slots: 1 -> 2"
 
+/-- Every module the `compile`, `gates` and `mechanics` phases pass to `--module`. -/
+def regressionModules : List String :=
+  canonicalModules ++
+    [ "Contracts.LocalObligationTrustSurface"
+    , "Contracts.LocalObligationMacroSmoke.LocalObligationMacroSmoke"
+    , "Contracts.RawLogTrustSurface"
+    , "Contracts.ProxyUpgradeabilityMacroSmoke"
+    , "Contracts.ProxyUpgradeabilityLayoutCompatibleSmoke"
+    , "Contracts.ProxyUpgradeabilityLayoutIncompatibleSmoke"
+    ]
+
+/-- Import `regressionModules` once, before the phase's first `--module` load.
+`loadSpecsFromModules` then reuses that one environment for every later load in
+the process (each requests a subset of it). Without this, each switch between
+modules re-imported the `Contracts` cone and kept ~3 GB more: `gates` reached
+~12 GB and `mechanics` was OOM-killed in CI. -/
+unsafe def preloadRegressionModules : IO Unit := do
+  match ← Compiler.ModuleInput.loadSpecsFromRawModules regressionModules with
+  | .ok _ => pure ()
+  | .error err => throw (IO.userError s!"✗ preload of the regression modules failed: {err}")
+
+/-- Run `body` and fail if it imported modules after `preloadRegressionModules`
+(or at all, when `preload` is false): a test whose `--module` is missing from
+`regressionModules` would bring back the per-load re-import. -/
+unsafe def withBoundedImports (name : String) (preload : Bool) (body : IO Unit) : IO Unit := do
+  if preload then preloadRegressionModules
+  let before ← Compiler.ModuleInput.importCount
+  body
+  let after ← Compiler.ModuleInput.importCount
+  if after != before then
+    throw (IO.userError
+      s!"✗ {name}: {after - before} module import(s) after the preload; add the module to `regressionModules`")
+  IO.println s!"✓ {name}: no module import after the preload"
+
 /-- All phases in one process: local convenience entry point. CI invokes the
 phases individually (see `runPhase`) to keep peak memory bounded. -/
 unsafe def runTests : IO Unit := do
-  runFlagAndUnitTests
-  runCompileModeTests
-  runStrictGateTests
-  runMechanicsAndProxyTests
+  withBoundedImports "flags" false runFlagAndUnitTests
+  withBoundedImports "all phases" true do
+    runCompileModeTests
+    runStrictGateTests
+    runMechanicsAndProxyTests
 
 unsafe def runPhase (phase : String) : IO UInt32 := do
   match phase with
-  | "flags" => runFlagAndUnitTests; pure 0
-  | "compile" => runCompileModeTests; pure 0
-  | "gates" => runStrictGateTests; pure 0
-  | "mechanics" => runMechanicsAndProxyTests; pure 0
+  | "flags" => withBoundedImports phase false runFlagAndUnitTests; pure 0
+  | "compile" => withBoundedImports phase true runCompileModeTests; pure 0
+  | "gates" => withBoundedImports phase true runStrictGateTests; pure 0
+  | "mechanics" => withBoundedImports phase true runMechanicsAndProxyTests; pure 0
   | _ =>
     IO.eprintln s!"unknown phase '{phase}'; expected flags|compile|gates|mechanics"
     pure 2

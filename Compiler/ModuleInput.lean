@@ -106,6 +106,24 @@ tests past the 10 GB memory cap. -/
 private initialize importedEnvCache :
     IO.Ref (Option (SearchPath × List Name × Environment)) ← IO.mkRef none
 
+/-- Number of `Lean.importModules` calls this process has made through
+`loadSpecsFromModules`. Each one keeps its own copy of the imported modules
+(~3 GB for the `Contracts` cone), so the regression driver checks it. -/
+private initialize importCountRef : IO.Ref Nat ← IO.mkRef 0
+
+/-- How many module imports `loadSpecsFromModules` has made in this process. -/
+def importCount : IO Nat := importCountRef.get
+
+/-- Import `moduleNames`, record it in the cache and count it. -/
+private def importAndCache
+    (searchPath : SearchPath) (moduleNames : List Name) : IO Environment := do
+  let freshEnv ← Lean.importModules
+    (moduleNames.toArray.map fun moduleName => { module := moduleName }) {}
+    (loadExts := true)
+  importCountRef.modify (· + 1)
+  importedEnvCache.set (some (searchPath, moduleNames, freshEnv))
+  pure freshEnv
+
 /-- Import modules and evaluate their canonical `<Module>.spec` constants. -/
 unsafe def loadSpecsFromModules (moduleNames : List Name) : IO (Except String (List CompilationModel)) := do
   Lean.enableInitializersExecution
@@ -122,17 +140,8 @@ unsafe def loadSpecsFromModules (moduleNames : List Name) : IO (Except String (L
           if cachedPath == effectiveSearchPath && moduleNames.all (· ∈ cachedModules) then
             pure cachedEnv
           else
-            let freshEnv ← Lean.importModules
-              (moduleNames.toArray.map fun moduleName => { module := moduleName }) {}
-              (loadExts := true)
-            importedEnvCache.set (some (effectiveSearchPath, moduleNames, freshEnv))
-            pure freshEnv
-      | none =>
-          let freshEnv ← Lean.importModules
-            (moduleNames.toArray.map fun moduleName => { module := moduleName }) {}
-            (loadExts := true)
-          importedEnvCache.set (some (effectiveSearchPath, moduleNames, freshEnv))
-          pure freshEnv
+            importAndCache effectiveSearchPath moduleNames
+      | none => importAndCache effectiveSearchPath moduleNames
     let opts : Options := {}
     pure <| moduleNames.mapM (fun moduleName => evalSpecConst env opts (specNameOfModule moduleName))
   catch e =>
