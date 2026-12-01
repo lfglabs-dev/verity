@@ -250,6 +250,32 @@ contract YulForLoopTwoSlots {
         return r;
     }
 
+    /// `iszero(eq(i, 0))` is the `i ≠ 0` test: an equality with zero is a zero test only once
+    /// negated, so this loop runs while `i` is nonzero and the count is exactly `i`.
+    function notZero(uint256 i) external pure returns (uint256) {
+        uint256 r;
+        assembly {
+            for { } iszero(eq(i, 0)) { } {
+                r := add(r, i)
+                i := sub(i, 1)
+            }
+        }
+        return r;
+    }
+
+    /// An inclusive decreasing bound: `iszero(lt(i, 3))` holds while `i >= 3`, so the negation
+    /// of a single comparison still proves a floor the counter steps down to.
+    function downInclusive(uint256 i) external pure returns (uint256) {
+        uint256 r;
+        assembly {
+            for { } iszero(lt(i, 3)) { } {
+                r := add(r, i)
+                i := sub(i, 1)
+            }
+        }
+        return r;
+    }
+
     /// Unused, and reachable from no function above: the imported bodies must not depend on it.
     function unused(uint256 x) external pure returns (uint256) {
         return x + 1;

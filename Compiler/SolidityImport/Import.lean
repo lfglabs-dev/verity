@@ -2779,7 +2779,10 @@ private partial def yulMirrorsCounter (vName : String) : Bool → Json → M Boo
           match fn, args with
           | "iszero", #[a] => return ← yulMirrorsCounter vName (!flip) a
           | "eq", #[a, b] =>
-              if flip then return false
+              -- `eq(v, 0)` is zero exactly when the counter is nonzero, so it mirrors the counter
+              -- only with the polarity flipped: `eq(v, 0)` alone is true at zero, while
+              -- `iszero(eq(v, 0))` is the `v ≠ 0` test.
+              if !flip then return false
               else
                 return (yulIsIdent a vName && (← yulNumber? b) == some 0) ||
                   (yulIsIdent b vName && (← yulNumber? a) == some 0)
@@ -2811,6 +2814,11 @@ private partial def yulCounterOrder? (vName : String) (node : Json) : M (Option 
   | "gt", #[a, b] => if ident a then return some (.above b) else
       if ident b then return some (.below a) else return none
   | "iszero", #[a] =>
+      -- `¬(A ∧ B)` implies neither `¬A` nor `¬B`, so only an exact comparison may be negated:
+      -- negating one operand of a conjunction would claim a bound the condition never proves.
+      unless (← mKind a) == "YulFunctionCall" do return none
+      let inner ← mStr (← mField (← mField a "functionName") "name")
+      unless inner == "lt" || inner == "gt" || inner == "iszero" do return none
       match ← yulCounterOrder? vName a with
       | some (.below b) => return some (.atLeast b)
       | some (.atMost b) => return some (.above b)
