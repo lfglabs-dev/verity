@@ -178,7 +178,7 @@ def transactions_for(count, seed, caller, responders):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', type=int, default=256)
+    parser.add_argument('--transactions', type=int, default=320)
     parser.add_argument('--seed', type=int, default=4219)
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
