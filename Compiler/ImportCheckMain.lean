@@ -9,7 +9,7 @@ Native CLI (`verity-import-check`) for running Solidity import / `collectUnsuppo
 compatibility surveys at native speed without Lean's bytecode interpreter (#3042).
 
 Because this executable links `Compiler.SolidityImport.Import` natively, invoking
-`elabSolidityImport` executes the importer as compiled machine code rather than
+`importSlice` executes the importer as compiled machine code rather than
 through the bytecode interpreter used by `lake env lean`.
 -/
 
@@ -32,7 +32,6 @@ structure CliOptions where
   viaIR : Bool := true
   optimizerRuns : Option Nat := some 200
   bytecodeHash : String := "none"
-  remappings : Array String := #[]
   linkedLibrariesMatchSource : Bool := false
   collectUnsupported : Bool := true
   jsonOutput : Bool := false
@@ -77,7 +76,6 @@ private def usageText : String :=
     "  --optimizer-runs <n>             solc optimizer runs (default: 200)",
     "  --no-optimizer                   Disable solc optimizer",
     "  --bytecode-hash <mode>           solc metadata.bytecodeHash (default: none)",
-    "  --remapping <from=to>            Extra solc remapping for discovery (repeatable)",
     "  --linked-libraries-match-source  Enable linkedLibrariesMatchSource trust assumption",
     "  --strict                         Fail on first unsupported construct (collectUnsupported := false)",
     "  --json                           Emit machine-readable JSON summary",
@@ -110,7 +108,6 @@ private def parseArgs (args : List String) : Except String CliOptions := do
       | some n => loop xs { opts with optimizerRuns := some n }
       | none => throw s!"invalid --optimizer-runs value: {v}"
     | "--bytecode-hash" :: v :: xs => loop xs { opts with bytecodeHash := v }
-    | "--remapping" :: v :: xs => loop xs { opts with remappings := opts.remappings.push v }
     | "--verity-root" :: v :: xs => loop xs { opts with verityRoot? := some v }
     | flag :: xs =>
       if flag.startsWith "-" then
@@ -204,50 +201,49 @@ private def checkBinaryStaleness (verityRoot : FilePath) : IO Unit := do
 
 private def parseFunctionSig (sig : String) : Except String (String × Array String) := do
   let trimmed := sig.trimAscii.toString
-  let parts := trimmed.splitOn "("
-  match parts with
-  | [namePart, rest] =>
-    let fnName := namePart.trimAscii.toString
-    if fnName.isEmpty then
-      throw s!"invalid function signature (empty name): {sig}"
-    if !rest.endsWith ")" then
-      throw s!"invalid function signature (missing closing ')'): {sig}"
-    let inner := (rest.dropEnd 1).toString.trimAscii.toString
-    if inner.isEmpty then
-      pure (fnName, #[])
-    else
-      let params := (inner.splitOn ",").toArray.map (·.trimAscii.toString)
-      pure (fnName, params)
-  | _ => throw s!"invalid function signature (expected name(type1,type2)): {sig}"
+  if !trimmed.endsWith ")" then
+    throw s!"invalid function signature (missing closing ')'): {sig}"
+  let chars := trimmed.toList.toArray
+  let some openIdx := chars.findIdx? (· == '(')
+    | throw s!"invalid function signature (expected name(type1,type2)): {sig}"
+  let fnName := (String.ofList (chars.extract 0 openIdx).toList).trimAscii.toString
+  if fnName.isEmpty then
+    throw s!"invalid function signature (empty name): {sig}"
+  let innerChars := chars.extract (openIdx + 1) (chars.size - 1)
+  let innerTrim := (String.ofList innerChars.toList).trimAscii.toString
+  if innerTrim.isEmpty then
+    pure (fnName, #[])
+  else
+    let mut depth : Nat := 0
+    let mut cur : Array Char := #[]
+    let mut params : Array String := #[]
+    for c in innerChars do
+      if c == '(' then
+        depth := depth + 1
+        cur := cur.push c
+      else if c == ')' then
+        if depth == 0 then
+          throw s!"invalid function signature (unbalanced ')'): {sig}"
+        depth := depth - 1
+        cur := cur.push c
+      else if c == ',' && depth == 0 then
+        let tok := (String.ofList cur.toList).trimAscii.toString
+        if tok.isEmpty then
+          throw s!"invalid function signature (empty parameter type): {sig}"
+        params := params.push tok
+        cur := #[]
+      else
+        cur := cur.push c
+    if depth != 0 then
+      throw s!"invalid function signature (unbalanced '('): {sig}"
+    let lastTok := (String.ofList cur.toList).trimAscii.toString
+    if lastTok.isEmpty then
+      throw s!"invalid function signature (empty parameter type): {sig}"
+    params := params.push lastTok
+    pure (fnName, params)
 
 private def formatRootSig (fn : String) (tys : Array String) : String :=
   s!"{fn}({String.intercalate "," tys.toList})"
-
-private def buildImportSyntax (projectRoot : FilePath) (entry contract : String)
-    (roots : Array (String × Array String)) (opts : CliOptions) : CommandElabM Syntax := do
-  let aliasId := mkIdent `__survey
-  let rootLit := Syntax.mkStrLit projectRoot.toString
-  let entryLit := Syntax.mkStrLit entry
-  let contractId := mkIdent (Name.mkSimple contract)
-  let solcLit := Syntax.mkStrLit opts.solc
-  let evmLit := Syntax.mkStrLit opts.evmVersion
-  let hashLit := Syntax.mkStrLit opts.bytecodeHash
-  let viaIRTerm : Term ← if opts.viaIR then `(true) else `(false)
-  let optRunsTerm : Term ← match opts.optimizerRuns with
-    | some n => `(some $(Syntax.mkNumLit (toString n)))
-    | none => `(none)
-  let collectTerm : Term ← if opts.collectUnsupported then `(true) else `(false)
-  let linkedTerm : Term ← if opts.linkedLibrariesMatchSource then `(true) else `(false)
-  let profTerm : Term ←
-    `({ solc := $solcLit, evmVersion := $evmLit, viaIR := $viaIRTerm,
-        optimizerRuns := $optRunsTerm, bytecodeHash := $hashLit,
-        collectUnsupported := $collectTerm,
-        linkedLibrariesMatchSource := $linkedTerm })
-  let rootStxs : Array (TSyntax ``solidityRoot) ← roots.mapM fun (fn, tys) => do
-    let fnId := mkIdent (Name.mkSimple fn)
-    let tyIds := tys.map fun t => mkIdent (Name.mkSimple t)
-    `(solidityRoot| function $fnId ( $tyIds,* ))
-  `(command| solidity_import $aliasId from $rootLit entry $entryLit using $profTerm contract $contractId $rootStxs*)
 
 private def solcBinaryFor (verityRoot : FilePath) (solcRelease : String) : IO String := do
   let verPrefix := (solcRelease.splitOn "+").headD solcRelease
@@ -282,76 +278,179 @@ private partial def collectSolFiles (base dir : FilePath) : IO (Array String) :=
       out := out.push rel
   return out
 
-private def canonicalParamType (paramNode : Json) : String :=
-  let typeDesc := (paramNode.getObjVal? "typeDescriptions").toOption
-  let typeName := (paramNode.getObjVal? "typeName").toOption
-  -- Prefer concise Solidity source typeName when available, else typeString
-  let fromTypeName :=
-    match typeName with
-    | some tn =>
-      match (tn.getObjValAs? String "name").toOption with
-      | some n => some n
-      | none =>
-        match (tn.getObjValAs? String "pathNode").toOption with
-        | some _ => none
-        | none => none
-    | none => none
-  let raw :=
-    match fromTypeName with
-    | some n => n
-    | none =>
-      match typeDesc >>= fun td => (td.getObjValAs? String "typeString").toOption with
-      | some ts =>
-        -- Strip storage location suffixes and "struct "/"contract "/"enum " prefixes
-        let s := ts
-        let s := if s.startsWith "struct " then (s.drop 7).toString else s
-        let s := if s.startsWith "contract " then (s.drop 9).toString else s
-        let s := if s.startsWith "enum " then (s.drop 5).toString else s
-        let s := (s.splitOn " ").headD s
-        s
-      | none => "uint256"
-  if raw == "uint" then "uint256"
-  else if raw == "int" then "int256"
-  else raw
+/-- Exact Solidity type spelling normalization matching `Compiler.SolidityImport.Import.sourceTypeName`. -/
+private def sourceTypeName (typeString : String) : String := Id.run do
+  let mut t := typeString.trimAscii.toString
+  for pre in ["struct ", "contract ", "enum "] do
+    if t.startsWith pre then t := (t.drop pre.length).toString
+  for suf in [" storage pointer", " storage ref", " memory", " calldata", " storage"] do
+    if t.endsWith suf then t := (t.dropEnd suf.length).toString
+  for (inner, repl) in [(" memory[", "["), (" calldata[", "["), (" storage[", "[")] do
+    t := t.replace inner repl
+  if t == "uint" then t := "uint256"
+  else if t == "int" then t := "int256"
+  else if t == "address payable" then t := "address"
+  return t
 
-private def discoverContractsFromAst (entry : String) (ast : Json) : Array DiscoveredContract := Id.run do
-  let mut result : Array DiscoveredContract := #[]
-  let some nodes := (ast.getObjValAs? (Array Json) "nodes").toOption | return #[]
-  for node in nodes do
-    if (node.getObjValAs? String "nodeType").toOption != some "ContractDefinition" then continue
-    if (node.getObjValAs? String "contractKind").toOption != some "contract" then continue
-    if (node.getObjValAs? Bool "abstract").toOption == some true then continue
-    let some contractName := (node.getObjValAs? String "name").toOption | continue
-    let some subNodes := (node.getObjValAs? (Array Json) "nodes").toOption | continue
-    let mut roots : Array (String × Array String) := #[]
-    for sub in subNodes do
-      if (sub.getObjValAs? String "nodeType").toOption != some "FunctionDefinition" then continue
-      if (sub.getObjValAs? String "kind").toOption != some "function" then continue
-      if (sub.getObjValAs? Bool "implemented").toOption != some true then continue
-      let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
-      if vis != "public" && vis != "external" then continue
-      let some fnName := (sub.getObjValAs? String "name").toOption | continue
-      if fnName.isEmpty then continue
-      let paramNodes :=
-        match (sub.getObjVal? "parameters").toOption >>= fun p =>
-            (p.getObjValAs? (Array Json) "parameters").toOption with
-        | some ps => ps
-        | none => #[]
-      let tys := paramNodes.map canonicalParamType
-      roots := roots.push (fnName, tys)
-    if !roots.isEmpty then
-      result := result.push { entry, name := contractName, roots }
-  return result
+private def canonicalTypeFromNodes (typeDesc? typeName? : Option Json) : String :=
+  match typeDesc? >>= fun td => (td.getObjValAs? String "typeString").toOption with
+  | some ts => sourceTypeName ts
+  | none =>
+    match typeName? >>= fun tn => (tn.getObjValAs? String "name").toOption with
+    | some n => sourceTypeName n
+    | none => "uint256"
+
+private def canonicalParamType (paramNode : Json) : String :=
+  canonicalTypeFromNodes
+    (paramNode.getObjVal? "typeDescriptions").toOption
+    (paramNode.getObjVal? "typeName").toOption
+
+private def canonicalTypeNode (typeNode : Json) : String :=
+  canonicalTypeFromNodes
+    (typeNode.getObjVal? "typeDescriptions").toOption
+    (some typeNode)
+
+private partial def publicGetterParamTypes (typeNode : Json) : Array String :=
+  match (typeNode.getObjValAs? String "nodeType").toOption with
+  | some "Mapping" =>
+    let kTy :=
+      match (typeNode.getObjVal? "keyType").toOption with
+      | some kNode => canonicalTypeNode kNode
+      | none => "uint256"
+    let rest :=
+      match (typeNode.getObjVal? "valueType").toOption with
+      | some vNode => publicGetterParamTypes vNode
+      | none => #[]
+    #[kTy] ++ rest
+  | some "ArrayTypeName" =>
+    let rest :=
+      match (typeNode.getObjVal? "baseType").toOption with
+      | some bNode => publicGetterParamTypes bNode
+      | none => #[]
+    #["uint256"] ++ rest
+  | _ => #[]
+
+private def discoverContractsFromSources (entry : String) (sources : Json) :
+    Option (Array DiscoveredContract) := do
+  let entryUnit ← (sources.getObjVal? entry).toOption
+  let entryAst ← (entryUnit.getObjVal? "ast").toOption
+  let entryNodes ← (entryAst.getObjValAs? (Array Json) "nodes").toOption
+  let .obj unitMap := sources | none
+  return Id.run do
+    let mut defsById : Array (Nat × Json) := #[]
+    for (_, unit) in unitMap do
+      if let some ast := (unit.getObjVal? "ast").toOption then
+        if let some nodes := (ast.getObjValAs? (Array Json) "nodes").toOption then
+          for n in nodes do
+            if (n.getObjValAs? String "nodeType").toOption == some "ContractDefinition" then
+              if let .ok cid := n.getObjValAs? Nat "id" then
+                defsById := defsById.push (cid, n)
+    let lookupDef (cid : Nat) : Option Json :=
+      (defsById.find? (·.1 == cid)).map (·.2)
+    let mut result : Array DiscoveredContract := #[]
+    for node in entryNodes do
+      if (node.getObjValAs? String "nodeType").toOption != some "ContractDefinition" then continue
+      if (node.getObjValAs? String "contractKind").toOption != some "contract" then continue
+      if (node.getObjValAs? Bool "abstract").toOption == some true then continue
+      let some contractName := (node.getObjValAs? String "name").toOption | continue
+      let selfId := (node.getObjValAs? Nat "id").toOption
+      let baseIds : Array Nat :=
+        match (node.getObjValAs? (Array Nat) "linearizedBaseContracts").toOption with
+        | some ids => if ids.isEmpty then selfId.toArray else ids
+        | none => selfId.toArray
+      -- Walk C3 linearized bases (most-derived first) across all source units
+      let mut candidates : Array (String × Array String × Bool) := #[]
+      for cid in baseIds do
+        let cdef? := if selfId == some cid then some node else lookupDef cid
+        let some cdef := cdef? | continue
+        let some subNodes := (cdef.getObjValAs? (Array Json) "nodes").toOption | continue
+        for sub in subNodes do
+          let nodeType := (sub.getObjValAs? String "nodeType").toOption.getD ""
+          if nodeType == "FunctionDefinition" then
+            if (sub.getObjValAs? String "kind").toOption != some "function" then continue
+            let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
+            if vis != "public" && vis != "external" then continue
+            let some fnName := (sub.getObjValAs? String "name").toOption | continue
+            if fnName.isEmpty then continue
+            let implFlag := (sub.getObjValAs? Bool "implemented").toOption.getD false
+            let hasBody :=
+              match (sub.getObjVal? "body").toOption with
+              | some b => !b.isNull
+              | none => false
+            let isImpl := implFlag && hasBody
+            let paramNodes :=
+              match (sub.getObjVal? "parameters").toOption >>= fun p =>
+                  (p.getObjValAs? (Array Json) "parameters").toOption with
+              | some ps => ps
+              | none => #[]
+            let tys := paramNodes.map canonicalParamType
+            match candidates.findIdx? (fun (n, ts, _) => n == fnName && ts == tys) with
+            | none => candidates := candidates.push (fnName, tys, isImpl)
+            | some idx =>
+              if !candidates[idx]!.2.2 && isImpl then
+                candidates := candidates.set! idx (fnName, tys, true)
+          else if nodeType == "VariableDeclaration" then
+            if (sub.getObjValAs? Bool "stateVariable").toOption != some true then continue
+            if (sub.getObjValAs? String "visibility").toOption != some "public" then continue
+            let some varName := (sub.getObjValAs? String "name").toOption | continue
+            if varName.isEmpty then continue
+            let tys :=
+              match (sub.getObjVal? "typeName").toOption with
+              | some tn => publicGetterParamTypes tn
+              | none => #[]
+            match candidates.findIdx? (fun (n, ts, _) => n == varName && ts == tys) with
+            | none => candidates := candidates.push (varName, tys, true)
+            | some idx =>
+              if !candidates[idx]!.2.2 then
+                candidates := candidates.set! idx (varName, tys, true)
+      let roots := candidates.filterMap fun (n, ts, isImpl) =>
+        if isImpl then some (n, ts) else none
+      if !roots.isEmpty then
+        result := result.push { entry, name := contractName, roots }
+    return result
 
 private def splitRemappingPair? (line : String) : Option (String × String) :=
   let trimmed := line.trimAscii.toString
-  if trimmed.isEmpty then none
+  if trimmed.isEmpty || trimmed.startsWith "#" || trimmed.startsWith "//" then none
   else
     match trimmed.splitOn "=" with
     | lhs :: rest =>
-      if rest.isEmpty then none
-      else some (lhs.trimAscii.toString, (String.intercalate "=" rest).trimAscii.toString)
+      let k := lhs.trimAscii.toString
+      let v := (String.intercalate "=" rest).trimAscii.toString
+      if rest.isEmpty || k.isEmpty || v.isEmpty then none
+      else some (k, v)
     | [] => none
+
+private def hasSolidityProjectMarker (dir : FilePath) : IO Bool := do
+  if (← (dir / "foundry.toml").pathExists) then return true
+  if (← (dir / "remappings.txt").pathExists) then return true
+  for hc in ["hardhat.config.ts", "hardhat.config.js", "hardhat.config.cjs", "hardhat.config.mjs"] do
+    if (← (dir / hc).pathExists) then return true
+  if (← (dir / "lib").isDir) && ((← (dir / "src").isDir) || (← (dir / "contracts").isDir)) then
+    return true
+  return false
+
+/-- Infer the enclosing Foundry/Hardhat project root when given a single `.sol` file path. -/
+private def inferProjectRootForSolFile (verityRoot solPath : FilePath) : IO (FilePath × String) := do
+  let verityReal ←
+    try IO.FS.realPath verityRoot
+    catch _ => pure verityRoot
+  let defaultParent := solPath.parent.getD (FilePath.mk ".")
+  let defaultName := solPath.fileName.getD solPath.toString
+  let mut cur := defaultParent
+  for _ in [:32] do
+    if cur == verityReal && defaultParent != verityReal then
+      break
+    if (← hasSolidityProjectMarker cur) then
+      let prefixStr := cur.toString ++ "/"
+      if solPath.toString.startsWith prefixStr then
+        return (cur, (solPath.toString.drop prefixStr.length).toString)
+    match cur.parent with
+    | some p =>
+      if p == cur then break
+      cur := p
+    | none => break
+  return (defaultParent, defaultName)
 
 /-- Use `solc --standard-json` to discover contracts and their public/external functions
 in `projectRoot / entry`. -/
@@ -367,22 +466,21 @@ private def discoverContracts (verityRoot projectRoot : FilePath) (entry : Strin
       let txt ← IO.FS.readFile rootRemapFile
       for line in txt.splitOn "\n" do
         if let some pair := splitRemappingPair? line then
-          explicit := explicit.push pair
+          unless explicit.any (·.1 == pair.1) do
+            explicit := explicit.push pair
     if let some toml := tree.foundryToml then
       let keys := FoundryRemap.parseFoundryToml toml (strict := false)
       for raw in keys.remappings.getD [] do
         if let some pair := splitRemappingPair? raw then
-          explicit := explicit.push pair
-    for raw in opts.remappings do
-      if let some pair := splitRemappingPair? raw then
-        explicit := explicit.push pair
+          unless explicit.any (·.1 == pair.1) do
+            explicit := explicit.push pair
     let inferred := inferFoundryRemappings tree explicit
     for (k, v) in inferred.explicit do
       remaps := remaps.push s!"{k}={v}"
     for r in inferred.remappings do
       remaps := remaps.push s!"{r.name}={r.path}"
   catch _ =>
-    remaps := opts.remappings
+    remaps := #[]
   let entryPath := projectRoot / entry
   let content ←
     try IO.FS.readFile entryPath
@@ -423,17 +521,39 @@ private def discoverContracts (verityRoot projectRoot : FilePath) (entry : Strin
     if !fatal.isEmpty then
       let msgs := fatal.toList.filterMap fun e => (e.getObjValAs? String "formattedMessage").toOption
       return .error s!"solc compile error for {entry}:\n{String.intercalate "\n" msgs}"
-  match (parsed.getObjVal? "sources").toOption >>= fun s => (s.getObjVal? entry).toOption >>= fun f => (f.getObjVal? "ast").toOption with
-  | some ast => return .ok (discoverContractsFromAst entry ast)
+  match (parsed.getObjVal? "sources").toOption >>= discoverContractsFromSources entry with
+  | some found => return .ok found
   | none => return .error s!"solc discovery did not emit an AST for {entry}"
 where
   drop {α : Type} (_ : α) : IO Unit := pure ()
 
-private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePath)
+/-- Partition roots into minimal collision-free slices so overloaded functions
+(`foo(uint256)` and `foo(uint256,uint256)`) never collide inside one `importSlice` call. -/
+private def partitionOverloadBatches (roots : Array (String × Array String)) :
+    Array (Array (String × Array String)) := Id.run do
+  let mut batches : Array (Array (String × Array String)) := #[]
+  for (fn, tys) in roots do
+    match batches.findIdx? (fun b => !b.any (fun (existing, _) => existing == fn)) with
+    | some idx =>
+      batches := batches.set! idx (batches[idx]!.push (fn, tys))
+    | none =>
+      batches := batches.push #[(fn, tys)]
+  return batches
+
+private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePath)
     (entry contract : String) (roots : Array (String × Array String))
     (opts : CliOptions) : IO ContractSurveyResult := do
   let t0 ← IO.monoMsNow
   let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
+  let profile : Profile := {
+    solc := opts.solc
+    evmVersion := opts.evmVersion
+    viaIR := opts.viaIR
+    optimizerRuns := opts.optimizerRuns
+    bytecodeHash := opts.bytecodeHash
+    collectUnsupported := opts.collectUnsupported
+    linkedLibrariesMatchSource := opts.linkedLibrariesMatchSource
+  }
   let ctx : Command.Context := {
     fileName := (verityRoot / "lakefile.lean").toString
     fileMap := FileMap.ofString ""
@@ -441,9 +561,8 @@ private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePa
     cancelTk? := none
   }
   let st : Command.State := Command.mkState env {} {}
-  let action : CommandElabM Unit := do
-    let stx ← buildImportSyntax projectRoot entry contract roots opts
-    elabSolidityImport stx
+  let action : CommandElabM (Compiler.CompilationModel.CompilationModel × ImportReport) :=
+    liftTermElabM <| importSlice verityRoot projectRoot entry contract roots profile
   let outcome ← (action.run ctx).run st |>.toIO'
   let elapsedMs := (← IO.monoMsNow) - t0
   match outcome with
@@ -454,41 +573,85 @@ private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePa
       supportedRoots := 0, unsupportedRoots := roots.size,
       messages := #[errStr], elapsedMs
     }
-  | .ok (_, finalSt) =>
+  | .ok ((model, report), finalSt) =>
     let mut msgs : Array String := #[]
     let mut sawError := false
-    let mut sawCollectUnsupported := false
     for m in finalSt.messages.toList do
       let txt ← m.toString
       msgs := msgs.push txt
       if m.severity == .error then sawError := true
-      if (txt.splitOn "collectUnsupported:").length > 1 then sawCollectUnsupported := true
     if sawError then
       return {
         entry, contract, roots := rootSigs, status := "error",
         supportedRoots := 0, unsupportedRoots := roots.size,
         messages := msgs, elapsedMs
       }
-    else if sawCollectUnsupported then
-      -- Parse "collectUnsupported: K of N roots unsupported" when present
-      let mut unsup := roots.size
-      for m in msgs do
-        if let some idx := (m.splitOn "collectUnsupported: ").tail? then
-          if let some head := idx.head? then
-            if let some n := (head.splitOn " ").headD "" |>.toNat? then
-              unsup := n
+    else if report.hasUnsupported then
+      let unsupported := report.functions.filter (!·.unsupported.isEmpty)
+      let header := s!"collectUnsupported: {unsupported.length} of {report.functions.length} " ++
+        "roots unsupported; no model, theorem or accessor is emitted, and an unsupported " ++
+        "root proves nothing"
+      let lines := header :: unsupported.map FunctionStatus.toText
+      let unsup := unsupported.length
       let sup := roots.size - min unsup roots.size
       return {
         entry, contract, roots := rootSigs, status := "unsupported",
         supportedRoots := sup, unsupportedRoots := unsup,
-        messages := msgs, elapsedMs
+        messages := msgs.push (String.intercalate "\n" lines), elapsedMs
       }
     else
+      for fn in model.functions do
+        if [`model, `report, `sourceDigest, `covered].contains (Name.mkSimple fn.name) then
+          return {
+            entry, contract, roots := rootSigs, status := "error",
+            supportedRoots := 0, unsupportedRoots := roots.size,
+            messages := msgs.push s!"imported function {fn.name} collides with the generated {fn.name}",
+            elapsedMs
+          }
+      unless modelImportCovered model do
+        return {
+          entry, contract, roots := rootSigs, status := "error",
+          supportedRoots := 0, unsupportedRoots := roots.size,
+          messages := msgs.push "imported model failed modelImportCovered check",
+          elapsedMs
+        }
       return {
         entry, contract, roots := rootSigs, status := "supported",
         supportedRoots := roots.size, unsupportedRoots := 0,
         messages := msgs, elapsedMs
       }
+
+private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePath)
+    (entry contract : String) (roots : Array (String × Array String))
+    (opts : CliOptions) (partitionOverloads : Bool) : IO ContractSurveyResult := do
+  let batches :=
+    if partitionOverloads then partitionOverloadBatches roots
+    else #[roots]
+  if batches.size ≤ 1 then
+    runSingleSlice env verityRoot projectRoot entry contract roots opts
+  else
+    let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
+    let mut sup := 0
+    let mut unsup := 0
+    let mut elapsed := 0
+    let mut sawError := false
+    let mut msgs : Array String := #[]
+    for batch in batches do
+      let bRes ← runSingleSlice env verityRoot projectRoot entry contract batch opts
+      sup := sup + bRes.supportedRoots
+      unsup := unsup + bRes.unsupportedRoots
+      elapsed := elapsed + bRes.elapsedMs
+      if bRes.status == "error" then sawError := true
+      msgs := msgs ++ bRes.messages
+    let status :=
+      if sawError then "error"
+      else if unsup > 0 then "unsupported"
+      else "supported"
+    return {
+      entry, contract, roots := rootSigs, status,
+      supportedRoots := sup, unsupportedRoots := unsup,
+      messages := msgs, elapsedMs := elapsed
+    }
 
 private def resultToJson (r : ContractSurveyResult) : Json :=
   Json.mkObj [
@@ -502,26 +665,131 @@ private def resultToJson (r : ContractSurveyResult) : Json :=
     ("messages", toJson r.messages)
   ]
 
-private def initImporterEnv (verityRoot : FilePath) : IO Environment := do
-  let sysroot ← Lean.findSysroot
-  let mut searchPaths : System.SearchPath := [verityRoot / ".lake/build/lib/lean"]
-  let pkgsDir := verityRoot / ".lake/packages"
-  if (← pkgsDir.isDir) then
-    for entry in (← pkgsDir.readDir) do
-      let libDir := entry.path / ".lake/build/lib/lean"
-      if (← libDir.isDir) then
-        searchPaths := searchPaths ++ [libDir]
-  Lean.initSearchPath sysroot searchPaths
-  Lean.importModules #[{ module := `Compiler.SolidityImport.Import }] {} (loadExts := true)
+private def stripLeanComments (text : String) : String := Id.run do
+  let chars := text.toList.toArray
+  let n := chars.size
+  let mut i := 0
+  let mut depth : Nat := 0
+  let mut inLineComment := false
+  let mut out : Array Char := #[]
+  while i < n do
+    let c := chars[i]!
+    let next? := if i + 1 < n then some chars[i + 1]! else none
+    if inLineComment then
+      if c == '\n' then
+        inLineComment := false
+        out := out.push '\n'
+      i := i + 1
+    else if depth > 0 then
+      if c == '/' && next? == some '-' then
+        depth := depth + 1
+        i := i + 2
+      else if c == '-' && next? == some '/' then
+        depth := depth - 1
+        i := i + 2
+      else
+        if c == '\n' then out := out.push '\n'
+        i := i + 1
+    else
+      if c == '-' && next? == some '-' then
+        inLineComment := true
+        i := i + 2
+      else if c == '/' && next? == some '-' then
+        depth := 1
+        i := i + 2
+      else
+        out := out.push c
+        i := i + 1
+  return String.ofList out.toList
+
+private def parseHeaderImports (text : String) : Array Name := Id.run do
+  let mut out : Array Name := #[]
+  for line in (stripLeanComments text).splitOn "\n" do
+    let mut toks := (line.trimAscii.toString.splitOn " ").filter (!·.isEmpty)
+    while toks.head? == some "public" || toks.head? == some "meta" do
+      toks := toks.tail!
+    if toks.head? == some "import" then
+      toks := toks.tail!
+      if toks.head? == some "all" then
+        toks := toks.tail!
+      for tok in toks do
+        out := out.push tok.toName
+  return out
+
+private def moduleRelPath (mod : Name) (ext : String) : String :=
+  "/".intercalate (mod.components.map (·.toString (escape := false))) ++ "." ++ ext
+
+/-- Build an `Environment` whose `header.moduleData` records the exact Verity-local import
+closure of `Compiler.SolidityImport.Import` directly from `.lean` source headers, so
+`verity-import-check` works on cold checkouts (e.g. `cache-main` binaries or `--mappings-only`
+before `.lake/build/lib/lean/*.olean` or an `elan` sysroot exist on disk). -/
+private def withImporterEnv (verityRoot : FilePath) (k : Environment → IO α) :
+    IO (Except String α) := do
+  try
+    let val ← IO.FS.withTempDir fun stubDir => do
+      let mut seen : NameSet := {}
+      let mut stack : Array Name := #[`Compiler.SolidityImport.Import]
+      let mut graph : Array (Name × Array Name) := #[]
+      while !stack.isEmpty do
+        let mod := stack.back!
+        stack := stack.pop
+        if seen.contains mod then continue
+        seen := seen.insert mod
+        let srcPath := verityRoot / moduleRelPath mod "lean"
+        if (← srcPath.pathExists) then
+          let srcText ← IO.FS.readFile srcPath
+          let mut localImps : Array Name := #[]
+          for imp in parseHeaderImports srcText do
+            if !localImps.contains imp then
+              if (← (verityRoot / moduleRelPath imp "lean").pathExists) then
+                localImps := localImps.push imp
+          graph := graph.push (mod, localImps)
+          for imp in localImps do
+            if !seen.contains imp then
+              stack := stack.push imp
+      for (mod, localImps) in graph do
+        let oleanPath := stubDir / moduleRelPath mod "olean"
+        if let some parent := oleanPath.parent then
+          IO.FS.createDirAll parent
+        let stubData : ModuleData := {
+          isModule := false
+          imports := localImps.map fun m => { module := m }
+          constNames := #[]
+          constants := #[]
+          extraConstNames := #[]
+          entries := #[]
+        }
+        Lean.saveModuleData oleanPath mod stubData
+      let prevSearchPath ← Lean.searchPathRef.get
+      Lean.searchPathRef.set [stubDir]
+      try
+        let env ← Lean.importModules #[{ module := `Compiler.SolidityImport.Import }] {} (loadExts := false)
+        k env
+      finally
+        Lean.searchPathRef.set prevSearchPath
+    return .ok val
+  catch e =>
+    return .error (toString e)
+
+private def emitCliError (jsonOutput : Bool) (msg : String) (showUsage : Bool := false) : IO UInt32 := do
+  IO.eprintln s!"error: {msg}"
+  if showUsage then
+    IO.eprintln usageText
+  if jsonOutput then
+    let payload := Json.mkObj [
+      ("error", Json.str msg),
+      ("allSupported", Json.bool false)
+    ]
+    IO.println payload.pretty
+  return 2
 
 def runCli (args : List String) : IO UInt32 := do
+  let wantJson := args.contains "--json"
   let opts ←
     match parseArgs args with
     | .ok o => pure o
     | .error e =>
-      IO.eprintln s!"error: {e}"
-      IO.eprintln usageText
-      return 2
+      return ← emitCliError wantJson e (showUsage := true)
   if opts.showHelp then
     IO.println usageText
     return 0
@@ -530,17 +798,19 @@ def runCli (args : List String) : IO UInt32 := do
     IO.println s!"verity-import-check {buildSha}"
     return 0
   let some rawTarget := opts.target? | do
-    IO.eprintln "error: missing target (.sol file or Foundry/Hardhat project directory)"
-    IO.eprintln usageText
-    return 2
+    return ← emitCliError opts.jsonOutput
+      "missing target (.sol file or Foundry/Hardhat project directory)" (showUsage := true)
   let verityRoot ← resolveVerityRoot opts
+  if !(← (verityRoot / "lakefile.lean").pathExists) ||
+     !(← (verityRoot / "Compiler/SolidityImport/Import.lean").pathExists) then
+    return ← emitCliError opts.jsonOutput
+      s!"Verity checkout root not found at '{verityRoot}' (pass --verity-root <dir> or set VERITY_ROOT)"
   checkBinaryStaleness verityRoot
   let targetPath ←
     match (← (IO.FS.realPath (FilePath.mk rawTarget)).toBaseIO) with
     | .ok p => pure p
     | .error _ =>
-      IO.eprintln s!"error: target not found: {rawTarget}"
-      return 2
+      return ← emitCliError opts.jsonOutput s!"target not found: {rawTarget}"
   let (projectRoot, entryFiles) ←
     if (← targetPath.isDir) then
       match opts.entry? with
@@ -554,18 +824,15 @@ def runCli (args : List String) : IO UInt32 := do
           else collectSolFiles targetPath targetPath
         pure (targetPath, files)
     else
-      let parent := targetPath.parent.getD (FilePath.mk ".")
-      let fname := targetPath.fileName.getD rawTarget
-      pure (parent, #[fname])
+      let (projRoot, relEntry) ← inferProjectRootForSolFile verityRoot targetPath
+      pure (projRoot, #[relEntry])
   if entryFiles.isEmpty then
-    IO.eprintln s!"error: no .sol files found under {targetPath}"
-    return 2
+    return ← emitCliError opts.jsonOutput s!"no .sol files found under {targetPath}"
   let explicitRoots ←
     match opts.functions.mapM parseFunctionSig with
     | .ok rs => pure rs
     | .error e =>
-      IO.eprintln s!"error: {e}"
-      return 2
+      return ← emitCliError opts.jsonOutput e
   -- Build worklist of (entry, contract, roots)
   let mut targets : Array DiscoveredContract := #[]
   if !opts.contracts.isEmpty && !explicitRoots.isEmpty && entryFiles.size == 1 then
@@ -582,17 +849,22 @@ def runCli (args : List String) : IO UInt32 := do
           let roots := if explicitRoots.isEmpty then dc.roots else explicitRoots
           targets := targets.push { dc with roots }
   if targets.isEmpty then
-    IO.eprintln "error: no matching contracts with public/external functions found"
-    return 2
-  let env ← initImporterEnv verityRoot
-  let totalStart ← IO.monoMsNow
-  let mut results : Array ContractSurveyResult := #[]
-  let mut allSupported := true
-  for t in targets do
-    let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots opts
-    if r.status != "supported" then allSupported := false
-    results := results.push r
-  let totalMs := (← IO.monoMsNow) - totalStart
+    return ← emitCliError opts.jsonOutput "no matching contracts with public/external functions found"
+  let surveyOutcome ← withImporterEnv verityRoot fun env => do
+    let totalStart ← IO.monoMsNow
+    let mut results : Array ContractSurveyResult := #[]
+    let mut allSupported := true
+    for t in targets do
+      let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots opts explicitRoots.isEmpty
+      if r.status != "supported" then allSupported := false
+      results := results.push r
+    let totalMs := (← IO.monoMsNow) - totalStart
+    return (results, allSupported, totalMs)
+  let (results, allSupported, totalMs) ←
+    match surveyOutcome with
+    | .ok res => pure res
+    | .error e =>
+      return ← emitCliError opts.jsonOutput s!"failed to initialize importer environment: {e}"
   if opts.jsonOutput then
     let payload := Json.mkObj [
       ("buildSha", Json.str buildSha),
@@ -612,6 +884,5 @@ def runCli (args : List String) : IO UInt32 := do
 
 end Compiler.ImportCheckMain
 
-unsafe def main (args : List String) : IO UInt32 := do
-  Lean.enableInitializersExecution
+def main (args : List String) : IO UInt32 :=
   Compiler.ImportCheckMain.runCli args

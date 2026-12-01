@@ -596,16 +596,17 @@ jobs:
             Verity Contracts PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
           lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
             --scope="lfglabs-dev/verity/${toolchain_tag}"
-          evmyul_rev="$(python3 scripts/lake_cache_evmyul_mappings.py \
+          dep_rows="$(python3 scripts/lake_cache_evmyul_mappings.py \
             --cache-dir "${LAKE_CACHE_DIR}" \
-            --package evmyul \
-            --output "${RUNNER_TEMP}/evmyul-outputs.jsonl" \
-            --print-rev)"
-          if [ -n "${evmyul_rev}" ] && [ "$(wc -l < "${RUNNER_TEMP}/evmyul-outputs.jsonl")" -gt 1 ]; then
-            lake cache put "${RUNNER_TEMP}/evmyul-outputs.jsonl" \
-              --scope="lfglabs-dev/EVMYulLean/${toolchain_tag}" \
-              --rev="${evmyul_rev}"
-          fi
+            --output-dir "${RUNNER_TEMP}/dep-outputs" \
+            --manifest lake-manifest.json \
+            --emit-tsv)"
+          while IFS=$'\t' read -r pkg pkg_rev pkg_jsonl; do
+            [ -n "${pkg}" ] || continue
+            lake cache put "${pkg_jsonl}" \
+              --scope="lfglabs-dev/verity-deps/${pkg}/${toolchain_tag}" \
+              --rev="${pkg_rev}"
+          done <<< "${dep_rows}"
 
   route-build:
     # Routes the job groups that fan out after `build` (build-audits,
@@ -658,7 +659,7 @@ jobs:
 
   build-audits:
     runs-on: ${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     needs: [changes, route-build, checks, build]
     if: needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.build == 'true'
     steps:

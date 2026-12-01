@@ -26383,7 +26383,7 @@ private def selectFunction (contract functionName : String) (written : Array Str
   unless implemented do throwError "function is not implemented"
   pure (fn, tys)
 
-private def importSlice
+def importSlice
     (pkgRoot projectRoot : System.FilePath) (entry contract : String)
     (roots : Array (String × Array String)) (profile : Profile) :
     MetaM (CompilationModel × ImportReport) := do

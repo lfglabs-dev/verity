@@ -27,17 +27,16 @@ Fetch prebuilt `.olean` artifacts from Verity's public R2 cache (`https://verity
 no credentials required) before building:
 
 ```sh
-lake cache get --mappings-only
-LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake build     # downloads only needed .oleans on demand
 make check     # repository checks run in CI (no Lean build)
 make test-foundry
 ```
 
-`--mappings-only` delays downloading `.olean` files until `LAKE_CONFIG=./lake-cache.toml lake build`
-needs them (keeping `LAKE_CONFIG=./lake-cache.toml` set so Lake can resolve the `verity` cache
-service on demand), and automatically backtracks up to `--max-revs=100` commits if `HEAD` has not
-finished CI yet (recompiling only changed files locally).
+`--fetch --mappings-only` registers prebuilt mappings for `verity` plus every pinned
+workspace dependency (`evmyul`, `mathlib`, and transitive packages) from `https://verity.lfg.rs`
+and delays downloading `.olean` files until `LAKE_CONFIG=./lake-cache.toml lake build` needs them
+(automatically backtracking up to `--max-revs=100` commits if `HEAD` has not finished CI yet).
 
 To survey a Solidity file or Foundry/Hardhat repo natively (without Lean's bytecode interpreter):
 

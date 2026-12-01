@@ -10,6 +10,7 @@ on:
       - 'lean-toolchain'
       - 'lakefile.lean'
       - 'lake-cache.toml'
+      - 'scripts/lake_cache_evmyul_mappings.py'
       - '.github/workflows/importer-cli-cache.yml'
   workflow_dispatch:
 
@@ -56,13 +57,9 @@ jobs:
         shell: bash
         continue-on-error: true
         run: |
-          toolchain_tag="$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
           export LAKE_ARTIFACT_CACHE=true
           export LAKE_RESTORE_ARTIFACTS=true
-          lake cache get --mappings-only || true
-          LAKE_CONFIG=./lake-cache.toml lake cache get \
-            --scope="lfglabs-dev/verity/${toolchain_tag}" \
-            --mappings-only || true
+          python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only || true
 
       - name: Embed build Git SHA and build verity-import-check
         shell: bash
