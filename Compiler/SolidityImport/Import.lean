@@ -1766,6 +1766,14 @@ private partial def lowerYul (j : Json) : M Val := do
         xs := xs.push v.expr
         vals := vals.push v
       checkYulOperandOrder j vals
+      if fname == "tload" && args.size == 1 &&
+          optStr args[0]! "nodeType" == some "YulIdentifier" &&
+          !(← get).paramTransientSlotDecls.isEmpty then
+        let hashedSlot := match xs with
+          | #[.literal n] => 2 ^ 128 ≤ n && n < 2 ^ 256
+          | _ => false
+        if !hashedSlot then
+          modify fun e => if e.rootAssembly.isNone then { e with rootAssembly := some j } else e
       match fname, xs with
       | "add", #[a, b] => pure { pre, expr := .add a b }
       | "sub", #[a, b] => pure { pre, expr := .sub a b }
@@ -2743,6 +2751,13 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
           let slotVal ← lowerYul args[0]!
           let valVal ← lowerYul args[1]!
           checkYulOperandOrder expr #[slotVal, valVal]
+          if optStr args[0]! "nodeType" == some "YulIdentifier" &&
+              !(← get).paramTransientSlotDecls.isEmpty then
+            let hashedSlot := match slotVal.expr with
+              | .literal n => 2 ^ 128 ≤ n && n < 2 ^ 256
+              | _ => false
+            if !hashedSlot then
+              modify fun e => if e.rootAssembly.isNone then { e with rootAssembly := some expr } else e
           out := out ++ slotVal.pre ++ valVal.pre |>.push (.tstore slotVal.expr valVal.expr)
         else if fname == "sstore" then
           unless args.size == 2 do failAt expr "sstore requires two arguments"
@@ -3965,8 +3980,9 @@ private def selfDelegateCallArg? (call : Json) : M (Option Json) := do
   let baseArgs ← mArr (← mField base "arguments")
   unless baseArgs.size == 1 do return none
   let thisNode := unparenJson baseArgs[0]!
-  unless optStr thisNode "nodeType" == some "Identifier" && optStr thisNode "name" == some "this" &&
-      (← refInt thisNode) == -28 do
+  unless optStr thisNode "nodeType" == some "Identifier" && optStr thisNode "name" == some "this" do
+    return none
+  unless (← refInt thisNode) == -28 do
     return none
   let args ← mArr (← mField call "arguments")
   unless args.size == 1 do return none
@@ -25819,7 +25835,7 @@ private def importSlice
                         shortStringPtrVars := #[], mcopySites := #[],
                         initcodeTemplates := #[], initcodeTemplatePtrs := RBMap.empty,
                         create2Sites := #[],
-                        rootTransientFields := #[], rootAssembly := none, rootShortcuts := #[],
+                        rootTransientFields := #[], rootAssembly := none, paramTransientSlotDecls := #[], rootShortcuts := #[],
                         rootLinkedLibraryCalls := #[], rootReturndataRead := none }
       let ((body, srcParams), env2) ← (lowerRootChecked fn).run env
       env := env2
@@ -26040,7 +26056,9 @@ private def importSlice
         let reentrancyClosed := onlyCreate2ReentrancyWindows body.toList ||
           onlyTrailingCallReentrancyWindows body.toList
         !(ceiClean && reentrancyClosed))
-      if postCallState && !onlyClosedCallStateWindows body.toList then
+      if postCallState &&
+          !(onlyClosedCallStateWindows body.toList ||
+            onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList) then
         (failAt fn ("storage reads, storage writes and logs after an external CALL are " ++
           "supported only when every external interaction of the function is a closed " ++
           "transport: another interaction follows a CALL that may re-enter this contract")).run' env

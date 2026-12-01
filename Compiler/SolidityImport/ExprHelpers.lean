@@ -270,6 +270,9 @@ structure Env extends BytesStructEnv where
   /-- First inline-assembly block in a body the current root's closure lowers that is not
   transient-neutral (`transientNeutralAssembly`). -/
   rootAssembly : Option Json := none
+  /-- Parameter declaration IDs of single-statement `tload(slot)`/`tstore(slot, v)` wrappers
+  admitted pending lowering-time verification that `slot` resolves to a hashed constant `≥ 2^128`. -/
+  paramTransientSlotDecls : Array Nat := #[]
   /-- Trusted shortcuts (`trustedImporterShortcuts`) the current root's lowering applied, in
   order. Reported per root in `FunctionStatus.shortcuts`. -/
   rootShortcuts : Array ShortcutUse := #[]
@@ -2248,6 +2251,40 @@ private def hashedTransientWord (constants : RBMap Nat Json compare) (fn : Json)
   let some used := hashedSlotNames? constants fn refs slot | return false
   return (localRef? refs out).any isFullWordDecl && refKeysWithin refs (out :: used)
 
+/-- Return the parameter `declId` when `stmts` is a single-statement parameterized
+`tload(slot)` or `tstore(slot, val)` wrapper (such as OpenZeppelin `TransientSlot.tload` /
+`tstore` over a `bytes32`/UDVT slot parameter of `fn`), whose disjointness from linear
+transient state variables (`slot >= 2^128`) is verified at lowering time once the inlined
+`slot` expression is known. -/
+private def parameterizedTransientSlotParamId? (fn : Json)
+    (refs : RBMap String (Json × Bool) compare) (stmts : Array Json) : Option Nat := do
+  let isWordOrBool := fun (d : Json) => isFullWordDecl d || declTypeStr d == "bool"
+  let isParamDecl := fun (d : Json) =>
+    let id := (field? d "id").bind (·.getNat?.toOption)
+    let params := ((field? fn "parameters").bind (field? · "parameters")).bind
+      (·.getArr?.toOption) |>.getD #[]
+    params.any fun p => (field? p "id").bind (·.getNat?.toOption) == id
+  let #[st] := stmts | none
+  if let some #[slot, value] := yulExprCallArgs? st "tstore" then
+    let sName ← yulIdentName? slot
+    let sDecl ← localRef? refs sName
+    guard (isParamDecl sDecl)
+    let sId ← (field? sDecl "id").bind (·.getNat?.toOption)
+    if (yulLitNat? value).any (· < 2 ^ 256) then
+      guard (refKeysWithin refs [sName])
+      return sId
+    let v ← yulIdentName? value
+    guard ((localRef? refs v).any isWordOrBool && refKeysWithin refs [sName, v])
+    return sId
+  let (out, rhs) ← yulSingleAssign? st
+  let #[slot] ← yulCallArgs? rhs "tload" | none
+  let sName ← yulIdentName? slot
+  let sDecl ← localRef? refs sName
+  guard (isParamDecl sDecl)
+  let sId ← (field? sDecl "id").bind (·.getNat?.toOption)
+  guard ((localRef? refs out).any isWordOrBool && refKeysWithin refs [out, sName])
+  return sId
+
 /-- A structured low-level call or hashed-base transient word block (see above). -/
 private def structuredTransientAssembly (decls constants : RBMap Nat Json compare)
     (fn asm : Json) : Bool := Id.run do
@@ -2259,15 +2296,23 @@ private def structuredTransientAssembly (decls constants : RBMap Nat Json compar
 
 def noteFn (fn : Json) : M Unit := do
   rejectForwardedAssembly fn
-  if (← get).rootAssembly.isNone then
-    let decls := variableDeclarations RBMap.empty fn
-    let stateVars := (← get).stateVars
-    let constants := (← get).numericConstants
-    let blocks := inlineAssemblyBlocks ((field? fn "body").getD .null)
-    let admitted := fun asm => transientNeutralAssembly decls stateVars asm ||
-      structuredTransientAssembly decls constants fn asm
-    if let some asmNode := blocks.find? (!admitted ·) then
-      modify fun e => { e with rootAssembly := some asmNode }
+  let decls := variableDeclarations RBMap.empty fn
+  let stateVars := (← get).stateVars
+  let constants := (← get).numericConstants
+  let blocks := inlineAssemblyBlocks ((field? fn "body").getD .null)
+  for asm in blocks do
+    unless transientNeutralAssembly decls stateVars asm ||
+        structuredTransientAssembly decls constants fn asm do
+      let paramId? := do
+        let stmts ← yulStatements? asm
+        let refs ← plainExternalRefs? decls constants asm
+        parameterizedTransientSlotParamId? fn refs stmts
+      if let some sId := paramId? then
+        modify fun e =>
+          if e.paramTransientSlotDecls.contains sId then e
+          else { e with paramTransientSlotDecls := e.paramTransientSlotDecls.push sId }
+      else if (← get).rootAssembly.isNone then
+        modify fun e => { e with rootAssembly := some asm }
   let id ← mNat (← mField fn "id")
   let env ← get
   unless env.included.any (·.declId == id) do

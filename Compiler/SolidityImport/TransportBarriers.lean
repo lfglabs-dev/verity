@@ -424,6 +424,99 @@ def onlyClosedCallStateWindows (body : List Stmt) : Bool :=
     (Compiler.CompilationModel.stmtListCEIViolation erased false).isNone &&
     !erased.any Compiler.CompilationModel.stmtOpensReentrancyWindow
 
+/-- True when a statement is a closed self-dispatch `address(this).delegatecall(...)`
+transport whose target expression is literally `.contractAddress`. -/
+def isClosedSelfDelegateStmt : Stmt → Bool
+  | .ecm mod (.contractAddress :: _) => isClosedSelfDelegateCall mod
+  | _ => false
+
+/-- True when a statement contains a closed self-dispatch `address(this).delegatecall(...)`
+transport targeting `.contractAddress`. -/
+partial def stmtContainsClosedSelfDelegateStmt : Stmt → Bool
+  | s@(.ecm _ _) => isClosedSelfDelegateStmt s
+  | .ite _ yes no =>
+      yes.any stmtContainsClosedSelfDelegateStmt || no.any stmtContainsClosedSelfDelegateStmt
+  | .forEach _ _ body | .forEachSetBit _ _ body | .forEachWhile _ _ _ body
+  | .unsafeBlock _ body => body.any stmtContainsClosedSelfDelegateStmt
+  | .matchAdt _ _ branches =>
+      branches.any fun (_, _, body) => body.any stmtContainsClosedSelfDelegateStmt
+  | _ => false
+
+/-- True when a single statement node writes persistent (non-transient) storage or emits a log.
+`transientFields` lists the contract's `transient` state-variable field names, whose
+`setStorage*` writes lower to `TSTORE` rather than persistent `SSTORE`. -/
+def stmtIsPersistentStorageWriteOrLogNode (transientFields : List String := []) : Stmt → Bool
+  | .setStorage name _ | .setStorageAddr name _ | .setStorageWord name _ _ =>
+      !transientFields.contains name
+  | .storageArrayPush _ _ | .storageArrayPop _ | .setStorageArrayElement _ _ _
+  | .setMapping _ _ _ | .setMappingWord _ _ _ _ | .setMappingPackedWord _ _ _ _ _ | .setMappingUint _ _ _
+  | .setMappingChain _ _ _
+  | .setMapping2 _ _ _ _ | .setMapping2Word _ _ _ _ _
+  | .setStructMember _ _ _ _ | .setStructMember2 _ _ _ _ _
+  | .emit _ _ => true
+  | .ecm mod _ => isClosedLog mod
+  | .unsafeYul fragment => !fragment.scopeEffects.storageWrites.isEmpty
+  | _ => false
+
+/-- True when no persistent (non-transient) storage write or log occurs at or after any
+closed self-`delegatecall` in `stmts` (transient `tstore` / transient-field writes,
+storage/transient reads, and closed `STATICCALL`/`CALL` deferred checks are permitted after
+the self-`delegatecall`). -/
+partial def noPersistentWriteOrLogAfterSelfDelegateList (transientFields : List String)
+    (seenSelfDelegate : Bool) : List Stmt → Bool
+  | [] => true
+  | s :: rest =>
+      let okHere := match s with
+        | .ite _ yes no =>
+            noPersistentWriteOrLogAfterSelfDelegateList transientFields seenSelfDelegate yes &&
+              noPersistentWriteOrLogAfterSelfDelegateList transientFields seenSelfDelegate no
+        | .forEach _ _ body | .forEachSetBit _ _ body | .forEachWhile _ _ _ body
+        | .unsafeBlock _ body =>
+            let loopSeen := seenSelfDelegate || body.any stmtContainsClosedSelfDelegateStmt
+            noPersistentWriteOrLogAfterSelfDelegateList transientFields loopSeen body
+        | .matchAdt _ _ branches =>
+            branches.all fun (_, _, body) =>
+              noPersistentWriteOrLogAfterSelfDelegateList transientFields seenSelfDelegate body
+        | _ => !(seenSelfDelegate && stmtIsPersistentStorageWriteOrLogNode transientFields s)
+      okHere &&
+        noPersistentWriteOrLogAfterSelfDelegateList transientFields
+          (seenSelfDelegate || stmtContainsClosedSelfDelegateStmt s) rest
+
+/-- Erase closed transports, closed `CALL` transports, and closed self-`delegatecall`
+transports targeting `.contractAddress` (never arbitrary-target `YulMemoryDelegateCall`). -/
+partial def eraseClosedSelfDelegateAndInteractions : Stmt → Stmt
+  | s@(.ecm mod _) =>
+      if isClosedSelfDelegateStmt s then .letVar (mod.resultVars.headD "") (.literal 0)
+      else eraseClosedInteractions s
+  | .ite cond yes no =>
+      .ite cond (yes.map eraseClosedSelfDelegateAndInteractions)
+        (no.map eraseClosedSelfDelegateAndInteractions)
+  | .forEach name count body =>
+      .forEach name count (body.map eraseClosedSelfDelegateAndInteractions)
+  | .forEachSetBit name bitmap body =>
+      .forEachSetBit name bitmap (body.map eraseClosedSelfDelegateAndInteractions)
+  | .forEachWhile name count guard body =>
+      .forEachWhile name count guard (body.map eraseClosedSelfDelegateAndInteractions)
+  | .unsafeBlock reason body =>
+      .unsafeBlock reason (body.map eraseClosedSelfDelegateAndInteractions)
+  | .matchAdt adt scrutinee branches =>
+      .matchAdt adt scrutinee (branches.map fun (tag, names, body) =>
+        (tag, names, body.map eraseClosedSelfDelegateAndInteractions))
+  | statement => eraseClosedTransports statement
+
+/-- A body that performs a closed self-dispatch `address(this).delegatecall(...)` followed
+only by transient resets (`tstore`), storage/transient reads, and closed transports
+(`STATICCALL`/`CALL` deferred checks), with no persistent storage writes (`SSTORE`) or logs
+at or after the self-`delegatecall`, and no non-closed interactions anywhere in the body.
+Admitted functions carry `reentrancyAdversarial` and `solidity_post_call_state_access`. -/
+def onlySelfDelegatePostCheckWindows (body : List Stmt)
+    (transientFields : List String := []) : Bool :=
+  let erasedSelf := body.map eraseClosedSelfDelegateAndInteractions
+  body.any stmtContainsClosedSelfDelegateStmt &&
+    noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&
+    (Compiler.CompilationModel.stmtListCEIViolation erasedSelf false).isNone &&
+    !erasedSelf.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
 /-- True when an external call module uses a closed byte-transport descriptor
 that may read or advance the Solidity free-memory pointer at address `0x40`. -/
 def ecmRequiresFreePointerInit (mod : Compiler.ECM.ExternalCallModule) : Bool :=

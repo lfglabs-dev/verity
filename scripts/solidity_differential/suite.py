@@ -526,6 +526,13 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('self-delegate-call', ['-m', 'solidity_differential.check_self_delegate_call',
         '--transactions', str(max(48, min(transactions, 64))), '--seed', str(seed),
         '--output', str(output / 'self-delegate-call')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'self-delegate-batch{suffix}', ['-m',
+            'solidity_differential.check_self_delegate_batch', *flags,
+            '--transactions', str(capped('check_self_delegate_batch', transactions, 64)),
+            '--seed', str(seed), '--output', str(output / f'self-delegate-batch{suffix}')]))
     checks.append(('ecrecover', ['-m', 'solidity_differential.check_ecrecover',
         '--transactions', str(max(200, min(transactions, 240))), '--seed', str(seed),
         '--output', str(output / 'ecrecover')]))

@@ -2484,31 +2484,63 @@ Trust boundary changes:
 ### Imported self-dispatch delegatecall
 
 `solidity_import` admits `(bool success, bytes memory result) = address(this).delegatecall(data);`
-(either component may be omitted) on `address(this)` without call options, both standalone and
-inside a storage-free `multicall` batch loop. It lowers to the closed byte transport
+(either component may be omitted) on `address(this)` without call options, both standalone,
+inside a storage-free `multicall` batch loop, and inside a batch loop followed by transient
+resets (`tstore`), storage/transient reads, and closed `STATICCALL`/`CALL` deferred checks
+(`onlySelfDelegatePostCheckWindows`). It lowers to the closed byte transport
 `YulMemoryDelegateCall.module resultVar`, compiled to
 `delegatecall(gas(), address(), p, len, 0, 0)` and executed in Denote by
 `executeByteYulMemoryDelegateCall`, pinned by `execStmt_ecm_yulMemoryDelegateCall_arm` and
 admitted by `closedTransportCovered`.
 
 Trust boundary changes:
-- As on the EVM, `DELEGATECALL` preserves the outer frame's `CALLER` (`state.world.sender`)
-  and `CALLVALUE` (`state.world.msgValue`) on the byte-call request, with `target := address(this)`.
-  `payable` callers containing a self-delegatecall are rejected at import because imported
+- **In-place self-`delegatecall` dispatch (`Denote.buildSelfDelegateHandler` /
+  `TransactionAccess.buildTracedSelfDelegateHandler`):** when `target % 2^160 == thisAddress`
+  and `DenoteState.selfDelegate` is configured (wired automatically by `SequenceRunner.execute`
+  and `ModelResponders.selfDelegateEnvironment`), `executeByteYulMemoryDelegateCall` dispatches
+  in-place to the model's own external entry points rather than routing to an opaque external
+  adversary. It preserves `CALLER` (`sender`), `CALLVALUE` (`msgValue`), `ADDRESS`
+  (`thisAddress`), `immutables`, persistent and transient storage, logs, balance, account
+  world, and nested external `byteCallAdversary`/`byteCallGas`, while isolating child memory
+  and returndata, swapping `(calldata, calldataSize, selector)` to the subcall payload, and
+  rolling back all persistent, transient, log, and account-world state on subcall revert.
+  - **Self-code assumption:** in-place dispatch assumes that `address(this)` holds the
+    imported contract's own runtime code during execution (consistent with `#2936`'s `selfCode`
+    boundary; proxy/delegatecall contexts where `address(this)` executes different bytecode are
+    outside this assumption).
+  - **Termination and fail-closed domain:** dispatch recurses structurally on an explicit
+    recursion-depth `fuel : Nat` (`defaultSelfDelegateFuel := 8`). Fuel exhaustion, ambiguous
+    selectors, and `< 4`-byte or unknown-selector payloads on a model with fallback/receive
+    return `.error` (failing closed as `.revert`, never silently returning `success = false`).
+    When no fallback/receive exists, `< 4`-byte payloads, unknown selectors, and ABI decode
+    failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
+- `payable` callers containing a self-delegatecall are rejected at import because imported
   roots compile as nonpayable (`isPayable := false`) and a `payable` batch loop reuses
   `msg.value` across every sub-call.
 - External targets (`target.delegatecall(...)`) and call options (`{gas: ...}`) reject.
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
-  a batch loop is admitted only under `onlySelfDelegateLoopCEIClean`, which requires every
-  statement in and after the loop to be storage-free (`stmtAfterTrailingSelfDelegate` /
-  `stmtAfterTrailingCall`), rejecting post-loop storage reads, writes, or logs.
+  a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
+  (`stmtAfterTrailingSelfDelegate` / `stmtAfterTrailingCall`).
+- A self-delegatecall followed by transient resets (`tstore`), storage/transient reads, and
+  closed `STATICCALL`/`CALL` deferred checks (with **no** persistent `SSTORE` writes or logs at
+  or after the self-delegatecall, and no non-closed interactions) is admitted under
+  `onlySelfDelegatePostCheckWindows` (checked by the importer, not proved). Such functions
+  carry `reentrancyAdversarial` (never `reentrancyTrusted`), `allowPostInteractionWrites`, and
+  the unchecked obligation `solidity_post_call_state_access`. Arbitrary-target
+  `YulMemoryDelegateCall` and persistent `SSTORE` writes or logs after self-delegatecall stay
+  rejected.
+- Parameterized `tload`/`tstore` wrappers (such as UDVT `TransientSlot` libraries used by
+  `ReentrancyGuardTransient`) are admitted in closures with Solidity `transient` state
+  variables only when the lowered slot expression resolves to a hashed constant base
+  `≥ 2^128` (disjoint from linear transient state slots); runtime or `< 2^128` slots fail
+  closed.
 - Gas is not tracked, as for the other call transports.
-- Compilation keeps `proofStatus := .assumed`. The evidence is the Denote observations in
-  `SelfDelegateAndRawSlotEip712Checks` (success, outer `sender`/`msgValue` preservation,
-  adversary revert with data bubbling, empty revert, and batch rollback), located fail-closed
-  controls for external targets, `{gas: ...}`, post-loop writes, and `payable` callers, and
-  the A/B/C differential campaign `check_self_delegate_call` (`SelfDelegateCallSequence`
-  against `imported-model-self-delegate-v1`).
+- Compilation keeps `proofStatus := .assumed`. The evidence is `SelfDelegateAndRawSlotEip712Checks`,
+  `SelfDelegateBatchChecks` (in-place `msg.sender`/`msg.value`/`immutables` preservation,
+  fuel exhaustion, fallback/receive fail-closed, `onlySelfDelegatePostCheckWindows` positive
+  and negative guards), the A/B/C campaign `check_self_delegate_call`, and the 4-cell A/B/C
+  campaign `check_self_delegate_batch` (`0.8.34`/`0.8.38` × `via-IR`/`legacy` + negative
+  control).
 
 ### Validation instrument: imported-model static responder
 
