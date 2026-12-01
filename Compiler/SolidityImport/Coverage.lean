@@ -211,6 +211,8 @@ mutual
   def executableStmtCovered : Stmt → Bool
     | .mstore offset value => exprCovered offset && exprCovered value
     | .tstore offset value => exprCovered offset && exprCovered value
+    | .calldatacopy dest source size =>
+        exprCovered dest && exprCovered source && exprCovered size
     | .returndataCopy dest source size =>
         exprCovered dest && exprCovered source && exprCovered size
     | .panicCode code => exprCovered code
@@ -1056,6 +1058,21 @@ theorem execStmt_returnBytes_arm (oracle : DenoteOracle) (fields : List Field)
               s.world.memory (name.startsWith "_verity_memret_") dataOffset length)
             observedStop := false }
       | none => .revert) := rfl
+
+/-- `Stmt.calldatacopy` copies `size` bytes starting at `sourceOffset` from the
+frame's calldata (zero-padded past `calldatasize`) into physical memory at
+`destOffset`. -/
+theorem execStmt_calldatacopy_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (destOffset sourceOffset size : Expr) :
+    execStmt oracle fields state (.calldatacopy destOffset sourceOffset size) =
+      (match evalExpr oracle fields state destOffset,
+          evalExpr oracle fields state sourceOffset,
+          evalExpr oracle fields state size with
+      | some dst, some src, some sz =>
+          .continue { state with
+            world := state.world.copyPhysicalMemory
+              (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+      | _, _, _ => .revert) := rfl
 
 /-- `Stmt.returndataCopy` copies `size` bytes starting at `sourceOffset` from raw
 byte returndata (`state.world.rawReturndata`) when present, or from word returndata

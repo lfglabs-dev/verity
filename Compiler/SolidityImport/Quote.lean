@@ -203,6 +203,8 @@ partial def quoteStmt : Stmt → m Term
       `(Compiler.CompilationModel.Stmt.mstore $(← quoteExpr offset) $(← quoteExpr value))
   | .tstore offset value => do
       `(Compiler.CompilationModel.Stmt.tstore $(← quoteExpr offset) $(← quoteExpr value))
+  | .calldatacopy dest source size => do
+      `(Compiler.CompilationModel.Stmt.calldatacopy $(← quoteExpr dest) $(← quoteExpr source) $(← quoteExpr size))
   | .returndataCopy dest source size => do
       `(Compiler.CompilationModel.Stmt.returndataCopy $(← quoteExpr dest) $(← quoteExpr source) $(← quoteExpr size))
   | .panicCode code => do `(Compiler.CompilationModel.Stmt.panicCode $(← quoteExpr code))

@@ -37,6 +37,9 @@ ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
 SIGNATURE = ('solidity_differential.check_signature_calldata', '--transactions', '200', '--seed', '2920',
              'Contracts.SolidityImportSmoke.SignatureCalldataSequenceModel')
+SIGNATURE_CHECKER = ('solidity_differential.check_signature_checker_calldata',
+                     '--cell', '0.8.34-via-ir', '--transactions', '64', '--seed', '2449',
+                     'Contracts.SolidityImportSmoke.SignatureCheckerCalldataSequenceModel')
 REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', 'SyntheticPostCallWrite',
                    '--transactions', '64', '--seed', '2911',
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
@@ -241,6 +244,20 @@ MUTANTS = {
     'import-calldataload-literal-bound': (IMPORT,
         'unless k < 2^64 do return none', 'unless k < 2^256 do return none',
         rejection_case('wide-literal')),
+    # OZ 5 `SignatureChecker.isValidERC1271SignatureNowCalldata` (#2920):
+    # 1. Allowing 32-byte length round-up without a trailing zero-word mstore must fail the
+    #    pinned located rejection `rounded-without-trailing-zero`.
+    'import-erc1271-calldata-trailing-zero-guard': (IMPORT,
+        '  if hasTrailingZeroWord && idx < stmts.size then',
+        '  if idx < stmts.size then',
+        ('rejection', 'solidity_differential.check_signature_checker_calldata_rejections',
+         'rounded-without-trailing-zero')),
+    # 2. Tightening `gt(returndatasize(), 0x1f)` to `gt(returndatasize(), 0x20)` breaks exact
+    #    32-byte ERC-1271 magic-value responses and must diverge on A/B/C.
+    'import-erc1271-calldata-rdsize-guard': (IMPORT,
+        '            if k ≥ 0x1f then rdGuard? := some (.gt .returndataSize (.literal k), a); continue',
+        '            if k ≥ 0x1f then rdGuard? := some (.gt .returndataSize (.literal 0x20), a); continue',
+        SIGNATURE_CHECKER),
     # Post-CALL transport-barrier classifiers (`TransportBarriers.lean`):
     # 1. Dropping closed-CALL erasure in `eraseClosedInteractions` causes `write-after-call` to
     #    hit the located defense-in-depth rejection at `Import.lean`.

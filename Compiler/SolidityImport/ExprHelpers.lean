@@ -318,6 +318,11 @@ structure Env extends BytesStructEnv where
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/
   yulFreePointerBindings : Array String := #[]
+  /-- Fresh local bindings initialized directly from a `bytes calldata` parameter's
+      `lengthBinding`, mapping `localBinding ↦ (declId, cbLengthBinding)`. Used to
+      verify `uint256 length = signature.length` before an un-advanced free-pointer
+      `calldatacopy` + `staticcall` block (#2920). -/
+  calldataLengthAliases : RBMap String (Nat × String) compare := RBMap.empty
   /-- Active Yul `let` cursors over modelled byte-buffer payloads in the current assembly slice. -/
   yulBufCursors : RBMap String YulBufferCursor compare := RBMap.empty
   /-- Yul `let` names declared in the current assembly slice (including buffer cursors). -/
@@ -884,6 +889,28 @@ partial def bodyAssignedIds (j : Json) : List Nat :=
             if kind == some "InlineAssembly" then inlineAssemblyAssignedIds j
             else []
       o.foldl (fun acc _ v => acc ++ bodyAssignedIds v) own
+  | _ => []
+
+/-- Like `bodyAssignedIds`, skipping any AST node whose `src` matches `skipSrc`. -/
+partial def bodyAssignedIdsOutside (skipSrc : String) (j : Json) : List Nat :=
+  match j with
+  | .arr xs => xs.toList.flatMap (bodyAssignedIdsOutside skipSrc)
+  | .obj o =>
+      if optStr j "src" == some skipSrc then []
+      else
+        let kind := optStr j "nodeType"
+        let operator := optStr j "operator" |>.getD ""
+        let target :=
+          if kind == some "Assignment" then field? j "leftHandSide"
+          else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains operator then
+            field? j "subExpression"
+          else none
+        let own := match target with
+          | some t => targetAssignedIds t
+          | none =>
+              if kind == some "InlineAssembly" then inlineAssemblyAssignedIds j
+              else []
+        o.foldl (fun acc _ v => acc ++ bodyAssignedIdsOutside skipSrc v) own
   | _ => []
 
 def isCompoundAssignOp (operator : String) : Bool :=

@@ -158,6 +158,7 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
         expressionAccesses oracle fields input expr
       let (_, touched) ← executeByteStaticCall oracle fields state mod resultVar selector numStaticArgs args
       return reads.flatten ++ touched
+  | .calldatacopy destination source size
   | .returndataCopy destination source size => do
       return (← [destination, source, size].mapM (expressionAccesses oracle fields state)).flatten
   | .revertEmpty | .revertReturndata | .stop | .returnBytes _ => pure []
