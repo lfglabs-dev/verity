@@ -11403,7 +11403,11 @@ private def storageEnumReadGo : Nat → Env → List Nat → Json → Bool
                     else
                       match effectCallTarget? env seen callee id.toNat with
                       | some targetId =>
-                          if env.funs.contains targetId then bodyHas targetId
+                          -- An external interface call runs in its own frame and can never read
+                          -- this contract's storage enums; only its arguments can, and the
+                          -- traversal below inspects them. `bodyHas` would answer `true` for
+                          -- such a declaration (it has no body) and falsely report a read.
+                          if internalCallee && env.funs.contains targetId then bodyHas targetId
                           else internalCallee
                       | none => true
                   else false

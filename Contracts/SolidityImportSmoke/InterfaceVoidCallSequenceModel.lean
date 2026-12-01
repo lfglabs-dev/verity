@@ -16,6 +16,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceVo
   function relayData(address,bytes)
   function poke(address)
   function fund(address,uint128)
+  function notifyFlag(address,address)
   function signal(address,address,uint8)
   function signalWord(address,address,uint8)
   function castSignal(address,address,uint8)

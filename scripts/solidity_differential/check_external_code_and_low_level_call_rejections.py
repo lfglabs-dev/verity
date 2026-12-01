@@ -40,6 +40,15 @@ def sequence(call=CALL, declare=f'(bool success, {DECLARE})', forward=FORWARD, v
     return f'{declare} = {call};\n        {forward}\n        {validate}'
 
 
+# An internal `view` helper that calls an external interface function: it reads no storage enum
+# of this contract, so its result is not an effectful ABI-encoding argument.
+FLAG_INTERFACES = ('interface IFlag { function flag() external view returns (bool); }\n'
+                   'interface ISink { function setFlag(address to, bool flag) external; }\n')
+FLAG_MEMBERS = ('    function flagOf(address oracle) internal view returns (bool) {\n'
+                '        return IFlag(oracle).flag();\n    }\n'
+                '    function sinkCall(address target, address to) internal {\n'
+                '        ISink(target).setFlag(to, flagOf(target));\n    }\n')
+
 LIBRARY = ('library SafeCalls {\n    error Failed();\n'
            '    function push(address token, address to, uint256 amount) internal {\n'
            '        require(token.code.length > 0, Failed());\n'
@@ -146,6 +155,9 @@ CASES = [
     ('call-statement', '', '', f'{CALL};', ('token.call', 0, 'MemberAccess', 'placement')),
     ('helper-with-return', '', '', 'counter = send(token, to, amount);',
      ('token.call', 0, 'MemberAccess', 'placement')),
+    # An external interface call inside an internal `view` helper has no body of its own; it is
+    # not a storage-enum read, so the helper's result may be ABI-encoded as a call argument.
+    ('external-flag-argument', FLAG_INTERFACES, FLAG_MEMBERS, 'sinkCall(token, to);', None),
     ('staticcall', '', '',
      sequence(call='token.staticcall(abi.encodeCall(IToken.transfer, (to, amount)))'), None),
     ('delegatecall', '', '',

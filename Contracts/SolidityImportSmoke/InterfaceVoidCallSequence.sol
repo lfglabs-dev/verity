@@ -12,6 +12,8 @@ interface INotified {
     function notifyFirst(Kind kind, uint256 value, uint256 count) external;
     function notifyData(bytes calldata data, Kind kind, uint256 count) external;
     function notifyPayable(address payable to, uint256 value) external;
+    function setFlag(address to, bool flag) external;
+    function flag() external view returns (bool);
     function notifyPayableWord(address payable to, Kind kind) external returns (bytes32);
 }
 
@@ -49,6 +51,18 @@ contract InterfaceVoidCallFixture {
     function fund(address target, uint128 amount) external {
         lastAmount = amount;
         INotified(target).fund({flag: amount % 2 == 1, amount: amount, to: target});
+    }
+
+    /// An external `view` call made inside an internal `view` helper, used as an
+    /// ABI-encoding argument to a void external call. The helper reads no storage enum of
+    /// this contract, so the argument is not effectful and the call lowers normally.
+    function externalFlag(address oracle) internal view returns (bool) {
+        return INotified(oracle).flag();
+    }
+
+    function notifyFlag(address target, address oracle) external {
+        calls += 1;
+        INotified(target).setFlag(msg.sender, externalFlag(oracle));
     }
 
     function signal(address target, address to, uint8 raw) external {
