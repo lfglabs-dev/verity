@@ -212,18 +212,22 @@ def value_free_transactions_for(count, seed, caller, responders):
                       'value': '0x0', 'timestamp': 1000000100 + index,
                       'blockNumber': len(responders) + 2 + index})
 
+    # Every target through every declaration shape, cycling the payload shapes, so the whole
+    # answer matrix is covered by a deterministic prefix of ~80 transactions; the seeded random
+    # calls then widen the calldata.
     for index, target in enumerate(targets):
-        for offset, shape in enumerate(payloads):
-            add('forward(address,bytes)', ['address', 'bytes'], [target, shape])
-            add('delegated(address,bytes)', ['address', 'bytes'], [target, shape])
-            if offset == index % len(payloads):
-                add('strictBool(address,bytes)', ['address', 'bytes'], [target, shape])
-                add('probe(address,bytes)', ['address', 'bytes'], [target, shape])
-                add('remember(address,bytes)', ['address', 'bytes'], [target, shape])
+        shape = payloads[index % len(payloads)]
+        add('forward(address,bytes)', ['address', 'bytes'], [target, shape])
+        add('delegated(address,bytes)', ['address', 'bytes'], [target, shape])
+        add('probe(address,bytes)', ['address', 'bytes'], [target, shape])
+        add('remember(address,bytes)', ['address', 'bytes'], [target, shape])
         add('fire(address,bytes)', ['address', 'bytes'],
-            [target, payloads[index % len(payloads)]])
-        add('pingViaSelector(address,address,uint256)', ['address', 'address', 'uint256'],
+            [target, payloads[(index + 1) % len(payloads)]])
+        add('strictBool(address,address,uint256)', ['address', 'address', 'uint256'],
             [target, SENDER, 7 + index])
+        if index % 2 == 0:
+            add('pingViaSelector(address,address,uint256)', ['address', 'address', 'uint256'],
+                [target, SENDER, 11 + index])
     add('stored()', [], [])
     while len(calls) < count:
         choice = rng.randrange(7)
@@ -234,7 +238,8 @@ def value_free_transactions_for(count, seed, caller, responders):
         elif choice == 1:
             add('delegated(address,bytes)', ['address', 'bytes'], [target, shape])
         elif choice == 2:
-            add('strictBool(address,bytes)', ['address', 'bytes'], [target, shape])
+            add('strictBool(address,address,uint256)', ['address', 'address', 'uint256'],
+                [target, SENDER, rng.getrandbits(16)])
         elif choice == 3:
             add('fire(address,bytes)', ['address', 'bytes'], [target, shape])
         elif choice == 4:
@@ -345,7 +350,7 @@ def main():
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.variant == 'value-free':
-        minimum = 6 * (len(RESPONDERS) + 2) + 1
+        minimum = 6 * (len(RESPONDERS) + 2) + (len(RESPONDERS) + 2) // 2 + 1
         transactions = args.transactions if args.transactions is not None else 96
         if transactions < minimum:
             parser.error(f'at least {minimum} transactions cover every account and call shape')

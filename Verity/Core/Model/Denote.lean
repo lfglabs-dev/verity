@@ -1875,7 +1875,7 @@ the `[inOffset, inOffset + inSize)` bytes and the gas is the call boundary's all
 bytes of the returned or revert data are copied to `outOffset` whether or not the call succeeds,
 the return-data buffer is replaced, and the frame continues with `resultVar` bound to `1` or
 `0`. -/
-private def executeByteYulMemoryCallWithKind (oracle : DenoteOracle) (fields : List Field)
+def executeByteYulMemoryCallWithKind (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (kind : ByteExternalCall.Kind)
     (resultVar : String) (args : List Expr) :
     Except String (StmtOutcome × List Verity.StorageKey) := do
