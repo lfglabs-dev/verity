@@ -333,7 +333,14 @@ def campaign(directory, transactions, seed, shrink_attempts, solc_version, legac
     long_c = EVM(directory / 'long-C', [code_c], storage)(long_calls, plan)
     if not any(row['status'] == 'revert' and len(row['data']) > 8000 for row in long_a):
         raise HarnessError('multi-kilobyte requests must revert with their payloads')
-    report['longMismatches'] = [a['id'] for a, c in zip(long_a, long_c, strict=True) if a != c]
+    # Compare exact observables (status, data, storage, events); `touched` is an access trace
+    # that may differ across optimizers on reverted paths (e.g. legacy keeps a dead sstore before
+    # revert that Yul optimizes away), just as `stateful.compare_sequences` ignores it.
+    report['longMismatches'] = [
+        a['id'] for a, c in zip(long_a, long_c, strict=True)
+        if (a['status'], a['data'], a['storage'], a['events'])
+        != (c['status'], c['data'], c['storage'], c['events'])
+    ]
     if report['longMismatches']:
         write_json(directory / 'campaign.json', report)
         return 1, report
