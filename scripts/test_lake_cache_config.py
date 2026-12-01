@@ -111,6 +111,14 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertIn("cache-main", text)
         self.assertIn("SHA256SUMS.txt", text)
         self.assertIn('os.environ["GITHUB_SHA"]', text)
+        # On-demand --mappings-only build must keep LAKE_CONFIG=./lake-cache.toml set
+        self.assertIn("export LAKE_CONFIG=./lake-cache.toml", text)
+        # Publish job runs without checkout so it must set GH_REPO and gate dispatch to main
+        self.assertIn("GH_REPO: ${{ github.repository }}", text)
+        self.assertIn(
+            "if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'",
+            text,
+        )
 
     def test_evmyul_mappings_helper(self) -> None:
         rev = read_manifest_rev(LAKE_MANIFEST, "evmyul")

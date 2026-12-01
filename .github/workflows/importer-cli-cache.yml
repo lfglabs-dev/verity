@@ -76,6 +76,7 @@ jobs:
           assert marker in text, "embeddedBuildSha marker not found"
           p.write_text(text.replace(marker, f"def embeddedBuildSha : String := \"{sha}\"", 1), encoding="utf-8")
           '
+          export LAKE_CONFIG=./lake-cache.toml
           export LAKE_ARTIFACT_CACHE=true
           export LAKE_RESTORE_ARTIFACTS=true
           lake build verity-importer-check
@@ -105,7 +106,7 @@ jobs:
   publish-cache-main:
     name: Publish rolling cache-main prerelease
     needs: build-cli
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -127,6 +128,7 @@ jobs:
       - name: Update rolling cache-main prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           notes="Rolling native \`verity-import-check\` binaries built from \`main\` commit \`${GITHUB_SHA}\`."
           if gh release view cache-main >/dev/null 2>&1; then

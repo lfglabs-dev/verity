@@ -15,11 +15,14 @@ cache (`https://verity.lfg.rs`, no credentials required) before elaborating
 ```sh
 lake cache get --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+LAKE_CONFIG=./lake-cache.toml lake build Compiler.SolidityImport.Import
 ```
 
-With `--mappings-only`, Lake downloads only the `.olean` closure your build
-touches and backtracks up to `--max-revs=100` commits if `HEAD` skipped CI
-(locally compiling only changed files).
+With `--mappings-only`, keep `LAKE_CONFIG=./lake-cache.toml` set during
+`lake build` so Lake resolves the `verity` cache service on demand, downloads
+only the `.olean` closure your build touches, and backtracks up to
+`--max-revs=100` commits if `HEAD` skipped CI (locally compiling only changed
+files).
 
 For fast native compatibility surveys (`collectUnsupported := true` by default)
 without running `Import.lean` inside Lean's bytecode interpreter, use the
@@ -28,7 +31,7 @@ rolling `cache-main` prerelease):
 
 ```sh
 python3 scripts/setup_solc_import.py --all
-lake build verity-importer-check
+LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 .lake/build/bin/verity-import-check ./my-foundry-repo
 .lake/build/bin/verity-import-check Contracts/SolidityImportSmoke/AbiCanonicality.sol --json
 ```
