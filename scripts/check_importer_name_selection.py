@@ -85,6 +85,7 @@ SOLC_AST_NODE_TYPES = {
     "UserDefinedValueTypeDefinition", "VariableDeclaration", "VariableDeclarationStatement",
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
     "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
+    "YulForLoop",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -172,7 +173,7 @@ SOLC_JSON_FIELDS = {
     "parameterTypes",
     "parameters", "runs", "settings", "sources", "statements", "storageLayout", "subExpression",
     "transientStorageLayout", "trueBody", "typeDescriptions", "typeName", "typeString", "types",
-    "variableNames", "viaIR",
+    "variableNames", "viaIR", "pre", "post",
 }
 # Keys of solc's AST, storage-layout and compiler-output JSON read by the importer.
 SOLC_JSON_FIELDS |= {
