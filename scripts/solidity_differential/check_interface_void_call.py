@@ -91,6 +91,7 @@ def transactions_for(count, seed, caller, responders):
             [target, (index + 1) % 2, 3 * index])
         add('castRelay(address,bytes,uint8)', ['address', 'bytes', 'uint8'],
             [target, bytes(range(index + 5)), index % 2])
+        add('notifyFlag(address,address)', ['address', 'address'], [target, targets[-1 - index]])
         add('payTo(address,address)', ['address', 'address'], [target, targets[-1 - index]])
         add('payToWord(address,address,uint8)', ['address', 'address', 'uint8'],
             [target, targets[index - 1], index % 2])
@@ -182,7 +183,7 @@ def main():
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 19 * (len(RESPONDERS) + 2) + 17
+    minimum = 20 * (len(RESPONDERS) + 2) + 17
     if args.transactions < minimum:
         parser.error(f'at least {minimum} transactions cover every target and call shape')
     output = (args.output.resolve() if args.output else
