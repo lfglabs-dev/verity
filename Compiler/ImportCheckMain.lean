@@ -343,19 +343,46 @@ private def discoverContractsFromAst (entry : String) (ast : Json) : Array Disco
       result := result.push { entry, name := contractName, roots }
   return result
 
+private def splitRemappingPair? (line : String) : Option (String × String) :=
+  let trimmed := line.trimAscii.toString
+  if trimmed.isEmpty then none
+  else
+    match trimmed.splitOn "=" with
+    | lhs :: rest =>
+      if rest.isEmpty then none
+      else some (lhs.trimAscii.toString, (String.intercalate "=" rest).trimAscii.toString)
+    | [] => none
+
 /-- Use `solc --standard-json` to discover contracts and their public/external functions
 in `projectRoot / entry`. -/
 private def discoverContracts (verityRoot projectRoot : FilePath) (entry : String)
     (opts : CliOptions) : IO (Except String (Array DiscoveredContract)) := do
   let solcCmd ← solcBinaryFor verityRoot opts.solc
-  let mut remaps : Array String := opts.remappings
+  let mut remaps : Array String := #[]
   try
     let tree ← readRemapRoot projectRoot
-    let inferred := inferFoundryRemappings tree #[]
+    let mut explicit : Array (String × String) := #[]
+    let rootRemapFile := projectRoot / "remappings.txt"
+    if (← rootRemapFile.pathExists) then
+      let txt ← IO.FS.readFile rootRemapFile
+      for line in txt.splitOn "\n" do
+        if let some pair := splitRemappingPair? line then
+          explicit := explicit.push pair
+    if let some toml := tree.foundryToml then
+      let keys := FoundryRemap.parseFoundryToml toml (strict := false)
+      for raw in keys.remappings.getD [] do
+        if let some pair := splitRemappingPair? raw then
+          explicit := explicit.push pair
+    for raw in opts.remappings do
+      if let some pair := splitRemappingPair? raw then
+        explicit := explicit.push pair
+    let inferred := inferFoundryRemappings tree explicit
+    for (k, v) in inferred.explicit do
+      remaps := remaps.push s!"{k}={v}"
     for r in inferred.remappings do
       remaps := remaps.push s!"{r.name}={r.path}"
   catch _ =>
-    pure ()
+    remaps := opts.remappings
   let entryPath := projectRoot / entry
   let content ←
     try IO.FS.readFile entryPath
