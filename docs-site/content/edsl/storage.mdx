@@ -120,6 +120,20 @@ static / nested struct arrays. Dynamic-element arrays (`Array Bytes`,
 `Array String`) support `arrayLength` only; indexed reads and `returnArray` are
 rejected for those until offset-aware lowering lands.
 
+Memory arrays of single-word elements are allocated zeroed, written, and
+returned like Solidity's `T[] memory`:
+
+```verity
+let arr : Array Address ← allocArray count   -- `let arr ← allocArray n` is `Array Uint256`
+forEach "i" count (do
+  setMemoryArrayElement arr i (wordToAddress (add first i)))
+returnArray arr                              -- abi.encode(address[]) of the written values
+```
+
+`setMemoryArrayElement` reverts with `Array index out of bounds` on an index at or
+past the length. In the executable it rebinds the local to the updated array, so
+later reads and `returnArray` see the write, as in the compiled code.
+
 `String` / `Bytes` support ABI transport (`returnBytes`, custom-error / event
 payloads, parameter flow) and direct `==` / `!=` checks. Other word-level
 operators (`<`, `add`, `logicalAnd`) on `String` / `Bytes` are rejected. This
