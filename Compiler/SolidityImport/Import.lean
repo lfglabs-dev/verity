@@ -2633,9 +2633,328 @@ private partial def mentionsYulBufferIdent (refs : Array Json) : Json → M Bool
       return false
   | _ => return false
 
-private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String)
-    (atRootAbiExit := false) (outerLocals : RBMap String String compare := RBMap.empty) :
-    M (Array Stmt) := do
+/-- Pure Yul builtins: word operators whose value depends only on their operands, so the importer
+may evaluate one once and reuse the word. -/
+private def yulPureBuiltin (name : String) : Bool :=
+  ["add", "sub", "mul", "div", "mod", "and", "or", "xor", "not", "eq", "lt", "gt", "iszero",
+    "shl", "shr", "sar", "signextend", "byte"].contains name
+
+/-- Whether a Yul node is a word expression built only from literals, identifiers and
+`yulPureBuiltin` calls. -/
+private partial def yulPureExpr (node : Json) : Bool :=
+  match optStr node "nodeType" with
+  | some "YulLiteral" => true
+  | some "YulIdentifier" => true
+  | some "YulFunctionCall" =>
+      match (field? node "functionName").bind (fun fn => optStr fn "name"),
+          (field? node "arguments").bind (·.getArr?.toOption) with
+      | some fn, some args => yulPureBuiltin fn && args.all yulPureExpr
+      | _, _ => false
+  | _ => false
+
+/-- Every Yul identifier a node mentions. -/
+private partial def yulMentionedIdents (node : Json) : Array String :=
+  match node with
+  | .obj kvs =>
+      let here :=
+        if optStr node "nodeType" == some "YulIdentifier" then
+          ((optStr node "name").map fun n => #[n]).getD #[]
+        else #[]
+      kvs.foldl (fun acc _ v => acc ++ yulMentionedIdents v) here
+  | .arr items => items.foldl (fun acc v => acc ++ yulMentionedIdents v) #[]
+  | _ => #[]
+
+/-- Whether a Yul node is the identifier `name`. -/
+private def yulIsIdent (node : Json) (name : String) : Bool :=
+  optStr node "nodeType" == some "YulIdentifier" && optStr node "name" == some name
+
+/-- Every binding a statement or one of its nested bodies assigns with `assignVar`. -/
+private partial def assignedBindings : Stmt → List String
+  | .assignVar binding _ => [binding]
+  | .ite _ yes no => yes.flatMap assignedBindings ++ no.flatMap assignedBindings
+  | .forEach _ _ body => body.flatMap assignedBindings
+  | .forEachSetBit _ _ body => body.flatMap assignedBindings
+  | .forEachWhile _ _ _ body => body.flatMap assignedBindings
+  | .unsafeBlock _ body => body.flatMap assignedBindings
+  | .matchAdt _ _ branches => branches.flatMap fun (_, _, body) => body.flatMap assignedBindings
+  | _ => []
+
+/-- Restore the block-scoped Yul fields of `snap` into `e`, keeping every whole-root field of
+`e`: raw-storage use, encoding memory, memory-copy/create2/code-read sites and the fresh-name
+counters describe the model, not the path taken. -/
+private def restoreYulBlockScope (snap : Env) (e : Env) : Env :=
+  { e with yulNames := snap.yulNames, yulMemoryArrays := snap.yulMemoryArrays,
+           yulMemoryStructs := snap.yulMemoryStructs, yulScratch0 := snap.yulScratch0,
+           yulScratch32 := snap.yulScratch32, yulWrittenBytes := snap.yulWrittenBytes,
+           yulBufCursors := snap.yulBufCursors, yulDeclaredNames := snap.yulDeclaredNames,
+           yulCursorOnlyNames := snap.yulCursorOnlyNames }
+
+/-- How a Yul `for` loop's counter moves toward the value that makes its condition false. -/
+private inductive YulLoopStep
+  /-- `v := shr(k, v)`: the counter loses its lowest `k` bits. -/
+  | shr (k : Nat)
+  /-- `v := shl(k, v)`: the counter loses its highest `k` bits. -/
+  | shl (k : Nat)
+  /-- `v := div(v, d)` with `d ≥ 2`. -/
+  | div (d : Nat)
+  /-- `v := and(v, sub(v, 1))`: one set bit of the counter is cleared. -/
+  | clearLowestBit
+  /-- `v := add(v, k)`. -/
+  | add (k : Nat)
+  /-- `v := sub(v, k)`. -/
+  | sub (k : Nat)
+
+/-- The step a Yul assignment's right-hand side performs on the counter `vName`. -/
+private def yulLoopStep? (vName : String) (value : Json) : M (Option YulLoopStep) := do
+  unless (← mKind value) == "YulFunctionCall" do return none
+  let fn ← mStr (← mField (← mField value "functionName") "name")
+  let args ← mArr (← mField value "arguments")
+  let isClearLowest (x y : Json) : M Bool := do
+    if !yulIsIdent x vName then return false
+    unless (← mKind y) == "YulFunctionCall" do return false
+    let yfn ← mStr (← mField (← mField y "functionName") "name")
+    unless yfn == "sub" do return false
+    let yargs ← mArr (← mField y "arguments")
+    match yargs with
+    | #[p, q] => return yulIsIdent p vName && (← yulNumber? q) == some 1
+    | _ => return false
+  match fn, args with
+  | "shr", #[k, x] =>
+      if yulIsIdent x vName then
+        match ← yulNumber? k with
+        | some k' => if k' == 0 then return none else return some (.shr k')
+        | none => return none
+      else return none
+  | "shl", #[k, x] =>
+      if yulIsIdent x vName then
+        match ← yulNumber? k with
+        | some k' => if k' == 0 then return none else return some (.shl k')
+        | none => return none
+      else return none
+  | "div", #[x, d] =>
+      if yulIsIdent x vName then
+        match ← yulNumber? d with
+        | some d' => if d' < 2 then return none else return some (.div d')
+        | none => return none
+      else return none
+  | "and", #[a, b] =>
+      if (← isClearLowest a b) || (← isClearLowest b a) then return some .clearLowestBit
+      else return none
+  | "add", #[x, y] =>
+      if yulIsIdent x vName then
+        match ← yulNumber? y with
+        | some k => if k == 0 then return none else return some (.add k)
+        | none => return none
+      else if yulIsIdent y vName then
+        match ← yulNumber? x with
+        | some k => if k == 0 then return none else return some (.add k)
+        | none => return none
+      else return none
+  | "sub", #[x, y] =>
+      if yulIsIdent x vName then
+        match ← yulNumber? y with
+        | some k => if k == 0 then return none else return some (.sub k)
+        | none => return none
+      else return none
+  | _, _ => return none
+
+/-- Whether a Yul word's zero test mirrors the counter `vName`'s, flipping for `iszero` and
+`eq(v, 0)`: with `flip = false` the word is nonzero exactly when the counter is nonzero, so a
+condition the function accepts holds no iteration once the counter reaches zero. -/
+private partial def yulMirrorsCounter (vName : String) : Bool → Json → M Bool
+  | flip, node => do
+      match (field? node "nodeType").bind (·.getStr?.toOption) with
+      | some "YulIdentifier" => return !flip && optStr node "name" == some vName
+      | some "YulFunctionCall" =>
+          let fn := (optStr (field? node "functionName" |>.getD .null) "name").getD ""
+          let args ← mArr (← mField node "arguments")
+          match fn, args with
+          | "iszero", #[a] => return ← yulMirrorsCounter vName (!flip) a
+          | "eq", #[a, b] =>
+              if flip then return false
+              else
+                return (yulIsIdent a vName && (← yulNumber? b) == some 0) ||
+                  (yulIsIdent b vName && (← yulNumber? a) == some 0)
+          | _, _ => return false
+      | _ => return false
+
+/-- What a Yul `for` condition proves about the counter `vName` on every iteration that runs. -/
+private inductive YulLoopOrder
+  /-- The condition implies `v < bound`. -/
+  | below (bound : Json)
+  /-- The condition implies `v ≤ bound`. -/
+  | atMost (bound : Json)
+  /-- The condition implies `bound < v`. -/
+  | above (bound : Json)
+  /-- The condition implies `bound ≤ v`. -/
+  | atLeast (bound : Json)
+
+/-- The ordering a Yul `for` condition proves on the counter `vName`. `and`/`mul` conjunctions
+are searched: a conjunction is nonzero only when each operand is, so any operand's ordering
+holds on every iteration that runs. -/
+private partial def yulCounterOrder? (vName : String) (node : Json) : M (Option YulLoopOrder) := do
+  unless (← mKind node) == "YulFunctionCall" do return none
+  let fn ← mStr (← mField (← mField node "functionName") "name")
+  let args ← mArr (← mField node "arguments")
+  let ident (x : Json) : Bool := yulIsIdent x vName
+  match fn, args with
+  | "lt", #[a, b] => if ident a then return some (.below b) else
+      if ident b then return some (.above a) else return none
+  | "gt", #[a, b] => if ident a then return some (.above b) else
+      if ident b then return some (.below a) else return none
+  | "iszero", #[a] =>
+      match ← yulCounterOrder? vName a with
+      | some (.below b) => return some (.atLeast b)
+      | some (.atMost b) => return some (.above b)
+      | some (.above b) => return some (.atMost b)
+      | some (.atLeast b) => return some (.below b)
+      | none => return none
+  | "and", #[a, b] =>
+      match ← yulCounterOrder? vName a with
+      | some c => return some c
+      | none => return ← yulCounterOrder? vName b
+  | "mul", #[a, b] =>
+      match ← yulCounterOrder? vName a with
+      | some c => return some c
+      | none => return ← yulCounterOrder? vName b
+  | _, _ => return none
+
+/-- The iteration count the step `step` on the counter `vName` (bound to the model binding
+`binding`) admits under the loop condition `condNode`: `none` when the step cannot be shown to
+reach the condition's exit value without wrapping the counter past it. -/
+private def yulLoopBoundOf (vName binding : String) (step : YulLoopStep) (condNode : Json)
+    (assignedInLoop : List String) (afterPre : Env) : M (Option Expr) := do
+  let v : Expr := .localVar binding
+  -- `mul(iszero(iszero(p)), e)` is `e` when `p` holds and zero otherwise; the wrapped difference
+  -- a zero factor multiplies away can never become the count.
+  let trip (e p : Expr) : Expr := .mul (.logicalNot (.eq p (.literal 0))) e
+  let order? ← yulCounterOrder? vName condNode
+  let mirrors ← yulMirrorsCounter vName false condNode
+  -- Shrinking families: the condition must be false once the counter reaches zero, and the step
+  -- clears at least one bit per iteration, so `ceil(256 / k)` iterations reach zero from any
+  -- word. `shl` counts too: it drops the highest `k` bits, so a word is zero after the same
+  -- number of steps. A condition is false at zero when it mirrors the counter's zero test, when
+  -- it implies `0 < v`, or when it implies `v ≥ C` for a literal `C ≥ 1`.
+  let falseAtZero : Bool ←
+    if mirrors then pure true
+    else
+      match order? with
+      | some (.above _) => pure true
+      | some (.atLeast bound) =>
+          match ← yulNumber? bound with
+          | some c => pure (c != 0)
+          | none => pure false
+      | _ => pure false
+  let shrinkBound : Option Expr := match step with
+    | .shr k => if falseAtZero then some (.literal (255 / k + 1)) else none
+    | .shl k => if falseAtZero then some (.literal (255 / k + 1)) else none
+    | .div _ => if falseAtZero then some (.literal 256) else none
+    | .clearLowestBit => if falseAtZero then some (.literal 256) else none
+    | .add _ => none
+    | .sub _ => none
+  if let some shrink := shrinkBound then return some shrink
+  if mirrors then
+    -- A truthy condition is `0 < v` for a word, so a single-unit step cannot underflow below it
+    -- and the count is exactly `v`; a larger stride can wrap and is refused.
+    match step with
+    | .sub k => if k == 1 then return some (trip v (.gt v (.literal 0))) else return none
+    | _ => return none
+  let some order := order? | return none
+  let boundNode := match order with
+    | .below b => b
+    | .atMost b => b
+    | .above b => b
+    | .atLeast b => b
+  unless yulPureExpr boundNode do return none
+  let unassigned (n : String) : Bool :=
+    match afterPre.yulNames.find? n with
+    | some (.localVar bo) => !assignedInLoop.contains bo
+    | _ => true
+  unless (yulMentionedIdents boundNode).all unassigned do return none
+  let boundVal ← lowerYul boundNode
+  unless boundVal.pre.isEmpty do return none
+  let b := boundVal.expr
+  let bLit? : Option Nat := match b with
+    | .literal n => if n < 2 ^ 256 then some n else none
+    | _ => none
+  match step, order with
+  | .add k, .below _ =>
+      if k == 1 then return some (trip (.sub b v) (.lt v b))
+      else
+        -- The last value the body writes is at most `B - 1 + k`; requiring `B + k ≤ 2^256` keeps
+        -- it in the word, so the counter cannot wrap past the condition.
+        let some bLit := bLit? | return none
+        unless bLit + k ≤ 2 ^ 256 do return none
+        return some (trip (.add (.div (.sub (.sub b v) (.literal 1)) (.literal k)) (.literal 1))
+          (.lt v b))
+  | .add k, .atMost _ =>
+      let some bLit := bLit? | return none
+      unless bLit + k < 2 ^ 256 do return none
+      return some (trip (.add (.div (.sub b v) (.literal k)) (.literal 1)) (.le v b))
+  | .sub k, .above _ =>
+      if k == 1 then return some (trip (.sub v b) (.gt v b))
+      else
+        -- `sub` wraps below zero, so the counter must still be at or above `k - 1` when it stops.
+        let some bLit := bLit? | return none
+        unless k - 1 ≤ bLit do return none
+        return some (trip (.add (.div (.sub (.sub v b) (.literal 1)) (.literal k)) (.literal 1))
+          (.gt v b))
+  | .sub k, .atLeast _ =>
+      let some bLit := bLit? | return none
+      unless k ≤ bLit do return none
+      return some (trip (.add (.div (.sub v b) (.literal k)) (.literal 1)) (.ge v b))
+  | _, _ => return none
+
+/-- A statically sound finite iteration count for the Yul `for` loop whose condition lowers to
+`condExpr`, or `none` when the loop's counter does not provably reach the condition's exit value
+within `2^256` steps. `afterPre` is the `Env` the condition is evaluated in, i.e. after the
+initialization block ran once.
+
+The count only has to be an upper bound: `Stmt.forEachWhile` re-checks the condition before
+every iteration, so an over-approximation is safe and an under-approximation is not. Each
+family is proved from the counter's word arithmetic instead of assumed, and every wrap-unsafe
+case is refused: Yul `add` and `sub` wrap modulo `2^256`, which would otherwise let a counter
+pass its bound without ever testing the condition again. -/
+private def yulForLoopBound? (condNode : Json) (condExpr : Expr) (postStmts bodyStmts : Array Json)
+    (bodyOut postOut : Array Stmt) (afterPre : Env) : M (Option Expr) := do
+  -- A loop whose condition is the literal zero runs its initialization once and then stops.
+  if let .literal 0 := condExpr then return some (.literal 0)
+  let assignedInLoop : List String :=
+    (bodyOut.toList.flatMap assignedBindings) ++ (postOut.toList.flatMap assignedBindings)
+  -- The counter must be written exactly once in the whole loop: a second write (in a branch, a
+  -- nested loop or the other of `body`/`post`) would let an iteration leave it unchanged.
+  let counterOf (vName : String) : Option String :=
+    match afterPre.yulNames.find? vName with
+    | some (.localVar binding) =>
+        if assignedInLoop.count binding == 1 then some binding else none
+    | _ => none
+  -- Every top-level step of the loop's `post` block, then of its `body`: either can move the
+  -- counter. The condition then decides which of them is the loop's counter, so a loop that also
+  -- moves an accumulator is not mistaken for one that counts it.
+  let mut candidates : Array (String × String × YulLoopStep) := #[]
+  for src in #[postStmts, bodyStmts] do
+    for st in src do
+      let stKind ← mKind st
+      if stKind == "YulAssignment" then
+        let vars ← mArr (← mField st "variableNames")
+        if vars.size == 1 then
+          let vName := (optStr vars[0]! "name").getD ""
+          match counterOf vName with
+          | some binding =>
+              unless candidates.any fun c => c.2.1 == binding do
+                match ← yulLoopStep? vName (← mField st "value") with
+                | some step => candidates := candidates.push (vName, binding, step)
+                | none => pure ()
+          | none => pure ()
+  for (vName, binding, step) in candidates do
+    let bound? ← yulLoopBoundOf vName binding step condNode assignedInLoop afterPre
+    if let some bound := bound? then return some bound
+  return none
+
+private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array Json)
+    (retName : String) (atRootAbiExit := false)
+    (outerLocals : RBMap String String compare := RBMap.empty) :
+    M (Array Stmt × RBMap String String compare) := do
   -- A nested Yul block inherits its enclosing block's `let` bindings, so an arm or an `if` body
   -- can assign an outer local; its own declarations live in this copy and do not escape.
   let mut yulLocals : RBMap String String compare := outerLocals
@@ -2984,7 +3303,8 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
         let bodyNode ← mField stmt "body"
         let bodyStmts ← mArr (← mField bodyNode "statements")
         let before ← get
-        let bodyOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
+        let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
+          atRootAbiExit yulLocals
         modify fun e =>
           { e with yulScratch0 := before.yulScratch0,
                    yulScratch32 := before.yulScratch32,
@@ -3046,7 +3366,8 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
             labels := labels.push n
           let bodyStmts ← mArr (← mField (← mField c "body") "statements")
           rewind
-          let armOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
+          let (armOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
+            atRootAbiExit yulLocals
           match label? with
           | some n => arms := arms.push (n, armOut)
           | none => defaultArm := armOut
@@ -3058,12 +3379,78 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
           chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
         out := out ++ selVal.pre |>.push (.letVar selVar selVal.expr)
         out := out ++ chain
+    | "YulForLoop" =>
+        -- Yul's `for init cond post body` runs `init` once, then tests `cond`, runs `body`, then
+        -- `post`, and tests `cond` again. The model's only loop whose guard is re-evaluated is
+        -- `Stmt.forEachWhile`, whose count is evaluated once before the loop, so the importer
+        -- derives a finite iteration count from the loop's own counter and refuses the loop when
+        -- no sound count exists instead of substituting a fuel constant.
+        let preNode ← mField stmt "pre"
+        let condNode ← mField stmt "condition"
+        let postNode ← mField stmt "post"
+        let bodyNode ← mField stmt "body"
+        unless (← mKind preNode) == "YulBlock" do
+          failAt preNode "a Yul for loop initialization must be a block"
+        unless (← mKind postNode) == "YulBlock" do
+          failAt postNode "a Yul for loop post block must be a block"
+        unless (← mKind bodyNode) == "YulBlock" do
+          failAt bodyNode "a Yul for loop body must be a block"
+        let beforeLoop ← get
+        let preStmts ← mArr (← mField preNode "statements")
+        let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preStmts refs retName
+          atRootAbiExit yulLocals
+        let afterPre ← get
+        let condVal ← lowerYul condNode
+        if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
+          failAt condNode ("a Yul for loop condition must be a call-free expression: it is " ++
+            "evaluated before every iteration")
+        let postStmts ← mArr (← mField postNode "statements")
+        let bodyStmts ← mArr (← mField bodyNode "statements")
+        -- `body` and `post` are lowered unconditionally, so an unsupported statement inside a
+        -- loop that would run zero times still fails closed at its own node.
+        let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
+          postPreLocals
+        -- `body` and `post` may not run at all, so the block-scoped Yul state they leave does
+        -- not hold after the loop: rewind it to the state `init` left before lowering `post`.
+        modify fun e => restoreYulBlockScope afterPre e
+        let (postOut, _) ← lowerYulStmtSliceWithLocals j postStmts refs retName atRootAbiExit
+          postPreLocals
+        modify fun e => restoreYulBlockScope afterPre e
+        let some boundExpr ← yulForLoopBound? condNode condVal.expr postStmts bodyStmts bodyOut
+          postOut afterPre
+          | failAt stmt ("a Yul for loop must have a counter this importer can prove reaches " ++
+              "the condition's exit value: a `post` (or body) step `v := shr(k, v)`, " ++
+              "`shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` " ++
+              "toward a matching condition, written nowhere else in the loop")
+        let loopIdx ← fresh
+        -- `init` runs once, so the scratch words it wrote hold after the loop; the `let`s it
+        -- declares are scoped to the loop statement, and `body`/`post` may have rewritten the
+        -- scratch they inherited.
+        modify fun e =>
+          { e with yulNames := beforeLoop.yulNames,
+                   yulMemoryArrays := beforeLoop.yulMemoryArrays,
+                   yulMemoryStructs := beforeLoop.yulMemoryStructs,
+                   yulBufCursors := beforeLoop.yulBufCursors,
+                   yulDeclaredNames := beforeLoop.yulDeclaredNames,
+                   yulCursorOnlyNames := beforeLoop.yulCursorOnlyNames,
+                   yulScratch0 := afterPre.yulScratch0,
+                   yulScratch32 := afterPre.yulScratch32,
+                   yulWrittenBytes := afterPre.yulWrittenBytes }
+        out := out ++ preOut
+        out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
+          (bodyOut.toList ++ postOut.toList))
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
   if zeroSlotDirty then
     failAt j "inline assembly must restore the zero slot at 0x60 to zero before it ends"
   if freePointerDirty then
     failAt j "inline assembly must restore the free-memory pointer at 0x40 before it ends"
-  pure out
+  pure (out, yulLocals)
+
+/-- Lower a Yul block, discarding the `let` declarations it made in its own scope. -/
+private def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String)
+    (atRootAbiExit := false) (outerLocals : RBMap String String compare := RBMap.empty) :
+    M (Array Stmt) := do
+  return (← lowerYulStmtSliceWithLocals j stmts refs retName atRootAbiExit outerLocals).1
 
 private def lowerYulReturndataCopyBlock? (stmts : Array Json) : M (Option (Array Stmt)) := do
   let some resName := matchYulReturndataCopyBlock? stmts | return none
