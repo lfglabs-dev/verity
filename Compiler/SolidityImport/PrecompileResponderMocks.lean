@@ -130,17 +130,59 @@ def environment (gas : Nat) : ByteCallEnvironment :=
       accepts := fun request _ =>
         request.kind == .staticcall && request.value == 0 && request.target == 1 } }
 
+/-- Combined `ecrecover` (`address(1)`) and `WordStaticOracle` responders (plus empty EOA
+accounts) for OpenZeppelin `SignatureChecker.isValidSignatureNowCalldata` (#2920). -/
+def wordOracleEnvironment (accounts : List Nat) (gas : Nat) (emptyAccounts : List Nat := []) :
+    ByteCallEnvironment :=
+  { gas := some gas
+    adversary := some { (staticAdversary fun request world =>
+      if request.kind != .staticcall || request.value != 0 then (false, [], [])
+      else if request.target == 1 then respond request
+      else if accounts.contains request.target then
+        let slot := fun index => (world.storageWords (.contractSlot request.target index)).val
+        let touched := (List.range 4).map (Verity.StorageKey.contractSlot request.target)
+        let word := Nat.xor (slot 0) (Nat.land (StaticOracleMocks.calldataFold request.calldata) (slot 3))
+        (slot 1 % 256 == 0, StaticOracleMocks.responseBytes word (slot 2), touched)
+      else (true, [], [])) with
+        accepts := fun request world =>
+          request.kind == .staticcall && request.value == 0 &&
+          request.target != world.thisAddress.val &&
+          (request.target == 1 ||
+            (!StaticOracleMocks.reservedPrecompile request.target &&
+              (accounts.contains request.target || emptyAccounts.contains request.target))) } }
+
 private def decimal (value : Lean.Json) : Except String Nat := do
   let text ← value.getStr?
   let some n := text.toNat? | throw "precompile mock expects decimal words"
   unless n < 2^256 do throw "precompile mock word exceeds uint256"
   return n
 
-/-- Parse `ecrecover-precompile-v1`; every other program is configured by
-`StaticOracleMocks.configure`. -/
+/-- Parse `ecrecover-precompile-v1` and `ecrecover-and-word-static-oracle-v1`; every other
+program is configured by `StaticOracleMocks.configure`. -/
 def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
   let config ← input.getObjVal? "byteCallEnvironment"
   let program ← config.getObjValAs? String "program"
+  if program == "ecrecover-and-word-static-oracle-v1" then
+    let caller ← decimal (← input.getObjVal? "account")
+    let accounts ← (← (← config.getObjVal? "accounts").getArr?).toList.mapM fun entry => do
+      let address ← decimal entry
+      unless address < 2^160 do throw "oracle mock account exceeds address width"
+      unless !StaticOracleMocks.reservedPrecompile address do
+        throw "oracle mock cannot replace a reserved precompile"
+      unless address != caller do throw "oracle mock cannot replace caller code"
+      return address
+    unless accounts.eraseDups.length == accounts.length do throw "duplicate oracle mock code account"
+    let emptyAccounts ← (← (← config.getObjVal? "emptyAccounts").getArr?).toList.mapM fun entry => do
+      let address ← decimal entry
+      unless address < 2^160 do throw "empty mock account exceeds address width"
+      unless !StaticOracleMocks.reservedPrecompile address do
+        throw "empty mock account is a reserved precompile"
+      unless address != caller do throw "empty mock account cannot replace caller code"
+      unless !accounts.contains address do throw "mock code and empty accounts overlap"
+      return address
+    unless emptyAccounts.eraseDups.length == emptyAccounts.length do
+      throw "duplicate empty mock account"
+    return wordOracleEnvironment accounts (← decimal (← config.getObjVal? "gas")) emptyAccounts
   unless program == "ecrecover-precompile-v1" do return ← StaticOracleMocks.configure input
   return environment (← decimal (← config.getObjVal? "gas"))
 

@@ -274,6 +274,7 @@ from `0` to `keccak256("")`). -/
 partial def stmtAfterTrailingCall : Stmt → Bool
   | .letVar _ value | .assignVar _ value | .require value _ => exprStorageFree value
   | .mstore offset value => exprStorageFree offset && exprStorageFree value
+  | .calldatacopy dest source size
   | .returndataCopy dest source size =>
       exprStorageFree dest && exprStorageFree source && exprStorageFree size
   | .revertMemory offset size => exprStorageFree offset && exprStorageFree size
@@ -299,6 +300,7 @@ storage-free local/memory/returndata/revert statements and closed self-delegatec
 partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .letVar _ value | .assignVar _ value | .require value _ => exprStorageFree value
   | .mstore offset value => exprStorageFree offset && exprStorageFree value
+  | .calldatacopy dest src size
   | .returndataCopy dest src size =>
       exprStorageFree dest && exprStorageFree src && exprStorageFree size
   | .revertMemory offset size => exprStorageFree offset && exprStorageFree size

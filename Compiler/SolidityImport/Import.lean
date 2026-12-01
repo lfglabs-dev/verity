@@ -1570,6 +1570,11 @@ lookup never sees it. -/
 private def yulCalldataOffsetKey (src : String) : String :=
   s!"calldata-offset@{src}"
 
+/-- The `yulNames` key of a `<p>.length` reference at Yul source position `src`
+(`bindYulExternalConstants`). -/
+private def yulCalldataLengthKey (src : String) : String :=
+  s!"calldata-length@{src}"
+
 /-- `p.offset`, `add(p.offset, k)` or `add(k, p.offset)` for a root `bytes calldata` parameter
 `p` and a literal `k < 2^64`: the absolute calldata offset that `calldataload` reads. The payload
 starts at `4 + head offset + 32` with a head offset below `2^64`, so the sum neither wraps nor
@@ -3017,6 +3022,397 @@ private def lowerYulReturndataCopyBlock? (stmts : Array Json) : M (Option (Array
     .assignVar sizeBinding (.localVar retLen)
   ])
 
+/-- Flatten nested binary Yul `and(...)` calls in left-to-right operand order. -/
+private partial def flattenYulAnd (node : Json) : Array Json :=
+  if optStr node "nodeType" == some "YulFunctionCall" &&
+      (field? node "functionName").bind (optStr · "name") == some "and" then
+    match field? node "arguments" with
+    | some (.arr #[a, b]) => flattenYulAnd a ++ flattenYulAnd b
+    | _ => #[node]
+  else #[node]
+
+/-- Parse a Yul string or hex-string literal of 1..32 bytes as its right-zero-padded EVM word. -/
+private def yulBytesWordLit? (node : Json) : Option Nat := do
+  guard (optStr node "nodeType" == some "YulLiteral")
+  guard (optStr node "kind" == some "string" && optStr node "type" == some "")
+  if let some hex := optStr node "hexValue" then
+    guard (hex.length % 2 == 0)
+    let byteLen := hex.length / 2
+    guard (0 < byteLen && byteLen ≤ 32)
+    let mut word : Nat := 0
+    for c in hex.toList do
+      let d ← Compiler.Hex.hexCharToNat? c
+      word := word * 16 + d
+    return word * 16 ^ (64 - hex.length)
+  if let some strVal := optStr node "value" then
+    let bytes := strVal.toUTF8.data
+    let byteLen := bytes.size
+    guard (0 < byteLen && byteLen ≤ 32)
+    let mut word : Nat := 0
+    for b in bytes do
+      word := word * 256 + b.toNat
+    return word * 2 ^ ((32 - byteLen) * 8)
+  none
+
+/-- Lower an inline-assembly block that builds calldata for a `staticcall` at an un-advanced
+free-memory pointer (`let ptr := mload(0x40)`), copies a `bytes calldata` parameter's payload
+with `calldatacopy`, optionally zeroes a trailing word and rounds the length up to a 32-byte
+multiple, calls `staticcall(gas(), target, ptr, size, 0x00, 0x20)`, and checks the result
+under a `returndatasize() >= 32` guard (OpenZeppelin 5 `SignatureChecker.isValidERC1271SignatureNowCalldata`,
+#2920).
+
+Safety invariants checked before admitting:
+* `ptr` is initialized to `mload(0x40)`, never reassigned, never escapes as a value, and `0x40`
+  is never written.
+* Every byte in `[ptr, ptr + hdrLen)` is covered by prefix `mstore`s before `calldatacopy`.
+* `calldatacopy` reads from `p.offset` with length `p.length` of the same root/forwarded
+  `bytes calldata` parameter `p` (so offsets and sizes are bounded `< 2^64`).
+* Rounding `length` up to a 32-byte multiple is admitted ONLY when preceded by
+  `mstore(add(add(ptr, hdrLen), length), 0)` so no unwritten memory past `ptr` is read.
+* Only `staticcall` (never `call` or `delegatecall`) is admitted, lowering through the closed
+  `YulMemoryCall.module true` transport.
+* `mload(0x00)` is read ONLY in a conjunction guarded by `returndatasize() >= 32`
+  (`gt(returndatasize(), 0x1f)`, `eq(returndatasize(), 0x20)`, `iszero(lt(returndatasize(), 0x20))`),
+  so empty/short returns never observe pre-existing scratch `0x00`. -/
+private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
+    (retName : String) (atRootAbiExit := false) : M (Option (Array Stmt)) := do
+  if stmts.size < 4 then return none
+  let savedEnv ← get
+  let fail : M (Option (Array Stmt)) := do set savedEnv; return none
+  let ast := (field? j "AST").getD .null
+  let asmSrc ← mStr (← mField j "src")
+  let isIdent (n : Json) (name : String) : Bool :=
+    optStr n "nodeType" == some "YulIdentifier" && optStr n "name" == some name
+  let callArgs? (n : Json) (fname : String) : Option (Array Json) :=
+    if optStr n "nodeType" == some "YulFunctionCall" &&
+        (field? n "functionName").bind (optStr · "name") == some fname then
+      match field? n "arguments" with
+      | some (.arr xs) => some xs
+      | _ => none
+    else none
+  let exprStmtCall? (s : Json) (fname : String) : Option (Array Json) :=
+    if optStr s "nodeType" == some "YulExpressionStatement" then
+      (field? s "expression").bind (callArgs? · fname)
+    else none
+  let singleVarDecl? (s : Json) : Option (String × Json) := do
+    guard (optStr s "nodeType" == some "YulVariableDeclaration")
+    let .arr #[v] := (field? s "variables").getD .null | none
+    guard (optStr v "type" == some "")
+    let name ← optStr v "name"
+    guard (name.all (fun c => c.isAlphanum || c == '_') && name != "")
+    let val ← (field? s "value").filter (!·.isNull)
+    return (name, val)
+  -- 1. `let ptr := mload(0x40)`
+  let some (ptrName, initVal) := singleVarDecl? stmts[0]! | return ← fail
+  let some #[mloadArg] := callArgs? initVal "mload" | return ← fail
+  unless (← yulNatLit? mloadArg) == some 0x40 do return ← fail
+  if yulBlockAssigns ptrName ast then return ← fail
+  let ptrBinding ← freshFor ptrName
+  let mut out : Array Stmt := #[.letVar ptrBinding (.mload (.literal 0x40))]
+  let mut idx : Nat := 1
+  -- Optional `let lenName := signature.length`
+  let resolveCalldataRef? (node : Json) (wantOffset : Bool) (wantSuffix : String) :
+      M (Option (Nat × CalldataBytesParam)) := do
+    unless optStr node "nodeType" == some "YulIdentifier" do return none
+    let nodeSrc ← mStr (← mField node "src")
+    for r in refs do
+      if (← mStr (← mField r "src")) == nodeSrc then
+        if (← mBool (← mField r "isOffset")) == wantOffset &&
+            !(← mBool (← mField r "isSlot")) &&
+            optStr r "suffix" == some wantSuffix &&
+            (← mNat (← mField r "valueSize")) == 1 then
+          let declId ← mNat (← mField r "declaration")
+          if let some cb := (← get).calldataBytes.find? declId then
+            if !cb.inMemory && cb.offsetBinding != "" &&
+                cb.dataBinding != "" && cb.lengthBinding != "" then
+              return some (declId, cb)
+    return none
+  let mut yulLenLocal : Option (String × Nat × String × String) := none
+  if idx < stmts.size then
+    if let some (lenName, lenInit) := singleVarDecl? stmts[idx]! then
+      if lenName != ptrName then
+        if let some (declId, cb) ← resolveCalldataRef? lenInit false "length" then
+          let lenBind ← freshFor lenName
+          yulLenLocal := some (lenName, declId, cb.lengthBinding, lenBind)
+          out := out.push (.letVar lenBind (.localVar cb.lengthBinding))
+          idx := idx + 1
+  let lowerVal? (node : Json) : M (Option Val) := do
+    if yulIdentifierUses ptrName node > 0 then return none
+    if let some w := yulBytesWordLit? node then
+      return some { pre := #[], expr := .literal w }
+    if optStr node "nodeType" == some "YulIdentifier" then
+      let nm ← mStr (← mField node "name")
+      if let some (ln, _, _, lb) := yulLenLocal then
+        if nm == ln then return some { pre := #[], expr := .localVar lb }
+      let src ← mStr (← mField node "src")
+      if let some lenExpr := (← get).yulNames.find? (yulCalldataLengthKey src) then
+        return some { pre := #[], expr := lenExpr }
+    let envBefore ← get
+    try
+      let v ← lowerYul node
+      if v.pre.isEmpty then return some v else set envBefore; return none
+    catch _ =>
+      set envBefore; return none
+  let parsePtrConstOff? (node : Json) : M (Option Nat) := do
+    if isIdent node ptrName then return some 0
+    let some #[a, b] := callArgs? node "add" | return none
+    if isIdent a ptrName then
+      if let some k ← yulNatLit? b then if k < 0x1000 then return some k
+    if isIdent b ptrName then
+      if let some k ← yulNatLit? a then if k < 0x1000 then return some k
+    return none
+  -- 2. Prefix `mstore(ptr [+ k], val)` covering `[0, hdrLen)`.
+  let mut writtenPrefix : Nat := 0
+  while idx < stmts.size do
+    let some #[offNode, valNode] := exprStmtCall? stmts[idx]! "mstore" | break
+    let some k ← parsePtrConstOff? offNode | return ← fail
+    let some valVal ← lowerVal? valNode | return ← fail
+    let addr := if k == 0 then Expr.localVar ptrBinding else .add (.localVar ptrBinding) (.literal k)
+    out := out.push (.mstore addr valVal.expr)
+    writtenPrefix := Nat.lor writtenPrefix (Nat.shiftLeft (2 ^ 32 - 1) k)
+    idx := idx + 1
+  -- 3. `calldatacopy(ptr [+ hdrLen], sig.offset, sigLen)`
+  if idx ≥ stmts.size then return ← fail
+  let some #[cdcDst, cdcSrc, cdcLen] := exprStmtCall? stmts[idx]! "calldatacopy" | return ← fail
+  let some hdrLen ← parsePtrConstOff? cdcDst | return ← fail
+  unless (List.range hdrLen).all writtenPrefix.testBit do return ← fail
+  let some (cbDeclId, cb) ← resolveCalldataRef? cdcSrc true "offset" | return ← fail
+  -- Verify `cdcLen` equals `cb.lengthBinding` of the exact same `bytes calldata` parameter.
+  -- Track: `lenSource` = `inl (yulName, yulBind)` | `inr (some (solName, solBind))` | `inr none` (direct `p.length`).
+  let mut lenIsYul : Option (String × String) := none
+  let mut lenIsSol : Option (String × String) := none
+  let lenMatched : Bool ← do
+    if optStr cdcLen "nodeType" != some "YulIdentifier" then pure false
+    else
+      let nm ← mStr (← mField cdcLen "name")
+      if let some (ln, lDecl, lCbLen, lBind) := yulLenLocal then
+        if nm == ln && lDecl == cbDeclId && lCbLen == cb.lengthBinding then
+          lenIsYul := some (ln, lBind)
+          pure true
+        else pure false
+      else if let some (lDecl, lCb) ← resolveCalldataRef? cdcLen false "length" then
+        pure (lDecl == cbDeclId && lCb.lengthBinding == cb.lengthBinding)
+      else
+        let envNow ← get
+        match envNow.yulNames.find? nm with
+        | some (.localVar b) =>
+            match envNow.calldataLengthAliases.find? b with
+            | some (solDeclId, originLen) =>
+                if originLen == cb.lengthBinding then
+                  match envNow.stack.head?.bind envNow.funs.find? with
+                  | some fnJson =>
+                      if !(bodyAssignedIdsOutside asmSrc fnJson).contains solDeclId then
+                        lenIsSol := some (nm, b)
+                        pure true
+                      else pure false
+                  | none => pure false
+                else pure false
+            | none => pure false
+        | _ => pure false
+  unless lenMatched do return ← fail
+  let matchesOrigLen (node : Json) : M Bool := do
+    if let some (ln, _) := lenIsYul then return isIdent node ln
+    if let some (sn, _) := lenIsSol then return isIdent node sn
+    if let some (lDecl, lCb) ← resolveCalldataRef? node false "length" then
+      return lDecl == cbDeclId && lCb.lengthBinding == cb.lengthBinding
+    return false
+  let cdcDstExpr := if hdrLen == 0 then Expr.localVar ptrBinding
+    else .add (.localVar ptrBinding) (.literal hdrLen)
+  out := out.push (.calldatacopy cdcDstExpr (.localVar cb.dataBinding) (.localVar cb.lengthBinding))
+  idx := idx + 1
+  -- 4. Optional trailing zero-word `mstore(add(add(ptr, hdrLen), len), 0)`
+  let mut hasTrailingZeroWord := false
+  if idx < stmts.size then
+    if let some #[zOffNode, zValNode] := exprStmtCall? stmts[idx]! "mstore" then
+      if (← yulNatLit? zValNode) == some 0 then
+        let terms ← flattenYulAdd zOffNode
+        let mut seenPtr := false
+        let mut seenLen := false
+        let mut litSum : Nat := 0
+        let mut ok := true
+        for t in terms do
+          if isIdent t ptrName then
+            if seenPtr then ok := false else seenPtr := true
+          else if ← matchesOrigLen t then
+            if seenLen then ok := false else seenLen := true
+          else if let some k ← yulNatLit? t then
+            litSum := litSum + k
+          else
+            ok := false
+        if ok && seenPtr && seenLen && litSum == hdrLen then
+          out := out.push (.mstore (.add cdcDstExpr (.localVar cb.lengthBinding)) (.literal 0))
+          hasTrailingZeroWord := true
+          idx := idx + 1
+  -- 5. Optional 32-byte round-up (ONLY admitted when `hasTrailingZeroWord` holds!)
+  let mut finalLenIdent? : Option String :=
+    (lenIsYul.map Prod.fst) <|> (lenIsSol.map Prod.fst)
+  let mut finalLenExpr : Expr :=
+    match lenIsYul, lenIsSol with
+    | some (_, lb), _ => .localVar lb
+    | none, some (_, sb) => .localVar sb
+    | none, none => .localVar cb.lengthBinding
+  let isRoundUp32 (node : Json) : M Bool := do
+    -- `shl(5, shr(5, add(len, 0x1F)))`
+    if let some #[shlN, shrCall] := callArgs? node "shl" then
+      if (← yulNatLit? shlN) == some 5 then
+        if let some #[shrN, addCall] := callArgs? shrCall "shr" then
+          if (← yulNatLit? shrN) == some 5 then
+            if let some #[a, b] := callArgs? addCall "add" then
+              if (← matchesOrigLen a) && (← yulNatLit? b) == some 0x1F then return true
+              if (← matchesOrigLen b) && (← yulNatLit? a) == some 0x1F then return true
+    -- `and(add(len, 0x1F), not(0x1F))` or `and(add(len, 0x1F), 0xffff...ffe0)`
+    if let some #[a, b] := callArgs? node "and" then
+      let isMask (m : Json) : M Bool := do
+        if let some #[n] := callArgs? m "not" then
+          return (← yulNatLit? n) == some 0x1F
+        return (← yulNatLit? m) == some (2 ^ 256 - 32)
+      let isAdd31 (x : Json) : M Bool := do
+        if let some #[p, q] := callArgs? x "add" then
+          if (← matchesOrigLen p) && (← yulNatLit? q) == some 0x1F then return true
+          if (← matchesOrigLen q) && (← yulNatLit? p) == some 0x1F then return true
+        return false
+      if (← isAdd31 a) && (← isMask b) then return true
+      if (← isAdd31 b) && (← isMask a) then return true
+    return false
+  if hasTrailingZeroWord && idx < stmts.size then
+    let roundedExpr := Expr.shl (.literal 5) (.shr (.literal 5) (.add (.localVar cb.lengthBinding) (.literal 31)))
+    if optStr stmts[idx]! "nodeType" == some "YulAssignment" then
+      let vars ← mArr (← mField stmts[idx]! "variableNames")
+      if vars.size == 1 then
+        let rhs ← mField stmts[idx]! "value"
+        if ← isRoundUp32 rhs then
+          let vname ← mStr (← mField vars[0]! "name")
+          if let some (ln, lb) := lenIsYul then
+            if vname == ln then
+              out := out.push (.assignVar lb roundedExpr)
+              finalLenIdent? := some ln
+              finalLenExpr := .localVar lb
+              idx := idx + 1
+          else if let some (sn, sb) := lenIsSol then
+            if vname == sn then
+              let assignStmt ← lowerYulDirectAssignmentTarget j stmts[idx]! vars[0]! refs retName
+                { pre := #[], expr := roundedExpr } atRootAbiExit
+              out := out.push assignStmt
+              finalLenIdent? := some sn
+              finalLenExpr := .localVar sb
+              idx := idx + 1
+    else if let some (rName, rVal) := singleVarDecl? stmts[idx]! then
+      if rName != ptrName && (← isRoundUp32 rVal) then
+        let rBind ← freshFor rName
+        out := out.push (.letVar rBind roundedExpr)
+        finalLenIdent? := some rName
+        finalLenExpr := .localVar rBind
+        idx := idx + 1
+  -- 6. `let success := staticcall(gas(), target, ptr, add(len, hdrLen), 0x00, 0x20)`
+  if idx ≥ stmts.size then return ← fail
+  let some (succName, callNode) := singleVarDecl? stmts[idx]! | return ← fail
+  if succName == ptrName || some succName == finalLenIdent? then return ← fail
+  let some scArgs := callArgs? callNode "staticcall" | return ← fail
+  unless scArgs.size == 6 do return ← fail
+  let some #[] := callArgs? scArgs[0]! "gas" | return ← fail
+  let some targetVal ← lowerVal? scArgs[1]! | return ← fail
+  unless isIdent scArgs[2]! ptrName do return ← fail
+  let matchesFinalLen (node : Json) : M Bool := do
+    if let some nm := finalLenIdent? then return isIdent node nm
+    matchesOrigLen node
+  let inSizeOk : Bool ← do
+    if hdrLen == 0 then matchesFinalLen scArgs[3]!
+    else
+      match callArgs? scArgs[3]! "add" with
+      | some #[a, b] =>
+          if (← matchesFinalLen a) && (← yulNatLit? b) == some hdrLen then pure true
+          else if (← matchesFinalLen b) && (← yulNatLit? a) == some hdrLen then pure true
+          else pure false
+      | _ => pure false
+  unless inSizeOk do return ← fail
+  unless (← yulNatLit? scArgs[4]!) == some 0 && (← yulNatLit? scArgs[5]!) == some 0x20 do
+    return ← fail
+  let inSizeExpr := if hdrLen == 0 then finalLenExpr else .add finalLenExpr (.literal hdrLen)
+  let succBinding ← freshFor succName
+  out := out.push (.ecm (Compiler.ECM.YulMemoryCall.module true succBinding)
+    [targetVal.expr, .localVar ptrBinding, inSizeExpr, .literal 0, .literal 0x20])
+  idx := idx + 1
+  -- 7. Final statement: `result := and(success, gt/eq(returndatasize(), ...), eq(mload(0x00), expected))`
+  if idx + 1 != stmts.size then return ← fail
+  let lastStmt := stmts[idx]!
+  unless optStr lastStmt "nodeType" == some "YulAssignment" do return ← fail
+  let lastVars ← mArr (← mField lastStmt "variableNames")
+  unless lastVars.size == 1 do return ← fail
+  let resVarNode := lastVars[0]!
+  let resName ← mStr (← mField resVarNode "name")
+  if resName == ptrName || resName == succName then return ← fail
+  let lastVal ← mField lastStmt "value"
+  let conjuncts := flattenYulAnd lastVal
+  unless conjuncts.size == 3 do return ← fail
+  let isReturndatasize (n : Json) : Bool :=
+    match callArgs? n "returndatasize" with
+    | some #[] => true
+    | _ => false
+  let isMloadZero (n : Json) : M Bool := do
+    let some #[a] := callArgs? n "mload" | return false
+    return (← yulNatLit? a) == some 0
+  let mut succExpr? : Option Expr := none
+  let mut rdGuard? : Option (Expr × Json) := none
+  let mut mloadEq? : Option Expr := none
+  for c in conjuncts do
+    -- (a) `success` or `iszero(iszero(success))`
+    let isSucc := isIdent c succName ||
+      (match callArgs? c "iszero" with
+       | some #[inner] =>
+           match callArgs? inner "iszero" with
+           | some #[leaf] => isIdent leaf succName
+           | _ => false
+       | _ => false)
+    if isSucc && succExpr?.isNone then
+      succExpr? := some (.bitAnd (.localVar succBinding) (.literal 1))
+      continue
+    -- (b) `returndatasize() >= 32` guard
+    if rdGuard?.isNone then
+      if let some #[a, b] := callArgs? c "gt" then
+        if isReturndatasize a then
+          if let some k ← yulNatLit? b then
+            if k ≥ 0x1f then rdGuard? := some (.gt .returndataSize (.literal k), a); continue
+      if let some #[a, b] := callArgs? c "lt" then
+        if isReturndatasize b then
+          if let some k ← yulNatLit? a then
+            if k ≥ 0x1f then rdGuard? := some (.lt (.literal k) .returndataSize, b); continue
+      if let some #[a, b] := callArgs? c "eq" then
+        if isReturndatasize a then
+          if let some k ← yulNatLit? b then
+            if k ≥ 0x20 then rdGuard? := some (.eq .returndataSize (.literal k), a); continue
+        if isReturndatasize b then
+          if let some k ← yulNatLit? a then
+            if k ≥ 0x20 then rdGuard? := some (.eq (.literal k) .returndataSize, b); continue
+      if let some #[inner] := callArgs? c "iszero" then
+        if let some #[a, b] := callArgs? inner "lt" then
+          if isReturndatasize a then
+            if let some k ← yulNatLit? b then
+              if k ≥ 0x20 then
+                rdGuard? := some (.logicalNot (.lt .returndataSize (.literal k)), a); continue
+        if let some #[a, b] := callArgs? inner "gt" then
+          if isReturndatasize b then
+            if let some k ← yulNatLit? a then
+              if k ≥ 0x20 then
+                rdGuard? := some (.logicalNot (.gt (.literal k) .returndataSize), b); continue
+    -- (c) `eq(mload(0x00), expected)` or `eq(expected, mload(0x00))`
+    if mloadEq?.isNone then
+      if let some #[a, b] := callArgs? c "eq" then
+        if ← isMloadZero a then
+          if let some expVal ← lowerVal? b then
+            mloadEq? := some (.eq (.mload (.literal 0)) expVal.expr); continue
+        if ← isMloadZero b then
+          if let some expVal ← lowerVal? a then
+            mloadEq? := some (.eq expVal.expr (.mload (.literal 0))); continue
+    return ← fail
+  let (some succExpr, some (rdExpr, rdNode), some mloadExpr) := (succExpr?, rdGuard?, mloadEq?)
+    | return ← fail
+  noteReturndataRead rdNode
+  let combinedExpr := Expr.bitAnd succExpr (.bitAnd rdExpr mloadExpr)
+  let assignStmt ← lowerYulDirectAssignmentTarget j lastStmt resVarNode refs retName
+    { pre := #[], expr := combinedExpr } atRootAbiExit
+  modify fun e => { e with encodingMemory := true }
+  return some (out.push assignStmt)
+
 private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiExit := false) : M (Array Stmt) := do
   if (← get).firstInlineAssembly.isNone then
     modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
@@ -3070,6 +3466,13 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
                yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
                yulCursorOnlyNames := savedCursorOnly }
     return rdStmts
+  if let some scStmts ← lowerYulFreePtrStaticCallBlock? j stmts refs retName atRootAbiExit then
+    modify fun e =>
+      { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
+               yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
+               yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
+               yulCursorOnlyNames := savedCursorOnly }
+    return scStmts
   let out ← lowerYulStmtSlice j stmts refs retName atRootAbiExit
   modify fun e =>
     { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
@@ -13449,6 +13852,12 @@ private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots :
           let src ← mStr (← mField r "src")
           modify fun e =>
             { e with yulNames := e.yulNames.insert (yulCalldataOffsetKey src) (.localVar cb.dataBinding) }
+        else if !(← mBool (← mField r "isOffset")) && !(← mBool (← mField r "isSlot")) &&
+            optStr r "suffix" == some "length" && (← mNat (← mField r "valueSize")) == 1 &&
+            !cb.inMemory && cb.offsetBinding != "" && cb.lengthBinding != "" then
+          let src ← mStr (← mField r "src")
+          modify fun e =>
+            { e with yulNames := e.yulNames.insert (yulCalldataLengthKey src) (.localVar cb.lengthBinding) }
   return pre
 
 private partial def lowerShortStringAllocAssembly? (declStmt asmStmt : Json) : M (Option (Array Stmt)) := do
@@ -22931,9 +23340,22 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     let binding ← freshFor name
     let expr := Expr.localVar binding
     let isZero := converted.pre.isEmpty && (match converted.expr with | .literal 0 => true | _ => false)
+    let lenOrigin? : Option String :=
+      if converted.pre.isEmpty && ty == "uint256" then
+        match converted.expr with
+        | .localVar src =>
+            let eNow := env
+            if eNow.calldataBytes.toList.any (fun (_, cb) => !cb.inMemory && cb.lengthBinding == src) then
+              some src
+            else (eNow.calldataLengthAliases.find? src).map Prod.snd
+        | _ => none
+      else none
     modify fun e =>
       { e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,
                yulNames := e.yulNames.insert name expr, writableLocals := e.writableLocals.insert id binding,
+               calldataLengthAliases := match lenOrigin? with
+                 | some origin => e.calldataLengthAliases.insert binding (id, origin)
+                 | none => e.calldataLengthAliases,
                zeroInitLocals := if isZero then (if e.zeroInitLocals.contains id then e.zeroInitLocals else e.zeroInitLocals.push id) else e.zeroInitLocals.filter (· != id) }
     pure (converted.pre.push (.letVar binding converted.expr))
 
@@ -25811,7 +26233,7 @@ private def importSlice
       -- do not leak between functions. Field layouts and the closure are shared.
       env := { env with currentFile := rootFile, next := 0, bound := [], values := RBMap.empty, paths := RBMap.empty,
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
-                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[],
+                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],

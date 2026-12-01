@@ -123,6 +123,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "self-delegate-call",
     "signature-calldata",
     "signature-calldata-rejections",
+    "signature-checker-calldata",
+    "signature-checker-calldata-rejections",
     "state-count-invariance",
     "stateful-call-constant-operand",
     "stateful-call-constant-operand-solc0810",
