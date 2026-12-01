@@ -453,7 +453,7 @@ def stmtIsPersistentStorageWriteOrLogNode (transientFields : List String := []) 
   | .setMappingChain _ _ _
   | .setMapping2 _ _ _ _ | .setMapping2Word _ _ _ _ _
   | .setStructMember _ _ _ _ | .setStructMember2 _ _ _ _ _
-  | .emit _ _ => true
+  | .emit _ _ | .rawLog _ _ _ => true
   | .ecm mod _ => isClosedLog mod
   | .unsafeYul fragment => !fragment.scopeEffects.storageWrites.isEmpty
   | _ => false

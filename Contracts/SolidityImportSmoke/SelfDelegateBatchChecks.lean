@@ -63,7 +63,14 @@ private def unitModel : CompilationModel :=
         params := []
         returnType := none
         returns := [.uint256, .uint256, .uint256]
+        isPayable := true
         body := [.returnValues [.caller, .msgValue, .immutable "TAG"]] },
+      { name := "probeNonPayable"
+        params := []
+        returnType := none
+        returns := [.uint256]
+        isPayable := false
+        body := [.return (.immutable "TAG")] },
       { name := "callSelf"
         params := [{ name := "sel", ty := .uint256 }]
         returnType := none
@@ -77,11 +84,13 @@ private def unitModel : CompilationModel :=
     ] }
 
 private def probeSel : Nat := 0x11223344
+private def probeNonPayableSel : Nat := 0x22334455
 private def callSelfSel : Nat := 0x55667788
 
 private def unitDispatch : List (Nat × FunctionSpec) :=
   match unitModel.functions with
-  | [probeFn, callSelfFn] => [(probeSel, probeFn), (callSelfSel, callSelfFn)]
+  | [probeFn, probeNonPayableFn, callSelfFn] =>
+      [(probeSel, probeFn), (probeNonPayableSel, probeNonPayableFn), (callSelfSel, callSelfFn)]
   | _ => []
 
 private def unitImmutables : String → Verity.Core.Uint256
@@ -94,7 +103,7 @@ private def unitWorld : Verity.ContractState :=
     sender := Verity.Core.Address.ofNat outerSender
     msgValue := Verity.Core.Uint256.ofNat outerValue }
 
--- `buildSelfDelegateHandler` preserves `msg.sender`, `msg.value`, and `immutables`.
+-- `buildSelfDelegateHandler` preserves `msg.sender`, `msg.value`, and `immutables` on a payable target.
 #guard
   let h := buildSelfDelegateHandler Differential.oracle unitModel unitDispatch false
     unitImmutables {} 2
@@ -102,6 +111,15 @@ private def unitWorld : Verity.ContractState :=
   | .ok (true, _, ret, _) =>
       ret == wordBytes outerSender ++ wordBytes outerValue ++ wordBytes immutableTagVal
   | _ => false
+
+-- Non-payable target reverts with empty data `[]` when `msg.value > 0`, and succeeds when `msg.value == 0`.
+#guard
+  let h := buildSelfDelegateHandler Differential.oracle unitModel unitDispatch false
+    unitImmutables {} 2
+  let zeroValWorld := { unitWorld with msgValue := Verity.Core.Uint256.ofNat 0 }
+  match h [0x22, 0x33, 0x44, 0x55] unitWorld, h [0x22, 0x33, 0x44, 0x55] zeroValWorld with
+  | .ok (false, _, [], _), .ok (true, _, ret, _) => ret == wordBytes immutableTagVal
+  | _, _ => false
 
 -- Exhausted recursion fuel fails closed with `.error` (never silent `success = false`).
 #guard
@@ -169,10 +187,25 @@ private def persistentWrite : Stmt := .setStorage "counter" (.literal 1)
 #guard !onlySelfDelegatePostCheckWindows
   [.forEach "i" (.literal 2) [selfDelegateStmt], persistentWrite]
 
--- Negative: log after self-delegatecall stays rejected.
+-- Negative: log (`emit` or `rawLog`) after self-delegatecall stays rejected.
 #guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, .emit "Done" [.literal 1]]
+#guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, .rawLog [] (.literal 0) (.literal 0)]
 
 -- Negative: non-closed interaction after self-delegatecall stays rejected.
 #guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, .internalCall "helper" [], transientReset]
+
+-- Fail-closed control: linear slot 0 (< 2^128) via parameterized TransientSlot wrapper
+-- in a closure that accesses transient state variable `_inBatch` stays rejected.
+/--
+error: SelfDelegateBatchSequence.sol:13:22: YulFunctionCall: [solidity-import:unsupported] inline assembly in a closure that accesses transient state variable _inBatch is unsupported
+closure: SelfDelegateBatchFixture.badLinearSlotRejected
+tload(slot)
+-/
+#guard_msgs in
+solidity_import badLinearSlotForm from "Contracts/SolidityImportSmoke"
+  entry "SelfDelegateBatchSequence.sol"
+  using batchOsaka
+  contract SelfDelegateBatchFixture
+  function badLinearSlotRejected()
 
 end SolidityImportSmoke.SelfDelegateBatchChecks

@@ -2714,6 +2714,9 @@ def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
               else
                 .ok (false, callerWorld, [], [])
           | [(_, fn)] =>
+              if !fn.isPayable && callerWorld.msgValue.val != 0 then
+                .ok (false, callerWorld, [], [])
+              else
               let minHead := paramHeadSizeList (fn.bindingParams.map (·.ty))
               if !fn.bindingParams.isEmpty && payload.length < 4 + minHead then
                 .ok (false, callerWorld, [], [])
