@@ -224,10 +224,27 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     Uint256.ofNat ((immutableRows.find? (·.1 == name)).map Prod.snd |>.getD 0)
   let externalFns := model.functions.filter fun fn =>
     !fn.isInternal && !isInteropEntrypointName fn.name
+  let hasFallbackOrReceive := model.functions.any fun fn =>
+    !fn.isInternal && isInteropEntrypointName fn.name
   let dispatch := externalFns.map fun fn =>
     (fn, (KeccakEngine.keccak256_selector (functionSignature fn)).toNat)
   unless (dispatch.map Prod.snd).eraseDups.length == dispatch.length do
     throw "ambiguous model function selectors"
+  let dispatchTable := dispatch.map fun (fn, sel) => (sel, fn)
+  let publicByteCalls : ByteCallEnvironment :=
+    match byteCalls.selfDelegate with
+    | some _ => byteCalls
+    | none =>
+        { byteCalls with
+          selfDelegate := some (buildSelfDelegateHandler oracle model dispatchTable
+            hasFallbackOrReceive immutables byteCalls defaultSelfDelegateFuel) }
+  let tracedByteCalls : ByteCallEnvironment :=
+    match byteCalls.selfDelegate with
+    | some _ => byteCalls
+    | none =>
+        { byteCalls with
+          selfDelegate := some (buildTracedSelfDelegateHandler oracle model dispatchTable
+            hasFallbackOrReceive immutables byteCalls defaultSelfDelegateFuel) }
   let transactions ← (← input.getObjVal? "transactions").getArr?
   let mut rows := #[]
   let mut ids : List String := []
@@ -263,14 +280,14 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
         blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
         functionSelector := selector, args }
     let initial := beginTransaction (withTransactionContext world tx)
-    let publicResult := denoteFunction oracle model fn tx initial (byteCalls := byteCalls)
+    let publicResult := denoteFunction oracle model fn tx initial (byteCalls := publicByteCalls)
       (immutables := immutables)
     let result : TracedFrameResult ←
       match bindExternalParams selector fn.bindingParams args with
       | none => pure ⟨⟨false, [], initial⟩, []⟩
       | some bindings =>
           executeTracedBody oracle (effectiveFields model) initial
-            bindings fn.body model.events model.errors selector byteCalls immutables
+            bindings fn.body model.events model.errors selector tracedByteCalls immutables
     unless result.frame.success == publicResult.success do
       throw "traced execution status differs from public Denote"
     if publicResult.success then

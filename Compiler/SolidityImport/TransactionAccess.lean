@@ -344,6 +344,55 @@ structure TracedFrameResult where
   frame : FrameResult
   touched : List Verity.StorageKey
 
+/-- Traced counterpart of `Denote.buildSelfDelegateHandler`: runs the same in-place
+self-`delegatecall` dispatch via `traceStraightLine` (which agrees with `execStmtList` by
+`traceStraightLine_agrees`), returning every storage key touched inside the child frame and
+any nested external calls it makes. -/
+def buildTracedSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
+    (dispatchTable : List (Nat × FunctionSpec)) (hasFallbackOrReceive : Bool)
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0)
+    (byteCalls : ByteCallEnvironment := {}) : Nat → SelfDelegateHandler
+  | 0, _, _ => .error "self-delegatecall recursion depth exceeded"
+  | fuel + 1, payload, callerWorld =>
+      match decodeSubcallPayload payload with
+      | none =>
+          if hasFallbackOrReceive then
+            .error "self-delegatecall fallback/receive dispatch unsupported"
+          else
+            .ok (false, callerWorld, [], [])
+      | some (selector, args) =>
+          match dispatchTable.filter (·.1 == selector) with
+          | [] =>
+              if hasFallbackOrReceive then
+                .error "self-delegatecall fallback/receive dispatch unsupported"
+              else
+                .ok (false, callerWorld, [], [])
+          | [(_, fn)] =>
+              let minHead := paramHeadSizeList (fn.bindingParams.map (·.ty))
+              if !fn.bindingParams.isEmpty && payload.length < 4 + minHead then
+                .ok (false, callerWorld, [], [])
+              else
+                match bindExternalParams selector fn.bindingParams args with
+                | none => .ok (false, callerWorld, [], [])
+                | some bindings => do
+                    let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
+                    let childHandler := buildTracedSelfDelegateHandler oracle spec dispatchTable
+                      hasFallbackOrReceive immutables byteCalls fuel
+                    let childState : DenoteState :=
+                      { world := childWorld
+                        immutable := immutables
+                        bindings := bindings
+                        selector := selector
+                        errors := spec.errors
+                        byteCallAdversary := byteCalls.adversary
+                        byteCallGas := byteCalls.gas
+                        selfDelegate := some childHandler }
+                    let traced ← traceStraightLine oracle (effectiveFields spec)
+                      childState fn.body spec.events
+                    let (ok, postWorld, data) ← selfDelegateChildOutcome callerWorld traced.outcome
+                    return (ok, postWorld, data, traced.touched.eraseDups)
+          | _ :: _ :: _ => .error "ambiguous self-delegatecall selector"
+
 /-- Execute and retain accesses even when the frame rolls back. The returned
 world is suitable as the persistent input to the next transaction. -/
 def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
@@ -355,7 +404,8 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
   let initial := beginTransaction world
   let traced ← traceStraightLine oracle fields
     { world := initial, bindings, errors, selector, immutable := immutables,
-      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas } body events
+      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
+      selfDelegate := byteCalls.selfDelegate } body events
   let frame ← finishFrame initial traced.outcome
   return ⟨frame, traced.touched⟩
 

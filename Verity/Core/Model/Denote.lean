@@ -279,11 +279,22 @@ def lookupValue (bindings : Env) (name : String) : Nat :=
 def lookupBinding? (bindings : Env) (name : String) : Option Nat :=
   bindings.find? (fun entry => entry.1 == name) |>.map Prod.snd
 
+/-- Bounded in-place self-`delegatecall` dispatcher for `address(this).delegatecall(data)`.
+Receives `(calldataBytes, callerWorld)` and returns either an instrumentation/fuel error
+(failing closed as `.revert`) or `(success, postWorld, returndataBytes, touchedKeys)`.
+On success, `postWorld` carries the child frame's committed storage, transient storage,
+logs, balance, and account world while preserving caller-local memory and calldata.
+On revert, `postWorld` is the rolled-back `callerWorld`. -/
+abbrev SelfDelegateHandler :=
+  List UInt8 → Verity.ContractState →
+    Except String (Bool × Verity.ContractState × List UInt8 × List Verity.StorageKey)
+
 /-- Explicit external execution boundary shared by public and traced callers.
 The default supplies no adversary: unsupported/unconfigured calls fail closed. -/
 structure ByteCallEnvironment where
   adversary : Option (ByteExternalCall.Adversary Verity.ContractState Verity.StorageKey) := none
   gas : Option Nat := none
+  selfDelegate : Option SelfDelegateHandler := none
 
 /-- Mirrors `SourceSemantics.RuntimeState`. -/
 structure DenoteState where
@@ -301,6 +312,8 @@ structure DenoteState where
   byteCallAdversary : Option (ByteExternalCall.Adversary Verity.ContractState Verity.StorageKey) := none
   /-- Gas allowance supplied by the call-boundary instrument, not estimated. -/
   byteCallGas : Option Nat := none
+  /-- First-class in-place self-`delegatecall` dispatcher for `address(this).delegatecall`. -/
+  selfDelegate : Option SelfDelegateHandler := none
   byteCallAccesses : List Verity.StorageKey := []
   /-- Words produced by `Stmt.returnValues`, in source order.
       `none` means this frame has not executed a multi-value return.
@@ -1791,13 +1804,35 @@ def executeByteYulMemoryCall (oracle : DenoteOracle) (fields : List Field)
     (if isStatic then .staticcall else .call) resultVar args
 
 /-- The closed `delegatecall(gas(), target, inOffset, inSize, outOffset, outSize)` transport
-over physical memory (used for `address(this).delegatecall(...)` self-dispatch). -/
+over physical memory (used for `address(this).delegatecall(...)` self-dispatch).
+When `target % 2^160 == state.world.thisAddress` and `state.selfDelegate` is configured,
+dispatches in-place to the contract's own entry points (preserving `msg.sender`, `msg.value`,
+`thisAddress`, `immutables`, persistent/transient storage, events, and nested external
+`byteCallAdversary`/`byteCallGas`); otherwise routes to `ByteExternalCall` with `.delegatecall`. -/
 def executeByteYulMemoryDelegateCall (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule)
     (resultVar : String) (args : List Expr) :
     Except String (StmtOutcome × List Verity.StorageKey) := do
   unless mod == Compiler.ECM.YulMemoryDelegateCall.module resultVar do
     throw "closed Yul memory delegatecall metadata differs"
+  let some [target, inOffset, inSize, outOffset, outSize] :=
+      evalExprList oracle fields state args
+    | throw "Yul memory call argument evaluation unsupported"
+  if (inSize > 0 && yulMemoryCallRangeLimit < inOffset + inSize) ||
+      (outSize > 0 && yulMemoryCallRangeLimit < outOffset + outSize) then
+    return (.revertWithData [], [])
+  if target % 2^160 == state.world.thisAddress.val then
+    if let some dispatch := state.selfDelegate then
+      let payload := (List.range inSize).map fun index =>
+        UInt8.ofNat (state.world.physicalByte (inOffset + index)).val
+      let (success, postWorld, returndata, touched) ← dispatch payload state.world
+      let copied := Nat.min outSize returndata.length
+      let world := postWorld.copyPhysicalMemory (rawPhysicalByte returndata)
+        outOffset 0 copied
+      return (.continue { state with
+        world := { world with rawReturndata := Option.some returndata }
+        bindings := bindValue state.bindings resultVar (if success then 1 else 0)
+        byteCallAccesses := state.byteCallAccesses ++ touched }, touched)
   executeByteYulMemoryCallWithKind oracle fields state .delegatecall resultVar args
 
 /-- Inline-assembly or Solidity `call(gas(), target, value, inOffset, inSize, outOffset,
@@ -2582,6 +2617,128 @@ theorem returndata_withTransactionContext (world : Verity.ContractState)
     (withTransactionContext world tx).returndata = [] :=
   rfl
 
+/-- Big-endian 32-byte word decoded from a byte list, zero-padded on the right. -/
+def bytesToWordBigEndian (bytes : List UInt8) : Nat :=
+  (List.range 32).foldl (fun acc index =>
+    acc * 256 + (bytes.getD index 0).toNat) 0
+
+/-- Extract the 4-byte function selector and right-zero-padded 32-byte argument words from
+raw ABI calldata bytes. Returns `none` when `payload.length < 4`. -/
+def decodeSubcallPayload (payload : List UInt8) : Option (Nat × List Nat) :=
+  if payload.length < 4 then none
+  else
+    let b0 := (payload.getD 0 0).toNat
+    let b1 := (payload.getD 1 0).toNat
+    let b2 := (payload.getD 2 0).toNat
+    let b3 := (payload.getD 3 0).toNat
+    let selector := ((b0 * 256 + b1) * 256 + b2) * 256 + b3
+    let argBytes := payload.drop 4
+    let wordCount := (argBytes.length + 31) / 32
+    let words := (List.range wordCount).map fun idx =>
+      bytesToWordBigEndian (argBytes.drop (32 * idx))
+    some (selector, words)
+
+/-- Commit a successful self-`delegatecall` child world back into the caller's frame:
+keeps all child persistent/transient storage, storage arrays, logs, balance, and account
+world, while restoring caller-local memory, calldata, selector, and returndata. -/
+def commitSelfDelegateWorld (callerWorld childWorld : Verity.ContractState) :
+    Verity.ContractState :=
+  { childWorld with
+    memory := callerWorld.memory
+    byteMemory := callerWorld.byteMemory
+    calldata := callerWorld.calldata
+    calldataSize := callerWorld.calldataSize
+    selector := callerWorld.selector
+    returndata := callerWorld.returndata
+    rawReturndata := callerWorld.rawReturndata }
+
+/-- Build the child frame's initial `ContractState` for an in-place self-`delegatecall`:
+preserves `sender`, `msgValue`, `thisAddress`, `txOrigin`, block/tx env, persistent and
+transient storage, storage arrays, logs, balance, and account world, while isolating child
+memory/returndata and swapping `(calldata, calldataSize, selector)` to the subcall payload. -/
+def selfDelegateChildWorld (callerWorld : Verity.ContractState)
+    (selector : Nat) (args : List Nat) (payloadSize : Nat) : Verity.ContractState :=
+  { callerWorld with
+    memory := fun _ => 0
+    byteMemory := DenoteMemory.Memory.empty
+    calldataSize := Verity.Core.Uint256.ofNat payloadSize
+    calldata := args
+    selector := selector
+    returndata := []
+    rawReturndata := none }
+
+/-- Interpret a self-`delegatecall` child's `StmtOutcome`: commits on explicit return/stop,
+rolls back to `callerWorld` with exact revert bytes on `.revertWithData`, and fails closed
+on `.continue` or payload-free `.revert`. -/
+def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
+    StmtOutcome → Except String (Bool × Verity.ContractState × List UInt8)
+  | .continue _ => .error "self-delegatecall child fell through without an explicit return"
+  | .stop final =>
+      if final.observedStop then
+        .ok (true, commitSelfDelegateWorld callerWorld final.world, [])
+      else match final.observedReturnWords with
+      | none => .error "self-delegatecall child stopped without an explicit return observation"
+      | some words =>
+          .ok (true, commitSelfDelegateWorld callerWorld final.world, words.flatMap wordBytes)
+  | .return value final =>
+      .ok (true, commitSelfDelegateWorld callerWorld final.world, wordBytes value)
+  | .revert => .error "self-delegatecall child failed without an exact revert payload"
+  | .revertWithData bytes => .ok (false, callerWorld, bytes)
+
+/-- Default recursion-depth fuel for in-place self-`delegatecall` dispatch. -/
+def defaultSelfDelegateFuel : Nat := 8
+
+/-- Structurally terminating in-place self-`delegatecall` dispatcher for a `CompilationModel`.
+Dispatches `address(this).delegatecall(payload)` directly against `dispatchTable` with
+explicit recursion fuel. Fails closed (`.error`) if fuel is exhausted, if `selector` is
+ambiguous, or if a `< 4`-byte / unknown-selector payload hits a contract with fallback/receive.
+When no fallback/receive exists, `< 4`-byte payloads, unknown selectors, and ABI head/decode
+failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul). -/
+def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
+    (dispatchTable : List (Nat × FunctionSpec)) (hasFallbackOrReceive : Bool)
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0)
+    (byteCalls : ByteCallEnvironment := {}) : Nat → SelfDelegateHandler
+  | 0, _, _ => .error "self-delegatecall recursion depth exceeded"
+  | fuel + 1, payload, callerWorld =>
+      match decodeSubcallPayload payload with
+      | none =>
+          if hasFallbackOrReceive then
+            .error "self-delegatecall fallback/receive dispatch unsupported"
+          else
+            .ok (false, callerWorld, [], [])
+      | some (selector, args) =>
+          match dispatchTable.filter (·.1 == selector) with
+          | [] =>
+              if hasFallbackOrReceive then
+                .error "self-delegatecall fallback/receive dispatch unsupported"
+              else
+                .ok (false, callerWorld, [], [])
+          | [(_, fn)] =>
+              let minHead := paramHeadSizeList (fn.bindingParams.map (·.ty))
+              if !fn.bindingParams.isEmpty && payload.length < 4 + minHead then
+                .ok (false, callerWorld, [], [])
+              else
+                match bindExternalParams selector fn.bindingParams args with
+                | none => .ok (false, callerWorld, [], [])
+                | some bindings =>
+                    let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
+                    let childHandler := buildSelfDelegateHandler oracle spec dispatchTable
+                      hasFallbackOrReceive immutables byteCalls fuel
+                    let childState : DenoteState :=
+                      { world := childWorld
+                        immutable := immutables
+                        bindings := bindings
+                        selector := selector
+                        errors := spec.errors
+                        byteCallAdversary := byteCalls.adversary
+                        byteCallGas := byteCalls.gas
+                        selfDelegate := some childHandler }
+                    let outcome := execStmtList oracle (effectiveFields spec) childState fn.body
+                    match selfDelegateChildOutcome callerWorld outcome with
+                    | .ok (ok, postWorld, data) => .ok (ok, postWorld, data, [])
+                    | .error msg => .error msg
+          | _ :: _ :: _ => .error "ambiguous self-delegatecall selector"
+
 /-- Canonical denotation of an external function of the deep model.
 Mirrors `SourceSemantics.interpretFunction` with the event-less statement
 semantics (see header note 2). -/
@@ -2606,7 +2763,8 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
             externalCallPostWorld := externalCallPostWorld,
             externalCallRevertData := externalCallRevertData,
             byteCallAdversary := byteCalls.adversary,
-            byteCallGas := byteCalls.gas }
+            byteCallGas := byteCalls.gas,
+            selfDelegate := byteCalls.selfDelegate }
           fn.body with
       | .continue state => successResult oracle spec state.world none
       | .stop state =>

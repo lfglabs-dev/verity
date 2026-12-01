@@ -276,6 +276,20 @@ MUTANTS = {
         'true &&',
         guard_check_case('Contracts/SolidityImportSmoke/PostCallStateAccessChecks.lean',
                          '!onlyClosedCallStateWindows')),
+    # 3. Dropping the no-persistent-write-or-log guard in `onlySelfDelegatePostCheckWindows`
+    #    causes the classifier `#guard` on `[selfDelegateStmt, persistentWrite]` to fail.
+    'transport-self-delegate-post-persistent-write': (TRANSPORT,
+        'noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&',
+        'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/SelfDelegateBatchChecks.lean',
+                         '!onlySelfDelegatePostCheckWindows')),
+    # 4. Erasing arbitrary-target `YulMemoryDelegateCall` instead of `.contractAddress`-only
+    #    `isClosedSelfDelegateStmt` causes `[foreignDelegateStmt, transientReset]` to pass.
+    'transport-self-delegate-target-check': (TRANSPORT,
+        'if isClosedSelfDelegateStmt s then .letVar (mod.resultVars.headD "") (.literal 0)',
+        'if isClosedSelfDelegateCall mod then .letVar (mod.resultVars.headD "") (.literal 0)',
+        guard_check_case('Contracts/SolidityImportSmoke/SelfDelegateBatchChecks.lean',
+                         '!onlySelfDelegatePostCheckWindows')),
     # External `try` with typed catch clauses (#2700): each mutant must fail an Anvil-derived
     # observation `#guard` of `TryCatchClauseChecks.lean`.
     # `Error(string)` decoding starts at 0x43 bytes instead of 0x44 (a 67-byte payload with a
