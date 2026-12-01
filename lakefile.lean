@@ -94,6 +94,9 @@ lean_lib «SolidityImportSmoke» where
 @[default_target]
 lean_lib «Compiler» where
   globs := #[.andSubmodules `Compiler]
+  -- `Compiler/SolidityImport/Import.c` is ~64 MB; clang/gcc `-O3`/`-O1` exceeds 60m
+  -- on that single TU, while `-O0` compiles in ~28s and still runs natively (#3042).
+  moreLeancArgs := #["-O0"]
 
 -- Negative/positive control fixtures for `UnionAxiomsControls.lean`, kept under
 -- a dot-prefixed directory (`scripts/.assurance_fixtures`) so Turbo-Lean's
@@ -180,6 +183,15 @@ lean_exe «compiler-main-test» where
 -- its `.olean` at run time, so that module must be built first.
 lean_exe «importer-digest-test» where
   root := `Compiler.SolidityImport.SourceDigestTest
+
+-- Native Solidity import compatibility survey CLI (#3042).
+-- Target name avoids Lean keywords (e.g. `import`: Turbo-Lean's static Lake gate
+-- scans target names token by token); `exeName` emits `.lake/build/bin/verity-import-check`.
+@[default_target]
+lean_exe «verity-importer-check» where
+  exeName := "verity-import-check"
+  root := `Compiler.ImportCheckMain
+  supportInterpreter := true
 
 -- Emits the canonical storage-layout audit artifact (#1897). Lives at the
 -- package root because it imports both Compiler and Contracts, which the
