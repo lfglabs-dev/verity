@@ -855,44 +855,53 @@ def regressionModules : List String :=
     , "Contracts.ProxyUpgradeabilityLayoutIncompatibleSmoke"
     ]
 
-/-- Import `regressionModules` once, before the phase's first `--module` load.
-`loadSpecsFromModules` then reuses that one environment for every later load in
-the process (each requests a subset of it). Without this, each switch between
-modules re-imported the `Contracts` cone and kept ~3 GB more: `gates` reached
-~12 GB and `mechanics` was OOM-killed in CI. -/
-unsafe def preloadRegressionModules : IO Unit := do
-  match ← Compiler.ModuleInput.loadSpecsFromRawModules regressionModules with
-  | .ok _ => pure ()
-  | .error err => throw (IO.userError s!"✗ preload of the regression modules failed: {err}")
-
-/-- Run `body` and fail if it imported modules after `preloadRegressionModules`
-(or at all, when `preload` is false): a test whose `--module` is missing from
-`regressionModules` would bring back the per-load re-import. -/
-unsafe def withBoundedImports (name : String) (preload : Bool) (body : IO Unit) : IO Unit := do
-  if preload then preloadRegressionModules
+/-- Run `body` (optionally after `preload`) and fail if `body` imported modules.
+A test whose `--module` is missing from `regressionModules` would bring back
+the per-load re-import (~3 GiB per switch). -/
+private def withBoundedImports
+    (name : String) (preload : Option (IO Unit)) (body : IO Unit) : IO Unit := do
+  if let some runPreload := preload then runPreload
   let before ← Compiler.ModuleInput.importCount
   body
   let after ← Compiler.ModuleInput.importCount
   if after != before then
-    throw (IO.userError
-      s!"✗ {name}: {after - before} module import(s) after the preload; add the module to `regressionModules`")
-  IO.println s!"✓ {name}: no module import after the preload"
+    let detail :=
+      if preload.isSome then
+        " after the preload; add the module to `regressionModules`"
+      else
+        " (expected none)"
+    throw (IO.userError s!"✗ {name}: {after - before} module import(s){detail}")
+  let status :=
+    if preload.isSome then "no module import after the preload" else "no module imports"
+  IO.println s!"✓ {name}: {status}"
+  (← IO.getStdout).flush
 
 /-- All phases in one process: local convenience entry point. CI invokes the
 phases individually (see `runPhase`) to keep peak memory bounded. -/
 unsafe def runTests : IO Unit := do
-  withBoundedImports "flags" false runFlagAndUnitTests
-  withBoundedImports "all phases" true do
+  -- Import `regressionModules` once before the first `--module` load so
+  -- `loadSpecsFromModules` reuses that one environment instead of re-importing
+  -- the `Contracts` cone (~3 GiB) on every module switch.
+  let preload : IO Unit := do
+    match ← Compiler.ModuleInput.loadSpecsFromRawModules regressionModules with
+    | .ok _ => pure ()
+    | .error err => throw (IO.userError s!"✗ preload of the regression modules failed: {err}")
+  withBoundedImports "flags" none runFlagAndUnitTests
+  withBoundedImports "all phases" (some preload) do
     runCompileModeTests
     runStrictGateTests
     runMechanicsAndProxyTests
 
 unsafe def runPhase (phase : String) : IO UInt32 := do
+  let preload : IO Unit := do
+    match ← Compiler.ModuleInput.loadSpecsFromRawModules regressionModules with
+    | .ok _ => pure ()
+    | .error err => throw (IO.userError s!"✗ preload of the regression modules failed: {err}")
   match phase with
-  | "flags" => withBoundedImports phase false runFlagAndUnitTests; pure 0
-  | "compile" => withBoundedImports phase true runCompileModeTests; pure 0
-  | "gates" => withBoundedImports phase true runStrictGateTests; pure 0
-  | "mechanics" => withBoundedImports phase true runMechanicsAndProxyTests; pure 0
+  | "flags" => withBoundedImports phase none runFlagAndUnitTests; pure 0
+  | "compile" => withBoundedImports phase (some preload) runCompileModeTests; pure 0
+  | "gates" => withBoundedImports phase (some preload) runStrictGateTests; pure 0
+  | "mechanics" => withBoundedImports phase (some preload) runMechanicsAndProxyTests; pure 0
   | _ =>
     IO.eprintln s!"unknown phase '{phase}'; expected flags|compile|gates|mechanics"
     pure 2
