@@ -200,18 +200,19 @@ solidity_import boolCase from "Contracts/SolidityImportSmoke" entry "YulSwitchRe
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:41:17: YulForLoop: [solidity-import:unsupported] unsupported Yul statement YulForLoop
-closure: LoopArmC.run
-for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
+error: YulSwitchRejections.sol:41:17: YulFunctionDefinition: [solidity-import:unsupported] unsupported Yul statement YulFunctionDefinition
+closure: FunctionDefinitionArmC.run
+function double(v) -> d { d := add(v, v) }
 -/
 #guard_msgs in
-solidity_import loopArm from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
+solidity_import functionDefinitionArm from "Contracts/SolidityImportSmoke"
+  entry "YulSwitchRejections.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
-  contract LoopArmC
+  contract FunctionDefinitionArmC
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:57:13: YulFunctionCall: [solidity-import:unsupported] Yul revert with revert data is supported only for a literal range below 0x40 that this Yul block wrote on every path
+error: YulSwitchRejections.sol:58:13: YulFunctionCall: [solidity-import:unsupported] Yul revert with revert data is supported only for a literal range below 0x40 that this Yul block wrote on every path
 closure: ConditionalRevertDataC.run
 revert(0x1c, 4)
 -/
@@ -222,7 +223,7 @@ solidity_import conditionalRevert from "Contracts/SolidityImportSmoke" entry "Yu
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:68:27: YulFunctionCall: [solidity-import:unsupported] code length of an account that may be the executing contract is unsupported
+error: YulSwitchRejections.sol:69:27: YulFunctionCall: [solidity-import:unsupported] code length of an account that may be the executing contract is unsupported
 closure: CodeReadArmC.run
 extcodesize(address())
 -/

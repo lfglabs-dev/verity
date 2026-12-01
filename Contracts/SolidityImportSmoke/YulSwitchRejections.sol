@@ -30,15 +30,16 @@ contract BoolCaseC {
     }
 }
 
-// A loop in an arm is a statement the importer does not lower at all; it fails inside the arm
-// whether or not the selector selects it.
-contract LoopArmC {
+// A Yul function definition in an arm is a statement the importer does not lower at all; it
+// fails inside the arm whether or not the selector selects it.
+contract FunctionDefinitionArmC {
     function run(uint256 x) external pure returns (uint256 r) {
         assembly {
             switch x
             case 0 { r := 1 }
             case 1 {
-                for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
+                function double(v) -> d { d := add(v, v) }
+                r := double(r)
             }
             default { r := 2 }
         }
