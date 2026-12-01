@@ -33,7 +33,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ValueFreeLo
   contract ValueFreeLowLevelCallFixture
   function forward(address,bytes)
   function delegated(address,bytes)
-  function strictBool(address,bytes)
+  function strictBool(address,address,uint256)
   function fire(address,bytes)
   function probe(address,bytes)
   function remember(address,bytes)
@@ -143,6 +143,9 @@ private def observe (name : String) (args : List Nat) :
 /-- `CallHelpers.ReturnedFalse()` selector: `0xb1333217`. -/
 private def returnedFalseBytes : List UInt8 := [0xb1, 0x33, 0x32, 0x17]
 
+/-- `ValueFreeLowLevelCallFixture.StrictFalse()` selector: `0xf29d7220`. -/
+private def strictFalseBytes : List UInt8 := [0xf2, 0x9d, 0x72, 0x20]
+
 /-- `CallHelpers.EmptyError()` selector: `0x4f3d7def`. -/
 private def emptyErrorBytes : List UInt8 := [0x4f, 0x3d, 0x7d, 0xef]
 
@@ -201,10 +204,13 @@ private def payload : List Nat := bytesTail [0x11, 0x22, 0x33]
 #guard observe "delegated" ([revertEmptyTarget, 64] ++ payload) ==
   some (false, emptyErrorBytes, 0, 0, 0)
 
--- A strict validation does not accept empty returndata: `abi.decode` of a buffer shorter than
--- one word reverts with no data, where the two-statement sequence accepts it as `true`.
-#guard observe "strictBool" ([silentTarget, 64] ++ payload) == some (false, [], 0, 0, 0)
-#guard observe "strictBool" ([trueTarget, 64] ++ payload) == some (true, [], 0, 0, 0)
+-- A strict validation over the two-statement sequence's own payload: an empty answer is not
+-- accepted (`abi.decode` of a buffer shorter than one word reverts with no data) where that
+-- sequence accepts it as `true`, and a `false` word reverts with the caller's own error.
+#guard observe "strictBool" [silentTarget, 0x11, 7] == some (false, [], 0, 0, 0)
+#guard observe "strictBool" [trueTarget, 0x11, 7] == some (true, [], 0, 0, 0)
+#guard observe "strictBool" [falseWordTarget, 0x11, 7] ==
+  some (false, strictFalseBytes, 0, 0, 0)
 
 -- Only the success bit is bound: nothing reverts, the flag is returned as-is, and a
 -- successful call that returns a `false` word is still a success.

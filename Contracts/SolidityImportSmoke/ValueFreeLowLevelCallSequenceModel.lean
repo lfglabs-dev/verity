@@ -13,7 +13,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ValueFreeLo
   contract ValueFreeLowLevelCallFixture
   function forward(address,bytes)
   function delegated(address,bytes)
-  function strictBool(address,bytes)
+  function strictBool(address,address,uint256)
   function fire(address,bytes)
   function probe(address,bytes)
   function remember(address,bytes)

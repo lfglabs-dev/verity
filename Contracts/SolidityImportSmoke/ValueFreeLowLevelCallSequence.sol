@@ -57,6 +57,8 @@ library CallHelpers {
 }
 
 contract ValueFreeLowLevelCallFixture {
+    error StrictFalse();
+
     uint256 private calls;
     uint256 private writes;
     uint256 private remembered;
@@ -80,12 +82,19 @@ contract ValueFreeLowLevelCallFixture {
         writes += 1;
     }
 
-    /// A strict optional-bool validation: empty returndata is *not* accepted, so this root
-    /// diverges from the two-statement Solady/OpenZeppelin sequence on an empty answer.
-    function strictBool(address target, bytes calldata payload) external {
-        (bool success, bytes memory data) = target.call(payload);
-        if (!success) CallHelpers.revertBytes(data);
-        if (!abi.decode(data, (bool))) revert CallHelpers.ReturnedFalse();
+    /// The two-statement sequence's shape with a strict optional-bool validation: the payload is
+    /// the same `abi.encodeCall` and the failure is forwarded inline, so only the missing
+    /// `returndata.length == 0` escape separates it from that sequence. An empty answer is
+    /// therefore rejected here and accepted there.
+    function strictBool(address target, address to, uint256 amount) external {
+        (bool success, bytes memory data) =
+            target.call(abi.encodeCall(ITarget.ping, (to, amount)));
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(data, 0x20), mload(data))
+            }
+        }
+        require(abi.decode(data, (bool)), StrictFalse());
     }
 
     /// Only the success bit is bound; nothing reverts by itself.
