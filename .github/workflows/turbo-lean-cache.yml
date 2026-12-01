@@ -51,7 +51,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 1773327a432f7f6e0de8a2372a5b062fbbb66ad2 # main 2026-11-30 (#532 merge)
+  TURBO_LEAN_COMMIT: 4e01cdb752db64e05dbf899e01ad65d8633d7c47 # main 2026-12-01 (#576 merge)
 
 jobs:
   turbo-lean-verify:
@@ -106,7 +106,7 @@ jobs:
         run: python3 scripts/generate_print_axioms.py
 
       - name: Run turbo-lean CAS Import, Shard Check & GDSF GC
-        uses: Th0rgal/turbo-lean@1773327a432f7f6e0de8a2372a5b062fbbb66ad2 # main 2026-11-30 (#532 merge)
+        uses: Th0rgal/turbo-lean@4e01cdb752db64e05dbf899e01ad65d8633d7c47 # main 2026-12-01 (#576 merge)
         with:
           project-dir: "."
           command: "check"
