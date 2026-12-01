@@ -299,6 +299,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('stateful-comparison-struct-map-rhs-rejections', ['-m',
         'solidity_differential.check_stateful_comparison_and_struct_map_rhs_rejections',
         '--output', str(output / 'stateful-comparison-struct-map-rhs-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'stateful-binary-call-args{suffix}', ['-m',
+            'solidity_differential.check_stateful_binary_and_call_args', *flags,
+            '--transactions', str(capped('check_stateful_binary_and_call_args', transactions, 64)),
+            '--seed', str(seed), '--output', str(output / f'stateful-binary-call-args{suffix}')]))
+    checks.append(('stateful-binary-call-args-rejections', ['-m',
+        'solidity_differential.check_stateful_binary_and_call_args_rejections',
+        '--output', str(output / 'stateful-binary-call-args-rejections')]))
     # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
     for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
                  'call-value-then-foreach-storage-read-observed', 'call-value-then-value-loop', 'value-call-then-write',

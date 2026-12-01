@@ -7,7 +7,7 @@ Verifies fail-closed located diagnostics for unsupported near-misses:
 4. Converting a dynamic struct-array element `S calldata` to `S memory` (`calldata-to-memory conversion of a dynamic struct-array element is outside this slice`);
 5. `abi.encodePacked(uint8[] memory)` (`abi.encodePacked of uint8[] memory is outside this slice`);
 6. `abi.encodePacked(bytes32[] memory, mutatingSibling)` (`memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported`);
-7. Multi-argument helper call with a stateful argument beside a writable local (`stateful helper call arguments require explicit evaluation-order support`).
+7. Multi-argument helper call with a stateful argument beside a memory-array sibling (`stateful helper call arguments require explicit evaluation-order support`).
 """
 import argparse
 import json
@@ -121,7 +121,7 @@ contract RejectFixture {
         '[solidity-import:unsupported] memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported',
     ),
     (
-        'stateful-helper-arg-beside-writable-local',
+        'stateful-helper-arg-beside-memory-array',
         '''// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 contract RejectFixture {
@@ -130,13 +130,12 @@ contract RejectFixture {
         counter += 1;
         return counter;
     }
-    function _combine(uint256 a, uint256 b) private pure returns (uint256) {
-        return a + b;
+    function _combine(bytes32[] memory xs, uint256 b) private pure returns (uint256) {
+        return xs.length + b;
     }
-    function entry(uint256 x) external returns (uint256) {
-        uint256 y = x;
-        y += 1;
-        return _combine(y, _bump());
+    function entry(uint256 n) external returns (uint256) {
+        bytes32[] memory xs = new bytes32[](n);
+        return _combine(xs, _bump());
     }
 }
 ''',

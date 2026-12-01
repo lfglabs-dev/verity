@@ -621,7 +621,8 @@ contract C {
     }
 }
 ''', ['run(uint256)']),
-    # `total + bump()`: legacy reads `total` after the call, via-IR before it.
+    # `total + bump()`: lowered in pipeline order (#3050: via-IR pre-call, legacy post-call) for
+    # every state-variable count; bitwise `|` with a stateful operand keeps rejecting on both.
     inline('stateful-call-state-operand', '''contract C {
     uint256 private total;
 
@@ -635,7 +636,25 @@ contract C {
         return total + bump(5);
     }
 }
+''', ['run(uint256)']),
+    inline('stateful-call-bitwise-operand', '''contract C {
+    uint256 private total;
+
+    function bump(uint256 by) internal returns (uint256) {
+        total = total + by;
+        return total;
+    }
+
+    function run(uint256 x) external returns (uint256) {
+        total = x;
+        return total | bump(5);
+    }
+}
 ''', ['run(uint256)'], expect='same-rejection'),
+    fixture('fixture-stateful-binary-and-call-args',
+            'Contracts/SolidityImportSmoke/StatefulBinaryAndCallArgsOneSlot.sol',
+            'StatefulBinaryAndCallArgsOneSlot',
+            ['scaleDown(uint256)', 'scaleUp(uint256)', 'pairOrder(uint256)']),
     # Checked binary operations and conditionals in unordered `checkEncodingScalar` positions
     # (#2830): the A/B/C fixture, dedicated binary and conditional sweeps across every unordered
     # caller, and encoding-time validation sibling rejections.

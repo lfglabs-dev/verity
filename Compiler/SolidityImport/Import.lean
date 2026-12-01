@@ -2031,6 +2031,91 @@ private def captureAssignedValue (value : Val) : M Val := do
   let captured ← fresh
   pure { pre := value.pre.push (.letVar captured value.expr), expr := .localVar captured }
 
+/-- Whether a Yul AST node invokes an external call or contract-creation builtin. -/
+private def yulNonInternalCallIn : Nat → Json → Bool
+  | 0, _ => true
+  | _ + 1, .null => true
+  | fuel + 1, .arr xs => xs.any (yulNonInternalCallIn fuel)
+  | fuel + 1, .obj o =>
+      let own := optStr (.obj o) "nodeType" == some "YulFunctionCall" &&
+        (((field? (.obj o) "functionName").bind (optStr · "name")).any fun name =>
+          ["call", "callcode", "delegatecall", "staticcall", "create", "create2"].contains name)
+      own || o.foldl (fun found _ child =>
+        found || ((child matches .obj _ | .arr _) && yulNonInternalCallIn fuel child)) false
+  | _, _ => false
+
+/-- Fuel-bounded check for external, linked-library `DELEGATECALL`, bare low-level, or
+contract-creation calls inside `j` or transitively inside any internal function or modifier
+reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers. -/
+private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux fuel · env seen)
+  | fuel + 1, .obj o, env, seen =>
+      let j := Json.obj o
+      let kind := optStr j "nodeType"
+      let checkFnTarget (targetId : Nat) : Bool :=
+        if seen.contains targetId then false
+        else match env.funs.find? targetId with
+          | none => true
+          | some fn =>
+              let modHas := match field? fn "modifiers" with
+                | some (.arr ms) => ms.any fun m =>
+                    let argHas := nonInternalCallInAux fuel m env (targetId :: seen)
+                    let mid? := (field? m "modifierName").bind (field? · "referencedDeclaration")
+                      |>.bind (·.getNat?.toOption)
+                    let bodyHas := match mid?, mid?.bind env.modifiers.find? with
+                      | some mid, some modDecl =>
+                          if seen.contains mid then false
+                          else nonInternalCallInAux fuel ((field? modDecl "body").getD .null)
+                            env (mid :: targetId :: seen)
+                      | _, _ => true
+                    argHas || bodyHas
+                | _ => false
+              let bodyNode := (field? fn "body").getD .null
+              let bodyHas := if bodyNode.isNull then false
+                else nonInternalCallInAux fuel bodyNode env (targetId :: seen)
+              modHas || bodyHas
+      let own :=
+        if kind == some "InlineAssembly" then
+          yulNonInternalCallIn fuel ((field? j "AST").getD .null)
+        else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          let callee := (field? j "expression").getD .null
+          let calleeKind := optStr callee "nodeType"
+          let tyId := (field? callee "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
+          if calleeKind == some "NewExpression" || calleeKind == some "FunctionCallOptions" ||
+              tyId.startsWith "t_function_external_" ||
+              tyId.startsWith "t_function_delegatecall_" ||
+              tyId.startsWith "t_function_bare" ||
+              tyId.startsWith "t_function_creation_" ||
+              tyId.startsWith "t_function_transfer_" ||
+              tyId.startsWith "t_function_send_" then
+            true
+          else if tyId.startsWith "t_function_internal_" then
+            match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+            | none => true
+            | some id =>
+                match env.fnPtrs.find? id with
+                | some (.direct fid) => checkFnTarget fid
+                | some (.branch _ tFid fFid) => checkFnTarget tFid || checkFnTarget fFid
+                | none =>
+                    match effectCallTarget? env seen callee id with
+                    | some targetId => checkFnTarget targetId
+                    | none => true
+          else
+            false
+        else if kind == some "BinaryOperation" || kind == some "UnaryOperation" then
+          match (field? j "function").bind (·.getNat?.toOption) with
+          | some id =>
+              checkFnTarget ((resolveInContracts env env.linearizedBases.toList id).getD id)
+          | none => false
+        else false
+      own || o.foldl (fun found _ child =>
+        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux fuel child env seen)) false
+  | _, _, _, _ => false
+
+private def nonInternalCallIn (j : Json) (env : Env) : Bool :=
+  nonInternalCallInAux 2048 j env []
+
 private def cleanHelperResultExpr (ty : String) (v : Val) : Expr :=
   if ty == "bool" then
     match v.expr with
@@ -8112,7 +8197,15 @@ private partial def lowerBinary (j : Json) : M Val := do
     !memoryWriteOrderHazard leftNode rightNode env
   let hasStatefulComparison := !env.forwardingBytesTuple && admittedComparison &&
     (statefulCallIn leftNode env || statefulCallIn rightNode env)
-  let admittedCall := admittedComparison ||
+  let admittedArithmetic := ["+", "-", "*", "/", "%"].contains op &&
+    ((field? j "function").bind (·.getNat?.toOption)).isNone &&
+    !assignmentIn leftNode && !assignmentIn rightNode &&
+    !memoryWriteOrderHazard leftNode rightNode env &&
+    !nonInternalCallIn leftNode env && !nonInternalCallIn rightNode env
+  let hasStatefulArithmetic := !env.forwardingBytesTuple && admittedArithmetic &&
+    (statefulCallIn leftNode env || statefulCallIn rightNode env)
+  let hasStatefulOrdered := hasStatefulComparison || hasStatefulArithmetic
+  let admittedCall := admittedComparison || admittedArithmetic ||
     ((op == "==" || op == "!=") && !env.admittedInterfaceCalls.isEmpty &&
     ((((field? (unparenJson leftNode) "id").bind (·.getNat?.toOption)).any env.admittedInterfaceCalls.contains &&
       !statefulCallIn rightNode env && !assignmentIn rightNode) ||
@@ -8144,7 +8237,7 @@ private partial def lowerBinary (j : Json) : M Val := do
       failAt j "memory-writing helper operands require explicit evaluation-order support"
   let commonTy := (field? j "commonType").bind (optStr · "typeString") |>.getD ""
   let (initLeft, initRight) ←
-    if hasStatefulComparison && !env.viaIR then do
+    if hasStatefulOrdered && !env.viaIR then do
       let r ← lowerExprAs commonTy rightNode
       let l ← lowerExprAs commonTy leftNode
       pure (l, r)
@@ -8162,7 +8255,7 @@ private partial def lowerBinary (j : Json) : M Val := do
     -- A literal has no effects to order; leave its empty prelude intact for
     -- checked exponentiation and other constant-sensitive lowerings.
     -- An overloaded operator is a positional function call on both pipelines.
-    if !hasStatefulComparison && !env.viaIR &&
+    if !hasStatefulOrdered && !env.viaIR &&
         ((field? j "function").bind (·.getNat?.toOption)).isNone &&
         !right.pre.isEmpty && !isConstLiteralVal left then
       let b ← atom right
@@ -8241,6 +8334,17 @@ private partial def lowerBinary (j : Json) : M Val := do
     return { v with expr := cleanHelperResultExpr ty v }
   left ← operand leftNode left
   right ← operand rightNode right
+  if hasStatefulArithmetic then
+    if env.viaIR then
+      let leftCap ← captureAssignedValue left
+      let rightCap ← captureAssignedValue right
+      left := { pre := leftCap.pre ++ rightCap.pre, expr := leftCap.expr }
+      right := { pre := #[], expr := rightCap.expr }
+    else
+      let rightCap ← captureAssignedValue right
+      let leftCap ← captureAssignedValue left
+      left := { pre := rightCap.pre ++ leftCap.pre, expr := leftCap.expr }
+      right := { pre := #[], expr := rightCap.expr }
   if rawArithmetic && (common.startsWith "uint" || (signedBitsOf common).isSome) then
     let bin := if op == "+" then Expr.add else if op == "-" then Expr.sub else Expr.mul
     return ← cmp bin left right
@@ -12060,6 +12164,18 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (field? j "reorderedScalarArguments" == some (.bool true) &&
       (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1) ||
     (nodes.filter (fun n => !pureImmutableScalarLeaf n)).size == 1)
+  let isScalarCallArg := fun (n : Json) =>
+    ((field? (unparenJson n) "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
+      (localParamType ty).isSome || env.userValueTypes.contains ty || ty.startsWith "int_const"
+  let hasArgMemoryHazard := (List.range nodes.size).any fun a =>
+    (List.range nodes.size).any fun b =>
+      a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  let orderedStatefulArgs := !env.forwardingBytesTuple && directHelper &&
+    field? j "reorderedScalarArguments" != some (.bool true) &&
+    nodes.size > 1 && receiver?.isNone &&
+    nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
+    !nonInternalCallIn j env && !hasArgMemoryHazard &&
+    nodes.all isScalarCallArg
   let mut vals : Array CallArg := #[]
   for arg in nodes do
     let argTy ← mType arg
@@ -12090,7 +12206,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         -- arguments) has no sibling to order against: both pipelines run it, then bind its
         -- value and enter the callee, which is the lowering's order for any state-variable
         -- count (a branching function pointer's condition is already bound to a local).
-        unless nodes.size == 1 do
+        unless nodes.size == 1 || orderedStatefulArgs do
           failAt arg "stateful helper call arguments require explicit evaluation-order support"
     if nodes.size > 1 && assignmentIn arg && !sequence then
       failAt arg "assignment expression in multi-argument call requires explicit evaluation-order support"
@@ -12405,8 +12521,19 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         let binding ← fresh
         vals := vals.push (.scalar { pre := val.pre.push (.letVar binding val.expr),
                                      expr := .localVar binding })
+      else if orderedStatefulArgs && !(val.pre.isEmpty && (val.expr matches .literal _)) then
+        let captured ← captureAssignedValue val
+        vals := vals.push (.scalar captured)
       else
         vals := vals.push (.scalar val)
+  if orderedStatefulArgs then
+    if let some firstIdx := vals.findIdx? (fun | .scalar s => !s.pre.isEmpty | _ => false) then
+      let orderedArgPre := vals.foldl
+        (fun acc v => match v with | .scalar s => acc ++ s.pre | _ => acc) #[]
+      vals := vals.zipIdx.map fun (v, idx) =>
+        match v with
+        | .scalar s => .scalar { s with pre := if idx == firstIdx then orderedArgPre else #[] }
+        | other => other
   pure vals
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do

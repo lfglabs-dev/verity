@@ -68,6 +68,18 @@ MUTANTS.update({
     'import-logical-and-branch': ('then Stmt.ite a.expr rhs.toList []', 'then Stmt.ite a.expr [] rhs.toList'),
     'import-logical-or-branch': ('else Stmt.ite a.expr [] rhs.toList', 'else Stmt.ite a.expr rhs.toList []'),
     'import-logical-initial-value': ('a.pre.push (.letVar dest a.expr)', 'a.pre.push (.letVar dest (.logicalNot a.expr))'),
+    # Swaps pipeline evaluation order of arithmetic binary ops with stateful internal helpers (#3050).
+    'import-stateful-binary-swap-order': (
+        '  if hasStatefulArithmetic then\n    if env.viaIR then\n',
+        '  if hasStatefulArithmetic then\n    if !env.viaIR then\n'),
+    # Drops pre-call letVar capture of the left operand before a stateful right operand (#3050).
+    'import-stateful-binary-drop-hoist': (
+        '  if hasStatefulArithmetic then\n    if env.viaIR then\n      let leftCap ← captureAssignedValue left\n',
+        '  if hasStatefulArithmetic then\n    if env.viaIR then\n      let leftCap := left\n'),
+    # Reverses positional scalar argument evaluation order on stateful multi-arg helper calls (#3050).
+    'import-stateful-call-args-swap-order': (
+        '      let orderedArgPre := vals.foldl\n        (fun acc v => match v with | .scalar s => acc ++ s.pre | _ => acc) #[]\n',
+        '      let orderedArgPre := vals.foldl\n        (fun acc v => match v with | .scalar s => s.pre ++ acc | _ => acc) #[]\n'),
 })
 
 
@@ -1458,6 +1470,8 @@ def run(directory, output, name):
         fixture = "MappingSequence"
     if name.startswith("import-logical-"):
         fixture = "ShortCircuitSequence"
+    if name.startswith(("import-stateful-binary-", "import-stateful-call-args-")):
+        fixture = "StatefulBinaryCallArgsSequence"
     if name.startswith('import-if-'):
         fixture = 'IfElseSequence'
     if name.startswith(('import-event-', 'observe-event-')) and name != 'observe-event-signed-narrow':
@@ -1520,6 +1534,13 @@ def run(directory, output, name):
         argv[argv.index('--transactions') + 1] = '16'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--change-prefix', *map(str, [0, 1, 499, 500, 501, 999, 1000, 1499, (1 << 256) - 1])])
+    if fixture == 'StatefulBinaryCallArgsSequence':
+        # Modes 0..5 deterministic prefix: mode 0 (`stored * _stepAdd(10)`) kills both
+        # `import-stateful-binary-swap-order` and `import-stateful-binary-drop-hoist`, and
+        # mode 4 (`_combine(stored, _stepAdd(5))`) kills `import-stateful-call-args-swap-order`.
+        argv[argv.index('--transactions') + 1] = '16'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 5, 6, 10])])
     if fixture == 'PushLengthBoundSequence':
         # Raise the three lengths to 2^64 - 2, then two pushes succeed and the next ones
         # panic, for values (x % 4 == 1), struct pairs (2) and empty structs (3). A witness
@@ -2667,14 +2688,17 @@ contract C {
 ''')
     else:
         argument = name.endswith('argument-guard')
-        expression = 'add(bump(), bump())' if argument else 'bump() + bump()'
+        expression = 'bump().add(bump())' if argument else 'bump() | bump()'
         diagnostic = ('stateful helper call arguments require explicit evaluation-order support'
                       if argument else 'stateful helper operands require explicit evaluation-order support')
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+library L {
+ function add(uint256 a, uint256 b) internal pure returns (uint256) { return a + b; }
+}
 contract C {
+ using L for uint256;
  uint256 value;
  function bump() internal returns (uint256) { value = value + 1; return value; }
- function add(uint256 a, uint256 b) internal pure returns (uint256) { return a + b; }
  function checked(uint256) external returns (uint256) { return ''' + expression + '''; }
 }
 ''')
