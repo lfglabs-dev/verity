@@ -46,7 +46,7 @@ contract MockSolvencyEngine is ISolvencyEngine {
 /// Self-contained fixture exercising in-place self-`delegatecall` batching with:
 /// - transient `_inBatch` flag + hashed-slot transient deferred-check queue + UDVT `nonReentrant`
 /// - `_isBatchable(bytes4)` selector gate excluding `executeBatch`
-/// - multi-scalar and struct+dynamic-bytes cookable actions with `msg.sender` preservation
+/// - multi-scalar and struct+dynamic-bytes batchable actions with `msg.sender` preservation
 /// - nested external `CALL` inside batched actions and post-loop deferred `STATICCALL` solvency checks
 /// - custom-error, `Error(string)`, and empty-revert bubbling with full persistent + transient rollback
 contract SelfDelegateBatchFixture {
@@ -200,5 +200,12 @@ contract SelfDelegateBatchFixture {
     function _isBatchable(bytes4 selector) private pure returns (bool) {
         return selector == this.deposit.selector || selector == this.borrow.selector
             || selector == this.failEmpty.selector || selector == this.failString.selector;
+    }
+
+    // Fail-closed control: linear slot 0 (< 2^128) via parameterized TransientSlot wrapper
+    // alongside a transient state variable must stay rejected.
+    function badLinearSlotRejected() external returns (bool) {
+        _inBatch = true;
+        return bytes32(uint256(0)).asBool().tload();
     }
 }
