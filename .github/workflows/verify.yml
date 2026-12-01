@@ -569,6 +569,44 @@ jobs:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
 
+      # Non-blocking R2 `.olean` cache upload on `push` to `main` (#3042).
+      # Runs AFTER workspace packaging so downstream jobs see `.lake/build`
+      # unchanged, adds 0s to PR CI, never exposes secrets to PRs/forks, and
+      # skips cleanly when `LAKE_CACHE_KEY` / `LAKE_CACHE_S3_ENDPOINT` are unset.
+      - name: Upload prebuilt Lake .olean cache to R2
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          LAKE_CACHE_KEY: ${{ secrets.LAKE_CACHE_KEY }}
+          LAKE_CACHE_S3_ENDPOINT: ${{ secrets.LAKE_CACHE_S3_ENDPOINT }}
+        run: |
+          if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]; then
+            echo "::notice::Skipping Lake R2 cache upload (LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured)."
+            exit 0
+          fi
+          toolchain_tag="$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
+          endpoint="${LAKE_CACHE_S3_ENDPOINT%/}"
+          export LAKE_ARTIFACT_CACHE=true
+          export LAKE_RESTORE_ARTIFACTS=true
+          export LAKE_CACHE_DIR="${RUNNER_TEMP}/lake-r2-cache"
+          export LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"
+          export LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"
+          mkdir -p "${LAKE_CACHE_DIR}"
+          lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl" \
+            Verity Contracts PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
+          lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
+            --scope="lfglabs-dev/verity/${toolchain_tag}"
+          evmyul_rev="$(python3 scripts/lake_cache_evmyul_mappings.py \
+            --cache-dir "${LAKE_CACHE_DIR}" \
+            --package evmyul \
+            --output "${RUNNER_TEMP}/evmyul-outputs.jsonl" \
+            --print-rev)"
+          if [ -n "${evmyul_rev}" ] && [ "$(wc -l < "${RUNNER_TEMP}/evmyul-outputs.jsonl")" -gt 1 ]; then
+            lake cache put "${RUNNER_TEMP}/evmyul-outputs.jsonl" \
+              --scope="lfglabs-dev/EVMYulLean/${toolchain_tag}" \
+              --rev="${evmyul_rev}"
+          fi
+
   route-build:
     # Routes the job groups that fan out after `build` (build-audits,
     # importer-differential, then import-mutations) right before GitHub creates

@@ -6,6 +6,38 @@ reach, into an ordinary Verity `CompilationModel`. The model runs on the same
 the imported code. The importer lives in `Compiler/SolidityImport/`; the
 Midnight pilot (`lfglabs-dev/morpho-midnight-verity`) is the reference user.
 
+## Fast start & native survey CLI
+
+On a fresh checkout, fetch prebuilt `.olean` mappings from Verity's public R2
+cache (`https://verity.lfg.rs`, no credentials required) before elaborating
+`solidity_import`:
+
+```sh
+lake cache get --mappings-only
+LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+```
+
+With `--mappings-only`, Lake downloads only the `.olean` closure your build
+touches and backtracks up to `--max-revs=100` commits if `HEAD` skipped CI
+(locally compiling only changed files).
+
+For fast native compatibility surveys (`collectUnsupported := true` by default)
+without running `Import.lean` inside Lean's bytecode interpreter, use the
+compiled `verity-import-check` CLI (or download a prebuilt binary from the
+rolling `cache-main` prerelease):
+
+```sh
+python3 scripts/setup_solc_import.py --all
+lake build verity-importer-check
+.lake/build/bin/verity-import-check ./my-foundry-repo
+.lake/build/bin/verity-import-check Contracts/SolidityImportSmoke/AbiCanonicality.sol --json
+```
+
+`verity-import-check` embeds its build Git SHA (printed by `--version`) and
+warns on `stderr` if local `Compiler/SolidityImport` or
+`Compiler/CompilationModel` sources differ from the commit that built the
+binary.
+
 ## Usage
 
 ```lean

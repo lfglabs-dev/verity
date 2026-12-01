@@ -1,0 +1,143 @@
+name: Importer Native CLI Cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Compiler/SolidityImport/**'
+      - 'Compiler/CompilationModel/**'
+      - 'Compiler/ImportCheckMain.lean'
+      - 'lean-toolchain'
+      - 'lakefile.lean'
+      - 'lake-cache.toml'
+      - '.github/workflows/importer-cli-cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: importer-cli-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-cli:
+    name: Build verity-import-check (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+          - target: darwin-arm64
+            os: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Install elan and pinned Lean toolchain
+        shell: bash
+        run: |
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+          export PATH="${HOME}/.elan/bin:${PATH}"
+          toolchain="$(tr -d '[:space:]' < lean-toolchain)"
+          elan toolchain install "${toolchain}"
+          elan default "${toolchain}"
+
+      - name: Fetch prebuilt Lake .olean cache (best-effort)
+        shell: bash
+        continue-on-error: true
+        run: |
+          toolchain_tag="$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
+          export LAKE_ARTIFACT_CACHE=true
+          export LAKE_RESTORE_ARTIFACTS=true
+          lake cache get --mappings-only || true
+          LAKE_CONFIG=./lake-cache.toml lake cache get \
+            --scope="lfglabs-dev/verity/${toolchain_tag}" \
+            --mappings-only || true
+
+      - name: Embed build Git SHA and build verity-import-check
+        shell: bash
+        run: |
+          python3 -c '
+          import os, pathlib
+          p = pathlib.Path("Compiler/ImportCheckMain.lean")
+          text = p.read_text(encoding="utf-8")
+          sha = os.environ["GITHUB_SHA"]
+          marker = "def embeddedBuildSha : String := \"dev\""
+          assert marker in text, "embeddedBuildSha marker not found"
+          p.write_text(text.replace(marker, f"def embeddedBuildSha : String := \"{sha}\"", 1), encoding="utf-8")
+          '
+          export LAKE_ARTIFACT_CACHE=true
+          export LAKE_RESTORE_ARTIFACTS=true
+          lake build verity-importer-check
+
+      - name: Package verity-import-check archive and checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          bin=".lake/build/bin/verity-import-check"
+          test -x "${bin}"
+          "${bin}" --version
+          archive="dist/verity-import-check-${{ matrix.target }}.tar.gz"
+          tar -czf "${archive}" -C .lake/build/bin verity-import-check
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "$(basename "${archive}")" > "$(basename "${archive}").sha256")
+          else
+            (cd dist && shasum -a 256 "$(basename "${archive}")" > "$(basename "${archive}").sha256")
+          fi
+
+      - name: Upload built CLI artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verity-import-check-${{ matrix.target }}
+          path: dist/
+          retention-days: 3
+
+  publish-cache-main:
+    name: Publish rolling cache-main prerelease
+    needs: build-cli
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built CLI artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: verity-import-check-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        shell: bash
+        run: |
+          cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Update rolling cache-main prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="Rolling native \`verity-import-check\` binaries built from \`main\` commit \`${GITHUB_SHA}\`."
+          if gh release view cache-main >/dev/null 2>&1; then
+            gh release edit cache-main \
+              --target "${GITHUB_SHA}" \
+              --notes "${notes}"
+            gh release upload cache-main release-assets/* --clobber
+          else
+            gh release create cache-main release-assets/* \
+              --prerelease \
+              --target "${GITHUB_SHA}" \
+              --title "Verity Importer CLI Cache (main)" \
+              --notes "${notes}"
+          fi

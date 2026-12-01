@@ -1,0 +1,16 @@
+# Verity public Lake artifact cache (Cloudflare R2 via https://verity.lfg.rs).
+#
+# Usage (unauthenticated public HTTPS reads; no credentials required):
+#   LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+#
+# Lake's built-in `reservoir` service remains registered for Mathlib/dependencies:
+#   lake cache get --mappings-only
+
+[cache]
+defaultService = "verity"
+
+[[cache.service]]
+name = "verity"
+kind = "s3"
+artifactEndpoint = "https://verity.lfg.rs/a0"
+revisionEndpoint = "https://verity.lfg.rs/r0"
