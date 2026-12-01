@@ -200,14 +200,25 @@ solidity_import boolCase from "Contracts/SolidityImportSmoke" entry "YulSwitchRe
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:41:17: YulForLoop: [solidity-import:unsupported] unsupported Yul statement YulForLoop
+error: YulSwitchRejections.sol:41:17: YulForLoop: [solidity-import:unsupported] Yul for loop requires a proven-terminating division/right-shift step or monotone ascending lt(i, bound) counter
 closure: LoopArmC.run
-for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
+for { let i := 0 } lt(i, 2) {} { r := add(r, i) }
 -/
 #guard_msgs in
 solidity_import loopArm from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract LoopArmC
+  function run(uint256)
+
+/--
+error: YulSwitchRejections.sol:82:17: YulFunctionDefinition: [solidity-import:unsupported] unsupported Yul statement YulFunctionDefinition
+closure: FunctionDefArmC.run
+function h() {}
+-/
+#guard_msgs in
+solidity_import functionDefArm from "Contracts/SolidityImportSmoke" entry "YulSwitchRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FunctionDefArmC
   function run(uint256)
 
 /--

@@ -2633,6 +2633,377 @@ private partial def mentionsYulBufferIdent (refs : Array Json) : Json → M Bool
       return false
   | _ => return false
 
+/-- Parse an untyped Yul number literal below `2^256` without monadic failure. -/
+private def yulRawLitNat? (node : Json) : Option Nat := do
+  guard (optStr node "nodeType" == some "YulLiteral")
+  guard (optStr node "kind" == some "number" && optStr node "type" == some "")
+  let raw ← optStr node "value"
+  let n ← Compiler.Hex.parseHexNat? raw <|> raw.toNat?
+  guard (n < 2 ^ 256)
+  return n
+
+/-- Resolve a compile-time constant word below `2^256` (Yul literal or bound constant). -/
+private def yulConstWord? (env : Env) (node : Json) : Option Nat :=
+  match yulRawLitNat? node with
+  | some n => some n
+  | none =>
+      if optStr node "nodeType" == some "YulIdentifier" then
+        match (optStr node "name").bind env.yulNames.find? with
+        | some (.literal n) => if n < 2 ^ 256 then some n else none
+        | _ => none
+      else none
+
+/-- Total fuel-bounded scan rejecting external calls, contract creations, `0x40` free-pointer
+access, and non-scratch memory writes inside `YulForLoop`. -/
+private def findYulForHazard? : Nat → Json → Option (Json × String)
+  | 0, j@(.obj _) | 0, j@(.arr _) =>
+      some (j, "Yul for loop AST exceeds nesting bound")
+  | 0, _ => none
+  | fuel + 1, j@(.obj kvs) =>
+      let own : Option (Json × String) :=
+        if optStr j "nodeType" == some "YulFunctionCall" then
+          let fname := (field? j "functionName").bind (optStr · "name")
+          let args := match field? j "arguments" with | some (.arr xs) => xs | _ => #[]
+          match fname with
+          | some name =>
+              if ["call", "callcode", "delegatecall", "staticcall",
+                  "create", "create2"].contains name then
+                some (j, s!"Yul {name} inside a Yul for loop is unsupported")
+              else if ["mstore8", "mcopy", "calldatacopy", "returndatacopy",
+                  "codecopy", "extcodecopy"].contains name then
+                some (j, s!"Yul {name} inside a Yul for loop is unsupported")
+              else if name == "mload" && args.size == 1 &&
+                  yulRawLitNat? args[0]! == some 0x40 then
+                some (j, "reading or modifying the free-memory pointer 0x40 " ++
+                  "inside a Yul for loop is unsupported")
+              else if name == "mstore" then
+                match args[0]?.bind yulRawLitNat? with
+                | some off =>
+                    if off + 32 ≤ 0x40 && args.size == 2 then none
+                    else some (j, "Yul mstore inside a Yul for loop is supported only for a " ++
+                      "literal range inside scratch space below 0x40")
+                | none =>
+                    some (j, "Yul mstore inside a Yul for loop is supported only for a " ++
+                      "literal range inside scratch space below 0x40")
+              else none
+          | none => none
+        else none
+      kvs.foldl (fun acc _ v => acc <|> findYulForHazard? fuel v) own
+  | fuel + 1, .arr items =>
+      items.foldl (fun acc v => acc <|> findYulForHazard? fuel v) none
+  | _ + 1, _ => none
+
+/-- Total fuel-bounded collector of identifier names assigned by `YulAssignment` in `j`. -/
+private def collectYulAssignedNames : Nat → List String → Json → Option (List String)
+  | 0, _, .obj _ | 0, _, .arr _ => none
+  | 0, acc, _ => some acc
+  | fuel + 1, acc, j@(.obj kvs) =>
+      let acc1 :=
+        if optStr j "nodeType" == some "YulAssignment" then
+          match field? j "variableNames" with
+          | some (.arr vs) =>
+              vs.foldl (fun a v =>
+                match optStr v "name" with
+                | some nm => if a.contains nm then a else nm :: a
+                | none => a) acc
+          | _ => acc
+        else acc
+      kvs.foldl (fun m _ v => m.bind (collectYulAssignedNames fuel · v)) (some acc1)
+  | fuel + 1, acc, .arr items =>
+      items.foldl (fun m v => m.bind (collectYulAssignedNames fuel · v)) (some acc)
+  | _ + 1, acc, _ => some acc
+
+/-- Arity of pure loop-invariant Yul builtins allowed inside an ascending `YulForLoop` bound. -/
+private def yulPureLoopInvariantBuiltinArity? : String → Option Nat
+  | "caller" | "address" | "timestamp" | "number" | "chainid" | "origin" => some 0
+  | "iszero" | "not" | "calldataload" => some 1
+  | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod"
+  | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
+  | "lt" | "gt" | "slt" | "sgt" | "eq" => some 2
+  | _ => none
+
+/-- Total check that `node` is pure and mentions no variable in `forbiddenNames`. -/
+private def yulExprLoopInvariant (forbiddenNames : List String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, node =>
+      match optStr node "nodeType" with
+      | some "YulLiteral" => true
+      | some "YulIdentifier" =>
+          match optStr node "name" with
+          | some nm => !forbiddenNames.contains nm
+          | none => false
+      | some "YulFunctionCall" =>
+          match (field? node "functionName").bind (optStr · "name"), field? node "arguments" with
+          | some fname, some (.arr args) =>
+              match yulPureLoopInvariantBuiltinArity? fname with
+              | some arity =>
+                  args.size == arity &&
+                    args.toList.all (yulExprLoopInvariant forbiddenNames fuel)
+              | none => false
+          | _, _ => false
+      | _ => false
+
+/-- Total static upper bound `≤ ub < 2^256` on a pure Yul expression `node` (used for `step > 1`). -/
+private def yulUpperBoundWord? (env : Env) : Nat → Json → Option Nat
+  | 0, _ => none
+  | fuel + 1, node =>
+      match yulConstWord? env node with
+      | some c => some c
+      | none =>
+          if optStr node "nodeType" == some "YulIdentifier" then
+            match (optStr node "src").bind (fun s => env.yulNames.find? (yulCalldataLengthKey s)) with
+            | some _ => some (2 ^ 64 - 1)
+            | none => none
+          else if optStr node "nodeType" == some "YulFunctionCall" then
+            match (field? node "functionName").bind (optStr · "name"), field? node "arguments" with
+            | some "and", some (.arr #[a, b]) =>
+                match yulUpperBoundWord? env fuel a, yulUpperBoundWord? env fuel b with
+                | some ua, some ub => some (min ua ub)
+                | some ua, none => some ua
+                | none, some ub => some ub
+                | none, none => none
+            | some "mod", some (.arr #[_, m]) =>
+                match yulConstWord? env m with
+                | some k => if k > 0 then some (k - 1) else some 0
+                | none => none
+            | some "shr", some (.arr #[sNode, _]) =>
+                match yulConstWord? env sNode with
+                | some s =>
+                    if s ≥ 256 then some 0
+                    else if s > 0 then some (2 ^ (256 - s) - 1)
+                    else none
+                | none => none
+            | _, _ => none
+          else none
+
+/-- Resolve `vname` to an unmasked 256-bit word local binding eligible as a Yul loop counter. -/
+private def resolveYulLoopProgressVar? (env : Env) (preLocals : RBMap String String compare)
+    (retName vname : String) : Option String := do
+  guard (!env.yulCursorOnlyNames.contains vname && !env.yulBufCursors.contains vname)
+  let .localVar vBinding ← env.yulNames.find? vname | none
+  guard (!env.yulFreePointerBindings.contains vBinding)
+  guard (!env.yulCleanedNarrowBindings.contains vBinding)
+  if preLocals.find? vname == some vBinding then
+    return vBinding
+  if retName != "" && vname == retName then
+    match env.helperResult with
+    | some (b, ty) =>
+        guard (b == vBinding && (ty == "uint256" || ty == "int256" || ty == "bytes32"))
+        return vBinding
+    | none => none
+  else
+    let (declId, _) ← env.writableLocals.toList.find? (fun (_, b) => b == vBinding)
+    guard (!env.enumBounds.contains declId)
+    let st ← env.scalarTy.find? declId
+    guard (st != .address)
+    return vBinding
+
+/-- Extract the candidate nonzero-guarded variable `v` from `v`, `gt(v, C)`, `lt(C, v)`,
+`iszero(iszero(v))`, or `iszero(eq(v, 0))` / `iszero(eq(0, v))`. -/
+private def yulNonzeroLoopCondVar? (env : Env) (condNode : Json) : Option String :=
+  match optStr condNode "nodeType" with
+  | some "YulIdentifier" => optStr condNode "name"
+  | some "YulFunctionCall" =>
+      match (field? condNode "functionName").bind (optStr · "name"), field? condNode "arguments" with
+      | some "gt", some (.arr #[lhs, rhs]) =>
+          if optStr lhs "nodeType" == some "YulIdentifier" && (yulConstWord? env rhs).isSome then
+            optStr lhs "name"
+          else none
+      | some "lt", some (.arr #[lhs, rhs]) =>
+          if (yulConstWord? env lhs).isSome && optStr rhs "nodeType" == some "YulIdentifier" then
+            optStr rhs "name"
+          else none
+      | some "iszero", some (.arr #[inner]) =>
+          if optStr inner "nodeType" == some "YulFunctionCall" then
+            match (field? inner "functionName").bind (optStr · "name"), field? inner "arguments" with
+            | some "iszero", some (.arr #[idNode]) =>
+                if optStr idNode "nodeType" == some "YulIdentifier" then optStr idNode "name"
+                else none
+            | some "eq", some (.arr #[a0, a1]) =>
+                if optStr a0 "nodeType" == some "YulIdentifier" && yulConstWord? env a1 == some 0 then
+                  optStr a0 "name"
+                else if yulConstWord? env a0 == some 0 && optStr a1 "nodeType" == some "YulIdentifier" then
+                  optStr a1 "name"
+                else none
+            | _, _ => none
+          else none
+      | _, _ => none
+  | _ => none
+
+/-- True iff `st` is `v := div(v, k)` (`k ≥ 2`) or `v := shr(s, v)` (`s ≥ 1`). -/
+private def isYulDivOrShrStep (env : Env) (vname : String) (st : Json) : Bool :=
+  optStr st "nodeType" == some "YulAssignment" &&
+    match field? st "variableNames", field? st "value" with
+    | some (.arr #[varNode]), some rhs =>
+        optStr varNode "name" == some vname &&
+          optStr rhs "nodeType" == some "YulFunctionCall" &&
+          match (field? rhs "functionName").bind (optStr · "name"), field? rhs "arguments" with
+          | some "div", some (.arr #[a0, a1]) =>
+              optStr a0 "nodeType" == some "YulIdentifier" && optStr a0 "name" == some vname &&
+                (yulConstWord? env a1).any (fun k => 2 ≤ k && k < 2 ^ 256)
+          | some "shr", some (.arr #[a0, a1]) =>
+              (yulConstWord? env a0).any (fun s => 1 ≤ s && s < 2 ^ 256) &&
+                optStr a1 "nodeType" == some "YulIdentifier" && optStr a1 "name" == some vname
+          | _, _ => false
+    | _, _ => false
+
+/-- Return `some step` (`1 ≤ step < 2^256`) iff `st` is `i := add(i, step)` or `i := add(step, i)`. -/
+private def matchYulAddStep? (env : Env) (iname : String) (st : Json) : Option Nat := do
+  guard (optStr st "nodeType" == some "YulAssignment")
+  let .arr #[varNode] ← field? st "variableNames" | none
+  guard (optStr varNode "name" == some iname)
+  let rhs ← field? st "value"
+  guard (optStr rhs "nodeType" == some "YulFunctionCall")
+  guard ((field? rhs "functionName").bind (optStr · "name") == some "add")
+  let .arr #[a0, a1] ← field? rhs "arguments" | none
+  if optStr a0 "nodeType" == some "YulIdentifier" && optStr a0 "name" == some iname then
+    let step ← yulConstWord? env a1
+    guard (1 ≤ step && step < 2 ^ 256)
+    return step
+  else if optStr a1 "nodeType" == some "YulIdentifier" && optStr a1 "name" == some iname then
+    let step ← yulConstWord? env a0
+    guard (1 ≤ step && step < 2 ^ 256)
+    return step
+  else
+    none
+
+/-- Lower one `YulForLoop` statement (`for { pre } cond { post } { body }`), delegating block
+slices through `lowerSlice`. Kept outside `lowerYulStmtSlice` so `do`-elaboration stays flat. -/
+private def lowerYulForLoopStmt (stmt : Json) (retName : String)
+    (yulLocals : RBMap String String compare)
+    (lowerSlice : Array Json → RBMap String String compare → M (Array Stmt)) :
+    M (Array Stmt) := do
+  let preNode ← mField stmt "pre"
+  let condNode ← mField stmt "condition"
+  let postNode ← mField stmt "post"
+  let bodyNode ← mField stmt "body"
+  unless (← mKind preNode) == "YulBlock" && (← mKind postNode) == "YulBlock" &&
+      (← mKind bodyNode) == "YulBlock" do
+    failAt stmt "malformed Yul for loop"
+  for sub in #[preNode, condNode, postNode, bodyNode] do
+    if let some (badNode, msg) := findYulForHazard? 4096 sub then
+      failAt badNode msg
+  let preStmts ← mArr (← mField preNode "statements")
+  let postStmts ← mArr (← mField postNode "statements")
+  let bodyStmts ← mArr (← mField bodyNode "statements")
+  let beforeFor ← get
+  let rewindTo (snap : Env) : M Unit := modify fun e =>
+    { e with yulNames := snap.yulNames,
+             yulMemoryArrays := snap.yulMemoryArrays,
+             yulMemoryStructs := snap.yulMemoryStructs,
+             yulScratch0 := snap.yulScratch0,
+             yulScratch32 := snap.yulScratch32,
+             yulWrittenBytes := snap.yulWrittenBytes,
+             yulBufCursors := snap.yulBufCursors,
+             yulDeclaredNames := snap.yulDeclaredNames,
+             yulCursorOnlyNames := snap.yulCursorOnlyNames }
+  let preOut ← lowerSlice preStmts yulLocals
+  let afterPre ← get
+  let mut preLocals := yulLocals
+  for idx in [beforeFor.yulDeclaredNames.size : afterPre.yulDeclaredNames.size] do
+    let vname := afterPre.yulDeclaredNames[idx]!
+    if !afterPre.yulCursorOnlyNames.contains vname then
+      if let some (.localVar b) := afterPre.yulNames.find? vname then
+        preLocals := preLocals.insert vname b
+  let condVal ← lowerYul condNode
+  let condHasCall := condVal.expr.anyDeep fun
+    | .externalCall _ _ | .internalCall _ _ => true
+    | _ => false
+  unless condVal.pre.isEmpty && !condHasCall && exprCovered condVal.expr do
+    failAt condNode "Yul for loop condition must be a pure word expression"
+  let bodyOut ← lowerSlice bodyStmts preLocals
+  rewindTo afterPre
+  let postOut ← lowerSlice postStmts preLocals
+  let afterPost ← get
+  let some assignedBody := collectYulAssignedNames 4096 [] bodyNode
+    | failAt bodyNode "Yul for loop body exceeds nesting bound"
+  let some assignedPost := collectYulAssignedNames 4096 [] postNode
+    | failAt postNode "Yul for loop post block exceeds nesting bound"
+  let uniquePostStepOk (vname : String) (stepIdx : Nat) : Option Unit := do
+    for idx in [:postStmts.size] do
+      if idx != stepIdx then
+        let names ← collectYulAssignedNames 4096 [] postStmts[idx]!
+        guard (!names.contains vname)
+  -- Pattern 1: dividing (`div(v, k)`, `k >= 2`) or right-shifting (`shr(s, v)`, `s >= 1`),
+  -- guaranteed to reach `0` in at most 256 steps for every `0 <= v < 2^256`.
+  if let some vname := yulNonzeroLoopCondVar? afterPre condNode then
+    if let some vBinding := resolveYulLoopProgressVar? afterPre preLocals retName vname then
+      if !(afterPost.yulCleanedNarrowBindings.contains vBinding) then
+        let mut stepIdxs : Array Nat := #[]
+        for idx in [:postStmts.size] do
+          if isYulDivOrShrStep afterPre vname postStmts[idx]! then
+            stepIdxs := stepIdxs.push idx
+        if stepIdxs.size == 1 && (uniquePostStepOk vname stepIdxs[0]!).isSome then
+          if assignedBody.contains vname then
+            rewindTo beforeFor
+            failAt bodyNode s!"Yul for loop body must not reassign loop variable {vname}"
+          rewindTo beforeFor
+          let iterVar ← fresh
+          let guardExpr := Expr.logicalNot (.eq condVal.expr (.literal 0))
+          let divLoopBody := bodyOut.toList ++ postOut.toList
+          return preOut.push (.forEachWhile iterVar (.literal 256) guardExpr divLoopBody)
+  -- Pattern 2: monotone ascending `lt(i, bound)` / `gt(bound, i)` with `i := add(i, step)`.
+  let ascPair? : Option (Json × Json) :=
+    if optStr condNode "nodeType" == some "YulFunctionCall" then
+      match (field? condNode "functionName").bind (optStr · "name"),
+          field? condNode "arguments" with
+      | some "lt", some (.arr #[lhs, rhs]) =>
+          if optStr lhs "nodeType" == some "YulIdentifier" then some (lhs, rhs) else none
+      | some "gt", some (.arr #[lhs, rhs]) =>
+          if optStr rhs "nodeType" == some "YulIdentifier" then some (rhs, lhs) else none
+      | _, _ => none
+    else none
+  if let some (iNode, boundNode) := ascPair? then
+    if let some iname := optStr iNode "name" then
+      if let some iBinding := resolveYulLoopProgressVar? afterPre preLocals retName iname then
+        if !(afterPost.yulCleanedNarrowBindings.contains iBinding) then
+          let forbidden := iname :: (assignedBody ++ assignedPost)
+          if yulExprLoopInvariant forbidden 4096 boundNode then
+            let mut steps : Array (Nat × Nat) := #[]
+            for idx in [:postStmts.size] do
+              if let some stp := matchYulAddStep? afterPre iname postStmts[idx]! then
+                steps := steps.push (idx, stp)
+            if steps.size == 1 && (uniquePostStepOk iname steps[0]!.1).isSome then
+              let step := steps[0]!.2
+              if assignedBody.contains iname then
+                rewindTo beforeFor
+                failAt bodyNode s!"Yul for loop body must not reassign loop variable {iname}"
+              if step > 1 then
+                let wrapFree : Bool := match yulUpperBoundWord? afterPre 4096 boundNode with
+                  | some ub => decide (ub + step ≤ 2 ^ 256)
+                  | none => false
+                unless wrapFree do
+                  rewindTo beforeFor
+                  failAt postNode ("ascending Yul for loop with step > 1 requires a " ++
+                    "bound proven <= 2^256 - step so add(i, step) cannot wrap")
+              rewindTo afterPre
+              let boundVal ← lowerYul boundNode
+              rewindTo beforeFor
+              unless boundVal.pre.isEmpty && exprCovered boundVal.expr do
+                failAt boundNode "Yul for loop bound must be a pure word expression"
+              let boundVar ← fresh
+              let countBinding ← fresh
+              let iterVar ← fresh
+              let boundExpr := Expr.localVar boundVar
+              let iExpr := Expr.localVar iBinding
+              let diffExpr :=
+                if step == 1 then
+                  Expr.sub boundExpr iExpr
+                else
+                  Expr.add
+                    (.div (.sub (.sub boundExpr iExpr) (.literal 1)) (.literal step))
+                    (.literal 1)
+              let ascLoopBody := bodyOut.toList ++ postOut.toList
+              return preOut ++ #[
+                .letVar boundVar boundVal.expr,
+                .letVar countBinding (.literal 0),
+                .ite (.lt iExpr boundExpr) [.assignVar countBinding diffExpr] [],
+                .forEachWhile iterVar (.localVar countBinding) (.lt iExpr boundExpr) ascLoopBody
+              ]
+  rewindTo beforeFor
+  failAt stmt ("Yul for loop requires a proven-terminating division/right-shift step " ++
+    "or monotone ascending lt(i, bound) counter")
+
 private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String)
     (atRootAbiExit := false) (outerLocals : RBMap String String compare := RBMap.empty) :
     M (Array Stmt) := do
@@ -2986,7 +3357,10 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
         let before ← get
         let bodyOut ← lowerYulStmtSlice j bodyStmts refs retName atRootAbiExit yulLocals
         modify fun e =>
-          { e with yulScratch0 := before.yulScratch0,
+          { e with yulNames := before.yulNames,
+                   yulMemoryArrays := before.yulMemoryArrays,
+                   yulMemoryStructs := before.yulMemoryStructs,
+                   yulScratch0 := before.yulScratch0,
                    yulScratch32 := before.yulScratch32,
                    yulWrittenBytes := before.yulWrittenBytes,
                    yulBufCursors := before.yulBufCursors,
@@ -3058,6 +3432,10 @@ private partial def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retN
           chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
         out := out ++ selVal.pre |>.push (.letVar selVar selVal.expr)
         out := out ++ chain
+    | "YulForLoop" =>
+        let forOut ← lowerYulForLoopStmt stmt retName yulLocals
+          (fun subStmts subLocals => lowerYulStmtSlice j subStmts refs retName false subLocals)
+        out := out ++ forOut
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
   if zeroSlotDirty then
     failAt j "inline assembly must restore the zero slot at 0x60 to zero before it ends"

@@ -573,6 +573,15 @@ MUTANTS.update({
     'import-yul-switch-drop-default': (
         '        let mut chain : Array Stmt := defaultArm\n',
         '        let mut chain : Array Stmt := #[]\n'),
+    # Caps dividing Yul `for` loops at 255 iterations instead of 256, truncating `2^255` and
+    # `2^256 - 1` when `pre` does not halve first.
+    'import-yul-for-loop-cap-255': (
+        '          return preOut.push (.forEachWhile iterVar (.literal 256) guardExpr divLoopBody)\n',
+        '          return preOut.push (.forEachWhile iterVar (.literal 255) guardExpr divLoopBody)\n'),
+    # Drops the `post` block in ascending `lt(i, bound)` Yul `for` loops.
+    'import-yul-for-loop-drop-post': (
+        '              let ascLoopBody := bodyOut.toList ++ postOut.toList\n',
+        '              let ascLoopBody := bodyOut.toList\n'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
@@ -1377,6 +1386,8 @@ def run(directory, output, name):
         fixture = "YulEmptyRevertSequence"
     if name.startswith("import-yul-switch-"):
         fixture = "YulSwitchSequence"
+    if name.startswith("import-yul-for-loop-"):
+        fixture = "YulForLoopSequence"
     if name.startswith("import-yul-mcopy-"):
         fixture = "YulMcopySequence"
     if name.startswith("import-yul-buffer-mcopy-"):
@@ -1606,6 +1617,13 @@ def run(directory, output, name):
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--change-prefix', *map(str, [0, 1, 1000, 1001, 4095, 4096, 40950, 2 ** 24 - 1,
                      4095 * 10 ** 73, 10 ** 76, 123456789 * 10 ** 60, (1 << 256) - 1])])
+    if fixture == 'YulForLoopSequence':
+        # Covers mode 0 (`2^255` and `2^256 - 4` taking all 256 halving steps), mode 1 (`powFixed`),
+        # mode 2 (`lt(i, lim)` with `post` updates), and mode 3 (`switch` + `for` + `revert(0, 0)`).
+        argv[argv.index('--transactions') + 1] = '20'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 14, 17, 19, 27, 1 << 255,
+                                                   (1 << 256) - 4, (1 << 256) - 1])])
     if fixture == 'StructFixedArrayMemberSequence':
         # x = 8 * y + c selects case c; y = (value << 8) | index. Lanes 0, 31, 32, 39 of the
         # uint8[40] (both words) and the out-of-range 40 and 43; a lane incremented past 255;

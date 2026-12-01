@@ -30,15 +30,15 @@ contract BoolCaseC {
     }
 }
 
-// A loop in an arm is a statement the importer does not lower at all; it fails inside the arm
-// whether or not the selector selects it.
+// An unbounded loop in an arm has no proven progress step; it fails inside the arm whether or not
+// the selector selects it.
 contract LoopArmC {
     function run(uint256 x) external pure returns (uint256 r) {
         assembly {
             switch x
             case 0 { r := 1 }
             case 1 {
-                for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, i) }
+                for { let i := 0 } lt(i, 2) {} { r := add(r, i) }
             }
             default { r := 2 }
         }
@@ -67,6 +67,21 @@ contract CodeReadArmC {
             switch x
             case 0 { r := extcodesize(address()) }
             default { r := 1 }
+        }
+    }
+}
+
+// A Yul function definition in an arm is a statement the importer does not lower at all; it fails
+// inside the arm whether or not the selector selects it.
+contract FunctionDefArmC {
+    function run(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            switch x
+            case 0 { r := 1 }
+            case 1 {
+                function h() {}
+            }
+            default { r := 2 }
         }
     }
 }

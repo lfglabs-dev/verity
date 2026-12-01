@@ -503,6 +503,12 @@ contract C {
       'conditional(address,bool)']),
     fixture('fixture-narrow-event-sequence', 'Contracts/SolidityImportSmoke/NarrowEventSequence.sol',
             'SequenceFixture', ['change(uint128)', 'fail()', 'read()']),
+    fixture('fixture-yul-for-loop', 'Contracts/SolidityImportSmoke/YulForLoopOneSlot.sol',
+            'YulForLoopOneSlot', [
+                'powFixed(uint256,uint256)', 'fullBitHalving(uint256)', 'shrPopSteps(uint256)',
+                'ascendSum(uint256,uint256)', 'ascendStride(uint256)', 'lexicalScopes(uint256)',
+                'nestedSwitchAndFor(uint256,uint256,uint256)', 'revertShortCircuit(uint256,uint256)',
+                'narrowLocalUpdate(uint256)', 'rawStorageLoop(uint256,uint256)']),
     fixture('fixture-yul-narrow-result', 'Contracts/SolidityImportSmoke/YulNarrowResultOneSlot.sol',
             'YulNarrowResultOneSlot', [
                 'pairWords(uint256,uint256)', 'pairRaw(uint256,uint256)', 'pairUse(uint256,uint256)',

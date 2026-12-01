@@ -84,7 +84,8 @@ SOLC_AST_NODE_TYPES = {
     "TupleExpression", "UnaryOperation", "UncheckedBlock", "UserDefinedTypeName",
     "UserDefinedValueTypeDefinition", "VariableDeclaration", "VariableDeclarationStatement",
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
-    "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
+    "YulForLoop", "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch",
+    "YulCase",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -170,7 +171,8 @@ SOLC_JSON_FIELDS = {
     "indexed", "initialValue", "initializationExpression", "isInlineArray", "label", "language",
     "leftHandSide", "members", "metadata", "names", "optimizer", "options", "outputSelection",
     "parameterTypes",
-    "parameters", "runs", "settings", "sources", "statements", "storageLayout", "subExpression",
+    "parameters", "post", "pre", "runs", "settings", "sources", "statements", "storageLayout",
+    "subExpression",
     "transientStorageLayout", "trueBody", "typeDescriptions", "typeName", "typeString", "types",
     "variableNames", "viaIR",
 }

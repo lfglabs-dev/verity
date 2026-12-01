@@ -595,6 +595,13 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('yul-narrow-result', ['-m', 'solidity_differential.check_yul_narrow_result',
         '--transactions', str(max(120, min(transactions, 160))), '--seed', str(seed),
         '--output', str(output / 'yul-narrow-result')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'yul-for-loop{suffix}', ['-m',
+            'solidity_differential.check_yul_for_loop', *flags,
+            '--transactions', str(capped('check_yul_for_loop', transactions, 64)),
+            '--seed', str(seed), '--output', str(output / f'yul-for-loop{suffix}')]))
     checks.append(('raw-slot-2d-struct-mapping', ['-m', 'solidity_differential.check_raw_slot_2d_struct_mapping',
         '--output', str(output / 'raw-slot-2d-struct-mapping')]))
     checks.append(('interface-multi-return-and-receiver', ['-m', 'solidity_differential.check_interface_multi_return_and_receiver',
