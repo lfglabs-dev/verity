@@ -170,13 +170,14 @@ def transactions_for(count, seed, contract, responders):
     add(CHECK_DIRTY, raw_calldata(CHECK_DIRTY, [addr_word(EMPTY_EOA), d0], b''))
     add(CHECK_1271_V50, raw_calldata(CHECK_1271_V50, [addr_word(EMPTY_EOA), d0], good0))
 
-    # 2. All ERC-1271 responders across signature lengths 0, 1, 31, 32, 33, 65, 130
+    # 2. All ERC-1271 responders across signature lengths 0, 1, 31, 32, 33, 64, 65, 130
     sig_lengths = [
         b'',
         b'\xaa',
         bytes(range(1, 32)),
         bytes(range(1, 33)),
         bytes(range(1, 34)),
+        compact64,
         good0,
         bytes((i * 7 + 3) % 256 for i in range(130)),
     ]

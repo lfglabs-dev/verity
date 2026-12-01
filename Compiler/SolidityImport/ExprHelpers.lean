@@ -913,6 +913,36 @@ partial def bodyAssignedIdsOutside (skipSrc : String) (j : Json) : List Nat :=
         o.foldl (fun acc _ v => acc ++ bodyAssignedIdsOutside skipSrc v) own
   | _ => []
 
+/-- Whether any JSON node inside `j` has `src == targetSrc`. -/
+private partial def jsonContainsSrc (targetSrc : String) : Json → Bool
+  | .arr xs => xs.any (jsonContainsSrc targetSrc)
+  | j@(.obj o) =>
+      optStr j "src" == some targetSrc ||
+        o.foldl (fun acc _ v => acc || jsonContainsSrc targetSrc v) false
+  | _ => false
+
+/-- Whether `j` contains a `VariableDeclaration` with `id == declId`. -/
+private partial def jsonDeclaresId (declId : Nat) : Json → Bool
+  | .arr xs => xs.any (jsonDeclaresId declId)
+  | j@(.obj o) =>
+      (optStr j "nodeType" == some "VariableDeclaration" &&
+        ((field? j "id").bind (fun v => v.getNat?.toOption)) == some declId) ||
+        o.foldl (fun acc _ v => acc || jsonDeclaresId declId v) false
+  | _ => false
+
+/-- Whether the `InlineAssembly` node at `asmSrc` is enclosed inside a loop (`ForStatement`,
+`WhileStatement`, `DoWhileStatement`) in `j` that does not also enclose the declaration of
+`declId`. Used to reject in-place Yul mutation of a loop-outer `signature.length` local (#2920). -/
+partial def asmInsideLoopOutsideDecl (asmSrc : String) (declId : Nat) : Json → Bool
+  | .arr xs => xs.any (asmInsideLoopOutsideDecl asmSrc declId)
+  | j@(.obj o) =>
+      let isLoop := match optStr j "nodeType" with
+        | some "ForStatement" | some "WhileStatement" | some "DoWhileStatement" => true
+        | _ => false
+      (isLoop && jsonContainsSrc asmSrc j && !jsonDeclaresId declId j) ||
+        o.foldl (fun acc _ v => acc || asmInsideLoopOutsideDecl asmSrc declId v) false
+  | _ => false
+
 def isCompoundAssignOp (operator : String) : Bool :=
   ["+=", "-=", "*=", "<<=", ">>=", "&=", "|=", "^=", "/=", "%="].contains operator
 
