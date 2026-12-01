@@ -288,6 +288,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('external-code-low-level-call-rejections', ['-m',
         'solidity_differential.check_external_code_and_low_level_call_rejections',
         '--output', str(output / 'external-code-low-level-call-rejections')]))
+    checks.append(('value-free-low-level-call', ['-m',
+        'solidity_differential.check_yul_memory_call', '--variant', 'value-free',
+        '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),
+        '--output', str(output / 'value-free-low-level-call')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),
