@@ -44,6 +44,8 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulForLoop
   function revertInLoop(uint256)
   function storageLoop(uint256)
   function maxWord(uint256)
+  function notZero(uint256)
+  function downInclusive(uint256)
 
 solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulForLoopTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -68,6 +70,8 @@ solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulForLoop
   function revertInLoop(uint256)
   function storageLoop(uint256)
   function maxWord(uint256)
+  function notZero(uint256)
+  function downInclusive(uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulForLoopOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -92,6 +96,8 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulForLoopOneS
   function revertInLoop(uint256)
   function storageLoop(uint256)
   function maxWord(uint256)
+  function notZero(uint256)
+  function downInclusive(uint256)
 
 solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulForLoopTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -116,6 +122,8 @@ solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulForLoopTwoS
   function revertInLoop(uint256)
   function storageLoop(uint256)
   function maxWord(uint256)
+  function notZero(uint256)
+  function downInclusive(uint256)
 
 private def body (model : CompilationModel) (name : String) : String :=
   match model.functions.find? (·.name == name) with
@@ -226,6 +234,16 @@ private def storageLoopOk (m : CompilationModel) : Bool :=
 private def maxWordOk (m : CompilationModel) : Bool :=
   returns m "maxWord" [0] 0 && returns m "maxWord" [maxWord] 256
 
+/-- `iszero(eq(i, 0))` is the `i ≠ 0` test: the equality alone is true at zero, so reading it
+without the negation would run the loop zero times instead of `i` times. -/
+private def notZeroOk (m : CompilationModel) : Bool :=
+  returns m "notZero" [0] 0 && returns m "notZero" [1] 1 && returns m "notZero" [4] 10
+
+/-- An inclusive decreasing bound: `iszero(lt(i, 3))` holds while `i >= 3`. -/
+private def downInclusiveOk (m : CompilationModel) : Bool :=
+  returns m "downInclusive" [0] 0 && returns m "downInclusive" [2] 0 &&
+  returns m "downInclusive" [3] 3 && returns m "downInclusive" [9] 42
+
 #guard sameEverywhere "counted"
 #guard sameEverywhere "fromStart"
 #guard sameEverywhere "strided"
@@ -246,6 +264,8 @@ private def maxWordOk (m : CompilationModel) : Bool :=
 #guard sameEverywhere "revertInLoop"
 #guard sameEverywhere "storageLoop"
 #guard sameEverywhere "maxWord"
+#guard sameEverywhere "notZero"
+#guard sameEverywhere "downInclusive"
 
 #guard everywhere countedOk
 #guard everywhere fromStartOk
@@ -267,6 +287,8 @@ private def maxWordOk (m : CompilationModel) : Bool :=
 #guard everywhere revertInLoopOk
 #guard everywhere storageLoopOk
 #guard everywhere maxWordOk
+#guard everywhere notZeroOk
+#guard everywhere downInclusiveOk
 
 -- Rejections. A loop the importer cannot bound is refused at the loop node, a counter or bound
 -- written inside the loop is refused, and `break`/`continue` are still refused at their own node
@@ -394,6 +416,36 @@ solidity_import continueLoop from "Contracts/SolidityImportSmoke" entry "YulForL
   contract ContinueLoopC
   function run(uint256)
 
+--
+-- `eq(i, 0)` is true at zero, so it is not a test the counter has left zero, and it proves no
+-- ordering: the loop is refused instead of being given a count of zero.
+/--
+error: YulForLoopRejections.sol:116:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
+closure: EqualityGuardLoopC.run
+for { let i := 0 } eq(i, 0) { i := sub(i, 1) } { r := add(r, 1) }
+-/
+#guard_msgs in
+solidity_import equalityGuardLoop from "Contracts/SolidityImportSmoke"
+  entry "YulForLoopRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract EqualityGuardLoopC
+  function run(uint256)
+
+--
+-- `¬(i > 2 ∧ i > 4)` implies neither `i ≤ 2` nor `i ≤ 4`, so negating one conjunct would bound
+-- the loop below its real trip count; the loop is refused.
+/--
+error: YulForLoopRejections.sol:126:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
+closure: NegatedConjunctionLoopC.run
+for { let i := 0 } iszero(and(gt(i, 2), gt(i, 4))) { i := add(i, 1) } { r := add(r, 1) }
+-/
+#guard_msgs in
+solidity_import negatedConjunctionLoop from "Contracts/SolidityImportSmoke"
+  entry "YulForLoopRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract NegatedConjunctionLoopC
+  function run(uint256)
+
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
   (model.functions.find? (·.name == name)).getD
     { name := "", params := [], returnType := none, body := [] }
@@ -429,5 +481,45 @@ theorem constFalse_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractS
     Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
     Denote.wordNormalize, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS,
     Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx]
+
+--
+-- The repeated-iteration case, for every input word: `outerLocal` seeds its counter in the loop's
+-- initialization and runs three iterations, so the imported model must return 3 whatever `x` is.
+-- (The body reads the counter before the post block moves it, so a body/post swap would return 6.)
+-- `Uint256` addition of the loop's literal counter value, so `simp` can close the unrolled guard
+-- tests without unfolding the whole word type.
+private theorem uint_one_add_one : (1 + 1 : Verity.Core.Uint256) = 2 := by decide
+private theorem uint_val_two : (2 : Verity.Core.Uint256).val = 2 := by decide
+
+theorem outerLocal_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle oneIr.model (fnOf oneIr.model "outerLocal")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [3] := by
+  have g0 : ("counted" == "outerLocal") = false := by decide
+  have g1 : ("fromStart" == "outerLocal") = false := by decide
+  have g2 : ("strided" == "outerLocal") = false := by decide
+  have g3 : ("downward" == "outerLocal") = false := by decide
+  have g4 : ("downTo" == "outerLocal") = false := by decide
+  have g5 : ("shrink" == "outerLocal") = false := by decide
+  have g6 : ("shrinkPre" == "outerLocal") = false := by decide
+  have g7 : ("shiftTwo" == "outerLocal") = false := by decide
+  have g8 : ("divTen" == "outerLocal") = false := by decide
+  have g9 : ("clearBits" == "outerLocal") = false := by decide
+  have g10 : ("grow" == "outerLocal") = false := by decide
+  have g11 : ("capped" == "outerLocal") = false := by decide
+  have g12 : ("zeroIterations" == "outerLocal") = false := by decide
+  have g13 : ("constFalse" == "outerLocal") = false := by decide
+  have h1 : ("outerLocal" == "outerLocal") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams, Denote.effectiveFields,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    uint_one_add_one, uint_val_two, Verity.Core.UINT256_MODULUS, Option.bind, Option.map,
+    List.map, Nat.mod_eq_of_lt hx] <;> decide
 
 end SolidityImportSmoke.YulForLoopChecks

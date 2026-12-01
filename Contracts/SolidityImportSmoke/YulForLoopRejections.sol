@@ -108,3 +108,23 @@ contract ContinueLoopC {
         return r;
     }
 }
+
+contract EqualityGuardLoopC {
+    function run(uint256 x) external pure returns (uint256) {
+        uint256 r = x;
+        assembly {
+            for { let i := 0 } eq(i, 0) { i := sub(i, 1) } { r := add(r, 1) }
+        }
+        return r;
+    }
+}
+
+contract NegatedConjunctionLoopC {
+    function run(uint256 x) external pure returns (uint256) {
+        uint256 r = x;
+        assembly {
+            for { let i := 0 } iszero(and(gt(i, 2), gt(i, 4))) { i := add(i, 1) } { r := add(r, 1) }
+        }
+        return r;
+    }
+}
