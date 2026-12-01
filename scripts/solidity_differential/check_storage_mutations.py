@@ -573,6 +573,11 @@ MUTANTS.update({
     'import-yul-switch-drop-default': (
         '        let mut chain : Array Stmt := defaultArm\n',
         '        let mut chain : Array Stmt := #[]\n'),
+    # Swaps the loop body with the post block: the body reads the counter before the post
+    # block moves it, so a counted loop returns 1 + … + n instead of 0 + … + n - 1.
+    'import-yul-for-loop-swap-body-post': (
+        '          (bodyOut.toList ++ postOut.toList))\n',
+        '          (postOut.toList ++ bodyOut.toList))\n'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
@@ -1377,6 +1382,8 @@ def run(directory, output, name):
         fixture = "YulEmptyRevertSequence"
     if name.startswith("import-yul-switch-"):
         fixture = "YulSwitchSequence"
+    if name.startswith("import-yul-for-loop-"):
+        fixture = "YulForLoopSequence"
     if name.startswith("import-yul-mcopy-"):
         fixture = "YulMcopySequence"
     if name.startswith("import-yul-buffer-mcopy-"):
