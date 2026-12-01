@@ -2,6 +2,7 @@ import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
 import Compiler.SolidityImport.CallResponderMocks
+import Compiler.SolidityImport.FlagSinkMocks
 import Compiler.CompilationModel
 import Compiler.Codegen
 import Compiler.Yul.PrettyPrint
@@ -49,4 +50,4 @@ def main (args : List String) : IO UInt32 := do
       Compiler.CompilationModel.SolidityImport.SequenceRunner.run
         SolidityImportSmoke.InterfaceVoidCallSequenceModel.model
         SolidityImportSmoke.InterfaceVoidCallSequenceModel.oracle args
-        (configure := Compiler.CompilationModel.SolidityImport.CallResponderMocks.configure)
+        (configure := Compiler.CompilationModel.SolidityImport.FlagSinkMocks.configure)

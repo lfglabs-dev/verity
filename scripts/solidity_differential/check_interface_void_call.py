@@ -21,6 +21,7 @@ recorded in storage), one account without code and the sender EOA. A divergence 
 shrunk to a deletion-minimal sequence.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import random
 import sys
@@ -29,8 +30,12 @@ import tempfile
 from eth_abi import encode
 from eth_utils import keccak
 
-from .check_yul_memory_call import EMPTY, RESPONDERS, SENDER, campaign
-from .engine import write_json
+from .check_yul_memory_call import (EMPTY, RESPONDERS, SETTINGS, SENDER, address, campaign,
+                                    roots)
+from .anvil import SequenceAdapter as EVM
+from .denote import SequenceAdapter as Denote
+from .engine import SOLC, HarnessError, command, solc_compile, write_json
+from .stateful import replay_three_routes, shrink_sequence, validate_observation
 
 FIXTURE = Path('Contracts/SolidityImportSmoke/InterfaceVoidCallSequence.sol')
 DRIVER = Path('Contracts/SolidityImportSmoke/InterfaceVoidCallSequenceModel.lean')
@@ -176,19 +181,232 @@ def transactions_for(count, seed, caller, responders):
     return calls
 
 
+# `--part flag`: the read-only-oracle half of `notifyFlag`. The ordinary recording responder
+# cannot play the oracle role — its fallback writes storage, which a `STATICCALL` forbids — and a
+# codeless account returns no word, so every pair reverted. These oracles answer a `staticcall`
+# with a configured word and touch nothing; the sinks are the ordinary recording responders, so a
+# successful relay records the flag in the sink's slot 6 (calldata word 1).
+FLAG_ORACLE = Path('Contracts/SolidityImportSmoke/InterfaceWordStaticCallOracle.sol')
+FLAG_SINK = Path('Contracts/SolidityImportSmoke/ExternalCodeAndLowLevelCallResponder.sol')
+FLAG_EMPTY = '0x' + '00' * 19 + '77'
+# (word, failed, length, mask): true, false, and a failed staticcall (the reverting oracle).
+FLAG_ORACLES = [(1, False, 32, 0), (0, False, 32, 0), (0, True, 0, 0)]
+ORACLE_TRUE, ORACLE_FALSE, ORACLE_REVERTING = 0, 1, 2
+FLAG_SINKS = 2
+FLAG_SINK_PARAMETERS = (0, False, 0)
+
+
+def flag_transactions(count, seed, caller, oracles, sinks):
+    """Transactions plus the assertion each one carries.
+
+    A successful `notifyFlag(sink, oracle)` must leave `flag` in the sink's slot 6; a reverting
+    oracle and a codeless sink must revert without recording anything.
+    """
+    rng = random.Random(seed)
+    calls, expectations = [], []
+
+    def add(function, types, values, expect):
+        index = len(calls)
+        selector = keccak(text=function)[:4].hex()
+        name = function[:function.index('(')]
+        encoded = encode(types, values)
+        words = [int.from_bytes(encoded[i:i + 32], 'big') for i in range(0, len(encoded), 32)]
+        calls.append({'id': str(index), 'function': name, 'args': words, 'sender': SENDER,
+                      'target': caller, 'data': '0x' + selector + encoded.hex(),
+                      'value': '0x0', 'timestamp': 1000000100 + index,
+                      'blockNumber': len(oracles) + len(sinks) + 2 + index})
+        expectations.append(expect)
+
+    def relay(sink, oracle, expect):
+        add('notifyFlag(address,address)', ['address', 'address'], [sink, oracle], expect)
+
+    # Deterministic prefix: every sink against every oracle, then a codeless sink, then a read.
+    for sink in sinks:
+        for index, oracle in enumerate(oracles):
+            if index == ORACLE_REVERTING:
+                relay(sink, oracle, {'kind': 'revert'})
+            else:
+                relay(sink, oracle, {'kind': 'flag', 'sink': int(sink, 16),
+                                     'word': 1 if index == ORACLE_TRUE else 0})
+        relay(FLAG_EMPTY, oracles[ORACLE_TRUE], {'kind': 'revert'})
+        add('read()', [], [], None)
+    while len(calls) < count:
+        choice = rng.randrange(4)
+        if choice == 0:
+            index = rng.choice([ORACLE_TRUE, ORACLE_FALSE])
+            sink = rng.choice(sinks)
+            relay(sink, oracles[index],
+                  {'kind': 'flag', 'sink': int(sink, 16),
+                   'word': 1 if index == ORACLE_TRUE else 0})
+        elif choice == 1:
+            relay(rng.choice(sinks), oracles[ORACLE_REVERTING], {'kind': 'revert'})
+        elif choice == 2:
+            relay(FLAG_EMPTY, oracles[rng.choice([ORACLE_TRUE, ORACLE_FALSE])], {'kind': 'revert'})
+        else:
+            add('read()', [], [], None)
+    return calls, expectations
+
+
+def flag_campaign(directory, source, template, transactions, seed, shrink_attempts, pipeline,
+                  solc=SOLC):
+    """One imported `notifyFlag` variant against a read-only oracle and a recording sink.
+
+    Returns `(exit code, report)`. The report carries the per-transaction assertion each call was
+    checked against, so a green run states what was observed rather than only that three routes
+    agreed.
+    """
+    directory = Path(directory).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    root = Path.cwd()
+    (directory / 'Sequence.sol').write_text(source)
+    if pipeline == 'legacy':
+        template = template.replace('viaIR := true', 'viaIR := false')
+        if 'viaIR := false' not in template:
+            raise HarnessError('legacy pipeline needs a viaIR switch in the model driver')
+    if template.count(ANCHOR) != 1:
+        raise HarnessError('nonunique imported interface void call source anchor')
+    driver = directory / 'Driver.lean'
+    driver.write_text(template.replace(ANCHOR, f'from "{directory}" entry "Sequence.sol"'))
+    settings = {**SETTINGS, 'viaIR': pipeline == 'via-ir'}
+    compiled = solc_compile({
+        'language': 'Solidity',
+        'sources': {'Sequence.sol': {'content': source},
+                    FLAG_ORACLE.name: {'content': (root / FLAG_ORACLE).read_text()},
+                    FLAG_SINK.name: {'content': (root / FLAG_SINK).read_text()}},
+        'settings': {**settings, 'outputSelection': {'*': {'*': [
+            'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}}},
+    }, directory, directory / 'solc', solc=solc)['contracts']
+    caller_contract = compiled['Sequence.sol'][CONTRACT]
+    identifiers = caller_contract['evm']['methodIdentifiers']
+    write_json(directory / 'selectors.json', [int(identifiers[s], 16) for s in roots(template)])
+    command(['lake', 'env', 'lean', '--run', driver, 'compile', directory / 'selectors.json',
+             directory / 'model.yul'], timeout=900, log=directory / 'compile.log')
+    generated = solc_compile({
+        'language': 'Yul', 'sources': {'Model.yul': {'content': (directory / 'model.yul').read_text()}},
+        'settings': {'evmVersion': 'osaka', 'optimizer': {'enabled': True, 'runs': 466},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, directory, directory / 'compiled-solc', solc=solc)['contracts']['Model.yul']
+    if len(generated) != 1:
+        raise HarnessError('expected exactly one compiled model object')
+    caller_a = '0x' + caller_contract['evm']['bytecode']['object']
+    caller_c = '0x' + next(iter(generated.values()))['evm']['bytecode']['object']
+    oracle_bytecode = compiled[FLAG_ORACLE.name]['WordStaticOracle']['evm']['bytecode']['object']
+    sink_bytecode = compiled[FLAG_SINK.name]['RecordingCallResponder']['evm']['bytecode']['object']
+    caller = address(0)
+    accounts = [address(i + 1) for i in range(len(FLAG_ORACLES) + FLAG_SINKS)]
+    oracles = ['0x' + oracle_bytecode + encode(['uint256', 'bool', 'uint256', 'uint256'],
+                                               list(p)).hex() for p in FLAG_ORACLES]
+    sinks = ['0x' + sink_bytecode + encode(['uint256', 'bool', 'uint256'],
+                                           list(FLAG_SINK_PARAMETERS)).hex()
+             for _ in range(FLAG_SINKS)]
+    oracle_accounts = accounts[:len(FLAG_ORACLES)]
+    sink_accounts = accounts[len(FLAG_ORACLES):]
+    initial = [(account, '0x' + slot.to_bytes(32, 'big').hex(), '0x' + int(value).to_bytes(32, 'big').hex())
+               for account, parameters in zip(oracle_accounts, FLAG_ORACLES, strict=True)
+               for slot, value in enumerate(parameters)]
+    calls, expectations = flag_transactions(transactions, seed, caller, oracle_accounts, sink_accounts)
+    write_json(directory / 'transactions.json', calls)
+    environment = {'program': 'flag-sink-v1',
+                   'accounts': [str(int(a, 16)) for a in accounts],
+                   'emptyAccounts': [str(int(FLAG_EMPTY, 16))],
+                   # The reverting oracle is configured by its own list, not as a read-only
+                   # oracle, so its `flag()` fails instead of answering a word.
+                   'oracles': [{'address': str(int(a, 16)), 'word': str(p[0])}
+                               for a, p in zip(oracle_accounts, FLAG_ORACLES, strict=True)
+                               if a != oracle_accounts[ORACLE_REVERTING]],
+                   'revertingOracles': [str(int(oracle_accounts[ORACLE_REVERTING], 16))],
+                   'sinks': [str(int(a, 16)) for a in sink_accounts],
+                   'gas': '1000000'}
+    adapters = {
+        'source': EVM(directory / 'A', [caller_a, *oracles, *sinks], initial),
+        'model': Denote(directory / 'B', driver, caller, initial, byte_call_environment=environment),
+        'compiled': EVM(directory / 'C', [caller_c, *oracles, *sinks], initial)}
+    result = replay_three_routes(calls, adapters)
+    report = {'pipeline': pipeline, 'transactions': calls,
+              'expectations': expectations, 'observations': result['observations'],
+              'divergences': result['divergences'], 'seed': seed,
+              'oracles': [[str(v) for v in p] for p in FLAG_ORACLES],
+              'sinks': [str(int(a, 16)) for a in sink_accounts], 'empty': FLAG_EMPTY,
+              'sourceSha256': hashlib.sha256(source.encode()).hexdigest(),
+              'driverSha256': hashlib.sha256(driver.read_bytes()).hexdigest()}
+    if result['divergences']:
+        reduced = shrink_sequence(calls, lambda txs: replay_three_routes(txs, adapters)['divergences'],
+                                  max_attempts=shrink_attempts)
+        write_json(directory / 'reduced.json', reduced)
+        write_json(directory / 'campaign.json', report)
+        return 1, report
+    check_flag_observations(result['observations'], calls, expectations)
+    write_json(directory / 'campaign.json', report)
+    return 0, report
+
+
+def check_flag_observations(observations, calls, expectations):
+    """Assert what each relay must have done, on every route, not just that the routes agree."""
+    recorded = 0
+    for route, rows in observations.items():
+        for row, call, expect in zip(rows, calls, expectations):
+            if expect is None:
+                continue
+            _, storage = validate_observation(row)
+            if expect['kind'] == 'revert':
+                if row['status'] != 'revert':
+                    raise HarnessError(
+                        f'{route}: {call["function"]} {call["id"]} expected a revert')
+                if storage.get((int(FLAG_EMPTY[2:], 16), 6)) not in (None, 0):
+                    raise HarnessError(f'{route}: a failed relay recorded a flag at {call["id"]}')
+                continue
+            if row['status'] != 'ok':
+                raise HarnessError(f'{route}: {call["function"]} {call["id"]} expected success')
+            word = storage.get((expect['sink'], 6))
+            if word != expect['word']:
+                raise HarnessError(
+                    f'{route}: sink {expect["sink"]} recorded {word}, expected {expect["word"]} '
+                    f'at {call["id"]}')
+            if storage.get((expect['sink'], 5)) != int(SENDER, 16):
+                raise HarnessError(f'{route}: sink {expect["sink"]} recorded the wrong sender '
+                                   f'at {call["id"]}')
+            recorded += 1
+    if not recorded:
+        raise HarnessError('campaign observed no successful relay')
+    return recorded
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--transactions', type=int, default=320)
     parser.add_argument('--seed', type=int, default=4219)
     parser.add_argument('--shrink-attempts', type=int, default=200)
+    parser.add_argument('--part', choices=('calls', 'flag'), default='calls',
+                        help='`calls` runs the void-call campaign; `flag` runs the read-only '
+                             'oracle and recording sink relay on both pipelines')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    minimum = 20 * (len(RESPONDERS) + 2) + 17
-    if args.transactions < minimum:
-        parser.error(f'at least {minimum} transactions cover every target and call shape')
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='interface-void-call-', dir='.lake')).resolve())
     output.mkdir(parents=True, exist_ok=args.output is None)
+    if args.part == 'flag':
+        minimum = (len(FLAG_ORACLES) + 2) * FLAG_SINKS + 4
+        if args.transactions < minimum:
+            parser.error(f'at least {minimum} transactions cover every sink and oracle')
+        recorded = {}
+        for pipeline in ('via-ir', 'legacy'):
+            code, report = flag_campaign(output / pipeline, FIXTURE.read_text(), DRIVER.read_text(),
+                                         args.transactions, args.seed, args.shrink_attempts, pipeline)
+            if code:
+                raise SystemExit(f'interface void call flag divergence ({pipeline}): '
+                                 f'{output / pipeline}')
+            recorded[pipeline] = check_flag_observations(
+                report['observations'], report['transactions'], report['expectations'])
+        write_json(output / 'summary.json', {'passed': True, 'part': 'flag',
+            'transactions': args.transactions, 'seed': args.seed, 'recorded': recorded,
+            'scope': 'read-only oracle and recording sink: the flag observed at the sink on '
+                     'success, a reverting oracle and a codeless sink distinguished, '
+                     'source EVM / Denote / compiled model, via-IR and legacy'})
+        print(f'interface void call flag A/B/C agree: {output} (recorded {recorded})')
+        return 0
+    minimum = 20 * (len(RESPONDERS) + 2) + 17
+    if args.transactions < minimum:
+        parser.error(f'at least {minimum} transactions cover every target and call shape')
     code, _ = campaign(output, FIXTURE.read_text(), DRIVER.read_text(), args.transactions, args.seed,
                        args.shrink_attempts, contract=CONTRACT, anchor=ANCHOR, plan=transactions_for)
     if code:
