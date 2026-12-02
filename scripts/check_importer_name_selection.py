@@ -85,7 +85,8 @@ SOLC_AST_NODE_TYPES = {
     "UserDefinedValueTypeDefinition", "VariableDeclaration", "VariableDeclarationStatement",
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
     "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
-    "YulForLoop", "YulFunctionDefinition", "YulBreak", "YulContinue",
+    "YulForLoop", "YulFunctionDefinition", "YulBreak", "YulContinue", "YulLeave",
+    "YulTypedName",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -184,7 +185,8 @@ SOLC_JSON_FIELDS |= {
     "immutables", "implemented", "indexExpression", "isOffset", "isSlot", "key", "keyName",
     "keyType", "leftExpression", "linearizedBaseContracts", "loopExpression", "modifierName",
     "nodes", "numberOfBytes", "offset", "overloadedDeclarations", "overrides", "prefix",
-    "returnParameters", "rightExpression", "rightHandSide", "scope", "severity",
+    "returnParameters", "returnVariables", "rightExpression", "rightHandSide", "scope",
+    "severity",
     "startExpression", "stateVariable", "subdenomination", "trueExpression", "underlyingType",
     "valueSize", "valueType", "variables",
     # `PragmaDirective.literals`, the pragma's tokens.

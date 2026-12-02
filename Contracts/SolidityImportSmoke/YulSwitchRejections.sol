@@ -30,8 +30,8 @@ contract BoolCaseC {
     }
 }
 
-// A Yul function definition in an arm is a statement the importer does not lower at all; it
-// fails inside the arm whether or not the selector selects it.
+// A Yul function definition is scoped to the block that declares it, so an arm's function is
+// usable inside that arm; an unsupported statement next to it still fails inside the arm.
 contract FunctionDefinitionArmC {
     function run(uint256 x) external pure returns (uint256 r) {
         assembly {
@@ -39,7 +39,7 @@ contract FunctionDefinitionArmC {
             case 0 { r := 1 }
             case 1 {
                 function double(v) -> d { d := add(v, v) }
-                r := double(r)
+                r := double(r) invalid()
             }
             default { r := 2 }
         }
