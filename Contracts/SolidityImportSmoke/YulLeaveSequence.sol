@@ -45,6 +45,16 @@ contract SequenceFixture {
             }
             c := nested(n)
         }
+        uint256 d;
+        assembly ("memory-safe") {
+            function pre(v) -> out {
+                for { if eq(v, 0) { leave } let i := 0 } lt(i, 2) { i := add(i, 1) out := add(out, 10) } {
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            d := pre(n)
+        }
         assembly ("memory-safe") {
             function bump(v) {
                 sstore(0, add(sload(0), 1))
@@ -54,7 +64,7 @@ contract SequenceFixture {
             bump(n)
         }
         last = n;
-        total = total + a + b + c;
+        total = total + a + b + c + d;
         return total;
     }
 
