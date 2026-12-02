@@ -359,6 +359,86 @@ contract YulLeaveOneSlot {
         }
     }
 
+    /// Two conditional exits in a loop's `init`: whichever fires first stops the loop, and the
+    /// second one is reached only on the fallthrough path.
+    function leaveFromForPreTwice(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                z := 7
+                let i := 0
+                for { if iszero(v) { leave } if eq(v, 1) { leave } } lt(i, 2) { i := add(i, 1) } {
+                    z := add(z, 1)
+                }
+                z := add(z, 100)
+            }
+            r := f(x)
+        }
+    }
+
+    /// A `let` declared *after* both conditional exits in `init` is still in scope for the
+    /// condition, the body and the `post` block of the loop it guards — the code that follows the
+    /// exits runs inside their fence.
+    function leaveFromForLateLocal(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                for { if iszero(v) { leave } if eq(v, 1) { leave } let i := 0 } lt(i, 2) {
+                    i := add(i, 1)
+                } {
+                    z := add(z, 1)
+                }
+            }
+            r := f(x)
+        }
+    }
+
+    /// A `let` declared before the loop's conditional exit stays live — and assignable — in the
+    /// condition, the body and the `post` block of the loop it guards.
+    function leaveFromForPrefixLocal(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                for { let i := 0 if iszero(v) { leave } } lt(i, 2) { i := add(i, 1) } {
+                    z := add(z, 1)
+                }
+            }
+            r := f(x)
+        }
+    }
+
+    /// The condition read on every path out of the loop, with the reads themselves observable:
+    /// `x = 0` leaves in `init` (nothing read), `x = 1` leaves in the body and `x = 2` in the `post`
+    /// block after one full iteration (slot 10 read once), and `x = 3` exhausts the counter (slots
+    /// 10, 11, 12 read, the last one with the counter already at its limit). Yul's `for` puts the
+    /// `post` block first: `for { init } cond { post } { body }`.
+    function leaveConditionReads(uint256 x) external view returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                for { if iszero(v) { leave } let i := 0 } and(lt(i, 2), sload(add(10, i))) {
+                    if eq(v, 2) { leave }
+                    i := add(i, 1)
+                } {
+                    if eq(v, 1) { leave }
+                    z := add(z, 1)
+                }
+            }
+            r := f(x)
+        }
+    }
+
+    /// The free-memory pointer saved and restored before the conditional exit: the positive control
+    /// for the refusal in `YulLeaveRejections.sol`.
+    function cleanPtrBeforeLeave(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                let p := mload(0x40)
+                mstore(0x40, 0x80)
+                mstore(0x40, p)
+                if iszero(v) { leave }
+                z := 17
+            }
+            r := f(x)
+        }
+    }
+
     /// The scratch word the block wrote is cleared again before the `leave`, so every path out of
     /// the block is clean: the positive control for the dirty-slot refusals in
     /// `YulLeaveRejections.sol`.
