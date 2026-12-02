@@ -1,16 +1,19 @@
 import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.Differential
 
 /-!
 Memory struct parameters bound from the caller's own memory struct (`MemoryStructParam.sol`).
 
 A memory struct is a reference. When a caller passes its own memory struct to an internal helper,
-a member write in the helper changes the caller's struct, and returning the parameter hands the
-caller its own struct back. The importer binds the parameter as a copy, so both are rejected with
-a located error, whatever the syntax of the write or the return. The rule is conservative: a
-return is rejected even when the caller never writes either struct afterwards. Reads, writes to a
-struct built in the argument or copied from storage, and writes to the helper's own struct import.
+in-place member writes in the helper (direct assignment, compound assignment, increment, decrement,
+`delete`, tuple destructuring, nested helper forwarding, and `using for` library receiver calls)
+mutate the caller's struct in place via by-reference flat-struct bindings. Returning the parameter
+directly (an alias to the caller's struct) stays rejected with a located error, even when the
+caller never writes either struct afterwards. Reads, writes to a struct built in the argument or
+copied from storage, and writes to the helper's own struct also import cleanly.
 -/
 namespace SolidityImportSmoke.MemoryStructParamChecks
+open Compiler.CompilationModel
 
 solidity_profile memoryStruct where
   evmVersion := "osaka"
@@ -18,101 +21,87 @@ solidity_profile memoryStruct where
   optimizerRuns := some 466
   bytecodeHash := "none"
 
--- A member write in the helper.
-/--
-error: MemoryStructParam.sol:18:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeDirect -> MemoryStructParam.setA
-p.a
--/
+private def returns (model : CompilationModel) (name : String) (args : List Nat) (n : Nat) : Bool :=
+  match model.functions.find? (·.name == name) with
+  | some f =>
+      let r := Denote.denoteFunction SolidityImport.Differential.oracle model f
+        { sender := 1, functionSelector := 0, args } Verity.defaultState
+      r.success && (r.returnWords == [n] || (r.returnWords.isEmpty && r.returnValue == some n))
+  | none => false
+
+-- A member write in the helper mutates the caller's struct in place (`p.a = 5; return 5 + 7`).
 #guard_msgs in
 solidity_import case1 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeDirect(uint256)
 
--- A compound member write.
-/--
-error: MemoryStructParam.sol:22:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeCompound -> MemoryStructParam.addA
-p.a
--/
+#guard returns case1.model "writeDirect" [100] 12
+#guard returns case1.model "writeDirect" [0] 12
+
+-- A compound member write (`p.a += 1; return (x + 1) + 7`).
 #guard_msgs in
 solidity_import case2 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeCompound(uint256)
 
--- A member increment.
-/--
-error: MemoryStructParam.sol:26:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeIncrement -> MemoryStructParam.incA
-p.a
--/
+#guard returns case2.model "writeCompound" [10] 18
+#guard returns case2.model "writeCompound" [0] 8
+
+-- A member increment (`p.a++; return (x + 1) + 7`).
 #guard_msgs in
 solidity_import case3 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeIncrement(uint256)
 
--- A member decrement.
-/--
-error: MemoryStructParam.sol:139:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeDecrement -> MemoryStructParam.decA
-p.a
--/
+#guard returns case3.model "writeIncrement" [10] 18
+
+-- A member decrement (`p = P(x + 1, 4); p.a--; return x + 7`).
 #guard_msgs in
 solidity_import case4 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeDecrement(uint256)
 
--- A member delete.
-/--
-error: MemoryStructParam.sol:30:16: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeDelete -> MemoryStructParam.clearA
-p.a
--/
+#guard returns case4.model "writeDecrement" [10] 17
+
+-- A member delete (`delete p.a; return 0 + 7`).
 #guard_msgs in
 solidity_import case5 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeDelete(uint256)
 
--- A member as a tuple-assignment target.
-/--
-error: MemoryStructParam.sol:135:10: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeTuple -> MemoryStructParam.tupleA
-p.a
--/
+#guard returns case5.model "writeDelete" [99] 7
+
+-- A member as a tuple-assignment target (`(p.a, k) = (5, 1); return 5 + 1`).
 #guard_msgs in
 solidity_import case6 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeTuple(uint256)
 
--- A member write in a helper the first helper passes the struct to.
-/--
-error: MemoryStructParam.sol:18:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeNested -> MemoryStructParam.forward -> MemoryStructParam.setA
-p.a
--/
+#guard returns case6.model "writeTuple" [99] 6
+
+-- A member write in a helper the first helper passes the struct to (`p.a = 5; return 5 + 8`).
 #guard_msgs in
 solidity_import case7 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeNested(uint256)
 
--- A member write in a `using for` library function called on the struct.
-/--
-error: MemoryStructParam.sol:172:9: MemberAccess: [solidity-import:unsupported] member write through a memory struct parameter is outside this slice (it would change the caller's struct)
-closure: MemoryStructParam.writeReceiver -> MemoryStructParamLib.bumpA
-p.a
--/
+#guard returns case7.model "writeNested" [99] 13
+
+-- A member write in a `using for` library function called on the struct (`p.a = 1; return 1 + 2`).
 #guard_msgs in
 solidity_import case8 from "Contracts/SolidityImportSmoke" entry "MemoryStructParam.sol"
   using memoryStruct
   contract MemoryStructParam
   function writeReceiver(uint256)
+
+#guard returns case8.model "writeReceiver" [99] 3
 
 -- Returning the parameter.
 /--
@@ -189,5 +178,34 @@ solidity_import case16 from "Contracts/SolidityImportSmoke" entry "MemoryStructP
   using memoryStruct
   contract MemoryStructParam
   function writeStorageCopy(uint256)
+
+private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
+  (model.functions.find? (·.name == name)).getD
+    { name := "", params := [], returnType := none, body := [] }
+
+private theorem uint_five_add_seven :
+    (Verity.Core.Uint256.ofNat 5 + Verity.Core.Uint256.ofNat 7).val = 12 := by decide
+
+/-- `setA(p)` mutates the caller's `p.a` in place to `5`, so `writeDirect(x)` returns `5 + 7 = 12`
+for every `uint256` input `x < 2 ^ 256` on an arbitrary oracle, world, sender, and selector. -/
+theorem writeDirect_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle case1.model (fnOf case1.model "writeDirect")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [12] := by
+  have h1 : ("writeDirect" == "writeDirect") = true := by decide
+  simp only [fnOf, case1.model, List.find?, h1, Denote.denoteFunction, Option.getD,
+    Denote.bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    FunctionSpec.bindingParams, Denote.effectiveFields, DynamicAbi.decodeSupportedParamWord,
+    DynamicAbi.wordNormalize, Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS]
+  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.successResult, Denote.lookupValue, Denote.bindValue, Denote.boolWord,
+    Denote.wordNormalize, Denote.applySlotAliasRanges, Denote.applySlotAliasRanges.go,
+    findFieldWriteSlots_cons, findFieldWithResolvedSlot_cons,
+    Denote.writeUintFieldSlots, Denote.writeUintSlots, Denote.readFieldWord,
+    Verity.ContractState.writePhysicalSlots, Verity.ContractState.readSlot,
+    Verity.ContractState.storage, uint_five_add_seven,
+    Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS, Nat.mod_eq_of_lt hx]
 
 end SolidityImportSmoke.MemoryStructParamChecks

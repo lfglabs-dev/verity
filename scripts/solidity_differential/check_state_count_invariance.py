@@ -511,6 +511,10 @@ contract C {
       'conditional(address,bool)']),
     fixture('fixture-narrow-event-sequence', 'Contracts/SolidityImportSmoke/NarrowEventSequence.sol',
             'SequenceFixture', ['change(uint128)', 'fail()', 'read()']),
+    fixture('fixture-mutable-nested-memory-structs',
+            'Contracts/SolidityImportSmoke/MutableNestedMemoryStructsOneSlot.sol',
+            'MutableNestedMemoryStructsOneSlot',
+            ['runStructOps(uint256)', 'runNestedGuard(uint256,uint256,bool)']),
     fixture('fixture-yul-narrow-result', 'Contracts/SolidityImportSmoke/YulNarrowResultOneSlot.sol',
             'YulNarrowResultOneSlot', [
                 'pairWords(uint256,uint256)', 'pairRaw(uint256,uint256)', 'pairUse(uint256,uint256)',

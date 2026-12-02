@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 // A memory struct is a reference: when a caller passes its own memory struct to an internal
-// helper, a member write in the helper changes the caller's struct, and returning the parameter
-// hands the caller its own struct back. The importer binds the parameter as a copy, so both are
-// rejected with a location. The rule is conservative: a return is rejected even when the caller
-// never writes either struct afterwards. Reads, writes to a struct built in the argument or copied
-// from storage, and writes to the helper's own struct import (MemoryStructParamChecks.lean).
+// helper, a member write in the helper mutates the caller's struct in place through by-ref
+// flat-struct bindings, while returning the parameter directly (handing the caller an alias to
+// its own struct) stays rejected with a location even when neither struct is written afterwards.
+// Reads, in-place member writes, writes to a temporary or storage copy, and writes to the
+// helper's own struct import (MemoryStructParamChecks.lean).
 contract MemoryStructParam {
     struct P {
         uint256 a;

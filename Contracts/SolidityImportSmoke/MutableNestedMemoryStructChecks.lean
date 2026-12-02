@@ -1,0 +1,301 @@
+import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.Differential
+
+/-!
+Mutable & nested `memory` structs and nested reverting guards in value-returning helpers (`#3045`,
+`#2736`).
+
+Covers:
+1. In-place member writes through `memory` struct parameters in inlined helpers (compound `|=`,
+   `+=`, `-=`, destructuring tuple writes `(span.originA, span.originB) = ...`, self-swap
+   `(cfg.alpha, cfg.beta) = (cfg.beta, ...)`, nested sub-struct writes `ctx.cfg.alpha += ...`,
+   `calldata -> memory` copy isolation, and aliased duplicate parameters `_doubleAliasSpan(d, d)`).
+2. Returning `memory` structs with nested static struct members (`openFrame`, `_buildSignedOutcome`,
+   `_openFrameWithTag`).
+3. Uninitialized local declarations of nested `memory` structs (`StepOutcome memory zeroed;`
+   zero-initializing `uint256`, `int256`, `int128`, `bool`, and `enum` fields recursively).
+4. Nested reverting `if` guards inside `unchecked` / `if` / `{ ... }` blocks in value-returning
+   helpers falling through on the non-reverting arm to the enclosing continuation (`return true;`),
+   while genuinely non-returning helpers still fail closed with a located diagnostic.
+-/
+namespace SolidityImportSmoke.MutableNestedMemoryStructChecks
+open Compiler.CompilationModel Denote
+
+solidity_profile viaIr0834 where
+  evmVersion := "osaka"
+  viaIR := true
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
+solidity_profile legacy0834 where
+  evmVersion := "osaka"
+  viaIR := false
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
+solidity_profile viaIr0838 where
+  solc := "0.8.38+commit.1835d247"
+  evmVersion := "osaka"
+  viaIR := true
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
+solidity_profile legacy0838 where
+  solc := "0.8.38+commit.1835d247"
+  evmVersion := "osaka"
+  viaIR := false
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
+solidity_import mainViaIr0834 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsExample
+  function applySpanAndFrame(uint256,uint256)
+  function applyZeroedOutcome(uint256,int128,uint256)
+  function applyCalldataAndAlias(SpanBounds,uint256)
+  function applyGuardedUpdate(uint256,uint256,uint256)
+  function readSummary()
+
+solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
+  using legacy0834
+  contract MutableNestedMemoryStructsExample
+  function applySpanAndFrame(uint256,uint256)
+  function applyZeroedOutcome(uint256,int128,uint256)
+  function applyCalldataAndAlias(SpanBounds,uint256)
+  function applyGuardedUpdate(uint256,uint256,uint256)
+  function readSummary()
+
+solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
+  using viaIr0838
+  contract MutableNestedMemoryStructsExample
+  function applySpanAndFrame(uint256,uint256)
+  function applyZeroedOutcome(uint256,int128,uint256)
+  function applyCalldataAndAlias(SpanBounds,uint256)
+  function applyGuardedUpdate(uint256,uint256,uint256)
+  function readSummary()
+
+solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
+  using legacy0838
+  contract MutableNestedMemoryStructsExample
+  function applySpanAndFrame(uint256,uint256)
+  function applyZeroedOutcome(uint256,int128,uint256)
+  function applyCalldataAndAlias(SpanBounds,uint256)
+  function applyGuardedUpdate(uint256,uint256,uint256)
+  function readSummary()
+
+private def allProfiles : List CompilationModel :=
+  [mainViaIr0834.model, mainLegacy0834.model, mainViaIr0838.model, mainLegacy0838.model]
+
+#guard mainViaIr0834.report.functions.all (·.denoteCovered)
+#guard mainLegacy0834.report.functions.all (·.denoteCovered)
+#guard mainViaIr0838.report.functions.all (·.denoteCovered)
+#guard mainLegacy0838.report.functions.all (·.denoteCovered)
+
+private def runFn (m : CompilationModel) (name : String) (args : List Nat) :
+    Option (Bool × Option (List UInt8) × List Nat) := do
+  let fn ← m.functions.find? (·.name == name)
+  let r := denoteFunction SolidityImport.Differential.oracle m fn
+    { sender := 0x1234, functionSelector := 0, args } Verity.defaultState
+  return (r.success, r.revertData,
+    if r.returnWords.isEmpty then r.returnValue.toList else r.returnWords)
+
+private def allAgreeOn (name : String) (args : List Nat)
+    (expected : Bool × Option (List UInt8) × List Nat) : Bool :=
+  allProfiles.all fun m => runFn m name args == some expected
+
+private def negWord (mag : Nat) : Nat := 2 ^ 256 - mag
+private def maxUint256 : Nat := 2 ^ 256 - 1
+
+private def guardHaltedBytes (code : Nat) : List UInt8 :=
+  ([0xd4, 0xf1, 0xf4, 0xad] : List UInt8) ++
+    (List.range 32).map fun i => UInt8.ofNat ((code >>> ((31 - i) * 8)) &&& 0xff)
+
+-- (1a) + (1b): tuple member writes, self-swap, `openFrame`, `|=` flags, and L-to-R sibling args.
+#guard allAgreeOn "applySpanAndFrame" [17, 0xff] (true, none, [2107])
+#guard allAgreeOn "applySpanAndFrame" [42, 0x1234] (true, none, [4477])
+
+-- (1b) + (1c): zero-initialized nested `StepOutcome` (`int256`, `int128`, `bool`, `enum`) + returns.
+#guard allAgreeOn "applyZeroedOutcome" [0, 0, 0] (true, none, [0])
+#guard allAgreeOn "applyZeroedOutcome" [15, negWord 7, 1] (true, none, [negWord 9])
+
+-- `calldata -> memory` copy isolation, `_doubleAliasSpan(d, d)` R-to-L tuple target, and `ctx.cfg` write.
+#guard allAgreeOn "applyCalldataAndAlias" [10, negWord 20, 7] (true, none, [81])
+
+-- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
+-- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
+#guard allAgreeOn "applyGuardedUpdate" [30, 40, 0] (true, none, [211])
+#guard allAgreeOn "applyGuardedUpdate" [80, 90, 0] (true, none, [511])
+#guard allAgreeOn "applyGuardedUpdate" [40, 60, 1] (true, none, [291])
+#guard allAgreeOn "applyGuardedUpdate" [maxUint256, 5, 1] (true, none, [561])
+#guard allAgreeOn "applyGuardedUpdate" [41, 60, 1] (false, some (panicBytes 0x11), [])
+#guard allAgreeOn "applyGuardedUpdate" [120, 90, 8] (false, some (panicBytes 0x11), [])
+#guard allAgreeOn "applyGuardedUpdate" [90, 30, 6] (false, some (guardHaltedBytes 60), [])
+
+-- State-count invariance (`OneSlot` vs `TwoSlots`, both `via-IR` and `legacy`).
+solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsOneSlot.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsOneSlot
+  function runStructOps(uint256)
+  function runNestedGuard(uint256,uint256,bool)
+
+solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsTwoSlots.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsTwoSlots
+  function runStructOps(uint256)
+  function runNestedGuard(uint256,uint256,bool)
+
+solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsOneSlot.sol"
+  using legacy0834
+  contract MutableNestedMemoryStructsOneSlot
+  function runStructOps(uint256)
+  function runNestedGuard(uint256,uint256,bool)
+
+solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsTwoSlots.sol"
+  using legacy0834
+  contract MutableNestedMemoryStructsTwoSlots
+  function runStructOps(uint256)
+  function runNestedGuard(uint256,uint256,bool)
+
+private def bodyStr (model : CompilationModel) (name : String) : String :=
+  match model.functions.find? (·.name == name) with
+  | some f => (repr f.body).pretty 100000
+  | none => ""
+
+private def sameBody (one two : CompilationModel) (name : String) : Bool :=
+  bodyStr one name != "" && bodyStr one name == bodyStr two name
+
+#guard sameBody oneIr.model twoIr.model "runStructOps"
+#guard sameBody oneLegacy.model twoLegacy.model "runStructOps"
+#guard sameBody oneIr.model twoIr.model "runNestedGuard"
+#guard sameBody oneLegacy.model twoLegacy.model "runNestedGuard"
+
+#guard [oneIr.model, twoIr.model, oneLegacy.model, twoLegacy.model].all fun m =>
+  runFn m "runStructOps" [0] == some (true, none, [3]) &&
+  runFn m "runStructOps" [10] == some (true, none, [43]) &&
+  runFn m "runStructOps" [261] == some (true, none, [39]) &&
+  runFn m "runNestedGuard" [80, 90, 0] == some (true, none, [81]) &&
+  runFn m "runNestedGuard" [40, 60, 1] == some (true, none, [41]) &&
+  runFn m "runNestedGuard" [41, 60, 1] == some (false, some (panicBytes 0x11), [])
+
+-- Located rejection controls (`MutableNestedMemoryStructsRejections.sol`).
+/--
+error: MutableNestedMemoryStructsRejections.sol:32:34: VariableDeclaration: [solidity-import:unsupported] reassigned flat struct parameters are outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectReassignedParam -> MutableNestedMemoryStructsRejections._reassignWholeParam
+PairCfg memory cfg
+-/
+#guard_msgs in
+solidity_import rejReassignedParam from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectReassignedParam(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:43:16: Identifier: [solidity-import:unsupported] returning a memory struct parameter (an alias) is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectReturnedParamAlias -> MutableNestedMemoryStructsRejections._returnParamAlias
+cfg
+-/
+#guard_msgs in
+solidity_import rejReturnedParamAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectReturnedParamAlias(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectMutatedEscapedSubstructAlias -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejMutatedEscapedSubstructAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectMutatedEscapedSubstructAlias(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:69:9: MemberAccess: [solidity-import:unsupported] rebinding a nested struct member while an inner struct alias is live is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectRebindSubWhileInnerAliased -> MutableNestedMemoryStructsRejections._rebindSubWhileInnerAliased
+ctx.cfg
+-/
+#guard_msgs in
+solidity_import rejRebindSubWhileInnerAliased from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectRebindSubWhileInnerAliased(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:16:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct return member items of type uint256[]
+closure: MutableNestedMemoryStructsRejections.rejectDynNestedReturn -> MutableNestedMemoryStructsRejections._makeDynOuter
+uint256[] items
+-/
+#guard_msgs in
+solidity_import rejDynNestedReturn from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectDynNestedReturn()
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:16:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type uint256[]
+closure: MutableNestedMemoryStructsRejections.rejectDynNestedUninitLocal
+uint256[] items
+-/
+#guard_msgs in
+solidity_import rejDynNestedUninitLocal from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectDynNestedUninitLocal()
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:94:9: IfStatement: [solidity-import:unsupported] inlined helper does not return on every path
+closure: MutableNestedMemoryStructsRejections.rejectMissingReturnPath -> MutableNestedMemoryStructsRejections._missingReturnAfterNestedGuard
+if (flag) {
+            unchecked {
+                if (a > 100) {
+                    _panic(0x11);
+                }
+-/
+#guard_msgs in
+solidity_import rejMissingReturnPath from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectMissingReturnPath(uint256,bool)
+
+-- Symbolic theorem over the imported `runNestedGuard` function.
+private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
+  (model.functions.find? (·.name == name)).getD
+    { name := "", params := [], returnType := none, body := [] }
+
+private theorem bind_runNestedGuard (selector b : Nat) (hb : b < 2 ^ 256) :
+    bindExternalParams selector (fnOf oneIr.model "runNestedGuard").bindingParams [0, b, 0] =
+      some [("a", 0), ("b", b), ("flag", 0)] := by
+  have h1 : ("runStructOps" == "runNestedGuard") = false := by decide
+  have h2 : ("runNestedGuard" == "runNestedGuard") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, h1, h2, Option.getD, FunctionSpec.bindingParams]
+  simp [bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.validatedWord,
+    DynamicAbi.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Nat.mod_eq_of_lt hb]
+
+/-- When `flag = false` (`0`), the nested `unchecked` guard skips `_panic(0x11)` and falls through
+to `return true;`, so `runNestedGuard(0, b, false)` returns `1` for every `b < 2 ^ 256` (including
+`b > 100`) on an arbitrary oracle, world, sender, and selector. -/
+theorem runNestedGuard_disabled_spec (oracle : DenoteOracle) (world : Verity.ContractState)
+    (sender selector b : Nat) (hb : b < 2 ^ 256) :
+    (denoteFunction oracle oneIr.model (fnOf oneIr.model "runNestedGuard")
+      { sender := sender, functionSelector := selector, args := [0, b, 0] } world).returnWords
+      = [1] := by
+  have h1 : ("runStructOps" == "runNestedGuard") = false := by decide
+  have h2 : ("runNestedGuard" == "runNestedGuard") = true := by decide
+  simp only [denoteFunction]
+  rw [bind_runNestedGuard selector b hb]
+  simp only [fnOf, oneIr.model, List.find?, h1, h2, Option.getD, effectiveFields,
+    withTransactionContext]
+  simp [execStmtList, execStmt, evalExpr, evalExprList, calldataloadWord,
+    successResult, lookupValue, bindValue, boolWord,
+    wordNormalize, Denote.applySlotAliasRanges, Denote.applySlotAliasRanges.go,
+    findFieldWriteSlots_cons, findFieldWithResolvedSlot_cons,
+    writeUintFieldSlots, writeUintSlots, readFieldWord,
+    Verity.ContractState.writePhysicalSlots, Verity.ContractState.readSlot,
+    Verity.ContractState.storage,
+    Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+
+end SolidityImportSmoke.MutableNestedMemoryStructChecks

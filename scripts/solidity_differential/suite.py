@@ -624,6 +624,17 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'mutable-nested-memory-structs{suffix}', ['-m',
+            'solidity_differential.check_mutable_nested_memory_structs', *flags,
+            '--transactions', str(capped('check_mutable_nested_memory_structs', transactions, 64)),
+            '--seed', str(seed),
+            '--output', str(output / f'mutable-nested-memory-structs{suffix}')]))
+    checks.append(('mutable-nested-memory-structs-rejections', ['-m',
+        'solidity_differential.check_mutable_nested_memory_structs_rejections',
+        '--output', str(output / 'mutable-nested-memory-structs-rejections')]))
     checks.append(('yul-memory-call-rejections', ['-m',
         'solidity_differential.check_yul_memory_call_rejections',
         '--output', str(output / 'yul-memory-call-rejections')]))
