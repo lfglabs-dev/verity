@@ -6046,21 +6046,27 @@ private partial def parseNatConstOut (env : Env) (j : Json) : Option Nat :=
   let j := stripParensOut j
   match optStr j "nodeType" with
   | some "Literal" =>
-      if optStr j "kind" != some "number" then none
-      else
-        match optStr j "value" with
-        | some raw =>
-            let clean := (raw.splitOn "_").foldl (· ++ ·) ""
-            match Compiler.Hex.parseHexNat? clean <|> clean.toNat? with
-            | some n => if n < 2 ^ 256 then some n else none
-            | none => none
-        | none => none
+      let ty := ((field? j "typeDescriptions").bind (optStr · "typeString")).getD ""
+      if optStr j "kind" != some "number" ||
+          !(ty.startsWith "int_const " && !ty.startsWith "int_const -") then none
+      else do
+        let raw ← optStr j "value"
+        let multiplier ← match optStr j "subdenomination" with
+          | none => some 1
+          | some denomination => literalUnitScale denomination
+        let (numPart, denPart) ← numericLiteralRatio raw
+        let scaled := numPart * multiplier
+        guard (scaled % denPart == 0)
+        let n := scaled / denPart
+        if n < 2 ^ 256 then some n else none
   | some "FunctionCall" =>
       let ty := ((field? j "typeDescriptions").bind (optStr · "typeString")).getD ""
       if optStr j "kind" == some "typeConversion" && ty.startsWith "uint" then
-        match (field? j "arguments").bind (·.getArr?.toOption) with
-        | some #[arg] => parseNatConstOut env arg
-        | _ => none
+        match bitsOf ty, (field? j "arguments").bind (·.getArr?.toOption) with
+        | some bits, some #[arg] =>
+            if bits > 0 && bits ≤ 256 then (parseNatConstOut env arg).map (· % (2 ^ bits))
+            else none
+        | _, _ => none
       else none
   | some "Identifier" =>
       match (field? j "referencedDeclaration").bind (·.getNat?.toOption) with
@@ -6068,9 +6074,11 @@ private partial def parseNatConstOut (env : Env) (j : Json) : Option Nat :=
           match env.numericConstants.find? id with
           | some decl =>
               let ty := ((field? decl "typeDescriptions").bind (optStr · "typeString")).getD ""
-              if ty.startsWith "uint" && (bitsOf ty).isSome then
-                (field? decl "value").bind (parseNatConstOut env)
-              else none
+              match bitsOf ty, (field? decl "value").bind (parseNatConstOut env) with
+              | some bits, some n =>
+                  if ty.startsWith "uint" && bits > 0 && bits ≤ 256 then some (n % (2 ^ bits))
+                  else none
+              | _, _ => none
           | none => none
       | none => none
   | _ => none
@@ -6196,6 +6204,8 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
   let (fnId, actuals) ← resolveInternalCallTargetOut? env call
   let fn ← env.funs.find? fnId
   let body ← field? fn "body"
+  guard (!statefulCallIn body env && !assignmentIn body && !memoryWriteIn body env &&
+    (bodyAssignedIds body).isEmpty)
   let params ← (field? fn "parameters").bind (field? · "parameters") |>.bind (·.getArr?.toOption)
   let mut subst : Std.HashMap Nat Json := {}
   for (p, a) in params.zip actuals do
@@ -6203,6 +6213,7 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
     subst := subst.insert pid a
   let mut retExpr? : Option Json := none
   for st in unwrapBlockOut body do
+    guard retExpr?.isNone
     match optStr st "nodeType" with
     | some "VariableDeclarationStatement" =>
         let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
@@ -6227,26 +6238,112 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
     | _ => none
   retExpr?
 
+/-- Like `resolveBoolHelperReturnExpr?`, restricted to helpers valid under logical negation
+(`!call`): `VariableDeclarationStatement`s, optional `if (...) return true;` early exits
+(`!(a || b) == !a && !b`), and a final `return expr;` (excluding `if (...) return false;`). -/
+private def resolveBoolHelperForNegationOut? (env : Env) (call : Json) : Option Json := do
+  let call := stripParensOut call
+  let ty := ((field? call "typeDescriptions").bind (optStr · "typeString")).getD ""
+  guard (ty == "bool")
+  guard (!statefulCallIn call env && !assignmentIn call && !memoryWriteIn call env)
+  let (fnId, actuals) ← resolveInternalCallTargetOut? env call
+  let fn ← env.funs.find? fnId
+  let body ← field? fn "body"
+  guard (!statefulCallIn body env && !assignmentIn body && !memoryWriteIn body env &&
+    (bodyAssignedIds body).isEmpty)
+  let params ← (field? fn "parameters").bind (field? · "parameters") |>.bind (·.getArr?.toOption)
+  let mut subst : Std.HashMap Nat Json := {}
+  for (p, a) in params.zip actuals do
+    let pid ← (field? p "id").bind (·.getNat?.toOption)
+    subst := subst.insert pid a
+  let mut retExpr? : Option Json := none
+  for st in unwrapBlockOut body do
+    guard retExpr?.isNone
+    match optStr st "nodeType" with
+    | some "VariableDeclarationStatement" =>
+        let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
+        let initVal := (field? st "initialValue").getD Json.null
+        if decls.size == 1 && !decls[0]!.isNull && !initVal.isNull then
+          let did ← (field? decls[0]! "id").bind (·.getNat?.toOption)
+          subst := subst.insert did (substAstIdents subst initVal)
+        else none
+    | some "IfStatement" =>
+        let tStmts := unwrapBlockOut ((field? st "trueBody").getD Json.null)
+        let fBody := (field? st "falseBody").getD Json.null
+        let isTrueRet := fBody.isNull && tStmts.size == 1 &&
+          optStr tStmts[0]! "nodeType" == some "Return" &&
+          ((field? tStmts[0]! "expression").bind (fun e =>
+            if optStr e "nodeType" == some "Literal" && optStr e "value" == some "true" then
+              some true
+            else none)).isSome
+        guard isTrueRet
+    | some "Return" =>
+        let e ← (field? st "expression").filter (!·.isNull)
+        retExpr? := some (substAstIdents subst e)
+    | _ => none
+  retExpr?
+
+private def isBuiltinOpOut (j : Json) : Bool :=
+  (field? j "function").all (·.isNull)
+
+/-- De Morgan negation of pure comparison / `||` expressions returned by boolean helpers. -/
+private def negateBoolComparisonsGo : Nat → Json → Array Json
+  | 0, _ => #[]
+  | fuel + 1, raw =>
+      let e := stripParensOut raw
+      match optStr e "nodeType" with
+      | some "BinaryOperation" =>
+          if !isBuiltinOpOut e then #[]
+          else
+            let op := optStr e "operator" |>.getD ""
+            let lhs := (field? e "leftExpression").getD Json.null
+            let rhs := (field? e "rightExpression").getD Json.null
+            if op == "||" then
+              negateBoolComparisonsGo fuel lhs ++ negateBoolComparisonsGo fuel rhs
+            else
+              let negOp? := match op with
+                | "==" => some "!="
+                | "<" => some ">="
+                | "<=" => some ">"
+                | ">" => some "<="
+                | ">=" => some "<"
+                | _ => none
+              match negOp? with
+              | some nop => #[e.setObjVal! "operator" (.str nop)]
+              | none => #[]
+      | _ => #[]
+
 /-- Comparisons every iteration's condition implies: the conjuncts of `&&` and the returned
-comparisons of pure boolean helpers, up to `fuel` levels deep. -/
+comparisons of pure boolean helpers (including negated `!helper(...)`), up to `fuel` levels deep. -/
 private partial def extractImpliedWhileComparisons (env : Env) (e : Json) (fuel : Nat := 4) :
     Array Json :=
   let e := stripParensOut e
   match optStr e "nodeType" with
   | some "BinaryOperation" =>
-      let op := optStr e "operator" |>.getD ""
-      if op == "&&" then
-        if fuel == 0 then #[]
-        else
-          extractImpliedWhileComparisons env ((field? e "leftExpression").getD Json.null) (fuel - 1) ++
-          extractImpliedWhileComparisons env ((field? e "rightExpression").getD Json.null) (fuel - 1)
-      else if ["!=", ">", "<", ">=", "<="].contains op then #[e]
-      else #[]
+      if !isBuiltinOpOut e then #[]
+      else
+        let op := optStr e "operator" |>.getD ""
+        if op == "&&" then
+          if fuel == 0 then #[]
+          else
+            extractImpliedWhileComparisons env ((field? e "leftExpression").getD Json.null) (fuel - 1) ++
+            extractImpliedWhileComparisons env ((field? e "rightExpression").getD Json.null) (fuel - 1)
+        else if ["!=", ">", "<", ">=", "<="].contains op then #[e]
+        else #[]
   | some "FunctionCall" =>
       if fuel == 0 then #[]
       else match resolveBoolHelperReturnExpr? env e with
         | some inner => extractImpliedWhileComparisons env inner (fuel - 1)
         | none => #[]
+  | some "UnaryOperation" =>
+      if !isBuiltinOpOut e || fuel == 0 || optStr e "operator" != some "!" then #[]
+      else
+        let sub := stripParensOut ((field? e "subExpression").getD Json.null)
+        if optStr sub "nodeType" == some "FunctionCall" then
+          match resolveBoolHelperForNegationOut? env sub with
+          | some inner => negateBoolComparisonsGo fuel inner
+          | none => #[]
+        else #[]
   | _ => #[]
 
 /-- `some (k, unchecked)` when `st` is a single step `t++` / `t += k` / `t = t + k` (or the
@@ -6281,8 +6378,11 @@ private partial def matchTargetLinearStep (env : Env) (st : Json) (isTarget : Js
               (parseNatConstOut env rhs).filter (· ≥ 1) |>.map (·, inUnchecked)
             else if op == "=" then
               let r := stripUintCastOut rhs bits
+              let rTy := ((field? r "typeDescriptions").bind (optStr · "typeString")).getD ""
+              let noNarrowTrunc := bits ≥ 256 || (rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits))
               let binOp := if increasing then "+" else "-"
-              if optStr r "nodeType" == some "BinaryOperation" && optStr r "operator" == some binOp then
+              if noNarrowTrunc && isBuiltinOpOut r &&
+                  optStr r "nodeType" == some "BinaryOperation" && optStr r "operator" == some binOp then
                 let l := (field? r "leftExpression").getD Json.null
                 let rr := (field? r "rightExpression").getD Json.null
                 if isTarget l then (parseNatConstOut env rr).filter (· ≥ 1) |>.map (·, inUnchecked)
@@ -6978,7 +7078,10 @@ private partial def matchTargetLogStep (env : Env) (st : Json) (isTarget : Json 
       let isDivGe2 (n : Json) : Bool := (parseNatConstOut env n).any (· ≥ 2)
       let isSubOne (n : Json) : Bool :=
         let r := stripUintCastOut n bits
-        optStr r "nodeType" == some "BinaryOperation" && optStr r "operator" == some "-" &&
+        let rTy := ((field? r "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let noNarrowTrunc := bits ≥ 256 || (rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits))
+        noNarrowTrunc && isBuiltinOpOut r &&
+          optStr r "nodeType" == some "BinaryOperation" && optStr r "operator" == some "-" &&
           isTarget ((field? r "leftExpression").getD Json.null) &&
           isOne ((field? r "rightExpression").getD Json.null)
       if op == ">>=" then isPosShift rhs
@@ -6986,7 +7089,9 @@ private partial def matchTargetLogStep (env : Env) (st : Json) (isTarget : Json 
       else if op == "&=" then isSubOne rhs
       else if op == "=" then
         let r := stripUintCastOut rhs bits
-        if optStr r "nodeType" == some "BinaryOperation" then
+        let rTy := ((field? r "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let noNarrowTrunc := bits ≥ 256 || (rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits))
+        if noNarrowTrunc && isBuiltinOpOut r && optStr r "nodeType" == some "BinaryOperation" then
           let bop := optStr r "operator" |>.getD ""
           let l := (field? r "leftExpression").getD Json.null
           let rr := (field? r "rightExpression").getD Json.null
@@ -7438,6 +7543,7 @@ private structure CursorWhilePlan where
   increasing : Bool
   inclusive : Bool
   cursorId : Nat
+  stepIdx : Nat
 
 /-- Finds a `CursorWhilePlan` for `while (cond)`: a comparison the condition implies between a
 member `it.m` of a non-aliased flat memory struct local and a loop-invariant unsigned bound,
@@ -7513,8 +7619,2538 @@ private def findCursorWhilePlan? (env : Env) (cond body : Json)
           boundConst?.any (fun b => b ≥ k)
       if safeUnchecked then
         return some { varNode, boundNode, varTy, boundTy, bits, k, increasing, inclusive,
-                      cursorId := sId }
+                      cursorId := sId, stepIdx }
   return none
+
+/-! ### General bounded `while` / `while (true)` / `continue` / non-final-step analysis (#2709, #3045)
+
+All helpers in this section are fuel-bounded total definitions (`0 partial` additions) placed
+before `finishMemoryByteIndexRead`. -/
+
+/-- Unwrap `UDVT.unwrap(x)` or a pure single-expression scalar getter `f(args)` returning an
+expression over its parameters. -/
+private def resolvePureScalarGetterOut (env : Env) (raw : Json) : Json :=
+  let j := stripParensOut raw
+  if optStr j "nodeType" != some "FunctionCall" || optStr j "kind" != some "functionCall" then j
+  else if statefulCallIn j env || assignmentIn j || memoryWriteIn j env then j
+  else
+    let callee := (field? j "expression").getD Json.null
+    let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+    if optStr callee "nodeType" == some "MemberAccess" &&
+        optStr callee "memberName" == some "unwrap" &&
+        ((field? callee "referencedDeclaration").bind (·.getInt?.toOption) |>.all (· < 0)) &&
+        args.size == 1 then
+      stripParensOut args[0]!
+    else
+      let resolved? : Option Json := do
+        let (fnId, actuals) ← resolveInternalCallTargetOut? env j
+        let fn ← env.funs.find? fnId
+        let mutability := optStr fn "stateMutability" |>.getD ""
+        guard (mutability == "pure" || mutability == "view")
+        let body ← field? fn "body"
+        guard (!statefulCallIn body env && !assignmentIn body && !memoryWriteIn body env &&
+          (bodyAssignedIds body).isEmpty)
+        let params ← (field? fn "parameters").bind (field? · "parameters") |>.bind (·.getArr?.toOption)
+        let mut subst : Std.HashMap Nat Json := {}
+        for (p, a) in params.zip actuals do
+          let pid ← (field? p "id").bind (·.getNat?.toOption)
+          subst := subst.insert pid a
+        let mut retExpr? : Option Json := none
+        for st in unwrapBlockOut body do
+          guard retExpr?.isNone
+          match optStr st "nodeType" with
+          | some "VariableDeclarationStatement" =>
+              let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
+              let initVal := (field? st "initialValue").getD Json.null
+              if decls.size == 1 && !decls[0]!.isNull && !initVal.isNull then
+                let did ← (field? decls[0]! "id").bind (·.getNat?.toOption)
+                subst := subst.insert did (substAstIdents subst initVal)
+              else none
+          | some "Return" =>
+              let e ← (field? st "expression").filter (!·.isNull)
+              retExpr? := some (substAstIdents subst e)
+          | _ => none
+        retExpr?
+      resolved?.map stripParensOut |>.getD j
+
+/-- Structural equality on pure stripped AST expressions (fuel-bounded). -/
+private def astExprEqGo : Nat → Json → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, aRaw, bRaw =>
+      let a := stripParensOut aRaw
+      let b := stripParensOut bRaw
+      let ka := optStr a "nodeType"
+      if ka != optStr b "nodeType" then false
+      else match ka with
+      | some "Identifier" =>
+          let ra := (field? a "referencedDeclaration").bind (·.getInt?.toOption)
+          ra.isSome && ra == ((field? b "referencedDeclaration").bind (·.getInt?.toOption))
+      | some "Literal" =>
+          optStr a "kind" == optStr b "kind" && optStr a "value" == optStr b "value" &&
+            optStr a "hexValue" == optStr b "hexValue" &&
+            optStr a "subdenomination" == optStr b "subdenomination"
+      | some "MemberAccess" =>
+          optStr a "memberName" == optStr b "memberName" &&
+            astExprEqGo fuel ((field? a "expression").getD .null) ((field? b "expression").getD .null)
+      | some "BinaryOperation" =>
+          optStr a "operator" == optStr b "operator" &&
+            field? a "function" == field? b "function" &&
+            astExprEqGo fuel ((field? a "leftExpression").getD .null) ((field? b "leftExpression").getD .null) &&
+            astExprEqGo fuel ((field? a "rightExpression").getD .null) ((field? b "rightExpression").getD .null)
+      | some "UnaryOperation" =>
+          optStr a "operator" == optStr b "operator" &&
+            field? a "function" == field? b "function" &&
+            astExprEqGo fuel ((field? a "subExpression").getD .null) ((field? b "subExpression").getD .null)
+      | some "FunctionCall" =>
+          let tyA := ((field? a "typeDescriptions").bind (optStr · "typeString")).getD ""
+          let tyB := ((field? b "typeDescriptions").bind (optStr · "typeString")).getD ""
+          optStr a "kind" == some "typeConversion" && optStr b "kind" == some "typeConversion" &&
+            tyA == tyB &&
+            match (field? a "arguments").bind (·.getArr?.toOption),
+                  (field? b "arguments").bind (·.getArr?.toOption) with
+            | some #[xa], some #[xb] => astExprEqGo fuel xa xb
+            | _, _ => false
+      | _ => false
+
+private def astExprEqOut (env : Env) (a b : Json) : Bool :=
+  astExprEqGo 24 (resolvePureScalarGetterOut env a) (resolvePureScalarGetterOut env b)
+
+/-- Collect positive declaration ids referenced anywhere in `j` (fuel-bounded). -/
+private def collectReferencedIdsGo : Nat → Json → List Nat
+  | 0, _ => []
+  | fuel + 1, .arr xs => xs.toList.flatMap (collectReferencedIdsGo fuel)
+  | fuel + 1, j@(.obj o) =>
+      let own := match (field? j "referencedDeclaration").bind (·.getNat?.toOption) with
+        | some id => [id]
+        | none =>
+            match (field? j "id").bind (·.getNat?.toOption) with
+            | some did => if optStr j "nodeType" == some "VariableDeclaration" then [did] else []
+            | none => []
+      o.foldl (fun acc _ v => acc ++ collectReferencedIdsGo fuel v) own
+  | _, _ => []
+
+/-- Whether a Yul block consists of straight-line statements ending with `revert(...)`. -/
+private def yulBlockEndsRevertOut (ast : Json) : Bool :=
+  if optStr ast "nodeType" != some "YulBlock" then false
+  else
+    let stmts := (field? ast "statements").bind (·.getArr?.toOption) |>.getD #[]
+    let prefixOk := (stmts.extract 0 (stmts.size - 1)).all fun s =>
+      ["YulVariableDeclaration", "YulAssignment", "YulExpressionStatement"].contains
+        (optStr s "nodeType" |>.getD "")
+    prefixOk && match stmts.back? with
+    | some last =>
+        optStr last "nodeType" == some "YulExpressionStatement" &&
+          match field? last "expression" with
+          | some expr =>
+              optStr expr "nodeType" == some "YulFunctionCall" &&
+                ((field? expr "functionName").bind (optStr · "name")) == some "revert"
+          | none => false
+    | none => false
+
+private def stmtContainsJumpGo : Nat → String → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, kind, s =>
+      let k := optStr s "nodeType"
+      if k == some kind then true
+      else match k with
+      | some "Block" | some "UncheckedBlock" =>
+          let stmts := (field? s "statements").bind (·.getArr?.toOption) |>.getD #[]
+          stmts.any (stmtContainsJumpGo fuel kind)
+      | some "IfStatement" =>
+          let yes := stmtContainsJumpGo fuel kind ((field? s "trueBody").getD .null)
+          let no := match field? s "falseBody" with
+            | some j => if j.isNull then false else stmtContainsJumpGo fuel kind j
+            | none => false
+          yes || no
+      | some "TryStatement" =>
+          let clauses := (field? s "clauses").bind (·.getArr?.toOption) |>.getD #[]
+          clauses.any fun c => stmtContainsJumpGo fuel kind ((field? c "block").getD .null)
+      | _ => false
+
+private def stmtContainsReturnGo : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, s =>
+      let k := optStr s "nodeType"
+      if k == some "Return" then true
+      else match k with
+      | some "Block" | some "UncheckedBlock" =>
+          let stmts := (field? s "statements").bind (·.getArr?.toOption) |>.getD #[]
+          stmts.any (stmtContainsReturnGo fuel)
+      | some "IfStatement" =>
+          let yes := stmtContainsReturnGo fuel ((field? s "trueBody").getD .null)
+          let no := match field? s "falseBody" with
+            | some j => if j.isNull then false else stmtContainsReturnGo fuel j
+            | none => false
+          yes || no
+      | some "ForStatement" | some "WhileStatement" | some "DoWhileStatement" =>
+          stmtContainsReturnGo fuel ((field? s "body").getD .null)
+      | some "TryStatement" =>
+          let clauses := (field? s "clauses").bind (·.getArr?.toOption) |>.getD #[]
+          clauses.any fun c => stmtContainsReturnGo fuel ((field? c "block").getD .null)
+      | _ => false
+
+/-- Conservatively, whether statement `st` unconditionally reverts the transaction (`RevertStatement`,
+`require(false)`, `assert(false)`, reverting assembly, or a callee whose body unconditionally reverts).
+Unlike `stmtAlwaysExitsLoopGo`, `Return` / `Break` / `Continue` do NOT revert. -/
+private def stmtAlwaysRevertsGo : Nat → Env → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, env, st =>
+      match optStr st "nodeType" with
+      | some "RevertStatement" => true
+      | some "InlineAssembly" => yulBlockEndsRevertOut ((field? st "AST").getD .null)
+      | some "Block" | some "UncheckedBlock" =>
+          let stmts := (field? st "statements").bind (·.getArr?.toOption) |>.getD #[]
+          Id.run do
+            for child in stmts do
+              if stmtAlwaysRevertsGo fuel env child then return true
+              if stmtContainsReturnGo 64 child ||
+                 stmtContainsJumpGo 64 "Break" child ||
+                 stmtContainsJumpGo 64 "Continue" child then
+                return false
+            return false
+      | some "IfStatement" =>
+          let fBody := (field? st "falseBody").getD .null
+          !fBody.isNull &&
+            stmtAlwaysRevertsGo fuel env ((field? st "trueBody").getD .null) &&
+            stmtAlwaysRevertsGo fuel env fBody
+      | some "ExpressionStatement" =>
+          let e := stripParensOut ((field? st "expression").getD .null)
+          if optStr e "nodeType" == some "FunctionCall" && optStr e "kind" == some "functionCall" then
+            let callee := (field? e "expression").getD .null
+            let refId := (field? callee "referencedDeclaration").bind (·.getInt?.toOption)
+            let args := (field? e "arguments").bind (·.getArr?.toOption) |>.getD #[]
+            if (refId == some (-18) || refId == some (-3)) && args.size ≥ 1 then
+              let c := stripParensOut args[0]!
+              optStr c "nodeType" == some "Literal" && optStr c "value" == some "false"
+            else
+              match resolveInternalCallTargetOut? env e with
+              | some (fnId, _) =>
+                  match (env.funs.find? fnId).bind (field? · "body") with
+                  | some b => !b.isNull && stmtAlwaysRevertsGo fuel env b
+                  | none => false
+              | none => false
+          else false
+      | _ => false
+
+/-- Conservatively, whether statement `st` unconditionally exits the enclosing loop or frame
+(`Break`, `Return`, `RevertStatement`, `require(false)`, `assert(false)`, or reverting assembly/helper). -/
+private def stmtAlwaysExitsLoopGo : Nat → Env → Json → Bool
+  | 0, _, _ => false
+  | fuel + 1, env, st =>
+      match optStr st "nodeType" with
+      | some "Break" | some "Return" | some "RevertStatement" => true
+      | some "InlineAssembly" => yulBlockEndsRevertOut ((field? st "AST").getD .null)
+      | some "Block" | some "UncheckedBlock" =>
+          let stmts := (field? st "statements").bind (·.getArr?.toOption) |>.getD #[]
+          Id.run do
+            for child in stmts do
+              if stmtAlwaysExitsLoopGo fuel env child then return true
+              if stmtContainsJumpGo 64 "Continue" child then return false
+            return false
+      | some "IfStatement" =>
+          let fBody := (field? st "falseBody").getD .null
+          !fBody.isNull &&
+            stmtAlwaysExitsLoopGo fuel env ((field? st "trueBody").getD .null) &&
+            stmtAlwaysExitsLoopGo fuel env fBody
+      | some "ExpressionStatement" =>
+          let e := stripParensOut ((field? st "expression").getD .null)
+          if optStr e "nodeType" == some "FunctionCall" && optStr e "kind" == some "functionCall" then
+            let callee := (field? e "expression").getD .null
+            let refId := (field? callee "referencedDeclaration").bind (·.getInt?.toOption)
+            let args := (field? e "arguments").bind (·.getArr?.toOption) |>.getD #[]
+            if (refId == some (-18) || refId == some (-3)) && args.size ≥ 1 then
+              let c := stripParensOut args[0]!
+              optStr c "nodeType" == some "Literal" && optStr c "value" == some "false"
+            else
+              match resolveInternalCallTargetOut? env e with
+              | some (fnId, _) =>
+                  match (env.funs.find? fnId).bind (field? · "body") with
+                  | some b => !b.isNull && stmtAlwaysRevertsGo fuel env b
+                  | none => false
+              | none => false
+          else false
+      | _ => false
+
+/-- Dominating facts proven along the innermost acyclic block/branch path to a loop node. -/
+private structure DominatingLoopFacts where
+  constInits : List (Nat × Nat) := []
+  exprInits : List (Nat × Json) := []
+  /-- `(condNode, polarity)`: `polarity == true` means `condNode` holds; `false` means `!condNode` holds. -/
+  guards : List (Json × Bool) := []
+
+private def expandGuardConjunctsGo : Nat → Json → Bool → List (Json × Bool)
+  | 0, _, _ => []
+  | fuel + 1, raw, pol =>
+      let e := stripParensOut raw
+      match optStr e "nodeType" with
+      | some "UnaryOperation" =>
+          if isBuiltinOpOut e && optStr e "operator" == some "!" then
+            expandGuardConjunctsGo fuel ((field? e "subExpression").getD .null) (!pol)
+          else [(e, pol)]
+      | some "BinaryOperation" =>
+          if !isBuiltinOpOut e then [(e, pol)]
+          else
+            let op := optStr e "operator" |>.getD ""
+            let l := (field? e "leftExpression").getD .null
+            let r := (field? e "rightExpression").getD .null
+            if pol && op == "&&" then
+              expandGuardConjunctsGo fuel l true ++ expandGuardConjunctsGo fuel r true
+            else if !pol && op == "||" then
+              expandGuardConjunctsGo fuel l false ++ expandGuardConjunctsGo fuel r false
+            else [(e, pol)]
+      | _ => [(e, pol)]
+
+private def appendTargetForInit (acc : Array (Bool × Json × Bool)) (n : Json) :
+    Array (Bool × Json × Bool) :=
+  if optStr n "nodeType" == some "ForStatement" then
+    match (field? n "initializationExpression").filter (!·.isNull) with
+    | some initExpr => acc.push (false, initExpr, false)
+    | none => acc
+  else acc
+
+/-- Locate `targetSrc` inside `node`, accumulating preceding statements `(false, st, false)` and
+enclosing `if` conditions `(true, cond, pol)` within the innermost loop, plus whether `targetSrc`
+sits inside an enclosing loop (`insideOuterLoop`). -/
+private def findDominatingItemsGo :
+    Nat → String → Json → Array (Bool × Json × Bool) → Bool →
+    Option (Array (Bool × Json × Bool) × Bool)
+  | 0, _, _, _, _ => none
+  | fuel + 1, targetSrc, node, acc, insideLoop =>
+      if optStr node "src" == some targetSrc then some (appendTargetForInit acc node, insideLoop)
+      else match optStr node "nodeType" with
+      | some "Block" | some "UncheckedBlock" =>
+          let stmts := (field? node "statements").bind (·.getArr?.toOption) |>.getD #[]
+          Id.run do
+            let mut curAcc := acc
+            for st in stmts do
+              if optStr st "src" == some targetSrc then
+                return some (appendTargetForInit curAcc st, insideLoop)
+              if let some found := findDominatingItemsGo fuel targetSrc st curAcc insideLoop then
+                return some found
+              curAcc := curAcc.push (false, st, false)
+            return none
+      | some "IfStatement" =>
+          let cond := (field? node "condition").getD .null
+          let tBody := (field? node "trueBody").getD .null
+          let fBody := (field? node "falseBody").getD .null
+          let baseAcc := acc.push (false, cond, false)
+          match findDominatingItemsGo fuel targetSrc tBody (baseAcc.push (true, cond, true)) insideLoop with
+          | some found => some found
+          | none =>
+              if fBody.isNull then none
+              else findDominatingItemsGo fuel targetSrc fBody (baseAcc.push (true, cond, false)) insideLoop
+      | some "ForStatement" | some "WhileStatement" | some "DoWhileStatement" =>
+          let b := (field? node "body").getD .null
+          if b.isNull then none else findDominatingItemsGo fuel targetSrc b #[] true
+      | _ => none
+
+private def peelBaseIdentIdGo : Nat → Json → Option Nat
+  | 0, _ => none
+  | fuel + 1, raw =>
+      let j := stripParensOut raw
+      match optStr j "nodeType" with
+      | some "Identifier" => (field? j "referencedDeclaration").bind (·.getNat?.toOption)
+      | some "MemberAccess" => peelBaseIdentIdGo fuel ((field? j "expression").getD .null)
+      | some "IndexAccess" => peelBaseIdentIdGo fuel ((field? j "baseExpression").getD .null)
+      | _ => none
+
+private def lhsTupleTouchesStructGo : Nat → Json → Nat → Bool
+  | 0, _, _ => true
+  | fuel + 1, rawLhs, structId =>
+      let lhs := stripParensOut rawLhs
+      if optStr lhs "nodeType" == some "TupleExpression" then
+        let comps := (field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]
+        comps.any fun c => !c.isNull &&
+          (peelBaseIdentIdGo 16 c == some structId || lhsTupleTouchesStructGo fuel c structId)
+      else false
+
+private def stmtTupleWritesStructGo : Nat → Json → Nat → Bool
+  | 0, _, _ => true
+  | fuel + 1, .arr xs, structId => xs.any (stmtTupleWritesStructGo fuel · structId)
+  | fuel + 1, j@(.obj o), structId =>
+      let ownHit := optStr j "nodeType" == some "Assignment" &&
+        lhsTupleTouchesStructGo 16 ((field? j "leftHandSide").getD .null) structId
+      ownHit || o.foldl (fun acc _ v => acc || stmtTupleWritesStructGo fuel v structId) false
+  | _, _, _ => false
+
+private def exprRefsTupleWrittenStructGo : Nat → Env → Json → Json → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, env, body, .arr xs => xs.any (exprRefsTupleWrittenStructGo fuel env body)
+  | fuel + 1, env, body, j@(.obj o) =>
+      let ownHit := optStr j "nodeType" == some "Identifier" &&
+        ((field? j "referencedDeclaration").bind (·.getNat?.toOption)).any fun id =>
+          env.flatStructs.contains id && stmtTupleWritesStructGo 64 body id
+      ownHit || o.foldl (fun acc _ v => acc || exprRefsTupleWrittenStructGo fuel env body v) false
+  | _, _, _, _ => false
+
+private def inlineAssemblyExtRefIds (j : Json) : List Nat :=
+  match (field? j "externalReferences").bind (·.getArr?.toOption) with
+  | some refs =>
+      refs.toList.filterMap fun ref =>
+        (field? ref "declaration").bind (·.getNat?.toOption)
+  | none => []
+
+private def inlineAssemblyExtRefIdsGo : Nat → Json → List Nat
+  | 0, _ => []
+  | fuel + 1, .arr xs => xs.toList.flatMap (inlineAssemblyExtRefIdsGo fuel)
+  | fuel + 1, j@(.obj o) =>
+      let own := if optStr j "nodeType" == some "InlineAssembly" then inlineAssemblyExtRefIds j else []
+      o.foldl (fun acc _ v => acc ++ inlineAssemblyExtRefIdsGo fuel v) own
+  | _, _ => []
+
+private def bodyHasYulMemWriteGo : Nat → Env → Json → Bool
+  | 0, _, _ => true
+  | fuel + 1, env, .arr xs => xs.any (bodyHasYulMemWriteGo fuel env)
+  | fuel + 1, env, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      let own :=
+        if kind == some "InlineAssembly" then
+          yulMemoryWriteIn ((field? j "AST").getD .null)
+        else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          match resolveInternalCallTargetOut? env j with
+          | some (fnId, _) =>
+              match (env.funs.find? fnId).bind (field? · "body") with
+              | some b => bodyHasYulMemWriteGo fuel env b
+              | none => false
+          | none => false
+        else false
+      own || o.foldl (fun acc _ v => acc || bodyHasYulMemWriteGo fuel env v) false
+  | _, _, _ => false
+
+private def exprRefsAsmReferencedMemGo : Nat → Env → List Nat → Bool → Json → Bool
+  | 0, _, _, _, _ => true
+  | fuel + 1, env, asmIds, anyYulMemWrite, .arr xs =>
+      xs.any (exprRefsAsmReferencedMemGo fuel env asmIds anyYulMemWrite)
+  | fuel + 1, env, asmIds, anyYulMemWrite, j@(.obj o) =>
+      let ownHit := optStr j "nodeType" == some "Identifier" &&
+        ((field? j "referencedDeclaration").bind (·.getNat?.toOption)).any fun id =>
+          (asmIds.contains id || anyYulMemWrite) &&
+            ((env.scalarArrays.find? id).any (·.inMemory) || env.mems.contains id ||
+              env.byteBuffers.contains id || env.stringBuffers.contains id)
+      ownHit || o.foldl (fun acc _ v => acc || exprRefsAsmReferencedMemGo fuel env asmIds anyYulMemWrite v) false
+  | _, _, _, _, _ => false
+
+private def exprIsLoopInvariantCleanOut (env : Env) (j body : Json) (writes : List Nat) : Bool :=
+  let asmIds := inlineAssemblyExtRefIdsGo 64 body
+  let anyYulMemWrite := bodyHasYulMemWriteGo 16 env body
+  exprIsLoopInvariantOut env j body writes &&
+    !exprRefsTupleWrittenStructGo 64 env body j &&
+    ((asmIds.isEmpty && !anyYulMemWrite) || !exprRefsAsmReferencedMemGo 64 env asmIds anyYulMemWrite j)
+
+private def lhsClobberedIdsGo : Nat → Env → Json → (List Nat × Bool)
+  | 0, _, _ => ([], true)
+  | fuel + 1, env, raw =>
+      let lhs := stripParensOut raw
+      if optStr lhs "nodeType" == some "TupleExpression" then
+        let comps := (field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]
+        comps.foldl (fun (ids, st) c =>
+          if c.isNull then (ids, st)
+          else
+            let (cIds, cSt) := lhsClobberedIdsGo fuel env c
+            (ids ++ cIds, st || cSt)) ([], false)
+      else
+        match peelBaseIdentIdGo 16 lhs with
+        | some id =>
+            let isLocal := env.writableLocals.contains id || env.flatStructs.contains id ||
+              env.mems.contains id || env.scalarArrays.contains id || env.fixedMemArrays.contains id
+            ([id], !isLocal)
+        | none => ([], true)
+
+private def callMayClobberStorageOut (env : Env) (j : Json) : Bool :=
+  if statefulCallIn j env then true
+  else
+    match resolveInternalCallTargetOut? env j with
+    | some (fnId, _) =>
+        match env.funs.find? fnId with
+        | some fn =>
+            let mutability := optStr fn "stateMutability" |>.getD ""
+            mutability != "pure" && mutability != "view"
+        | none => true
+    | none =>
+        let callee := stripParensOut ((field? j "expression").getD .null)
+        if optStr callee "nodeType" == some "NewExpression" then
+          let tn := (field? callee "typeName").getD .null
+          let tnKind := optStr tn "nodeType"
+          !(tnKind == some "ArrayTypeName" || tnKind == some "ElementaryTypeName")
+        else
+          let refPos := ((field? callee "referencedDeclaration").bind (·.getInt?.toOption)).any (· ≥ 0)
+          let cTy := ((field? callee "typeDescriptions").bind (optStr · "typeString")).getD ""
+          let isBuiltinPureOrView := !refPos && cTy.startsWith "function (" &&
+            ((cTy.splitOn ") pure").length > 1 || (cTy.splitOn ") view").length > 1)
+          !isBuiltinPureOrView
+
+private def collectClobberedIdsAndStorageGo : Nat → Env → Json → (List Nat × Bool)
+  | 0, _, _ => ([], true)
+  | fuel + 1, env, .arr xs =>
+      xs.foldl (fun (ids, st) v =>
+        let (vIds, vSt) := collectClobberedIdsAndStorageGo fuel env v
+        (ids ++ vIds, st || vSt)) ([], false)
+  | fuel + 1, env, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      if kind == some "InlineAssembly" then
+        (inlineAssemblyAssignedIds j ++ inlineAssemblyExtRefIds j, true)
+      else
+        let op := optStr j "operator" |>.getD ""
+        let (ownIds, ownSt) : (List Nat × Bool) :=
+          if kind == some "Assignment" then
+            lhsClobberedIdsGo 16 env ((field? j "leftHandSide").getD .null)
+          else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+            lhsClobberedIdsGo 16 env ((field? j "subExpression").getD .null)
+          else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+            let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+            let callee := stripParensOut ((field? j "expression").getD .null)
+            let recvList := if optStr callee "nodeType" == some "MemberAccess" then
+                [(field? callee "expression").getD .null]
+              else []
+            let byRefIds := (recvList ++ args.toList).filterMap fun a =>
+              (peelBaseIdentIdGo 16 a).filter fun id =>
+                env.flatStructs.contains id || env.mems.contains id ||
+                  env.scalarArrays.contains id || env.fixedMemArrays.contains id ||
+                  env.byteBuffers.contains id || env.stringBuffers.contains id
+            (byRefIds, callMayClobberStorageOut env j)
+          else ([], false)
+        o.foldl (fun (ids, st) _ v =>
+          let (vIds, vSt) := collectClobberedIdsAndStorageGo fuel env v
+          (ids ++ vIds, st || vSt)) (ownIds, ownSt)
+  | _, _, _ => ([], false)
+
+private def exprMayReadStorageGo : Nat → Env → Json → Bool
+  | 0, _, _ => true
+  | fuel + 1, env, .arr xs => xs.any (exprMayReadStorageGo fuel env)
+  | fuel + 1, env, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      let ownReadsStorage : Bool :=
+        if kind == some "Identifier" then
+          match (field? j "referencedDeclaration").bind (·.getInt?.toOption) with
+          | some r =>
+              if r < 0 then false
+              else
+                let id := r.toNat
+                !(env.values.contains id || env.writableLocals.contains id ||
+                  env.flatStructs.contains id || env.numericConstants.contains id ||
+                  env.mems.contains id || env.scalarArrays.contains id ||
+                  env.fixedMemArrays.contains id || env.calldataBytes.contains id ||
+                  env.byteBuffers.contains id || env.stringBuffers.contains id ||
+                  env.funs.contains id)
+          | none => false
+        else if kind == some "MemberAccess" then
+          ["balance", "code", "codehash"].contains (optStr j "memberName" |>.getD "")
+        else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          match resolveInternalCallTargetOut? env j with
+          | some (fnId, _) =>
+              match env.funs.find? fnId with
+              | some fn => optStr fn "stateMutability" != some "pure"
+              | none => true
+          | none =>
+              let callee := stripParensOut ((field? j "expression").getD .null)
+              let refPos := ((field? callee "referencedDeclaration").bind (·.getInt?.toOption)).any (· ≥ 0)
+              let cTy := ((field? callee "typeDescriptions").bind (optStr · "typeString")).getD ""
+              !(!refPos && cTy.startsWith "function (" && (cTy.splitOn ") pure").length > 1)
+        else false
+      ownReadsStorage || o.foldl (fun acc _ v => acc || exprMayReadStorageGo fuel env v) false
+  | _, _, _ => false
+
+private def collectDominatingLoopFacts (env : Env) (loopNode : Json) : DominatingLoopFacts := Id.run do
+  let mut constInits : List (Nat × Nat) := []
+  let mut exprInits : List (Nat × Json) := []
+  let mut guards : List (Json × Bool) := []
+  let some loopSrc := optStr loopNode "src" | return { constInits, exprInits, guards }
+  let some fnId := env.stack.head? | return { constInits, exprInits, guards }
+  let some fn := env.funs.find? fnId | return { constInits, exprInits, guards }
+  let some fnBody := (field? fn "body").filter (!·.isNull) | return { constInits, exprInits, guards }
+  let some (items, insideOuterLoop) := findDominatingItemsGo 128 loopSrc fnBody #[] false
+    | return { constInits, exprInits, guards }
+  if !insideOuterLoop then
+    let mut allClobberedIds : List Nat := []
+    for (_, itemNode, _) in items do
+      let (cIds, _) := collectClobberedIdsAndStorageGo 64 env itemNode
+      allClobberedIds := allClobberedIds ++ bodyAssignedIds itemNode ++ cIds
+    for zId in env.zeroInitLocals.toList do
+      if !allClobberedIds.contains zId then
+        constInits := (zId, 0) :: constInits
+  for idx in [:items.size] do
+    let mut laterWrites : List Nat := []
+    let mut anyStorageClobber := false
+    for j in [idx + 1 : items.size] do
+      let (_, laterNode, _) := items[j]!
+      let (cIds, cSt) := collectClobberedIdsAndStorageGo 64 env laterNode
+      laterWrites := laterWrites ++ bodyAssignedIds laterNode ++ cIds
+      anyStorageClobber := anyStorageClobber || cSt
+    let exprUnclobbered (e : Json) : Bool :=
+      let refs := collectReferencedIdsGo 64 e
+      !refs.any laterWrites.contains &&
+        (!anyStorageClobber || !exprMayReadStorageGo 64 env e) &&
+        !assignmentIn e && !statefulCallIn e env && !memoryWriteIn e env
+    let (isGuard, itemNode, pol) := items[idx]!
+    if isGuard then
+        let condNode := itemNode
+        if exprUnclobbered condNode then
+          guards := guards ++ expandGuardConjunctsGo 8 condNode pol
+    else
+        let st := itemNode
+        match optStr st "nodeType" with
+        | some "VariableDeclarationStatement" =>
+            let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
+            let initVal := (field? st "initialValue").getD .null
+            if decls.size == 1 && !decls[0]!.isNull then
+              if let some did := (field? decls[0]! "id").bind (·.getNat?.toOption) then
+                if !laterWrites.contains did then
+                  if initVal.isNull ||
+                      (optStr (stripParensOut initVal) "nodeType" == some "Literal" &&
+                        optStr (stripParensOut initVal) "value" == some "false") then
+                    constInits := (did, 0) :: constInits.filter (·.1 != did)
+                  else
+                    if let some c := parseNatConstOut env initVal then
+                      constInits := (did, c) :: constInits.filter (·.1 != did)
+                    if exprUnclobbered initVal && !(collectReferencedIdsGo 64 initVal).contains did then
+                      exprInits := (did, stripParensOut initVal) :: exprInits.filter (·.1 != did)
+        | some "ExpressionStatement" =>
+            let e := stripParensOut ((field? st "expression").getD .null)
+            if optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=" then
+              let lhs := stripParensOut ((field? e "leftHandSide").getD .null)
+              let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+              if optStr lhs "nodeType" == some "Identifier" then
+                if let some did := (field? lhs "referencedDeclaration").bind (·.getNat?.toOption) then
+                  if !laterWrites.contains did then
+                    if optStr rhs "nodeType" == some "Literal" && optStr rhs "value" == some "false" then
+                      constInits := (did, 0) :: constInits.filter (·.1 != did)
+                    else if let some c := parseNatConstOut env rhs then
+                      constInits := (did, c) :: constInits.filter (·.1 != did)
+                    if exprUnclobbered rhs && !(collectReferencedIdsGo 64 rhs).contains did then
+                      exprInits := (did, rhs) :: exprInits.filter (·.1 != did)
+            else if optStr e "nodeType" == some "FunctionCall" && optStr e "kind" == some "functionCall" then
+              let callee := (field? e "expression").getD .null
+              let refId := (field? callee "referencedDeclaration").bind (·.getInt?.toOption)
+              let args := (field? e "arguments").bind (·.getArr?.toOption) |>.getD #[]
+              if (refId == some (-18) || refId == some (-3)) && args.size ≥ 1 then
+                let g := args[0]!
+                if exprUnclobbered g then
+                  guards := guards ++ expandGuardConjunctsGo 8 g true
+        | some "IfStatement" =>
+            let fBody := (field? st "falseBody").getD .null
+            let tBody := (field? st "trueBody").getD .null
+            if fBody.isNull && stmtAlwaysExitsLoopGo 16 env tBody then
+              let g := (field? st "condition").getD .null
+              if exprUnclobbered g then
+                guards := guards ++ expandGuardConjunctsGo 8 g false
+        | _ => ()
+  { constInits, exprInits, guards }
+
+/-- Whether `node` denotes `varId` directly or a dominating copy source `varId = src`. -/
+private def matchesVarOrInitOut (env : Env) (facts : DominatingLoopFacts) (varId : Nat) (node : Json) : Bool :=
+  let n := stripParensOut node
+  if isIdentRefOut n varId then true
+  else match facts.exprInits.find? (·.1 == varId) with
+    | some (_, initExpr) => astExprEqOut env n initExpr
+    | none => false
+
+private def matchesBoundExprOut (env : Env) (facts : DominatingLoopFacts) (boundNode cand : Json) : Bool :=
+  if astExprEqOut env boundNode cand then true
+  else
+    let b := stripParensOut boundNode
+    if optStr b "nodeType" == some "Identifier" then
+      match (field? b "referencedDeclaration").bind (·.getNat?.toOption) with
+      | some bid => matchesVarOrInitOut env facts bid cand
+      | none => false
+    else false
+
+/-- Normalize `(cond, pol)` to `(lhs, rhs, relOp)` where `relOp` is one of `"<"`, `"<="`, `"!="`, `"=="`.
+Rejects user-defined `using { fn as op }` operators and signed two's-complement comparisons. -/
+private def normalizedGuardRel? (cond : Json) (pol : Bool) : Option (Json × Json × String) :=
+  let c := stripParensOut cond
+  if optStr c "nodeType" != some "BinaryOperation" || !isBuiltinOpOut c then none
+  else
+    let cTy := ((field? c "commonType").bind (optStr · "typeString")).getD ""
+    let isSignedInt := cTy.startsWith "int" &&
+      (!cTy.startsWith "int_const" || cTy.startsWith "int_const -")
+    if isSignedInt then none
+    else
+      let op := optStr c "operator" |>.getD ""
+      let l := stripParensOut ((field? c "leftExpression").getD .null)
+      let r := stripParensOut ((field? c "rightExpression").getD .null)
+      let effOp? :=
+        if pol then some op
+        else match op with
+          | "==" => some "!="
+          | "!=" => some "=="
+          | "<" => some ">="
+          | "<=" => some ">"
+          | ">" => some "<="
+          | ">=" => some "<"
+          | _ => none
+      match effOp? with
+      | some "<" => some (l, r, "<")
+      | some "<=" => some (l, r, "<=")
+      | some ">" => some (r, l, "<")
+      | some ">=" => some (r, l, "<=")
+      | some "!=" => some (l, r, "!=")
+      | some "==" => some (l, r, "==")
+      | _ => none
+
+/-- Statically prove `v <= boundNode` at loop entry. -/
+private def proveVarLeBoundOut (env : Env) (facts : DominatingLoopFacts) (varId bits : Nat)
+    (boundNode : Json) : Bool :=
+  let cInit? := (facts.constInits.find? (·.1 == varId)).map (·.2)
+  let bConst? := parseNatConstOut env boundNode
+  if cInit? == some 0 then true
+  else if let (some c0, some b0) := (cInit?, bConst?) then c0 ≤ b0
+  else if bits == 256 && bConst? == some (2 ^ 256 - 1) then true
+  else
+    facts.guards.any fun (g, pol) =>
+      match normalizedGuardRel? g pol with
+      | some (a, b, "<") | some (a, b, "<=") | some (a, b, "==") =>
+          let relEqSym := normalizedGuardRel? g pol |>.any (·.2.2 == "==")
+          (matchesVarOrInitOut env facts varId a && matchesBoundExprOut env facts boundNode b) ||
+            (relEqSym && matchesVarOrInitOut env facts varId b && matchesBoundExprOut env facts boundNode a)
+      | _ => false
+
+/-- Statically prove `v > 0` for an unsigned expression `node` at loop entry. -/
+private def proveUnsignedPositiveOut (env : Env) (facts : DominatingLoopFacts) (node : Json) : Bool :=
+  let n := stripParensOut node
+  if (parseNatConstOut env n).any (· ≥ 1) then true
+  else if optStr n "nodeType" == some "Identifier" then
+    match (field? n "referencedDeclaration").bind (·.getNat?.toOption) with
+    | none => false
+    | some vid =>
+        if (facts.constInits.find? (·.1 == vid)).any (·.2 ≥ 1) then true
+        else
+          facts.guards.any fun (g, pol) =>
+            match normalizedGuardRel? g pol with
+            | some (a, b, "<") =>
+                parseNatConstOut env a == some 0 && matchesVarOrInitOut env facts vid b
+            | some (a, b, "<=") =>
+                (parseNatConstOut env a).any (· ≥ 1) && matchesVarOrInitOut env facts vid b
+            | some (a, b, "!=") =>
+                (isZeroNodeOut env a && matchesVarOrInitOut env facts vid b) ||
+                  (isZeroNodeOut env b && matchesVarOrInitOut env facts vid a)
+            | _ => false
+  else false
+
+/-- Statically prove `v < boundNode` at loop entry. -/
+private def proveVarLtBoundOut (env : Env) (facts : DominatingLoopFacts) (varId : Nat)
+    (boundNode : Json) : Bool :=
+  let cInit? := (facts.constInits.find? (·.1 == varId)).map (·.2)
+  let bConst? := parseNatConstOut env boundNode
+  if cInit? == some 0 && proveUnsignedPositiveOut env facts boundNode then true
+  else if let (some c0, some b0) := (cInit?, bConst?) then c0 < b0
+  else
+    facts.guards.any fun (g, pol) =>
+      match normalizedGuardRel? g pol with
+      | some (a, b, "<") =>
+          matchesVarOrInitOut env facts varId a && matchesBoundExprOut env facts boundNode b
+      | _ => false
+
+/-- Statically prove `v >= boundNode` at loop entry. -/
+private def proveVarGeBoundOut (env : Env) (facts : DominatingLoopFacts) (varId : Nat)
+    (boundNode : Json) : Bool :=
+  let cInit? := (facts.constInits.find? (·.1 == varId)).map (·.2)
+  let bConst? := parseNatConstOut env boundNode
+  if bConst? == some 0 then true
+  else if let (some c0, some b0) := (cInit?, bConst?) then c0 ≥ b0
+  else
+    facts.guards.any fun (g, pol) =>
+      match normalizedGuardRel? g pol with
+      | some (a, b, "<") | some (a, b, "<=") | some (a, b, "==") =>
+          (matchesBoundExprOut env facts boundNode a && matchesVarOrInitOut env facts varId b) ||
+            ((normalizedGuardRel? g pol).any (·.2.2 == "==") &&
+              matchesVarOrInitOut env facts varId a && matchesBoundExprOut env facts boundNode b)
+      | _ => false
+
+/-- Statically prove `coord = dir ? coord - 1 : coord + 1` (when `decWhenTrue == true`, or reversed
+when `decWhenTrue == false`) moves toward `startNode` without wrapping past `startNode`. -/
+private def proveBidirSafeOut (env : Env) (facts : DominatingLoopFacts) (dirId coordId : Nat)
+    (startNode : Json) (bits : Nat) (stepUnchecked decWhenTrue : Bool) : Bool :=
+  let startConst? := parseNatConstOut env startNode
+  let boundTy := ((field? startNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+  let startFitsBits := !stepUnchecked ||
+    ((bitsOf boundTy).any (· ≤ bits) && boundTy.startsWith "uint") ||
+    startConst?.any (· < 2 ^ bits)
+  if !startFitsBits then false
+  else
+    match facts.exprInits.find? (·.1 == dirId) with
+    | some (_, initExpr) =>
+        match normalizedGuardRel? initExpr true with
+        | some (a, b, rel) =>
+            if decWhenTrue then
+              -- `dir` is `start < coord` or `start <= coord` (i.e. `coord > start` / `coord >= start`)
+              (rel == "<" || rel == "<=") &&
+                matchesBoundExprOut env facts startNode a &&
+                matchesVarOrInitOut env facts coordId b
+            else
+              -- `dir` is `coord < start` or `coord <= start`
+              (rel == "<" || rel == "<=") &&
+                matchesVarOrInitOut env facts coordId a &&
+                matchesBoundExprOut env facts startNode b
+        | none => false
+    | none => false
+
+private def lhsTargetWriteCountGo : Nat → (Json → Bool) → Option Nat → Json → Nat
+  | 0, _, _, _ => 2
+  | fuel + 1, isTarget, varId?, rawLhs =>
+      let lhs := stripParensOut rawLhs
+      if isTarget lhs then 1
+      else if optStr lhs "nodeType" == some "TupleExpression" then
+        let comps := (field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]
+        if comps.any (fun c => !c.isNull && lhsTargetWriteCountGo fuel isTarget varId? c > 0) then 2
+        else 0
+      else match varId? with
+        | some vid => if (targetAssignedIds lhs).contains vid then 2 else 0
+        | none => 0
+
+private def stmtTouchesAnyStructMemberGo : Nat → Json → Bool
+  | 0, _ => true
+  | fuel + 1, .arr xs => xs.any (stmtTouchesAnyStructMemberGo fuel)
+  | fuel + 1, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      let op := optStr j "operator" |>.getD ""
+      let lhsHasMemberGo : Nat → Json → Bool :=
+        let rec go : Nat → Json → Bool
+          | 0, _ => true
+          | f + 1, raw =>
+              let x := stripParensOut raw
+              match optStr x "nodeType" with
+              | some "MemberAccess" => true
+              | some "TupleExpression" =>
+                  let comps := (field? x "components").bind (·.getArr?.toOption) |>.getD #[]
+                  comps.any fun c => !c.isNull && go f c
+              | _ => false
+        go
+      let hitHere : Bool :=
+        if kind == some "Assignment" then
+          lhsHasMemberGo 16 ((field? j "leftHandSide").getD .null)
+        else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+          lhsHasMemberGo 16 ((field? j "subExpression").getD .null)
+        else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          true
+        else false
+      hitHere || o.foldl (fun acc _ v => acc || stmtTouchesAnyStructMemberGo fuel v) false
+  | _, _ => false
+
+/-- Count total direct writes (`Assignment` LHS, `++`/`--`/`delete`) to `isTarget` in `node`
+(nested loops excluded; fuel-bounded). -/
+private def countTargetWritesInNodeGo : Nat → (Json → Bool) → Option Nat → Json → Nat
+  | 0, _, _, _ => 2
+  | fuel + 1, isTarget, varId?, .arr xs =>
+      xs.foldl (fun acc v => acc + countTargetWritesInNodeGo fuel isTarget varId? v) 0
+  | fuel + 1, isTarget, varId?, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      if kind == some "ForStatement" || kind == some "WhileStatement" then
+        match varId? with
+        | some vid => if (bodyAssignedIds j).contains vid then 2 else 0
+        | none => 2
+      else if kind == some "InlineAssembly" then
+        match varId? with
+        | some vid => if (inlineAssemblyAssignedIds j).contains vid then 2 else 0
+        | none => 0
+      else
+        let op := optStr j "operator" |>.getD ""
+        let ownHit : Nat :=
+          if kind == some "Assignment" then
+            lhsTargetWriteCountGo 16 isTarget varId? ((field? j "leftHandSide").getD .null)
+          else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+            let sub := stripParensOut ((field? j "subExpression").getD .null)
+            if isTarget sub then 1 else 0
+          else 0
+        o.foldl (fun acc _ v => acc + countTargetWritesInNodeGo fuel isTarget varId? v) ownHit
+  | _, _, _, _ => 0
+
+/-- Whether any `FunctionCall` in `node` (outside nested `for`/`while` loops) passes identifier
+`identId` as a call argument or as the base of a `MemberAccess` receiver (`c.fn(...)`). -/
+private def nodeCallsWithIdentGo : Nat → Nat → Json → Bool
+  | 0, _, _ => true
+  | fuel + 1, identId, .arr xs =>
+      xs.any (nodeCallsWithIdentGo fuel identId)
+  | fuel + 1, identId, j@(.obj o) =>
+      let kind := optStr j "nodeType"
+      if kind == some "ForStatement" || kind == some "WhileStatement" then false
+      else
+        let hitHere : Bool :=
+          if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+            let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+            let callee := stripParensOut ((field? j "expression").getD .null)
+            let recvHit := optStr callee "nodeType" == some "MemberAccess" &&
+              isIdentRefOut ((field? callee "expression").getD .null) identId
+            recvHit || args.any (fun a => isIdentRefOut a identId)
+          else false
+        hitHere || o.foldl (fun acc _ v => acc || nodeCallsWithIdentGo fuel identId v) false
+  | _, _, _ => false
+
+/-- Count unconditional `++` / `--` unary operations on `isTarget` in expression `e`
+(short-circuit `&&`/`||` RHS and ternary branches excluded; fuel-bounded). -/
+private def countUnconditionalUnaryStepsGo : Nat → (Json → Bool) → String → Json → (Nat × Option Json)
+  | 0, _, _, _ => (0, none)
+  | fuel + 1, isTarget, wantOp, raw =>
+      let j := stripParensOut raw
+      let merge (p1 p2 : Nat × Option Json) : Nat × Option Json :=
+        (p1.1 + p2.1, p1.2 <|> p2.2)
+      match optStr j "nodeType" with
+      | some "UnaryOperation" =>
+          let sub := (field? j "subExpression").getD .null
+          if optStr j "operator" == some wantOp && isTarget (stripParensOut sub) then
+            (1, some j)
+          else countUnconditionalUnaryStepsGo fuel isTarget wantOp sub
+      | some "BinaryOperation" =>
+          let op := optStr j "operator" |>.getD ""
+          let l := countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "leftExpression").getD .null)
+          if op == "&&" || op == "||" then l
+          else merge l (countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "rightExpression").getD .null))
+      | some "Conditional" =>
+          countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "condition").getD .null)
+      | some "FunctionCall" =>
+          let fromCallee := countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "expression").getD .null)
+          let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+          args.foldl (fun acc a => merge acc (countUnconditionalUnaryStepsGo fuel isTarget wantOp a)) fromCallee
+      | some "Assignment" =>
+          merge (countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "leftHandSide").getD .null))
+                (countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "rightHandSide").getD .null))
+      | some "IndexAccess" =>
+          merge (countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "baseExpression").getD .null))
+                (countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "indexExpression").getD .null))
+      | some "MemberAccess" =>
+          countUnconditionalUnaryStepsGo fuel isTarget wantOp ((field? j "expression").getD .null)
+      | some "TupleExpression" =>
+          if (field? j "isInlineArray") == some (.bool true) then (0, none)
+          else
+            let comps := (field? j "components").bind (·.getArr?.toOption) |>.getD #[]
+            comps.foldl (fun acc c =>
+              if c.isNull then acc else merge acc (countUnconditionalUnaryStepsGo fuel isTarget wantOp c)) (0, none)
+      | _ => (0, none)
+
+private def fnParamAtIsStorageOut (env : Env) (fnId argIdx : Nat) : Bool :=
+  match env.funs.find? fnId with
+  | some fn =>
+      let params := (field? fn "parameters").bind (field? · "parameters") |>.bind (·.getArr?.toOption) |>.getD #[]
+      match params[argIdx]? with
+      | some p => optStr p "storageLocation" == some "storage"
+      | none => false
+  | none => false
+
+private def calleeFormalParamIsStorageOut (env : Env) (call : Json) (argIdx : Nat) : Bool :=
+  match resolveInternalCallTargetOut? env call with
+  | some (fnId, _) => fnParamAtIsStorageOut env fnId argIdx
+  | none =>
+      let callee := stripParensOut ((field? call "expression").getD .null)
+      match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+      | some id =>
+          match env.fnPtrs.find? id with
+          | some (.direct fid) => fnParamAtIsStorageOut env fid argIdx
+          | some (.branch _ tFid fFid) =>
+              fnParamAtIsStorageOut env tFid argIdx && fnParamAtIsStorageOut env fFid argIdx
+          | none => false
+      | none => false
+
+/-- True when `bits < 256` and `st` is an `=` assignment whose stripped RHS has bit-width `> bits`
+(e.g. `cur = uint8(cur + wideStep)`, which wraps modulo `2^bits` without panicking). -/
+private def stmtHasNarrowingStepCastGo : Nat → Json → Nat → Bool
+  | 0, _, _ => true
+  | fuel + 1, st, bits =>
+      if bits ≥ 256 then false
+      else match optStr st "nodeType" with
+        | some "Block" | some "UncheckedBlock" =>
+            let stmts := (field? st "statements").bind (·.getArr?.toOption) |>.getD #[]
+            stmts.any (stmtHasNarrowingStepCastGo fuel · bits)
+        | some "ExpressionStatement" =>
+            let e := stripParensOut ((field? st "expression").getD .null)
+            if optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=" then
+              let rhs := (field? e "rightHandSide").getD .null
+              let r := stripUintCastOut rhs bits
+              let rTy := ((field? r "typeDescriptions").bind (optStr · "typeString")).getD ""
+              (bitsOf rTy).any (· > bits) ||
+                (r != stripParensOut rhs && !(rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits)))
+            else false
+        | _ => false
+
+/-- Match a variable-stride step `t += s` / `t = t + s` / `t = s + t` / `t -= s` / `t = t - s`
+where `s` is a loop-invariant unsigned expression proved strictly positive at loop entry. -/
+private def matchTargetPositiveVarStepOut (env : Env) (facts : DominatingLoopFacts)
+    (body : Json) (bodyWrites : List Nat) (st : Json) (isTarget : Json → Bool)
+    (bits : Nat) (increasing inUnchecked : Bool) : Option (Json × Bool) :=
+  if optStr st "nodeType" != some "ExpressionStatement" || stmtHasNarrowingStepCastGo 8 st bits then none
+  else
+    let e := stripParensOut ((field? st "expression").getD .null)
+    if optStr e "nodeType" != some "Assignment" || !isTarget ((field? e "leftHandSide").getD .null) then none
+    else
+      let op := optStr e "operator" |>.getD ""
+      let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+      let checkStep (sNode : Json) : Option (Json × Bool) :=
+        let sTy := ((field? sNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+        if sTy.startsWith "uint" && (bitsOf sTy).any (· ≤ bits) &&
+            exprIsLoopInvariantCleanOut env sNode body bodyWrites &&
+            proveUnsignedPositiveOut env facts sNode then
+          some (sNode, inUnchecked)
+        else none
+      let compoundOp := if increasing then "+=" else "-="
+      if op == compoundOp then checkStep rhs
+      else if op == "=" then
+        let r := stripUintCastOut rhs bits
+        let rTy := ((field? r "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let binOp := if increasing then "+" else "-"
+        if rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits) && isBuiltinOpOut r &&
+            optStr r "nodeType" == some "BinaryOperation" && optStr r "operator" == some binOp then
+          let l := (field? r "leftExpression").getD .null
+          let rr := (field? r "rightExpression").getD .null
+          if isTarget l then checkStep rr
+          else if increasing && isTarget rr then checkStep l
+          else none
+        else none
+      else none
+
+private structure PathState where
+  minSteps : Nat := 0
+  maxSteps : Nat := 0
+  minStride : Nat := 0
+  /-- `some k` when every step along every path reaching here had constant stride (max sum `k`);
+      `none` when any path used a variable-stride step. -/
+  maxConstStride? : Option Nat := some 0
+  hasUnchecked : Bool := false
+  varStrideNode? : Option Json := none
+
+private def joinPathStatesOut (env : Env) (a b : PathState) : PathState :=
+  let mMaxConst := match a.maxConstStride?, b.maxConstStride? with
+    | some m1, some m2 => some (Nat.max m1 m2)
+    | _, _ => none
+  let mVs :=
+    if a.minSteps == 1 && a.maxSteps == 1 && b.minSteps == 1 && b.maxSteps == 1 then
+      match a.varStrideNode?, b.varStrideNode? with
+      | some x, some y => if astExprEqOut env x y then some x else none
+      | _, _ => none
+    else none
+  { minSteps := Nat.min a.minSteps b.minSteps,
+    maxSteps := Nat.max a.maxSteps b.maxSteps,
+    minStride := Nat.min a.minStride b.minStride,
+    maxConstStride? := mMaxConst,
+    hasUnchecked := a.hasUnchecked || b.hasUnchecked,
+    varStrideNode? := mVs }
+
+private def joinOptPathStatesOut (env : Env) (a? b? : Option PathState) : Option PathState :=
+  match a?, b? with
+  | some a, some b => some (joinPathStatesOut env a b)
+  | some a, none => some a
+  | none, some b => some b
+  | none, none => none
+
+private def isUnitConstPathState (ps : PathState) : Bool :=
+  ps.minSteps == 1 && ps.maxSteps == 1 && ps.minStride == 1 && ps.maxConstStride? == some 1
+
+private structure PathProgressSummary where
+  valid : Bool := false
+  continueSkipsProgress : Bool := false
+  sawContinue : Bool := false
+  allPathsExit : Bool := false
+  minStride : Nat := 0
+  maxConstStride? : Option Nat := none
+  maxStepsPerPath : Nat := 0
+  hasUncheckedStep : Bool := false
+  varStrideNode? : Option Json := none
+
+/-- Classify a single non-control-flow statement (or `if` condition expression wrapped as a
+synthetic `ExpressionStatement`) wrt `isTarget`:
+- `some none` if `st` does not write `isTarget` at all
+- `some (some (k, inUnchk, varStride?))` if `st` performs exactly one valid progress step on `isTarget`
+- `none` if `st` writes `isTarget` in an unrecognized, conditional, or multi-write way. -/
+private def classifyLeafTargetStepOut (env : Env) (facts : DominatingLoopFacts)
+    (body : Json) (bodyWrites : List Nat) (st : Json)
+    (isTarget : Json → Bool) (varId? : Option Nat) (bits : Nat)
+    (increasing logMode allowVarStride inUnchecked : Bool) :
+    Option (Option (Nat × Bool × Option Json)) :=
+  let writes := countTargetWritesInNodeGo 64 isTarget varId? st
+  if writes == 0 then some none
+  else if writes != 1 || stmtHasNarrowingStepCastGo 8 st bits then none
+  else if logMode then
+    if matchTargetLogStep env st isTarget bits then some (some (1, inUnchecked, none))
+    else none
+  else
+    match matchTargetLinearStep env st isTarget bits increasing inUnchecked with
+    | some (k, u) => some (some (k, u, none))
+    | none =>
+        let varStep? :=
+          if allowVarStride then
+            matchTargetPositiveVarStepOut env facts body bodyWrites st isTarget bits increasing inUnchecked
+          else none
+        match varStep? with
+        | some (sNode, u) => some (some (1, u, some sNode))
+        | none =>
+            let wantOp := if increasing then "++" else "--"
+            let expr? := match optStr st "nodeType" with
+              | some "VariableDeclarationStatement" => (field? st "initialValue").filter (!·.isNull)
+              | some "ExpressionStatement" => (field? st "expression").filter (!·.isNull)
+              | _ => none
+            match expr? with
+            | none => none
+            | some e =>
+                let (cnt, _) := countUnconditionalUnaryStepsGo 64 isTarget wantOp e
+                if cnt == 1 then some (some (1, inUnchecked, none)) else none
+
+/-- Path-sensitive progress verification across `Block`, `UncheckedBlock`, `IfStatement`,
+`Continue`, `Break`, `Return`, and reverting guards.
+Returns `(ok, continueSkipsProgress, sawContinue, continueSummary?, fallthroughSummary?)`. -/
+private def verifyPathsGo :
+    Nat → Env → DominatingLoopFacts → Json → List Nat →
+    (Json → Bool) → Option Nat → Nat → Bool → Bool → Bool → Bool → Bool →
+    Bool → Option PathState → List Json →
+    (Bool × Bool × Bool × Option PathState × Option PathState)
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ => (false, false, false, none, none)
+  | _, _, _, _, _, _, _, _, _, _, _, _, _, _, cur, [] => (true, false, false, none, cur)
+  | fuel + 1, env, facts, body, bodyWrites, isTarget, varId?, bits,
+      increasing, logMode, allowVarStride, requireUnitContinue, requireAtMostOne,
+      inUnchk, cur, st :: rest =>
+      let failRes := (false, false, false, none, none)
+      match cur with
+      | none =>
+          -- Unreachable tail in the same block after `break`/`continue`/`return`/`revert`:
+          -- still ensure no invalid write if we just check remaining statements don't corrupt.
+          verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+            increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+      | some ps =>
+          let addStep (k : Nat) (u : Bool) (vs? : Option Json) : Option PathState :=
+            if requireAtMostOne && ps.maxSteps ≥ 1 then none
+            else
+              let nextVs := if ps.minSteps == 0 && ps.maxSteps == 0 then vs? else none
+              let nextMaxConst := if vs?.isSome then none else ps.maxConstStride?.map (· + k)
+              some {
+                minSteps := ps.minSteps + 1,
+                maxSteps := ps.maxSteps + 1,
+                minStride := ps.minStride + k,
+                maxConstStride? := nextMaxConst,
+                hasUnchecked := ps.hasUnchecked || u,
+                varStrideNode? := nextVs
+              }
+          match optStr st "nodeType" with
+          | some "Block" =>
+              let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+              let (ok1, skip1, saw1, cSum1, cur1) :=
+                verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur inner
+              if !ok1 then (false, skip1, saw1, none, none)
+              else
+                let (ok2, skip2, saw2, cSum2, cur2) :=
+                  verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur1 rest
+                (ok2, skip1 || skip2, saw1 || saw2, joinOptPathStatesOut env cSum1 cSum2, cur2)
+          | some "UncheckedBlock" =>
+              let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+              let (ok1, skip1, saw1, cSum1, cur1) :=
+                verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne true cur inner
+              if !ok1 then (false, skip1, saw1, none, none)
+              else
+                let (ok2, skip2, saw2, cSum2, cur2) :=
+                  verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur1 rest
+                (ok2, skip1 || skip2, saw1 || saw2, joinOptPathStatesOut env cSum1 cSum2, cur2)
+          | some "Continue" =>
+              if ps.minSteps == 0 || ps.minStride == 0 then (false, true, true, none, none)
+              else if requireUnitContinue && !isUnitConstPathState ps then (false, false, true, none, none)
+              else if requireAtMostOne && ps.maxSteps > 1 then (false, false, true, none, none)
+              else
+                let (ok2, skip2, _, cSum2, cur2) :=
+                  verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+                (ok2, skip2, true, joinOptPathStatesOut env (some ps) cSum2, cur2)
+          | some "Break" | some "Return" | some "RevertStatement" =>
+              -- An exiting statement may itself contain a clean pre/post inc/dec or no write;
+              -- reject only if it performs multiple writes to `isTarget`.
+              if countTargetWritesInNodeGo 64 isTarget varId? st > 1 then failRes
+              else
+                verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+          | some "IfStatement" =>
+              let condExpr := (field? st "condition").getD .null
+              let synthCondStmt := Json.mkObj [("nodeType", .str "ExpressionStatement"), ("expression", condExpr)]
+              match classifyLeafTargetStepOut env facts body bodyWrites synthCondStmt
+                  isTarget varId? bits increasing logMode false inUnchk with
+              | none => failRes
+              | some condStep? =>
+                  let curAfterCond? := match condStep? with
+                    | none => some ps
+                    | some (k, u, vs?) => addStep k u vs?
+                  match curAfterCond? with
+                  | none => failRes
+                  | some cCond =>
+                      let tBody := (field? st "trueBody").getD .null
+                      let fBody := (field? st "falseBody").getD .null
+                      let tList := if optStr tBody "nodeType" == some "Block" then
+                          ((field? tBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                        else [tBody]
+                      let fList := if fBody.isNull then []
+                        else if optStr fBody "nodeType" == some "Block" then
+                          ((field? fBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                        else [fBody]
+                      let (okT, skipT, sawT, cSumT, curT) :=
+                        verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some cCond) tList
+                      if !okT then (false, skipT, sawT, none, none)
+                      else
+                        let (okF, skipF, sawF, cSumF, curF) :=
+                          verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                            increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some cCond) fList
+                        if !okF then (false, skipF, sawT || sawF, none, none)
+                        else
+                          let joinedCur := joinOptPathStatesOut env curT curF
+                          let joinedContTF := joinOptPathStatesOut env cSumT cSumF
+                          let (okR, skipR, sawR, cSumR, curR) :=
+                            verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                              increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk joinedCur rest
+                          (okR, skipT || skipF || skipR, sawT || sawF || sawR,
+                            joinOptPathStatesOut env joinedContTF cSumR, curR)
+          | _ =>
+              let hasJumpCont := stmtContainsJumpGo 64 "Continue" st
+              let hasJumpBreak := stmtContainsJumpGo 64 "Break" st
+              if hasJumpCont || hasJumpBreak then
+                (false, hasJumpCont && (ps.minSteps == 0 || ps.minStride == 0), hasJumpCont, none, none)
+              else if stmtAlwaysExitsLoopGo 16 env st then
+                if countTargetWritesInNodeGo 64 isTarget varId? st > 1 then failRes
+                else
+                  verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+              else
+                match classifyLeafTargetStepOut env facts body bodyWrites st
+                    isTarget varId? bits increasing logMode allowVarStride inUnchk with
+                | none => failRes
+                | some none =>
+                    verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                      increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur rest
+                | some (some (k, u, vs?)) =>
+                    match addStep k u vs? with
+                    | none => failRes
+                    | some nextCur =>
+                        verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
+                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some nextCur) rest
+
+private def verifyTargetProgressOut (env : Env) (facts : DominatingLoopFacts)
+    (body : Json) (bodyWrites : List Nat) (bodyUnchecked : Bool)
+    (isTarget : Json → Bool) (varId? : Option Nat) (bits : Nat)
+    (increasing logMode allowVarStride requireUnitStep requireAtMostOne : Bool)
+    (stepBody? : Option (Json × Bool) := none) :
+    PathProgressSummary :=
+  let (walkBody, walkUnchk) := stepBody?.getD (body, bodyUnchecked)
+  let initUnchk := env.unchecked || walkUnchk
+  let topStmts := (unwrapBlockOut walkBody).toList
+  let (ok, contSkip, sawCont, contState?, fallState?) :=
+    verifyPathsGo 128 env facts body bodyWrites isTarget varId? bits
+      increasing logMode allowVarStride requireUnitStep requireAtMostOne initUnchk
+      (some {}) topStmts
+  if !ok then
+    { valid := false, continueSkipsProgress := contSkip, sawContinue := sawCont }
+  else
+    match joinOptPathStatesOut env contState? fallState? with
+    | none =>
+        -- Neither fallthrough nor reachable `continue` exists: every path exits on iteration 1.
+        { valid := false, continueSkipsProgress := false, sawContinue := sawCont,
+          allPathsExit := !sawCont }
+    | some ps =>
+        if ps.minSteps == 0 || ps.minStride == 0 then
+          { valid := false, continueSkipsProgress := false, sawContinue := sawCont }
+        else if requireUnitStep && !isUnitConstPathState ps then
+          { valid := false, sawContinue := sawCont }
+        else if requireAtMostOne && ps.maxSteps > 1 then
+          { valid := false, sawContinue := sawCont }
+        else
+          { valid := true, sawContinue := sawCont, minStride := ps.minStride,
+            maxConstStride? := ps.maxConstStride?, maxStepsPerPath := ps.maxSteps,
+            hasUncheckedStep := ps.hasUnchecked, varStrideNode? := ps.varStrideNode? }
+
+/-- Whether expression `e` unconditionally evaluates `arrId[idxId]` (not inside short-circuit
+`&&`/`||` RHS or ternary arms; fuel-bounded). -/
+private def exprUnconditionallyIndexesArrayAtGo : Nat → Nat → Nat → Json → Bool
+  | 0, _, _, _ => false
+  | fuel + 1, arrId, idxId, raw =>
+      let j := stripParensOut raw
+      match optStr j "nodeType" with
+      | some "IndexAccess" =>
+          let base := stripParensOut ((field? j "baseExpression").getD .null)
+          let idx := stripParensOut ((field? j "indexExpression").getD .null)
+          (isIdentRefOut base arrId && isIdentRefOut idx idxId) ||
+            exprUnconditionallyIndexesArrayAtGo fuel arrId idxId base ||
+            exprUnconditionallyIndexesArrayAtGo fuel arrId idxId idx
+      | some "Assignment" =>
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "leftHandSide").getD .null) ||
+            exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "rightHandSide").getD .null)
+      | some "BinaryOperation" =>
+          let op := optStr j "operator" |>.getD ""
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "leftExpression").getD .null) ||
+            (op != "&&" && op != "||" &&
+              exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "rightExpression").getD .null))
+      | some "UnaryOperation" =>
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "subExpression").getD .null)
+      | some "Conditional" =>
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "condition").getD .null)
+      | some "FunctionCall" =>
+          let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "expression").getD .null) ||
+            args.any (exprUnconditionallyIndexesArrayAtGo fuel arrId idxId)
+      | some "MemberAccess" =>
+          exprUnconditionallyIndexesArrayAtGo fuel arrId idxId ((field? j "expression").getD .null)
+      | some "TupleExpression" =>
+          let comps := (field? j "components").bind (·.getArr?.toOption) |>.getD #[]
+          comps.any fun c => !c.isNull && exprUnconditionallyIndexesArrayAtGo fuel arrId idxId c
+      | _ => false
+
+/-- Whether expression `e` unconditionally evaluates `arrId[idxId++]` (postfix increment directly
+inside the index expression of `arrId[...]`; fuel-bounded). -/
+private def exprUnconditionallyPostIncIndexesArrayGo : Nat → Nat → Nat → Json → Bool
+  | 0, _, _, _ => false
+  | fuel + 1, arrId, idxId, raw =>
+      let j := stripParensOut raw
+      match optStr j "nodeType" with
+      | some "IndexAccess" =>
+          let base := stripParensOut ((field? j "baseExpression").getD .null)
+          let idx := stripParensOut ((field? j "indexExpression").getD .null)
+          let isPostIncIdx := optStr idx "nodeType" == some "UnaryOperation" &&
+            optStr idx "operator" == some "++" &&
+            (field? idx "prefix") == some (Json.bool false) &&
+            isIdentRefOut ((field? idx "subExpression").getD .null) idxId
+          (isIdentRefOut base arrId && isPostIncIdx) ||
+            exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId base ||
+            exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId idx
+      | some "Assignment" =>
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "leftHandSide").getD .null) ||
+            exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "rightHandSide").getD .null)
+      | some "BinaryOperation" =>
+          let op := optStr j "operator" |>.getD ""
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "leftExpression").getD .null) ||
+            (op != "&&" && op != "||" &&
+              exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "rightExpression").getD .null))
+      | some "UnaryOperation" =>
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "subExpression").getD .null)
+      | some "Conditional" =>
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "condition").getD .null)
+      | some "FunctionCall" =>
+          let args := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "expression").getD .null) ||
+            args.any (exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId)
+      | some "MemberAccess" =>
+          exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId ((field? j "expression").getD .null)
+      | some "TupleExpression" =>
+          let comps := (field? j "components").bind (·.getArr?.toOption) |>.getD #[]
+          comps.any fun c => !c.isNull && exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId c
+      | _ => false
+
+/-- Verify that on every non-exiting path through `stmts`, `arrId[idxId]` is evaluated before
+`idxId` is incremented (`(indexedBeforeStep, stepped)`). -/
+private def verifyArrayIndexedBeforeStepGo :
+    Nat → Env → Nat → Nat → Option (Bool × Bool) → List Json → (Bool × Option (Bool × Bool))
+  | 0, _, _, _, _, _ => (false, none)
+  | _, _, _, _, cur, [] => (true, cur)
+  | fuel + 1, env, arrId, idxId, cur, st :: rest =>
+      match cur with
+      | none => verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+      | some (indexed, stepped) =>
+          let isIdx (x : Json) : Bool := isIdentRefOut x idxId
+          let writes := countTargetWritesInNodeGo 64 isIdx (some idxId) st
+          match optStr st "nodeType" with
+          | some "Block" | some "UncheckedBlock" =>
+              let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+              let (ok1, cur1) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId cur inner
+              if !ok1 then (false, none) else verifyArrayIndexedBeforeStepGo fuel env arrId idxId cur1 rest
+          | some "Continue" =>
+              if indexed && stepped then verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+              else (false, none)
+          | some "Break" | some "Return" | some "RevertStatement" =>
+              if writes > 1 then (false, none)
+              else verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+          | some "IfStatement" =>
+              let cond := (field? st "condition").getD .null
+              if countTargetWritesInNodeGo 64 isIdx (some idxId) cond > 0 then (false, none)
+              else
+                let condIdx := indexed || (!stepped && exprUnconditionallyIndexesArrayAtGo 64 arrId idxId cond)
+                let tBody := (field? st "trueBody").getD .null
+                let fBody := (field? st "falseBody").getD .null
+                let tList := if optStr tBody "nodeType" == some "Block" then
+                    ((field? tBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                  else [tBody]
+                let fList := if fBody.isNull then []
+                  else if optStr fBody "nodeType" == some "Block" then
+                    ((field? fBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                  else [fBody]
+                let (okT, curT) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (condIdx, stepped)) tList
+                if !okT then (false, none)
+                else
+                  let (okF, curF) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (condIdx, stepped)) fList
+                  if !okF then (false, none)
+                  else
+                    let joined := match curT, curF with
+                      | some (i1, s1), some (i2, s2) =>
+                          if s1 != s2 then none else some (i1 && i2, s1)
+                      | some c1, none => some c1
+                      | none, some c2 => some c2
+                      | none, none => none
+                    if curT.isSome && curF.isSome && joined.isNone then (false, none)
+                    else verifyArrayIndexedBeforeStepGo fuel env arrId idxId joined rest
+          | _ =>
+              if stmtContainsJumpGo 64 "Continue" st || stmtContainsJumpGo 64 "Break" st then
+                (false, none)
+              else if stmtAlwaysExitsLoopGo 16 env st then
+                if writes > 1 then (false, none)
+                else verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+              else
+                let stExpr? : Option Json := match optStr st "nodeType" with
+                  | some "VariableDeclarationStatement" => (field? st "initialValue").filter (!·.isNull)
+                  | some "ExpressionStatement" => (field? st "expression").filter (!·.isNull)
+                  | _ => none
+                let hitsArr := stExpr?.any (exprUnconditionallyIndexesArrayAtGo 64 arrId idxId)
+                if writes == 0 then
+                  let nextIdx := indexed || (!stepped && hitsArr)
+                  verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (nextIdx, stepped)) rest
+                else if writes == 1 && !stepped then
+                  -- Either `arr[idx++]` (postfix `idx++` directly inside `arr[...]` indexes old
+                  -- `idx` before incrementing) or `arr[idx]` already ran in an earlier statement.
+                  let isPostIncInArr := stExpr?.any (exprUnconditionallyPostIncIndexesArrayGo 64 arrId idxId)
+                  let isUnitInc := (matchTargetLinearStep env st isIdx 256 true false).any (·.1 == 1) ||
+                    stExpr?.any (fun e => (countUnconditionalUnaryStepsGo 64 isIdx "++" e).1 == 1)
+                  let nextIdx := indexed || isPostIncInArr
+                  if isUnitInc && nextIdx then
+                    verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (true, true)) rest
+                  else (false, none)
+                else (false, none)
+
+/-- Find an unassigned memory/calldata array `arr` (`scalarArrays` or `fixedMemArrays`) and a
+writable `uint256` local `idx` such that every non-exiting path through `body` bounds-checks
+`arr[idx]` (`Panic(0x32)`) before incrementing `idx` by `1` (#2709). -/
+private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites : List Nat) :
+    Option (String × Expr) := Id.run do
+  let topStmts := (unwrapBlockOut body).toList
+  let asmIds := inlineAssemblyExtRefIdsGo 64 body
+  let anyYulMemWrite := bodyHasYulMemWriteGo 16 env body
+  let mut arrCandidates : Array (Nat × Expr) := #[]
+  for (arrId, desc) in env.scalarArrays.toList do
+    if !bodyWrites.contains arrId && !asmIds.contains arrId && !desc.reassignable &&
+        (!desc.inMemory || !anyYulMemWrite) then
+      arrCandidates := arrCandidates.push (arrId, .localVar desc.lengthBinding)
+  for (arrId, farr) in env.fixedMemArrays.toList do
+    if !bodyWrites.contains arrId && !asmIds.contains arrId then
+      arrCandidates := arrCandidates.push (arrId, .literal farr.length)
+  for (arrId, arrLenExpr) in arrCandidates do
+    for (idxId, idxBinding) in env.writableLocals.toList do
+      if env.scalarTy.find? idxId == some .uint256 then
+        let (ok, finalCur) :=
+          verifyArrayIndexedBeforeStepGo 128 env arrId idxId (some (false, false)) topStmts
+        if ok then
+          match finalCur with
+          | some (true, true) => return some (idxBinding, arrLenExpr)
+          | _ => ()
+  return none
+
+/--Proven bound plans for general `while (cond)` loops (`#2709`, `#3045`). -/
+private inductive ProvenWhilePlan where
+  | linear (varNode boundNode : Json) (varTy boundTy : String) (bits k : Nat)
+      (increasing inclusive hasUnchk : Bool) (varStride? : Option Json)
+  | sentinelDec (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (checked : Bool)
+  | sentinelInc (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (narrowCap : Bool)
+  | logBits (bits : Nat)
+  | checkedDec (varBinding varTy : String) (k : Nat)
+  | arrayIndex (idxBinding : String) (arrLenExpr : Expr)
+  | rejectAt (atNode : Json) (msg : String)
+
+/-- Search for a `ProvenWhilePlan` on `while (cond) { body }`.
+When `postStepBody?` is `some (leIds, postBody)` (cursor `for` `loopExpression`), `body` remains
+the full loop (`forBody` + `le`) for all invariance/aliasing checks while progress on a scalar in
+`leIds` is verified against `postBody`. -/
+private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
+    (bodyWrites : List Nat) (bodyUnchecked : Bool)
+    (postStepBody? : Option (List Nat × Json) := none) : Option ProvenWhilePlan := Id.run do
+  if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
+  let facts := collectDominatingLoopFacts env loopNode
+  let stepBodyFor (vid? : Option Nat) : Option (Json × Bool) :=
+    match postStepBody?, vid? with
+    | some (leIds, pb), some vid => if leIds.contains vid then some (pb, false) else none
+    | _, _ => none
+  let matchTarget? (rawNode : Json) : Option (Json × Option Nat × (Json → Bool)) :=
+    let node := resolvePureScalarGetterOut env rawNode
+    match optStr node "nodeType" with
+    | some "Identifier" =>
+        match (field? node "referencedDeclaration").bind (·.getNat?.toOption) with
+        | some id =>
+            if (env.writableLocals.find? id).isSome then
+              some (node, some id, fun x => isIdentRefOut x id)
+            else none
+        | none => none
+    | some "MemberAccess" =>
+        let base := stripParensOut ((field? node "expression").getD .null)
+        match optStr base "nodeType", (field? base "referencedDeclaration").bind (·.getNat?.toOption),
+              optStr node "memberName" with
+        | some "Identifier", some sId, some mName =>
+            if env.flatStructs.contains sId && !env.byRefFlatStructs.contains sId &&
+                !env.mutableByRefFlatStructs.contains sId &&
+                !bodyWrites.contains sId && !nodeCallsWithIdentGo 64 sId body &&
+                !stmtTupleWritesStructGo 64 body sId then
+              some (node, none, fun x =>
+                let x := stripParensOut x
+                optStr x "nodeType" == some "MemberAccess" && optStr x "memberName" == some mName &&
+                  (field? x "expression").any (isIdentRefOut · sId))
+            else none
+        | _, _, _ => none
+    | _ => none
+  let mut pendingRejection? : Option (Json × String) := none
+  let implied := extractImpliedWhileComparisons env cond
+  for cmp in implied do
+    if optStr cmp "nodeType" != some "BinaryOperation" || !isBuiltinOpOut cmp then continue
+    let cmpOp := optStr cmp "operator" |>.getD ""
+    let cmpLhs := resolvePureScalarGetterOut env ((field? cmp "leftExpression").getD .null)
+    let cmpRhs := resolvePureScalarGetterOut env ((field? cmp "rightExpression").getD .null)
+    if cmpOp == "!=" then
+      -- Check zero-sentinel linear/log first, then non-zero sentinel (#2709)
+      for (vRaw, sRaw) in [(cmpLhs, cmpRhs), (cmpRhs, cmpLhs)] do
+        let vTy := ((field? vRaw "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let some bits := bitsOf vTy | continue
+        if !(vTy.startsWith "uint" && bits > 0 && bits ≤ 256) then continue
+        let sTy := ((field? sRaw "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let sUnsigned := (sTy.startsWith "uint" && (bitsOf sTy).isSome) ||
+          (sTy.startsWith "int_const" && !sTy.startsWith "int_const -")
+        if !sUnsigned || !exprIsLoopInvariantCleanOut env sRaw body bodyWrites then continue
+        let some (vNode, varId?, isTarget) := matchTarget? vRaw | continue
+        let sb? := stepBodyFor varId?
+        let sIsZero := isZeroNodeOut env sRaw
+        -- Log step when `v != 0`
+        if sIsZero && bits == 256 then
+          let logSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+            isTarget varId? bits false true false false false sb?
+          if logSum.valid then
+            return some (.logBits bits)
+          if logSum.continueSkipsProgress && pendingRejection?.isNone then
+            pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+        -- Decreasing step on `v != s`
+        let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+          isTarget varId? bits false false false (!sIsZero) true sb?
+        if decSum.valid then
+          if sIsZero then
+            if !decSum.hasUncheckedStep ||
+                (decSum.minStride == 1 && decSum.maxConstStride? == some 1 && decSum.maxStepsPerPath == 1) then
+              return some (.linear vNode sRaw vTy sTy bits decSum.minStride false
+                (!sIsZero || decSum.minStride > 1) decSum.hasUncheckedStep none)
+          else if decSum.minStride == 1 && decSum.maxConstStride? == some 1 && decSum.maxStepsPerPath == 1 then
+            if !decSum.hasUncheckedStep then
+              return some (.sentinelDec vNode sRaw vTy sTy bits true)
+            else if varId?.any (proveVarGeBoundOut env facts · sRaw) then
+              return some (.sentinelDec vNode sRaw vTy sTy bits false)
+            else if pendingRejection?.isNone then
+              pendingRejection? := some (cond, "an unchecked while (v != sentinel) loop can wrap past its sentinel")
+        else if decSum.continueSkipsProgress && pendingRejection?.isNone then
+          pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+        -- Increasing step `+1` on `v != s` (only for non-zero `s`, preserving `while (v != 0) { v += 1; }` rejection)
+        if !sIsZero then
+          let incSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+            isTarget varId? bits true false false true true sb?
+          if incSum.valid && incSum.minStride == 1 && incSum.maxConstStride? == some 1 && incSum.maxStepsPerPath == 1 then
+            let sConst? := parseNatConstOut env sRaw
+            let sFitsBits := ((bitsOf sTy).any (· ≤ bits) && sTy.startsWith "uint") ||
+              sConst?.any (· < 2 ^ bits)
+            let leProven := varId?.any (proveVarLeBoundOut env facts · bits sRaw)
+            if leProven && (!incSum.hasUncheckedStep || sFitsBits) then
+              return some (.sentinelInc vNode sRaw vTy sTy bits false)
+            else if !incSum.hasUncheckedStep && bits ≤ 8 then
+              return some (.sentinelInc vNode sRaw vTy sTy bits true)
+            else if pendingRejection?.isNone then
+              let msg := if incSum.hasUncheckedStep then
+                  "an unchecked while (v != sentinel) loop can wrap past its sentinel"
+                else
+                  "while (v != sentinel) with an increasing step requires v <= sentinel at loop entry"
+              pendingRejection? := some (cond, msg)
+          else if incSum.continueSkipsProgress && pendingRejection?.isNone then
+            pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+    else
+      let relCandidates : List (Json × Json × Bool × Bool) := match cmpOp with
+        | "<" => [(cmpLhs, cmpRhs, true, false), (cmpRhs, cmpLhs, false, false)]
+        | "<=" => [(cmpLhs, cmpRhs, true, true), (cmpRhs, cmpLhs, false, true)]
+        | ">" => [(cmpLhs, cmpRhs, false, false), (cmpRhs, cmpLhs, true, false)]
+        | ">=" => [(cmpLhs, cmpRhs, false, true), (cmpRhs, cmpLhs, true, true)]
+        | _ => []
+      for (vRaw, bRaw, increasing, inclusive) in relCandidates do
+        let vTy := ((field? vRaw "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let some bits := bitsOf vTy | continue
+        if !(vTy.startsWith "uint" && bits > 0 && bits ≤ 256) then continue
+        let bTy := ((field? bRaw "typeDescriptions").bind (optStr · "typeString")).getD ""
+        let bUnsigned := (bTy.startsWith "uint" && (bitsOf bTy).isSome) ||
+          (bTy.startsWith "int_const" && !bTy.startsWith "int_const -")
+        if !bUnsigned || !exprIsLoopInvariantCleanOut env bRaw body bodyWrites then continue
+        let some (vNode, varId?, isTarget) := matchTarget? vRaw | continue
+        let sb? := stepBodyFor varId?
+        -- Logarithmic step when decreasing against `> B` or `>= C` (`C >= 1`)
+        if !increasing && bits == 256 && (!inclusive || (parseNatConstOut env bRaw).any (· ≥ 1)) then
+          let logSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+            isTarget varId? bits false true false false false sb?
+          if logSum.valid then
+            return some (.logBits bits)
+          if logSum.continueSkipsProgress && pendingRejection?.isNone then
+            pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+        let linSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+          isTarget varId? bits increasing false true false false sb?
+        if linSum.valid then
+          let k := linSum.minStride
+          let bConst? := parseNatConstOut env bRaw
+          let safeUnchk := !linSum.hasUncheckedStep ||
+            (linSum.maxStepsPerPath == 1 && linSum.varStrideNode?.isNone &&
+              linSum.maxConstStride? == some k &&
+              (if increasing && !inclusive then
+                 k == 1 && (((bitsOf bTy).any (· ≤ bits) && bTy.startsWith "uint") ||
+                   bConst?.any (· < 2 ^ bits))
+               else if increasing && inclusive then
+                 bConst?.any (fun b => b + k < 2 ^ bits)
+               else if !increasing && !inclusive then
+                 k == 1
+               else
+                 bConst?.any (fun b => b ≥ k)))
+          if safeUnchk then
+            return some (.linear vNode bRaw vTy bTy bits k increasing inclusive
+              linSum.hasUncheckedStep linSum.varStrideNode?)
+        else if linSum.continueSkipsProgress && pendingRejection?.isNone then
+          pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+  -- Array-index witness (`while (cur != SENTINEL) { arr[idx] = cur; ... idx++; }`, #2709)
+  let isSafeCondForWitness :=
+    match optStr cond "nodeType" with
+    | some "BinaryOperation" | some "FunctionCall" => true
+    | some "UnaryOperation" =>
+        optStr cond "operator" == some "!" &&
+          optStr (stripParensOut ((field? cond "subExpression").getD .null)) "nodeType" == some "FunctionCall"
+    | _ => false
+  if isSafeCondForWitness then
+    if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites then
+      return some (.arrayIndex idxBinding arrLenExpr)
+    -- Checked-decrement witness on any writable unsigned local (`!unchecked`)
+    if !env.unchecked && !bodyUnchecked then
+      for (varId, varBinding) in env.writableLocals.toList do
+        let varTy? : Option (String × Nat) := match env.scalarTy.find? varId with
+          | some .uint256 => some ("uint256", 256)
+          | some (.uintN w) => some (s!"uint{w}", w)
+          | _ => none
+        if let some (varTy, varBits) := varTy? then
+          let isTarget (x : Json) : Bool := isIdentRefOut x varId
+          let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+            isTarget (some varId) varBits false false false false false (stepBodyFor (some varId))
+          if decSum.valid && !decSum.hasUncheckedStep then
+            return some (.checkedDec varBinding varTy decSum.minStride)
+          if decSum.continueSkipsProgress && pendingRejection?.isNone then
+            pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+  if let some (atN, msg) := pendingRejection? then
+    return some (.rejectAt atN msg)
+  return none
+
+private def collectOrDisjunctsGo : Nat → Json → Array Json
+  | 0, _ => #[]
+  | fuel + 1, raw =>
+      let e := stripParensOut raw
+      if optStr e "nodeType" == some "BinaryOperation" && isBuiltinOpOut e && optStr e "operator" == some "||" then
+        let l := (field? e "leftExpression").getD .null
+        let r := (field? e "rightExpression").getD .null
+        if assignmentIn l then collectOrDisjunctsGo fuel l
+        else collectOrDisjunctsGo fuel l ++ collectOrDisjunctsGo fuel r
+      else #[e]
+
+/-- Whether `ifStmt` is `if (cond) { <alwaysExitsLoop>; }` (no `else`) whose `cond` holds
+whenever `exitRelCheck` holds on `(lhs, rhs, op)` (supporting `A || cond`). -/
+private def matchDominatingExitGuardIfOut? (env : Env) (ifStmt : Json) :
+    Option (Array Json) :=
+  if optStr ifStmt "nodeType" != some "IfStatement" then none
+  else if !(field? ifStmt "falseBody" |>.getD .null).isNull then none
+  else if !stmtAlwaysExitsLoopGo 16 env ((field? ifStmt "trueBody").getD .null) then none
+  else some (collectOrDisjunctsGo 8 ((field? ifStmt "condition").getD .null))
+
+/-- Recognize `coord = dir ? coord - 1 : coord + 1;` (or `dir ? coord + 1 : coord - 1;`, or
+`if (dir) { coord--; } else { coord++; }`), returning `(coordNode, coordId, dirId, decWhenTrue, stepUnchk)`. -/
+private def matchBidirectionalStepStmtGo :
+    Nat → Env → Json → Bool → Option (Json × Nat × Nat × Bool × Bool)
+  | 0, _, _, _ => none
+  | fuel + 1, env, st, inUnchk => do
+      match optStr st "nodeType" with
+      | some "UncheckedBlock" =>
+          let stmts := (field? st "statements").bind (·.getArr?.toOption) |>.getD #[]
+          guard (stmts.size == 1)
+          matchBidirectionalStepStmtGo fuel env stmts[0]! true
+      | some "Block" =>
+          let stmts := (field? st "statements").bind (·.getArr?.toOption) |>.getD #[]
+          guard (stmts.size == 1)
+          matchBidirectionalStepStmtGo fuel env stmts[0]! inUnchk
+      | some "ExpressionStatement" =>
+          let e := stripParensOut ((field? st "expression").getD .null)
+          guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+          let lhs := stripParensOut ((field? e "leftHandSide").getD .null)
+          guard (optStr lhs "nodeType" == some "Identifier")
+          let coordId ← (field? lhs "referencedDeclaration").bind (·.getNat?.toOption)
+          guard (env.writableLocals.find? coordId).isSome
+          let isUnsignedScalar : Bool := match env.scalarTy.find? coordId with
+            | some .uint256 | some (.uintN _) => true
+            | _ => false
+          guard (isUnsignedScalar == true)
+          let coordTy := ((field? lhs "typeDescriptions").bind (optStr · "typeString")).getD ""
+          let bits ← bitsOf coordTy
+          guard (coordTy.startsWith "uint" && bits > 0 && bits ≤ 256)
+          let rhs := stripUintCastOut ((field? e "rightHandSide").getD .null) bits
+          guard (optStr rhs "nodeType" == some "Conditional")
+          let cond := stripParensOut ((field? rhs "condition").getD .null)
+          let (dirNode, inverted) :=
+            if optStr cond "nodeType" == some "UnaryOperation" && optStr cond "operator" == some "!" then
+              (stripParensOut ((field? cond "subExpression").getD .null), true)
+            else (cond, false)
+          guard (optStr dirNode "nodeType" == some "Identifier")
+          let dirId ← (field? dirNode "referencedDeclaration").bind (·.getNat?.toOption)
+          let tExpr := stripUintCastOut ((field? rhs "trueExpression").getD .null) bits
+          let fExpr := stripUintCastOut ((field? rhs "falseExpression").getD .null) bits
+          let isAddSub1 (x : Json) (op : String) : Bool :=
+            let xTy := ((field? x "typeDescriptions").bind (optStr · "typeString")).getD ""
+            xTy.startsWith "uint" && (bitsOf xTy).any (· ≤ bits) && isBuiltinOpOut x &&
+              optStr x "nodeType" == some "BinaryOperation" && optStr x "operator" == some op &&
+              ((isIdentRefOut ((field? x "leftExpression").getD .null) coordId &&
+                  parseNatConstOut env ((field? x "rightExpression").getD .null) == some 1) ||
+                (op == "+" && isIdentRefOut ((field? x "rightExpression").getD .null) coordId &&
+                  parseNatConstOut env ((field? x "leftExpression").getD .null) == some 1))
+          if isAddSub1 tExpr "-" && isAddSub1 fExpr "+" then
+            some (lhs, coordId, dirId, !inverted, inUnchk)
+          else if isAddSub1 tExpr "+" && isAddSub1 fExpr "-" then
+            some (lhs, coordId, dirId, inverted, inUnchk)
+          else none
+      | some "IfStatement" =>
+          let cond := stripParensOut ((field? st "condition").getD .null)
+          let (dirNode, inverted) :=
+            if optStr cond "nodeType" == some "UnaryOperation" && optStr cond "operator" == some "!" then
+              (stripParensOut ((field? cond "subExpression").getD .null), true)
+            else (cond, false)
+          guard (optStr dirNode "nodeType" == some "Identifier")
+          let dirId ← (field? dirNode "referencedDeclaration").bind (·.getNat?.toOption)
+          let tBody := (field? st "trueBody").getD .null
+          let fBody := (field? st "falseBody").getD .null
+          guard (!fBody.isNull)
+          let tStmts := unwrapBlockOut tBody
+          let fStmts := unwrapBlockOut fBody
+          guard (tStmts.size == 1 && fStmts.size == 1)
+          let tUnchk := inUnchk || optStr tBody "nodeType" == some "UncheckedBlock"
+          let fUnchk := inUnchk || optStr fBody "nodeType" == some "UncheckedBlock"
+          let mut found? : Option (Json × Nat × Nat × Bool × Bool) := none
+          for (coordId, _) in env.writableLocals.toList do
+            if found?.isNone then
+              let coordTyInfo? : Option (String × Nat) := match env.scalarTy.find? coordId with
+                | some .uint256 => some ("uint256", 256)
+                | some (.uintN w) => if w > 0 && w ≤ 256 then some (s!"uint{w}", w) else none
+                | _ => none
+              if let some (cTy, cBits) := coordTyInfo? then
+                if !stmtHasNarrowingStepCastGo 8 tStmts[0]! cBits &&
+                   !stmtHasNarrowingStepCastGo 8 fStmts[0]! cBits then
+                  let isC (x : Json) : Bool := isIdentRefOut x coordId
+                  let tDec? := (matchTargetLinearStep env tStmts[0]! isC cBits false tUnchk).filter (·.1 == 1)
+                  let fInc? := (matchTargetLinearStep env fStmts[0]! isC cBits true fUnchk).filter (·.1 == 1)
+                  let tInc? := (matchTargetLinearStep env tStmts[0]! isC cBits true tUnchk).filter (·.1 == 1)
+                  let fDec? := (matchTargetLinearStep env fStmts[0]! isC cBits false fUnchk).filter (·.1 == 1)
+                  let matchDir? : Option (Bool × Bool) :=
+                    match tDec?, fInc? with
+                    | some (_, u1), some (_, u2) => some (!inverted, u1 || u2)
+                    | _, _ =>
+                        match tInc?, fDec? with
+                        | some (_, u1), some (_, u2) => some (inverted, u1 || u2)
+                        | _, _ => none
+                  if let some (decTrue, anyBranchUnchk) := matchDir? then
+                    let synthIdent := Json.mkObj [
+                      ("nodeType", .str "Identifier"),
+                      ("referencedDeclaration", toJson coordId),
+                      ("typeDescriptions", Json.mkObj [("typeString", .str cTy)])
+                    ]
+                    found? := some (synthIdent, coordId, dirId, decTrue, anyBranchUnchk)
+          found?
+      | _ => none
+
+/-- Proven bound plans for general `while (true)` loops (`#3045 (2a, 2b)`). -/
+private inductive ProvenWhileTruePlan where
+  | singleIter
+  | checkedDec (varBinding varTy : String) (k : Nat) (extraIters : Nat)
+  | arrayIndex (idxBinding : String) (arrLenExpr : Expr) (extraIters : Nat)
+  | linearToTarget (curBinding : String) (initCurOverride? : Option (Nat × Json))
+      (targetNode : Json) (curTy targetTy : String) (bits k : Nat)
+      (increasing eqExit stepBeforeGuard : Bool) (varStride? : Option Json) (extraIters : Nat)
+  | bidirToTarget (coordBinding : String) (startNode : Json) (coordTy startTy : String)
+      (bits : Nat) (extraIters : Nat)
+  | rejectAt (atNode : Json) (msg : String)
+
+/-- Analyze a straight-line/guarded statement sequence `stmts` inside `while (true)` (or inside the
+`else` phase of a two-phase `while (true)` state machine) for a linear or bidirectional bound.
+`phase0Info?` is `some (phaseId, phase0Writes)` when analyzing the second phase of a two-phase
+`while (true)`, where each `(cid, initExpr?)` in `phase0Writes` records a variable written in
+phase 0 (`some initExpr` if cleanly assigned once to a loop-invariant `initExpr`, `none` if tainted). -/
+private def findSeqWhileTruePlanOut? (env : Env) (facts : DominatingLoopFacts)
+    (wholeBody : Json) (bodyWrites : List Nat) (inUnchk : Bool)
+    (stmts : Array Json) (phase0Info? : Option (Nat × Bool × List (Nat × Option Json))) (extraBase : Nat) :
+    Option ProvenWhileTruePlan := Id.run do
+  let baseFacts : DominatingLoopFacts := match phase0Info? with
+    | none => facts
+    | some (phaseId, p0StClobber, p0w) =>
+        let p0Ids : List Nat := phaseId :: p0w.map (·.1)
+        let badExpr (e : Json) : Bool :=
+          (collectReferencedIdsGo 64 e).any p0Ids.contains ||
+            (p0StClobber && exprMayReadStorageGo 64 env e)
+        { constInits := facts.constInits.filter (fun (id, _) => !p0Ids.contains id),
+          exprInits := facts.exprInits.filter (fun (id, e) => !p0Ids.contains id && !badExpr e),
+          guards := facts.guards.filter (fun (g, _) => !badExpr g) }
+  let flat := flattenStmtsOut stmts inUnchk
+  -- 1. Check bidirectional `coord = dir ? coord - 1 : coord + 1` with prior `if (... || coord == start) exit;`
+  for idx in [:flat.size] do
+    let (st, stUnchk) := flat[idx]!
+    if let some (coordNode, coordId, dirId, decWhenTrue, stepUnchk) :=
+        matchBidirectionalStepStmtGo 8 env st (env.unchecked || stUnchk) then
+      let phase0Tainted := phase0Info?.any fun (_, _, p0w) => p0w.any (·.1 == coordId)
+      if !bodyWrites.contains dirId && !phase0Tainted then
+        let some coordBinding := env.writableLocals.find? coordId | continue
+        let otherCoordWrite := (List.range flat.size).any fun j =>
+          j != idx && (bodyAssignedIds flat[j]!.1).contains coordId
+        let continueBeforeStep := (List.range idx).any fun j =>
+          stmtContainsJumpGo 64 "Continue" flat[j]!.1
+        if !otherCoordWrite && !continueBeforeStep then
+          let coordTy := ((field? coordNode "typeDescriptions").bind (optStr · "typeString")).getD "uint256"
+          let bits := (bitsOf coordTy).getD 256
+          for gIdx in [:idx] do
+            if let some disjuncts := matchDominatingExitGuardIfOut? env flat[gIdx]!.1 then
+              for d in disjuncts do
+                if optStr d "nodeType" == some "BinaryOperation" && isBuiltinOpOut d && optStr d "operator" == some "==" then
+                  let dl := stripParensOut ((field? d "leftExpression").getD .null)
+                  let dr := stripParensOut ((field? d "rightExpression").getD .null)
+                  let startNode? :=
+                    if isIdentRefOut dl coordId then some dr
+                    else if isIdentRefOut dr coordId then some dl
+                    else none
+                  if let some sNode := startNode? then
+                    let sTy := ((field? sNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    let sUnsigned := (sTy.startsWith "uint" && (bitsOf sTy).isSome) ||
+                      (sTy.startsWith "int_const" && !sTy.startsWith "int_const -")
+                    if sUnsigned && exprIsLoopInvariantCleanOut env sNode wholeBody bodyWrites &&
+                        proveBidirSafeOut env baseFacts dirId coordId sNode bits stepUnchk decWhenTrue then
+                      return some (.bidirToTarget coordBinding sNode coordTy sTy bits (extraBase + 1))
+  -- 2. Check monotonic linear `cur += step` / `cur -= step` with dominating exit guard `if (...) break/return;`
+  for (curId, curBinding) in env.writableLocals.toList do
+    let curTy? : Option (String × Nat) := match env.scalarTy.find? curId with
+      | some .uint256 => some ("uint256", 256)
+      | some (.uintN w) => some (s!"uint{w}", w)
+      | _ => none
+    let some (curTy, bits) := curTy? | continue
+    let (curTainted, initCurOverride?) : (Bool × Option (Nat × Json)) := match phase0Info? with
+      | none => (false, none)
+      | some (phaseId, _, p0w) =>
+          match p0w.find? (·.1 == curId) with
+          | none => (false, none)
+          | some (_, some initExpr) => (false, some (phaseId, initExpr))
+          | some (_, none) => (true, none)
+    if curTainted then continue
+    let isCur (x : Json) : Bool := isIdentRefOut x curId
+    let synthBlock := Json.mkObj [
+      ("nodeType", .str (if inUnchk then "UncheckedBlock" else "Block")),
+      ("statements", .arr stmts)
+    ]
+    for increasing in [true, false] do
+      let sum := verifyTargetProgressOut env baseFacts synthBlock bodyWrites inUnchk
+        isCur (some curId) bits increasing false true false true
+      if sum.valid then
+        -- Find a dominating `if (... || exitCmp) break/return;` either before or after the step!
+        for idx in [:flat.size] do
+          if let some disjuncts := matchDominatingExitGuardIfOut? env flat[idx]!.1 then
+            let continueBeforeGuard := (List.range idx).any fun j =>
+              stmtContainsJumpGo 64 "Continue" flat[j]!.1
+            if continueBeforeGuard then continue
+            let stepBeforeGuard := (List.range idx).any fun j =>
+              (bodyAssignedIds flat[j]!.1).contains curId
+            let factsWithOverride := match initCurOverride? with
+              | some (_, initExpr) =>
+                  let c0? := parseNatConstOut env initExpr
+                  { baseFacts with
+                      constInits := match c0? with
+                        | some c0 => (curId, c0) :: baseFacts.constInits.filter (·.1 != curId)
+                        | none => baseFacts.constInits.filter (·.1 != curId),
+                      exprInits := (curId, initExpr) :: baseFacts.exprInits.filter (·.1 != curId) }
+              | none => baseFacts
+            for d in disjuncts do
+              if let some (a, b, rel) := normalizedGuardRel? d true then
+                -- Increasing: exit on `cur >= target` (`target <= cur`), `cur > target` (`target < cur`), or `cur == target`
+                if increasing then
+                  let ineqTarget? :=
+                    if (rel == "<" || rel == "<=") && isIdentRefOut b curId then some a else none
+                  let eqTarget? :=
+                    if rel == "==" then
+                      if isIdentRefOut a curId then some b
+                      else if isIdentRefOut b curId then some a
+                      else none
+                    else none
+                  if let some tNode := ineqTarget? then
+                    let tTy := ((field? tNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    let tUnsigned := (tTy.startsWith "uint" && (bitsOf tTy).isSome) ||
+                      (tTy.startsWith "int_const" && !tTy.startsWith "int_const -")
+                    let tConst? := parseNatConstOut env tNode
+                    let safeUnchk := !sum.hasUncheckedStep ||
+                      (!stepBeforeGuard && sum.maxStepsPerPath == 1 && sum.varStrideNode?.isNone &&
+                        sum.maxConstStride? == some sum.minStride &&
+                        tConst?.any (fun t => t + sum.minStride < 2 ^ bits))
+                    if tUnsigned && exprIsLoopInvariantCleanOut env tNode wholeBody bodyWrites && safeUnchk then
+                      return some (.linearToTarget curBinding initCurOverride? tNode curTy tTy bits
+                        sum.minStride true false stepBeforeGuard sum.varStrideNode? (extraBase + 3))
+                  if let some tNode := eqTarget? then
+                    let tTy := ((field? tNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    let tUnsigned := (tTy.startsWith "uint" && (bitsOf tTy).isSome) ||
+                      (tTy.startsWith "int_const" && !tTy.startsWith "int_const -")
+                    let tConst? := parseNatConstOut env tNode
+                    let tFitsBits := ((bitsOf tTy).any (· ≤ bits) && tTy.startsWith "uint") ||
+                      tConst?.any (· < 2 ^ bits)
+                    let orderOk :=
+                      if stepBeforeGuard then proveVarLtBoundOut env factsWithOverride curId tNode
+                      else proveVarLeBoundOut env factsWithOverride curId bits tNode
+                    let isUnitStride :=
+                      sum.minStride == 1 && sum.maxConstStride? == some 1 && sum.varStrideNode?.isNone
+                    let isUniformStride :=
+                      sum.maxConstStride? == some sum.minStride || sum.varStrideNode?.isSome
+                    let alignedStrideOk := sum.maxStepsPerPath == 1 && isUniformStride && (isUnitStride ||
+                      factsWithOverride.guards.any fun (g, pol) =>
+                        match normalizedGuardRel? g pol with
+                        | some (lhsMod, rhsZero, "==") =>
+                            let modExpr? :=
+                              if isZeroNodeOut env rhsZero then some lhsMod
+                              else if isZeroNodeOut env lhsMod then some rhsZero
+                              else none
+                            modExpr?.any fun m =>
+                              optStr m "nodeType" == some "BinaryOperation" && isBuiltinOpOut m && optStr m "operator" == some "%" &&
+                                (let ml := stripParensOut ((field? m "leftExpression").getD .null)
+                                 let mr := stripParensOut ((field? m "rightExpression").getD .null)
+                                 let stepMatches := match sum.varStrideNode? with
+                                   | some sn => astExprEqOut env mr sn
+                                   | none => parseNatConstOut env mr == some sum.minStride
+                                 stepMatches && optStr ml "nodeType" == some "BinaryOperation" &&
+                                   isBuiltinOpOut ml && optStr ml "operator" == some "-" &&
+                                   matchesBoundExprOut env factsWithOverride tNode ((field? ml "leftExpression").getD .null) &&
+                                   matchesVarOrInitOut env factsWithOverride curId ((field? ml "rightExpression").getD .null))
+                        | _ => false)
+                    if tUnsigned && exprIsLoopInvariantCleanOut env tNode wholeBody bodyWrites &&
+                        alignedStrideOk &&
+                        ((orderOk && (!sum.hasUncheckedStep || tFitsBits)) ||
+                          (isUnitStride && !sum.hasUncheckedStep && bits ≤ 8)) then
+                      return some (.linearToTarget curBinding initCurOverride? tNode curTy tTy bits
+                        sum.minStride true true stepBeforeGuard sum.varStrideNode? (extraBase + 3))
+                else
+                  -- Decreasing: exit on `cur <= floor` (`cur <= floor`), `cur < floor`, or `cur == floor`
+                  let ineqFloor? :=
+                    if (rel == "<" || rel == "<=") && isIdentRefOut a curId then some b else none
+                  let eqFloor? :=
+                    if rel == "==" then
+                      if isIdentRefOut a curId then some b
+                      else if isIdentRefOut b curId then some a
+                      else none
+                    else none
+                  if let some fNode := ineqFloor? then
+                    let fTy := ((field? fNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    let fUnsigned := (fTy.startsWith "uint" && (bitsOf fTy).isSome) ||
+                      (fTy.startsWith "int_const" && !fTy.startsWith "int_const -")
+                    let fConst? := parseNatConstOut env fNode
+                    let safeUnchk := !sum.hasUncheckedStep ||
+                      (!stepBeforeGuard && sum.maxStepsPerPath == 1 && sum.varStrideNode?.isNone &&
+                        sum.maxConstStride? == some sum.minStride &&
+                        fConst?.any (· ≥ sum.minStride))
+                    if fUnsigned && exprIsLoopInvariantCleanOut env fNode wholeBody bodyWrites && safeUnchk then
+                      return some (.linearToTarget curBinding initCurOverride? fNode curTy fTy bits
+                        sum.minStride false false stepBeforeGuard sum.varStrideNode? (extraBase + 3))
+                  if let some fNode := eqFloor? then
+                    let fTy := ((field? fNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    let fUnsigned := (fTy.startsWith "uint" && (bitsOf fTy).isSome) ||
+                      (fTy.startsWith "int_const" && !fTy.startsWith "int_const -")
+                    let geOk := !sum.hasUncheckedStep ||
+                      (!stepBeforeGuard && proveVarGeBoundOut env factsWithOverride curId fNode)
+                    if fUnsigned && exprIsLoopInvariantCleanOut env fNode wholeBody bodyWrites &&
+                        sum.minStride == 1 && sum.maxConstStride? == some 1 &&
+                        sum.maxStepsPerPath == 1 && sum.varStrideNode?.isNone && geOk then
+                      return some (.linearToTarget curBinding initCurOverride? fNode curTy fTy bits
+                        1 false true stepBeforeGuard none (extraBase + 3))
+  return none
+
+private def rewrapUncheckedPairOut (p : Json × Bool) : Json :=
+  if p.2 && optStr p.1 "nodeType" != some "UncheckedBlock" then
+    Json.mkObj [("nodeType", .str "UncheckedBlock"), ("statements", .arr #[p.1])]
+  else p.1
+
+/-- Search for a `ProvenWhileTruePlan` on `while (true) { body }`. -/
+private def findProvenWhileTruePlanOut? (env : Env) (loopNode body : Json)
+    (bodyWrites : List Nat) (bodyUnchecked : Bool) : Option ProvenWhileTruePlan := Id.run do
+  let facts := collectDominatingLoopFacts env loopNode
+  let topStmts := unwrapBlockOut body
+  let initUnchk := env.unchecked || bodyUnchecked
+  -- 0. Check if every path unconditionally exits without `continue` (`count = 1`)
+  let dummySum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+    (fun _ => false) none 256 false false false false false
+  if dummySum.allPathsExit then
+    return some .singleIter
+  -- 1. Array-index witness (`arr[idx]` before `idx++`)
+  if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites then
+    return some (.arrayIndex idxBinding arrLenExpr 1)
+  -- 2. Checked-decrement witness on any writable unsigned local (`#3045 (2b)`)
+  let mut pendingContSkip := false
+  if !initUnchk then
+    for (varId, varBinding) in env.writableLocals.toList do
+      let varTy? : Option (String × Nat) := match env.scalarTy.find? varId with
+        | some .uint256 => some ("uint256", 256)
+        | some (.uintN w) => some (s!"uint{w}", w)
+        | _ => none
+      if let some (varTy, varBits) := varTy? then
+        let isTarget (x : Json) : Bool := isIdentRefOut x varId
+        let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
+          isTarget (some varId) varBits false false false false false
+        if decSum.valid && !decSum.hasUncheckedStep then
+          return some (.checkedDec varBinding varTy decSum.minStride 1)
+        if decSum.continueSkipsProgress then pendingContSkip := true
+  -- 3. Direct guarded linear or bidirectional `while (true)` (`#3045 (2a-2)`)
+  if let some plan := findSeqWhileTruePlanOut? env facts body bodyWrites initUnchk topStmts none 0 then
+    return some plan
+  -- 4. Two-phase state machine `if (phase == 0) { initBranch } else { stepBranch }` (`#3045 (2a-1)`)
+  let flat := flattenStmtsOut topStmts initUnchk
+  for splitIdx in [:flat.size] do
+    let (ifSt, stUnchk) := flat[splitIdx]!
+    if optStr ifSt "nodeType" == some "IfStatement" then
+      let prefixFlat := flat.extract 0 splitIdx
+      let suffixFlat := flat.extract (splitIdx + 1) flat.size
+      let cond := stripParensOut ((field? ifSt "condition").getD .null)
+      -- Match `phase == 0`, `0 == phase`, `!phase`, or `phase == false`
+      let phaseId? : Option (Nat × Bool) :=
+        if optStr cond "nodeType" == some "UnaryOperation" && isBuiltinOpOut cond && optStr cond "operator" == some "!" then
+          let sub := stripParensOut ((field? cond "subExpression").getD .null)
+          if optStr sub "nodeType" == some "Identifier" then
+            ((field? sub "referencedDeclaration").bind (·.getNat?.toOption)).map (·, true)
+          else none
+        else if optStr cond "nodeType" == some "BinaryOperation" && isBuiltinOpOut cond && optStr cond "operator" == some "==" then
+          let l := stripParensOut ((field? cond "leftExpression").getD .null)
+          let r := stripParensOut ((field? cond "rightExpression").getD .null)
+          if optStr l "nodeType" == some "Identifier" && isZeroNodeOut env r then
+            ((field? l "referencedDeclaration").bind (·.getNat?.toOption)).map (·, false)
+          else if optStr r "nodeType" == some "Identifier" && isZeroNodeOut env l then
+            ((field? r "referencedDeclaration").bind (·.getNat?.toOption)).map (·, false)
+          else if optStr l "nodeType" == some "Identifier" && optStr r "value" == some "false" then
+            ((field? l "referencedDeclaration").bind (·.getNat?.toOption)).map (·, true)
+          else none
+        else none
+      if let some (phaseId, isBoolPhase) := phaseId? then
+        let phaseZeroAtEntry :=
+          (facts.constInits.find? (·.1 == phaseId)).any (·.2 == 0) ||
+          facts.guards.any fun (g, pol) =>
+            let gn := stripParensOut g
+            if isBoolPhase && !pol && optStr gn "nodeType" == some "Identifier" && isIdentRefOut gn phaseId then true
+            else if isBoolPhase && pol && optStr gn "nodeType" == some "UnaryOperation" &&
+                optStr gn "operator" == some "!" && isIdentRefOut ((field? gn "subExpression").getD .null) phaseId then true
+            else match normalizedGuardRel? gn pol with
+              | some (a, b, "==") =>
+                  (isIdentRefOut a phaseId && (isZeroNodeOut env b || optStr b "value" == some "false")) ||
+                    (isIdentRefOut b phaseId && (isZeroNodeOut env a || optStr a "value" == some "false"))
+              | _ => false
+        if (env.writableLocals.find? phaseId).isSome && phaseZeroAtEntry &&
+            !prefixFlat.any (fun (ps, _) => (bodyAssignedIds ps).contains phaseId) then
+          let tBody := (field? ifSt "trueBody").getD .null
+          let fBody := (field? ifSt "falseBody").getD .null
+          let tStmts := unwrapBlockOut tBody
+          let tEndsWithContinue := tStmts.back?.any (fun last => optStr last "nodeType" == some "Continue")
+          let prefixRewrapped := prefixFlat.map rewrapUncheckedPairOut
+          let suffixRewrapped := suffixFlat.map rewrapUncheckedPairOut
+          let stepStmts? : Option (Array Json) :=
+            if !fBody.isNull then
+              let fRewrapped := (flattenStmtsOut #[fBody] stUnchk).map rewrapUncheckedPairOut
+              some (prefixRewrapped ++ fRewrapped ++ suffixRewrapped)
+            else if tEndsWithContinue then
+              some (prefixRewrapped ++ suffixRewrapped)
+            else none
+          if let some stepStmts := stepStmts? then
+            if !stepStmts.any (fun ss => (bodyAssignedIds ss).contains phaseId) then
+              -- Verify `tBody` sets `phase` to a non-zero constant (`true` if bool, `C >= 1` if uint) on every non-exiting path!
+              let isPhaseAssignNonZero (st : Json) : Bool :=
+                if optStr st "nodeType" != some "ExpressionStatement" then false
+                else
+                  let e := stripParensOut ((field? st "expression").getD .null)
+                  if optStr e "nodeType" != some "Assignment" || optStr e "operator" != some "=" then false
+                  else if !isIdentRefOut ((field? e "leftHandSide").getD .null) phaseId then false
+                  else
+                    let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+                    if isBoolPhase then optStr rhs "nodeType" == some "Literal" && optStr rhs "value" == some "true"
+                    else (parseNatConstOut env rhs).any (· ≥ 1)
+              let tFlat := flattenStmtsOut tStmts stUnchk
+              let phaseIdx? := (List.range tFlat.size).find? fun i => isPhaseAssignNonZero tFlat[i]!.1
+              let totalPhaseWrites := tFlat.foldl (fun acc (ts, _) =>
+                acc + (if (bodyAssignedIds ts).contains phaseId then 1 else 0)) 0
+              let hasEarlyContinueBefore (limitIdx : Nat) : Bool :=
+                (tFlat.extract 0 limitIdx).any fun (ts, _) =>
+                  stmtContainsJumpGo 64 "Continue" ts
+              let phaseSetOnFallthrough := totalPhaseWrites == 1 &&
+                phaseIdx?.any (fun pi => !hasEarlyContinueBefore pi)
+              if phaseSetOnFallthrough then
+                let suffixWritten := if tEndsWithContinue then []
+                  else suffixFlat.toList.flatMap fun (ss, _) => bodyAssignedIds ss
+                let phase0Nodes : List Json :=
+                  (prefixFlat.toList.map (·.1)) ++ [tBody] ++
+                    (if tEndsWithContinue then [] else suffixFlat.toList.map (·.1))
+                let (p0ExtraIds, p0StClobber) := phase0Nodes.foldl (fun (ids, st) n =>
+                  let (nIds, nSt) := collectClobberedIdsAndStorageGo 64 env n
+                  (ids ++ nIds, st || nSt)) ([], false)
+                -- Classify every variable written in `prefixFlat`, `tBody`, or (when `tBody` falls through) `suffixFlat`:
+                -- cleanly initialized once in `tFlat` after no `continue` -> `some initExpr`, else `none` (tainted).
+                let allPhase0Written :=
+                  ((prefixFlat.toList.flatMap fun (ps, _) => bodyAssignedIds ps) ++
+                    bodyAssignedIds tBody ++ suffixWritten ++ p0ExtraIds).eraseDups.filter (· != phaseId)
+                let mut phase0Writes : List (Nat × Option Json) := []
+                for cid in allPhase0Written do
+                  let writtenInPrefixOrSuffix :=
+                    prefixFlat.any (fun (ps, _) => (bodyAssignedIds ps).contains cid) ||
+                    suffixWritten.contains cid
+                  let totalCidWrites := tFlat.foldl (fun acc (ts, _) =>
+                    acc + (if (bodyAssignedIds ts).contains cid then 1 else 0)) 0
+                  let mut cleanInit? : Option Json := none
+                  if !writtenInPrefixOrSuffix && totalCidWrites == 1 then
+                    for cIdx in [:tFlat.size] do
+                      let ts := tFlat[cIdx]!.1
+                      if optStr ts "nodeType" == some "ExpressionStatement" then
+                        let e := stripParensOut ((field? ts "expression").getD .null)
+                        if optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=" then
+                          let lhs := stripParensOut ((field? e "leftHandSide").getD .null)
+                          let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+                          if isIdentRefOut lhs cid && !hasEarlyContinueBefore cIdx &&
+                              exprIsLoopInvariantCleanOut env rhs body bodyWrites then
+                            cleanInit? := some rhs
+                  phase0Writes := (cid, cleanInit?) :: phase0Writes
+                if let some plan := findSeqWhileTruePlanOut? env facts body bodyWrites
+                    initUnchk stepStmts (some (phaseId, p0StClobber, phase0Writes)) 1 then
+                  return some plan
+  if pendingContSkip then
+    return some (.rejectAt loopNode "continue inside a while loop must progress the loop bound on every path")
+  return none
+
+/-- Whether `s` is a valid legacy do-while `while (true)` loop (`...; v /= d; if (v == 0) break;`),
+which keeps its existing `doneVar` + `Stmt.forEach` lowering without needing a `loopExit` flag. -/
+private def isLegacyDoWhileTrueOut (env : Env) (s : Json) (allowReturn : Bool) : Bool :=
+  let cond := (field? s "condition").getD .null
+  if !(optStr cond "nodeType" == some "Literal" && optStr cond "kind" == some "bool" &&
+       optStr cond "value" == some "true") then false
+  else
+    let body := (field? s "body").getD .null
+    let bodyStmts := unwrapBlockOut body
+    if bodyStmts.size < 2 then false
+    else if !allowReturn && bodyStmts.any (stmtContainsReturnGo 64) then false
+    else
+      let breakStmt := bodyStmts.back!
+      let stepStmt := bodyStmts[bodyStmts.size - 2]!
+      if optStr breakStmt "nodeType" != some "IfStatement" ||
+          !(field? breakStmt "falseBody" |>.getD .null).isNull then false
+      else
+        let breakTrueStmts := unwrapBlockOut ((field? breakStmt "trueBody").getD .null)
+        if breakTrueStmts.size != 1 || optStr breakTrueStmts[0]! "nodeType" != some "Break" then false
+        else
+          let bCond := stripParensOut ((field? breakStmt "condition").getD .null)
+          if optStr bCond "nodeType" != some "BinaryOperation" || !isBuiltinOpOut bCond ||
+              optStr bCond "operator" != some "==" then false
+          else
+            let bLhs := stripParensOut ((field? bCond "leftExpression").getD .null)
+            let bRhs := stripParensOut ((field? bCond "rightExpression").getD .null)
+            let varNode? :=
+              if isZeroNodeOut env bRhs then some bLhs
+              else if isZeroNodeOut env bLhs then some bRhs
+              else none
+            match varNode? with
+            | none => false
+            | some varNode =>
+                match optStr varNode "nodeType", (field? varNode "referencedDeclaration").bind (·.getNat?.toOption) with
+                | some "Identifier", some varId =>
+                    let varTy := ((field? varNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+                    match bitsOf varTy with
+                    | none => false
+                    | some bits =>
+                        if !(varTy.startsWith "uint" && bits > 0 && bits ≤ 256 &&
+                             (env.writableLocals.find? varId).isSome) then false
+                        else
+                          let prefixStmts := bodyStmts.extract 0 (bodyStmts.size - 2)
+                          let prefixBad := prefixStmts.any fun ps =>
+                            (bodyAssignedIds ps).contains varId ||
+                              stmtContainsJumpGo 64 "Break" ps || stmtContainsJumpGo 64 "Continue" ps
+                          let stepJump := stmtContainsJumpGo 64 "Break" stepStmt ||
+                            stmtContainsJumpGo 64 "Continue" stepStmt
+                          if prefixBad || stepJump then false
+                          else
+                            !stmtHasNarrowingStepCastGo 8 stepStmt bits &&
+                            matchTargetLogStep env stepStmt (fun x => isIdentRefOut x varId) bits &&
+                              optStr stepStmt "nodeType" == some "ExpressionStatement" &&
+                              (let se := (field? stepStmt "expression").getD .null
+                               let sop := optStr se "operator" |>.getD ""
+                               sop == "/=" || sop == ">>=" ||
+                                 (sop == "=" && (let r := stripUintCastOut ((field? se "rightHandSide").getD .null) bits
+                                                 optStr r "operator" == some "/" || optStr r "operator" == some ">>")))
+                | _, _ => false
+
+/-- Whether `init` declares a single non-`uint*` cursor variable (`struct`, `address`, `bytes*`,
+`contract`, or `UserDefinedTypeName`) in a `for (Cursor c = ...; ...; ...)` loop (#3045 2d). -/
+private def isCursorForInitOut (init : Json) : Bool :=
+  if optStr init "nodeType" != some "VariableDeclarationStatement" then false
+  else
+    let decls := (field? init "declarations").bind (·.getArr?.toOption) |>.getD #[]
+    if decls.size != 1 || decls[0]!.isNull then false
+    else
+      let d := decls[0]!
+      let ty := ((field? d "typeDescriptions").bind (optStr · "typeString")).getD ""
+      if ty.startsWith "uint" then false
+      else
+        ty.startsWith "struct " || ty == "address" || ty == "address payable" ||
+          ty.startsWith "bytes" || ty.startsWith "contract " ||
+          (field? d "typeName").any (fun tn => optStr tn "nodeType" == some "UserDefinedTypeName")
+
+/-- Conjoin two boolean `0`/`1`-valued `Expr`s (`cleanHelperResultExpr "bool"` ensures `{0, 1}`). -/
+private def conjoinLoopGuards (a : Expr) (b? : Option Expr) : Expr :=
+  let aClean := cleanHelperResultExpr "bool" { pre := #[], expr := a }
+  match b? with
+  | none => aClean
+  | some b => .bitAnd aClean b
+
+/-- Emit `Stmt.forEachWhile` over `countExpr` (+ `extraIters` unit-count `Stmt.forEachWhile` tails
+so `countExpr` never wraps `2^256`) for `while (cond)` using `lowerCond` and `lowerBody`. -/
+private def emitBoundedWhileLoop (cond : Json) (body : Json) (bodyWrites : List Nat)
+    (preBound : Array Stmt) (countExpr : Expr) (extraIters : Nat)
+    (earlyExitGuard : Option Expr)
+    (lowerCond : Json → M Val) (lowerBody : Json → M (Array Stmt)) : M (Array Stmt) := do
+  let saved ← get
+  let condProbe ← lowerCond cond
+  if condProbe.pre.isEmpty then
+    set saved
+    let condVal ← lowerCond cond
+    let bodyOut ← lowerBody body
+    restoreForBodyScope saved bodyWrites
+    let fullGuard := conjoinLoopGuards condVal.expr earlyExitGuard
+    let loopVar ← fresh
+    let mut out := preBound.push (.forEachWhile loopVar countExpr fullGuard bodyOut.toList)
+    for _ in [:extraIters] do
+      let extraVar ← fresh
+      out := out.push (.forEachWhile extraVar (.literal 1) fullGuard bodyOut.toList)
+    return out
+  else
+    set saved
+    let keepGoing ← fresh
+    let condInit ← lowerCond cond
+    restoreForBodyScope saved []
+    let savedBeforeBody ← get
+    let bodyOut ← lowerBody body
+    let condNext ← lowerCond cond
+    restoreForBodyScope savedBeforeBody bodyWrites
+    let condInitClean := cleanHelperResultExpr "bool" condInit
+    let condNextClean := cleanHelperResultExpr "bool" condNext
+    let recheckStmts : List Stmt :=
+      [.assignVar keepGoing (.literal 0)] ++ condNext.pre.toList ++
+      [.ite condNextClean [.assignVar keepGoing (.literal 1)] []]
+    let guardedRecheck : List Stmt := match earlyExitGuard with
+      | some g => [.ite g recheckStmts []]
+      | none => recheckStmts
+    let fullBody := bodyOut.toList ++ guardedRecheck
+    let fullGuard := match earlyExitGuard with
+      | some g => Expr.bitAnd (.localVar keepGoing) g
+      | none => .localVar keepGoing
+    let loopVar ← fresh
+    let mut out := preBound ++ #[.letVar keepGoing (.literal 0)] ++ condInit.pre ++
+      #[.ite condInitClean [.assignVar keepGoing (.literal 1)] [],
+        .forEachWhile loopVar countExpr fullGuard fullBody]
+    for _ in [:extraIters] do
+      let extraVar ← fresh
+      out := out.push (.forEachWhile extraVar (.literal 1) fullGuard fullBody)
+    return out
+
+private def condHasNarrowUintComparisonGo : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, raw =>
+      let c := stripParensOut raw
+      match optStr c "nodeType" with
+      | some "BinaryOperation" =>
+          let op := optStr c "operator" |>.getD ""
+          if op == "&&" || op == "||" then
+            condHasNarrowUintComparisonGo fuel ((field? c "leftExpression").getD .null) ||
+              condHasNarrowUintComparisonGo fuel ((field? c "rightExpression").getD .null)
+          else
+            let lhs := (field? c "leftExpression").getD .null
+            let rhs := (field? c "rightExpression").getD .null
+            let lhsTy := ((field? lhs "typeDescriptions").bind (optStr · "typeString")).getD ""
+            let rhsTy := ((field? rhs "typeDescriptions").bind (optStr · "typeString")).getD ""
+            let isNarrowUint (ty : String) : Bool :=
+              ty.startsWith "uint" && (bitsOf ty).any (· < 256)
+            isNarrowUint lhsTy || isNarrowUint rhsTy
+      | some "UnaryOperation" =>
+          if optStr c "operator" == some "!" then
+            condHasNarrowUintComparisonGo fuel ((field? c "subExpression").getD .null)
+          else false
+      | _ => false
+
+/-- Lower a `ProvenWhilePlan` onto `Stmt.forEachWhile`. -/
+private def lowerProvenWhilePlan (plan : ProvenWhilePlan) (cond body : Json) (bodyWrites : List Nat)
+    (earlyExitGuard : Option Expr)
+    (lowerExprFn : Json → M Val) (lowerBody : Json → M (Array Stmt)) : M (Option (Array Stmt)) := do
+  match plan with
+  | .rejectAt atN msg => failAt atN msg
+  | .logBits bits =>
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites #[] (.literal bits) 0
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+  | .checkedDec varBinding varTy k =>
+      let countBinding ← fresh
+      let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }
+      let boundExpr := if k == 1 then v0 else .div v0 (.literal k)
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites
+        #[.letVar countBinding boundExpr] (.localVar countBinding) 1
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+  | .arrayIndex idxBinding arrLenExpr =>
+      let countBinding ← fresh
+      let idx0 := Expr.localVar idxBinding
+      let pre : Array Stmt := #[
+        .letVar countBinding (.literal 0),
+        .ite (.lt idx0 arrLenExpr) [.assignVar countBinding (.sub arrLenExpr idx0)] []
+      ]
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites pre (.localVar countBinding) 1
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+  | .sentinelDec varNode sentNode varTy sentTy _ checked =>
+      let saved ← get
+      let varVal ← lowerExprFn varNode
+      let sentVal ← lowerExprFn sentNode
+      restoreForBodyScope saved []
+      unless varVal.pre.isEmpty do return none
+      let condStripped := stripParensOut cond
+      let isDirectVarCmp := optStr condStripped "nodeType" == some "BinaryOperation" &&
+        isBuiltinOpOut condStripped &&
+        optStr condStripped "operator" != some "&&" && optStr condStripped "operator" != some "||" &&
+        (stripParensOut ((field? condStripped "leftExpression").getD .null) == stripParensOut varNode ||
+          stripParensOut ((field? condStripped "rightExpression").getD .null) == stripParensOut varNode)
+      let v0 := cleanHelperResultExpr varTy varVal
+      if !sentVal.pre.isEmpty && !isDirectVarCmp then
+        if checked then
+          let countBinding ← fresh
+          let stmts ← emitBoundedWhileLoop cond body bodyWrites
+            #[.letVar countBinding v0] (.localVar countBinding) 1
+            earlyExitGuard lowerExprFn lowerBody
+          return some stmts
+        else
+          return none
+      let sBinding ← fresh
+      let countBinding ← fresh
+      let s0Raw := cleanHelperResultExpr sentTy sentVal
+      let preSent := sentVal.pre.push (.letVar sBinding s0Raw)
+      let s0 := Expr.localVar sBinding
+      let preCount : Array Stmt :=
+        if checked then
+          #[.letVar countBinding (.add v0 (.literal 1)),
+            .ite (.ge v0 s0) [.assignVar countBinding (.sub v0 s0)] []]
+        else
+          #[.letVar countBinding (.literal 0),
+            .ite (.ge v0 s0) [.assignVar countBinding (.sub v0 s0)] []]
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites (preSent ++ preCount)
+        (.localVar countBinding) 0 earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+  | .sentinelInc varNode sentNode varTy sentTy bits narrowCap =>
+      let saved ← get
+      let varVal ← lowerExprFn varNode
+      let sentVal ← lowerExprFn sentNode
+      restoreForBodyScope saved []
+      unless varVal.pre.isEmpty do return none
+      let condStripped := stripParensOut cond
+      let isDirectVarCmp := optStr condStripped "nodeType" == some "BinaryOperation" &&
+        isBuiltinOpOut condStripped &&
+        optStr condStripped "operator" != some "&&" && optStr condStripped "operator" != some "||" &&
+        (stripParensOut ((field? condStripped "leftExpression").getD .null) == stripParensOut varNode ||
+          stripParensOut ((field? condStripped "rightExpression").getD .null) == stripParensOut varNode)
+      let v0 := cleanHelperResultExpr varTy varVal
+      if !sentVal.pre.isEmpty && !isDirectVarCmp then
+        if narrowCap then
+          let countBinding ← fresh
+          let stmts ← emitBoundedWhileLoop cond body bodyWrites
+            #[.letVar countBinding (.sub (.literal (2 ^ bits)) v0)] (.localVar countBinding) 0
+            earlyExitGuard lowerExprFn lowerBody
+          return some stmts
+        else
+          return none
+      let sBinding ← fresh
+      let countBinding ← fresh
+      let s0Raw := cleanHelperResultExpr sentTy sentVal
+      let preSent := sentVal.pre.push (.letVar sBinding s0Raw)
+      let s0 := Expr.localVar sBinding
+      let mut preCount : Array Stmt :=
+        if narrowCap then
+          #[.letVar countBinding (.sub (.literal 256) v0),
+            .ite (.bitAnd (.le v0 s0) (.lt s0 (.literal 256)))
+              [.assignVar countBinding (.sub s0 v0)] []]
+        else
+          #[.letVar countBinding (.literal 0),
+            .ite (.le v0 s0) [.assignVar countBinding (.sub s0 v0)] []]
+      if bits < 256 then
+        let cap := Expr.literal (2 ^ bits)
+        preCount := preCount.push (.ite (.lt cap (.localVar countBinding)) [.assignVar countBinding cap] [])
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites (preSent ++ preCount)
+        (.localVar countBinding) 0 earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+  | .linear varNode boundNode varTy boundTy bits k increasing inclusive hasUnchk varStride? =>
+      let saved ← get
+      let varVal ← lowerExprFn varNode
+      let boundVal ← lowerExprFn boundNode
+      let stepVal? ← match varStride? with
+        | some sn =>
+            let sTy := ((field? sn "typeDescriptions").bind (optStr · "typeString")).getD "uint256"
+            (fun sv => some (sv, sTy)) <$> lowerExprFn sn
+        | none => pure none
+      restoreForBodyScope saved []
+      unless varVal.pre.isEmpty && (stepVal?.all (·.1.pre.isEmpty)) do return none
+      let condStripped := stripParensOut cond
+      let isDirectVarCmp := optStr condStripped "nodeType" == some "BinaryOperation" &&
+        isBuiltinOpOut condStripped &&
+        optStr condStripped "operator" != some "&&" && optStr condStripped "operator" != some "||" &&
+        (stripParensOut ((field? condStripped "leftExpression").getD .null) == stripParensOut varNode ||
+          stripParensOut ((field? condStripped "rightExpression").getD .null) == stripParensOut varNode)
+      -- Never hoist a non-pure `boundVal.pre` (such as `shorterHeight + 1` in checked mode)
+      -- before a short-circuiting `cond` (`enabled && h > shorterHeight + 1`): use an
+      -- unconditional `v0` / `2^bits - v0` bound when derivable, or fail closed.
+      if !boundVal.pre.isEmpty && !isDirectVarCmp then
+        if !increasing && (!hasUnchk || !inclusive) then
+          let countBinding ← fresh
+          let v0 := cleanHelperResultExpr varTy varVal
+          let stepExpr := match stepVal? with
+            | some (sv, sTy) => cleanHelperResultExpr sTy sv
+            | none => .literal k
+          let dExpr := if varStride?.isNone && k == 1 then v0 else .div v0 stepExpr
+          let stmts ← emitBoundedWhileLoop cond body bodyWrites
+            #[.letVar countBinding dExpr] (.localVar countBinding) 1
+            earlyExitGuard lowerExprFn lowerBody
+          return some stmts
+        else if increasing && bits ≤ 8 && !hasUnchk then
+          let countBinding ← fresh
+          let v0 := cleanHelperResultExpr varTy varVal
+          let stmts ← emitBoundedWhileLoop cond body bodyWrites
+            #[.letVar countBinding (.sub (.literal (2 ^ bits)) v0)] (.localVar countBinding) 1
+            earlyExitGuard lowerExprFn lowerBody
+          return some stmts
+        else
+          return none
+      let bBinding ← fresh
+      let countBinding ← fresh
+      let v0 := cleanHelperResultExpr varTy varVal
+      let b0Raw := cleanHelperResultExpr boundTy boundVal
+      let preBound := boundVal.pre.push (.letVar bBinding b0Raw)
+      let b0 := Expr.localVar bBinding
+      let stepExpr := match stepVal? with
+        | some (sv, sTy) => cleanHelperResultExpr sTy sv
+        | none => .literal k
+      let isUnitStep := varStride?.isNone && k == 1
+      let (guardExpr, diffExpr) :=
+        if increasing && !inclusive then
+          let d := if isUnitStep then Expr.sub b0 v0
+            else .add (.div (.sub (.sub b0 v0) (.literal 1)) stepExpr) (.literal 1)
+          (Expr.lt v0 b0, d)
+        else if increasing && inclusive then
+          let d := if isUnitStep then Expr.sub b0 v0 else .div (.sub b0 v0) stepExpr
+          (Expr.le v0 b0, d)
+        else if !increasing && !inclusive then
+          let d := if isUnitStep then Expr.sub v0 b0
+            else .add (.div (.sub (.sub v0 b0) (.literal 1)) stepExpr) (.literal 1)
+          (Expr.gt v0 b0, d)
+        else
+          let d := if isUnitStep then Expr.sub v0 b0 else .div (.sub v0 b0) stepExpr
+          (Expr.ge v0 b0, d)
+      let mut pre := preBound ++ #[
+        .letVar countBinding (.literal 0),
+        .ite guardExpr [.assignVar countBinding diffExpr] []
+      ]
+      if bits < 256 then
+        let cap := Expr.literal (2 ^ bits)
+        pre := pre.push (.ite (.lt cap (.localVar countBinding)) [.assignVar countBinding cap] [])
+      let extra := if inclusive then 1 else 0
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites pre (.localVar countBinding) extra
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
+
+/-- Lower a `ProvenWhileTruePlan` onto `Stmt.forEachWhile`. -/
+private def lowerProvenWhileTruePlan (plan : ProvenWhileTruePlan) (body : Json)
+    (bodyWrites : List Nat) (earlyExitGuard : Option Expr)
+    (lowerExprFn : Json → M Val) (lowerBody : Json → M (Array Stmt)) : M (Option (Array Stmt)) := do
+  let emitTrueLoops (pre : Array Stmt) (countExpr : Expr) (extraIters : Nat) : M (Array Stmt) := do
+    let saved ← get
+    let bodyOut ← lowerBody body
+    restoreForBodyScope saved bodyWrites
+    let guardExpr := earlyExitGuard.getD (.literal 1)
+    let loopVar ← fresh
+    let mut out := pre.push (.forEachWhile loopVar countExpr guardExpr bodyOut.toList)
+    for _ in [:extraIters] do
+      let extraVar ← fresh
+      out := out.push (.forEachWhile extraVar (.literal 1) guardExpr bodyOut.toList)
+    return out
+  match plan with
+  | .rejectAt atN msg => failAt atN msg
+  | .singleIter =>
+      some <$> emitTrueLoops #[] (.literal 1) 0
+  | .checkedDec varBinding varTy k extra =>
+      let countBinding ← fresh
+      let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }
+      let boundExpr := if k == 1 then v0 else .div v0 (.literal k)
+      some <$> emitTrueLoops #[.letVar countBinding boundExpr] (.localVar countBinding) extra
+  | .arrayIndex idxBinding arrLenExpr extra =>
+      let countBinding ← fresh
+      let idx0 := Expr.localVar idxBinding
+      let pre : Array Stmt := #[
+        .letVar countBinding (.literal 0),
+        .ite (.lt idx0 arrLenExpr) [.assignVar countBinding (.sub arrLenExpr idx0)] []
+      ]
+      some <$> emitTrueLoops pre (.localVar countBinding) extra
+  | .bidirToTarget coordBinding startNode coordTy startTy bits extra =>
+      let saved ← get
+      let sVal ← lowerExprFn startNode
+      restoreForBodyScope saved []
+      unless sVal.pre.isEmpty do return none
+      let s0 := cleanHelperResultExpr startTy sVal
+      let c0 := cleanHelperResultExpr coordTy { pre := #[], expr := .localVar coordBinding }
+      let countBinding ← fresh
+      -- `proveBidirSafeOut` proved `dir` moves `coord` monotonically toward `s0`.
+      let subUp := Expr.sub s0 c0
+      let mut pre : Array Stmt := #[
+        .letVar countBinding (.sub c0 s0),
+        .ite (.lt c0 s0) [
+          .assignVar countBinding subUp,
+          .ite (.lt subUp c0) [.assignVar countBinding c0] []
+        ] []
+      ]
+      if bits < 256 then
+        let cap := Expr.literal (2 ^ bits)
+        pre := pre.push (.ite (.lt cap (.localVar countBinding)) [.assignVar countBinding cap] [])
+      some <$> emitTrueLoops pre (.localVar countBinding) extra
+  | .linearToTarget curBinding initCurOverride? targetNode curTy targetTy bits k increasing eqExit stepBeforeGuard varStride? extra =>
+      let saved ← get
+      let tVal ← lowerExprFn targetNode
+      let stepVal? ← match varStride? with
+        | some sn =>
+            let sTy := ((field? sn "typeDescriptions").bind (optStr · "typeString")).getD "uint256"
+            (fun sv => some (sv, sTy)) <$> lowerExprFn sn
+        | none => pure none
+      let initOverrideVal? ← match initCurOverride? with
+        | some (phaseId, initNode) =>
+            let iv ← lowerExprFn initNode
+            let pTy := match saved.scalarTy.find? phaseId with
+              | some (.uintN w) => s!"uint{w}"
+              | some .bool => "bool"
+              | _ => "uint256"
+            pure ((saved.writableLocals.find? phaseId).map (·, pTy, iv))
+        | none => pure none
+      restoreForBodyScope saved []
+      unless tVal.pre.isEmpty && (stepVal?.all (·.1.pre.isEmpty)) &&
+          (initOverrideVal?.all (·.2.2.pre.isEmpty)) do
+        return none
+      let cur0Var ← fresh
+      let mut pre : Array Stmt := #[.letVar cur0Var (cleanHelperResultExpr curTy { pre := #[], expr := .localVar curBinding })]
+      if let some (phaseBinding, pTy, iv) := initOverrideVal? then
+        let cleanPhase := cleanHelperResultExpr pTy { pre := #[], expr := .localVar phaseBinding }
+        pre := pre.push (.ite (.eq cleanPhase (.literal 0))
+          [.assignVar cur0Var (cleanHelperResultExpr curTy iv)] [])
+      let v0 := Expr.localVar cur0Var
+      let t0 := cleanHelperResultExpr targetTy tVal
+      let stepExpr := match stepVal? with
+        | some (sv, sTy) => cleanHelperResultExpr sTy sv
+        | none => .literal k
+      let isUnit := varStride?.isNone && k == 1
+      let countBinding ← fresh
+      if increasing then
+        let d := if isUnit then Expr.sub t0 v0 else .div (.sub t0 v0) stepExpr
+        let cmpOk := if eqExit && stepBeforeGuard then Expr.lt v0 t0 else Expr.le v0 t0
+        pre := pre ++ #[
+          .letVar countBinding (if bits ≤ 8 then .sub (.literal (2 ^ bits)) v0 else .literal 0),
+          .ite cmpOk [.assignVar countBinding d] []
+        ]
+      else
+        let d := if isUnit then Expr.sub v0 t0 else .div (.sub v0 t0) stepExpr
+        let underflowCap := if isUnit then v0 else .div v0 stepExpr
+        let cmpOk := if eqExit && stepBeforeGuard then Expr.gt v0 t0 else Expr.ge v0 t0
+        pre := pre ++ #[
+          .letVar countBinding underflowCap,
+          .ite cmpOk [.assignVar countBinding d] []
+        ]
+      if bits < 256 then
+        let cap := Expr.literal (2 ^ bits)
+        pre := pre.push (.ite (.lt cap (.localVar countBinding)) [.assignVar countBinding cap] [])
+      some <$> emitTrueLoops pre (.localVar countBinding) extra
 
 private def finishMemoryByteIndexRead (buf : EncodedBytes) (key : Val) (siteNode : Json) : M Val := do
   let ptrVar ← fresh
@@ -13102,10 +15738,17 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
   -- A `bytes` / `string` calldata identifier cannot be written by a sibling and is bound
   -- without validation, so its position is irrelevant. (Calldata structs and arrays are not
   -- admitted: their binding may validate before a sibling's panic.)
-  let calldataLeaf := fun (n : Json) =>
+  let calldataLeaf := fun (argIdx : Nat) (n : Json) =>
     optStr n "nodeType" == some "Identifier" &&
-      ((field? n "typeDescriptions").bind (optStr · "typeString")).any
-        (fun ty => ty == "bytes calldata" || ty == "string calldata")
+      (((field? n "typeDescriptions").bind (optStr · "typeString")).any
+        (fun ty => ty == "bytes calldata" || ty == "string calldata") ||
+       ((field? n "referencedDeclaration").bind (·.getNat?.toOption)).any (fun id =>
+         (env.scalarArrays.find? id).any (fun a => a.inMemory && !a.reassignable) ||
+         env.fixedMemArrays.contains id ||
+         env.byteBuffers.contains id ||
+         env.stringBuffers.contains id ||
+         (env.flatStructs.contains id && !env.byRefFlatStructs.contains id) ||
+         (env.paths.contains id && calleeFormalParamIsStorageOut env j argIdx)))
   let scalarUpdate := fun (n : Json) =>
     let e := unparenJson n
     (optStr e "nodeType" == some "UnaryOperation" &&
@@ -13119,8 +15762,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
   -- left to right; each scalar argument is then bound to a temporary there (below).
   let sequence := directHelper && field? j "reorderedScalarArguments" != some (.bool true) &&
     nodes.size > 1 && receiver?.isNone &&
-    nodes.any assignmentIn && nodes.all (fun n =>
-      pureScalar n || calldataLeaf (unparenJson n) || scalarUpdate n)
+    nodes.any assignmentIn && (List.range nodes.size).all (fun idx =>
+      let n := nodes[idx]!
+      pureScalar n || calldataLeaf idx (unparenJson n) || scalarUpdate n)
   let pureImmutableScalarLeaf := fun (n : Json) =>
     let u := unparenJson n
     scalarLeaf u && (optStr u "nodeType" == some "Literal" ||
@@ -17880,6 +20524,9 @@ private partial def stmtContainsBreakOrContinue (s : Json) : M Bool := do
         | some j => if j.isNull then pure false else stmtContainsBreakOrContinue j
         | none => pure false
       pure (yes || no)
+  | "TryStatement" =>
+      let clauses ← mArr (← mField s "clauses")
+      clauses.anyM fun c => do stmtContainsBreakOrContinue (← mField c "block")
   | _ => pure false
 
 /-- Whether `s` contains a `kind` statement (`"Break"` or `"Continue"`) that targets
@@ -17896,6 +20543,9 @@ private partial def stmtContainsLoopJump (kind : String) (s : Json) : M Bool := 
         | some j => if j.isNull then pure false else stmtContainsLoopJump kind j
         | none => pure false
       pure (yes || no)
+  | "TryStatement" =>
+      let clauses ← mArr (← mField s "clauses")
+      clauses.anyM fun c => do stmtContainsLoopJump kind (← mField c "block")
   | _ => pure false
 
 /-- Whether `j` names a variable through identifiers and member accesses only. -/
@@ -18255,6 +20905,78 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
   let counter ← mNat (← mField d "id")
   let counterName ← mStr (← mField d "name")
   let counterTy ← mType d
+  if isCursorForInitOut init then
+    let savedOuter ← get
+    let initStmts ← lowerLocal init
+    let afterInit ← get
+    let initWrites := bodyAssignedIds init
+    let savedOuterAfterInit := { savedOuter with
+      zeroInitLocals := savedOuter.zeroInitLocals.filter (fun id =>
+        afterInit.zeroInitLocals.contains id && !initWrites.contains id) }
+    let cond? := (field? s "condition").filter (!·.isNull)
+    let loopExpr? := (field? s "loopExpression").filter (!·.isNull)
+    let forBody ← mField s "body"
+    let synthStmts := match loopExpr? with
+      | some le => #[forBody, le]
+      | none => #[forBody]
+    let synthBody := Json.mkObj [
+      ("nodeType", Json.str "Block"),
+      ("statements", Json.arr synthStmts)
+    ]
+    let synthWhile := Json.mkObj [
+      ("nodeType", Json.str "WhileStatement"),
+      ("condition", cond?.getD (Json.mkObj [("nodeType", .str "Literal"), ("kind", .str "bool"), ("value", .str "true")])),
+      ("body", synthBody),
+      ("src", (field? s "src").getD .null)
+    ]
+    let lowerCursorForBody (b : Json) : M (Array Stmt) := do
+      let bodyOut ← lowerBody b
+      match loopExpr? with
+      | none => pure bodyOut
+      | some le =>
+          let postOut ← lowerEffect le
+          let guardedPost := match earlyExitGuard with
+            | some g => #[Stmt.ite g postOut.toList []]
+            | none => postOut
+          pure (bodyOut ++ guardedPost)
+    let condNode := (field? synthWhile "condition").getD .null
+    let isCondTrue := optStr condNode "nodeType" == some "Literal" && optStr condNode "value" == some "true"
+    if !isCondTrue then
+      if let some cursorStmts ← lowerCursorWhile? synthWhile condNode (fun _ => lowerCursorForBody forBody)
+          (earlyExitGuard := earlyExitGuard) (isCursorFor := loopExpr?.isSome)
+          (forPostStep? := loopExpr?) then
+        restoreForBodyScope savedOuterAfterInit (initWrites ++ bodyAssignedIds synthBody)
+        return initStmts ++ cursorStmts
+      let curEnv ← get
+      let synthWrites := bodyAssignedIds synthBody
+      -- Keep `synthBody` (`forBody` + `le`) for all bound/target invariance and aliasing checks,
+      -- while checking scalar progress on `le` alone when `le`'s written scalars are untouched by `forBody`.
+      let leIds := match loopExpr? with | some le => bodyAssignedIds le | none => []
+      let bodyIds := bodyAssignedIds forBody
+      let bodyAsmIds := inlineAssemblyExtRefIdsGo 64 forBody
+      let postStepBody? : Option (List Nat × Json) :=
+        match loopExpr? with
+        | some le =>
+            if !leIds.isEmpty && !leIds.any bodyIds.contains && !leIds.any bodyAsmIds.contains &&
+                !stmtTouchesAnyStructMemberGo 64 le && !statefulCallIn le curEnv &&
+                !memoryWriteIn le curEnv then
+              some (leIds, Json.mkObj [("nodeType", Json.str "Block"), ("statements", Json.arr #[le])])
+            else none
+        | none => none
+      if let some plan := findProvenWhilePlanOut? curEnv s condNode synthBody synthWrites false postStepBody? then
+        if let some whileStmts ← lowerProvenWhilePlan plan condNode forBody synthWrites
+            earlyExitGuard lowerExpr lowerCursorForBody then
+          restoreForBodyScope savedOuterAfterInit (initWrites ++ synthWrites)
+          return initStmts ++ whileStmts
+    else
+      let curEnv ← get
+      let synthWrites := bodyAssignedIds synthBody
+      if let some plan := findProvenWhileTruePlanOut? curEnv s synthBody synthWrites false then
+        if let some whileStmts ← lowerProvenWhileTruePlan plan forBody synthWrites
+            earlyExitGuard lowerExpr lowerCursorForBody then
+          restoreForBodyScope savedOuterAfterInit (initWrites ++ synthWrites)
+          return initStmts ++ whileStmts
+    failAt d "a cursor for loop has no derivable iteration bound"
   let some counterBits := if counterTy.startsWith "uint" then bitsOf counterTy else none
     | failAt d "a for loop counter must be an unsigned integer"
   let body ← mField s "body"
@@ -18362,9 +21084,28 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
   let mut kStep : Nat := 1
   let mut stepExprNode : Json := s
   if loopExprField.isNone then
-    -- Support `for (uint256 i = start; i < bound; ) { ... unchecked { ++i; } }` when
-    -- the final statement is the sole increment of `counter` and there is no `continue`.
+    -- Support `for (uint256 i = start; i < bound; ) { ... }` with `continue` when every
+    -- path (including `continue` paths) provably progresses `counter` (#3045 2b).
     if ← stmtContainsLoopJump "Continue" body then
+      if (← mKind cond) == "BinaryOperation" && optStr cond "operator" == some "<" &&
+          existingCounter.isNone then
+        let savedOuter ← get
+        let initStmts ← lowerLocal init
+        let afterInit ← get
+        let initWrites := bodyAssignedIds init
+        let savedOuterAfterInit := { savedOuter with
+          zeroInitLocals := savedOuter.zeroInitLocals.filter (fun id =>
+            afterInit.zeroInitLocals.contains id && !initWrites.contains id) }
+        let curEnv ← get
+        let bUnchk ← loopBodyUsesUnchecked body
+        match findProvenWhilePlanOut? curEnv s cond body writes bUnchk with
+        | some (.rejectAt _ _) | none =>
+            failAt s "a for loop without loopExpression must not continue"
+        | some plan =>
+            if let some whileStmts ← lowerProvenWhilePlan plan cond body writes
+                earlyExitGuard lowerExpr lowerBody then
+              restoreForBodyScope savedOuterAfterInit (initWrites ++ writes)
+              return initStmts ++ whileStmts
       failAt s "a for loop without loopExpression must not continue"
     let rawBodyStmts ← unwrapLoopBodyStmts body
     if rawBodyStmts.isEmpty then
@@ -18832,24 +21573,38 @@ private partial def parseNatConstExpr? (j : Json) : M (Option Nat) := do
   match ← mKind j with
   | "Literal" =>
       unless optStr j "kind" == some "number" do return none
+      let ty ← mType j
+      unless ty.startsWith "int_const " && !ty.startsWith "int_const -" do return none
       let raw ← mStr (← mField j "value")
-      let clean := (raw.splitOn "_").foldl (· ++ ·) ""
-      match Compiler.Hex.parseHexNat? clean <|> clean.toNat? with
-      | some n => if n < 2 ^ 256 then return some n else return none
-      | none => return none
+      let multiplier ← match optStr j "subdenomination" with
+        | none => pure 1
+        | some denomination =>
+            let some scale := literalUnitScale denomination | return none
+            pure scale
+      let some (numPart, denPart) := numericLiteralRatio raw | return none
+      let scaled := numPart * multiplier
+      unless scaled % denPart == 0 do return none
+      let n := scaled / denPart
+      if n < 2 ^ 256 then return some n else return none
   | "FunctionCall" =>
-      if optStr j "kind" == some "typeConversion" && (← mType j).startsWith "uint" then
+      let ty ← mType j
+      if optStr j "kind" == some "typeConversion" && ty.startsWith "uint" then
         let args ← mArr (← mField j "arguments")
-        if args.size == 1 then return ← parseNatConstExpr? args[0]!
+        if args.size == 1 then
+          if let some bits := bitsOf ty then
+            if bits > 0 && bits ≤ 256 then
+              return (← parseNatConstExpr? args[0]!).map (· % (2 ^ bits))
       return none
   | "Identifier" =>
       let id ← refInt j
       if id ≥ 0 then
         if let some decl := (← get).numericConstants.find? id.toNat then
           let ty ← mType decl
-          if ty.startsWith "uint" && (bitsOf ty).isSome then
-            if let some init := field? decl "value" then
-              return ← parseNatConstExpr? init
+          if ty.startsWith "uint" then
+            if let some bits := bitsOf ty then
+              if bits > 0 && bits ≤ 256 then
+                if let some init := field? decl "value" then
+                  return (← parseNatConstExpr? init).map (· % (2 ^ bits))
       return none
   | _ => return none
 
@@ -18934,8 +21689,11 @@ private partial def matchLinearStep (st : Json) (varId bits : Nat) (increasing :
             return none
           if op == "=" then
             let r ← stripUintCast rhs bits
+            let rTy ← mType r
+            let noNarrowTrunc := bits ≥ 256 || (rTy.startsWith "uint" && (bitsOf rTy).any (· ≤ bits))
             let binOp := if increasing then "+" else "-"
-            if (← mKind r) == "BinaryOperation" && optStr r "operator" == some binOp then
+            if noNarrowTrunc && isBuiltinOpOut r &&
+                (← mKind r) == "BinaryOperation" && optStr r "operator" == some binOp then
               let l ← mField r "leftExpression"
               let rr ← mField r "rightExpression"
               if ← isIdentId l varId then
@@ -18953,7 +21711,7 @@ private partial def matchLinearStep (st : Json) (varId bits : Nat) (increasing :
 top-level `v /= k` or `v = v / k` with a literal `k ≥ 2`, no other write to `v`, and no
 `break`, `continue` or `return`. -/
 private partial def lowerDivisionWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt))
-    (allowReturn : Bool := false) : M (Option (Array Stmt)) := do
+    (allowReturn : Bool := false) (earlyExitGuard : Option Expr := none) : M (Option (Array Stmt)) := do
   unless (← mKind cond) == "BinaryOperation" do return none
   let condOp ← mStr (← mField cond "operator")
   let condLhs ← stripParens (← mField cond "leftExpression")
@@ -18992,17 +21750,21 @@ private partial def lowerDivisionWhile? (s cond : Json) (lowerBody : Json → M 
       (← isDivisorConstGe2 (← mField r "rightExpression"))
   let steps ← bodyStmts.filterM isStep
   unless steps.size == 1 do return none
+  if earlyExitGuard.isSome || (← stmtContainsBreakOrContinue body) then
+    return none
   if ← listContainsReturn bodyStmts then
     unless allowReturn do
-      failAt s "return inside a while loop is unsupported"
+      return none
   for st in bodyStmts do
     if ← stmtContainsBreakOrContinue st then
       failAt st "break or continue inside a dividing while loop is unsupported"
     if !(← isStep st) && (bodyAssignedIds st).contains varId then
       failAt st "a dividing while loop variable may only be updated by its division step"
+  let condProbeSaved ← get
   let condVal ← lowerExpr cond
   unless condVal.pre.isEmpty do
-    failAt cond "while loop condition must be a pure scalar comparison"
+    set condProbeSaved
+    return none
   let loopVar ← fresh
   let saved ← get
   let bodyOut ← lowerBody body
@@ -19019,7 +21781,7 @@ over an unsigned writable local `v` whose final statement is a bounded right-shi
 or bit-clearing (`v &= v - 1`, `msb` + `clearBit`) step. Every non-zero iteration strictly
 reduces `v`'s active bits, so after `bits` iterations `v == 0` and the guard is false. -/
 private partial def lowerGeneralBitShiftWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt))
-    (allowReturn : Bool := false) :
+    (allowReturn : Bool := false) (earlyExitGuard : Option Expr := none) :
     M (Option (Array Stmt)) := do
   unless (← mKind cond) == "BinaryOperation" do return none
   let condOp ← mStr (← mField cond "operator")
@@ -19044,6 +21806,7 @@ private partial def lowerGeneralBitShiftWhile? (s cond : Json) (lowerBody : Json
   let some bits := bitsOf varTy | return none
   unless varTy.startsWith "uint" && bits > 0 && bits ≤ 256 do return none
   let body ← mField s "body"
+  if earlyExitGuard.isSome || (← stmtContainsBreakOrContinue body) then return none
   let bodyStmts ← unwrapLoopBodyStmts body
   let flatStmts ← flattenWhileBodyStmts bodyStmts
   unless flatStmts.size ≥ 1 do return none
@@ -19097,10 +21860,12 @@ private partial def lowerGeneralBitShiftWhile? (s cond : Json) (lowerBody : Json
   unless rightShiftOk || clearLowestOk || clearMsbOk do return none
   if ← listContainsReturn bodyStmts then
     unless allowReturn do
-      failAt s "return inside a while loop is unsupported"
+      return none
+  let condProbeSaved ← get
   let condVal ← lowerExpr cond
   unless condVal.pre.isEmpty do
-    failAt cond "while loop condition must be a pure scalar comparison"
+    set condProbeSaved
+    return none
   let loopVar ← fresh
   let saved ← get
   let bodyOut ← lowerBody body
@@ -19122,7 +21887,7 @@ where `v` is an unsigned writable local updated nowhere else in the body and `B`
 loop-invariant unsigned expression. Checked arithmetic panics on wrap; unchecked steps are
 admitted only when wrapping is ruled out statically. -/
 private partial def lowerLinearWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt))
-    (allowReturn : Bool := false) :
+    (allowReturn : Bool := false) (earlyExitGuard : Option Expr := none) :
     M (Option (Array Stmt)) := do
   unless (← mKind cond) == "BinaryOperation" do return none
   let condOp ← mStr (← mField cond "operator")
@@ -19140,6 +21905,7 @@ private partial def lowerLinearWhile? (s cond : Json) (lowerBody : Json → M (A
     | _ => pure []
   if candidates.isEmpty then return none
   let body ← mField s "body"
+  if earlyExitGuard.isSome || (← stmtContainsBreakOrContinue body) then return none
   let bodyStmts ← unwrapLoopBodyStmts body
   let bodyWrites := bodyAssignedIds body
   let bodyUnchecked ← loopBodyUsesUnchecked body
@@ -19188,24 +21954,22 @@ private partial def lowerLinearWhile? (s cond : Json) (lowerBody : Json → M (A
           boundConst?.any (fun b => b ≥ k)
       unless safeUnchecked do continue
     if ← listContainsReturn bodyStmts then
-      unless allowReturn do
-        failAt s "return inside a while loop is unsupported"
-      -- `Stmt.forEach` reads its count once and cannot stop early, so early returns require
-      -- a statically bounded iteration count of at most 256.
+      unless allowReturn do continue
+      -- `Stmt.forEach` reads its count once and cannot stop early; delegate wider bounds to `Stmt.forEachWhile`.
       let boundConst? ← parseNatConstExpr? boundNode
       let smallBound : Bool := decide (bits ≤ 8) ||
         (increasing && boundConst?.any (fun b => if inclusive then decide (b < 256) else decide (b ≤ 256)))
-      unless smallBound do
-        failAt s "return in a helper while loop requires a bounded loop of at most 256 iterations"
-    for st in bodyStmts do
-      if ← stmtContainsBreakOrContinue st then
-        failAt st "break or continue inside a linear while loop is unsupported"
+      unless smallBound do continue
+    let probeSaved ← get
     let condVal ← lowerExpr cond
     unless condVal.pre.isEmpty do
-      failAt cond "while loop condition must be a pure scalar comparison"
+      set probeSaved
+      continue
     let varVal ← lowerExpr varNode
     let boundVal ← lowerExpr boundNode
-    unless varVal.pre.isEmpty && boundVal.pre.isEmpty do continue
+    unless varVal.pre.isEmpty && boundVal.pre.isEmpty do
+      set probeSaved
+      continue
     let v0 := cleanHelperResultExpr varTy varVal
     let b0 := cleanHelperResultExpr boundTy boundVal
     let countBinding ← fresh
@@ -19250,23 +22014,28 @@ private partial def lowerLinearWhile? (s cond : Json) (lowerBody : Json → M (A
 `while (cond1 && cond2)`, and `flatStruct`-member `while` loops (including
 `unchecked { --remaining; }` / `unchecked { ++i; }` bodies). -/
 private partial def lowerGeneralBoolWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt))
-    (allowReturn : Bool := false) : M (Option (Array Stmt)) := do
+    (allowReturn : Bool := false) (earlyExitGuard : Option Expr := none) : M (Option (Array Stmt)) := do
   let condKind ← mKind cond
   unless condKind == "FunctionCall" || condKind == "BinaryOperation" do return none
   let env ← get
   if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
   let body ← mField s "body"
+  if earlyExitGuard.isSome || (← stmtContainsBreakOrContinue body) then return none
   let bodyStmts ← unwrapLoopBodyStmts body
   let bodyWrites := bodyAssignedIds body
   let bodyUnchecked ← loopBodyUsesUnchecked body
   let flatStmts ← flattenWhileBodyStmts bodyStmts bodyUnchecked
   let some plan := findGeneralBoolWhilePlan? env cond body flatStmts bodyWrites bodyUnchecked
     | return none
+  let planTouchesTupleWrittenStruct := match plan with
+    | .linear varNode boundNode _ _ _ _ _ _ =>
+        exprRefsTupleWrittenStructGo 64 env body varNode ||
+          exprRefsTupleWrittenStructGo 64 env body boundNode
+    | _ => exprRefsTupleWrittenStructGo 64 env body cond
+  if planTouchesTupleWrittenStruct then return none
   if ← listContainsReturn bodyStmts then
-    unless allowReturn do
-      failAt s "return inside a while loop is unsupported"
-    -- `Stmt.forEach` reads its count once and cannot stop early, so early returns require
-    -- a statically bounded iteration count of at most 256.
+    unless allowReturn do return none
+    -- `Stmt.forEach` reads its count once and cannot stop early; delegate wider bounds to `Stmt.forEachWhile`.
     let smallBound : Bool ← match plan with
       | .logBits bits => pure (decide (bits ≤ 256))
       | .linear _ boundNode _ _ bits _ increasing inclusive => do
@@ -19274,11 +22043,7 @@ private partial def lowerGeneralBoolWhile? (s cond : Json) (lowerBody : Json →
           pure (decide (bits ≤ 8) ||
             (increasing && boundConst?.any (fun b => if inclusive then decide (b < 256) else decide (b ≤ 256))))
       | .checkedDec _ _ => pure false
-    unless smallBound do
-      failAt s "return in a helper while loop requires a bounded loop of at most 256 iterations"
-  for st in bodyStmts do
-    if ← stmtContainsLoopJump "Continue" st then
-      failAt st "continue inside a while loop is unsupported"
+    unless smallBound do return none
   let (preBound, boundExpr, extraIter) ← match plan with
     | .linear varNode boundNode varTy boundTy bits k increasing inclusive => do
         let varVal ← lowerExpr varNode
@@ -19346,10 +22111,14 @@ body advances `it.m` by a constant `k` exactly once per iteration, directly or t
 taking the cursor. The iteration count is derived from the entry values, and the condition is
 re-checked before every iteration, so an earlier exit is preserved. While the body is lowered,
 the cursor is passed to helpers by reference so their member writes reach it as in solc. -/
-private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt)) :
+private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (Array Stmt))
+    (earlyExitGuard : Option Expr := none) (isCursorFor : Bool := false)
+    (forPostStep? : Option Json := none) :
     M (Option (Array Stmt)) := do
   let condKind ← mKind cond
-  unless condKind == "FunctionCall" || condKind == "BinaryOperation" do return none
+  let isNegCall := condKind == "UnaryOperation" && optStr cond "operator" == some "!" &&
+    optStr (stripParensOut ((field? cond "subExpression").getD .null)) "nodeType" == some "FunctionCall"
+  unless condKind == "FunctionCall" || condKind == "BinaryOperation" || isNegCall do return none
   let env ← get
   if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
   let body ← mField s "body"
@@ -19359,11 +22128,20 @@ private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (A
   let flatStmts := flattenStmtsOut bodyStmts bodyUnchecked
   let some plan := findCursorWhilePlan? env cond body flatStmts bodyWrites bodyUnchecked
     | return none
-  if ← listContainsReturn bodyStmts then
-    failAt s "return inside a while loop is unsupported"
-  for st in bodyStmts do
-    if ← stmtContainsBreakOrContinue st then
-      failAt st "break or continue inside a cursor while loop is unsupported"
+  if stmtTupleWritesStructGo 64 body plan.cursorId ||
+      !exprIsLoopInvariantCleanOut env plan.boundNode body bodyWrites ||
+      stmtHasNarrowingStepCastGo 8 flatStmts[plan.stepIdx]!.1 plan.bits then
+    return none
+  let stepIsForPost := isCursorFor && plan.stepIdx + 1 == flatStmts.size &&
+    forPostStep?.any (· == flatStmts[plan.stepIdx]!.1)
+  if !stepIsForPost then
+    let contSkips := (List.range (plan.stepIdx + 1)).any fun j =>
+      stmtContainsJumpGo 64 "Continue" flatStmts[j]!.1
+    if contSkips then
+      failAt s (if isCursorFor then
+        "continue inside a cursor for loop must progress the loop bound on every path"
+      else
+        "continue inside a while loop must progress the loop bound on every path")
   let varVal ← lowerExpr plan.varNode
   let boundVal ← lowerExpr plan.boundNode
   unless varVal.pre.isEmpty && boundVal.pre.isEmpty do return none
@@ -19393,6 +22171,22 @@ private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (A
   if plan.bits < 256 then
     let cap := Expr.literal (2 ^ plan.bits)
     out := out.push (.ite (.lt cap (.localVar countBinding)) [.assignVar countBinding cap] [])
+  let hasJumpsOrReturn ← pure (earlyExitGuard.isSome || isCursorFor ||
+    (← stmtContainsBreakOrContinue body) || (← listContainsReturn bodyStmts))
+  if hasJumpsOrReturn then
+    let saved ← get
+    modify fun e =>
+      { e with cursorState := { e.cursorState with
+          mutableByRefFlatStructs := plan.cursorId :: e.mutableByRefFlatStructs.erase plan.cursorId } }
+    let extra := if plan.inclusive then 1 else 0
+    let stmts ← emitBoundedWhileLoop cond body bodyWrites out (.localVar countBinding) extra
+      earlyExitGuard lowerExpr lowerBody
+    modify fun e =>
+      { e with values := saved.values, paths := saved.paths,
+               snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements,
+               calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, cursorState := saved.cursorState, scalarTy := saved.scalarTy,
+               writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals.filter (!bodyWrites.contains ·), fnPtrs := saved.fnPtrs, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
+    return some stmts
   let loopVar ← fresh
   let saved ← get
   modify fun e =>
@@ -19428,15 +22222,24 @@ private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (A
     2. binary-search `while (low < high)` / `while (high > low)` / `while (low != high)` (with `low == 0` at entry)
        loops where `mid = average(low, high)` and one branch sets `high = mid` while the other sets `low = mid + 1`
     3. `while (true)` do-while style loops (`Strings.toString`) where the penult statement divides an unsigned local `v`
-       by a constant `d ≥ 2` (or right-shifts by `k ≥ 1`) and the final statement is `if (v == 0) break;`
-    4. `while (v > X)` / `while (X < v)` / `while (v != 0)` loops that divide `v` by a constant
-       `d ≥ 2` once per iteration (`lowerDivisionWhile?`). -/
+       by a constant `d ≥ 2` (or right-shifts by `k ≥ 1`) and the final statement is `if (v == 0) break;`,
+       plus general `while (true)` loops with a proven linear/bidirectional/phase/decrement/array-index bound (#3045)
+    4. `while (v > X)` / `while (X < v)` / `while (v != sentinel)` / compound boolean `while` loops with
+       proven exact iteration bounds onto `Stmt.forEachWhile` (#2709, #3045). -/
 private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
-    (allowReturn : Bool := false) : M (Array Stmt) := do
+    (allowReturn : Bool := false) (earlyExitGuard : Option Expr := none) : M (Array Stmt) := do
   let cond ← mField s "condition"
-  if let some stmts ← lowerCursorWhile? s cond lowerBody then
+  if let some stmts ← lowerCursorWhile? s cond lowerBody (earlyExitGuard := earlyExitGuard) then
     return stmts
   if (← mKind cond) == "Literal" && optStr cond "kind" == some "bool" && optStr cond "value" == some "true" then
+    let env0 ← get
+    if !isLegacyDoWhileTrueOut env0 s allowReturn then
+      let body0 ← mField s "body"
+      let bodyWrites0 := bodyAssignedIds body0
+      let bodyUnchecked0 ← loopBodyUsesUnchecked body0
+      if let some plan := findProvenWhileTruePlanOut? env0 s body0 bodyWrites0 bodyUnchecked0 then
+        if let some stmts ← lowerProvenWhileTruePlan plan body0 bodyWrites0 earlyExitGuard lowerExpr lowerBody then
+          return stmts
     let body ← mField s "body"
     let bodyStmts ← unwrapLoopBodyStmts body
     if ← listContainsReturn bodyStmts then
@@ -19539,20 +22342,30 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
       .letVar doneVar (.literal 0),
       .forEach loopVar (.literal bits) [.ite (.eq (.localVar doneVar) (.literal 0)) iterStmts []]
     ]
-  -- `while (!cond)` gives no iteration bound to derive, and a fixed bound would cut a longer loop
-  -- short, so it is rejected in every contract.
-  if (← mKind cond) == "UnaryOperation" && optStr cond "operator" == some "!" then
-    failAt cond "a while loop with a negated condition has no derivable iteration bound"
   if (← mKind cond) == "BinaryOperation" then
-    if let some stmts ← lowerDivisionWhile? s cond lowerBody (allowReturn := allowReturn) then
+    if let some stmts ← lowerDivisionWhile? s cond lowerBody (allowReturn := allowReturn) (earlyExitGuard := earlyExitGuard) then
       return stmts
-    if let some stmts ← lowerGeneralBitShiftWhile? s cond lowerBody (allowReturn := allowReturn) then
+    if let some stmts ← lowerGeneralBitShiftWhile? s cond lowerBody (allowReturn := allowReturn) (earlyExitGuard := earlyExitGuard) then
       return stmts
-    if let some stmts ← lowerLinearWhile? s cond lowerBody (allowReturn := allowReturn) then
+    if let some stmts ← lowerLinearWhile? s cond lowerBody (allowReturn := allowReturn) (earlyExitGuard := earlyExitGuard) then
       return stmts
-  if let some stmts ← lowerGeneralBoolWhile? s cond lowerBody (allowReturn := allowReturn) then
+  if let some stmts ← lowerGeneralBoolWhile? s cond lowerBody (allowReturn := allowReturn) (earlyExitGuard := earlyExitGuard) then
     return stmts
+  let envForPlan ← get
+  let bodyForPlan ← mField s "body"
+  let bodyWritesForPlan := bodyAssignedIds bodyForPlan
+  let bodyUncheckedForPlan ← loopBodyUsesUnchecked bodyForPlan
+  if let some plan := findProvenWhilePlanOut? envForPlan s cond bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
+    if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
+      return stmts
+  -- `while (!cond)` without a proven iteration bound is rejected in every contract.
+  if (← mKind cond) == "UnaryOperation" && optStr cond "operator" == some "!" then
+    if (← get).loopExit.isSome || earlyExitGuard.isSome then
+      failAt cond "helper loop jumps require a proven while iteration bound"
+    failAt cond "a while loop with a negated condition has no derivable iteration bound"
   unless (← mKind cond) == "BinaryOperation" do
+    if (← get).loopExit.isSome || earlyExitGuard.isSome then
+      failAt cond "helper loop jumps require a proven while iteration bound"
     failAt cond "a while loop condition must compare a loop variable against zero"
   let condOp ← mStr (← mField cond "operator")
   let condLhs ← stripParens (← mField cond "leftExpression")
@@ -19725,6 +22538,8 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
   unless varTy.startsWith "uint" && bits > 0 && bits ≤ 256 do
     failAt varNode s!"a while loop variable must be an unsigned integer, found {varTy}"
   let body ← mField s "body"
+  if ← stmtContainsLoopJump "Continue" body then
+    failAt s "continue inside a while loop must progress the loop bound on every path"
   let bodyStmts ← unwrapLoopBodyStmts body
   if ← listContainsReturn bodyStmts then
     unless allowReturn do
@@ -19816,17 +22631,19 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
              snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements,
              calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, scalarTy := saved.scalarTy,
              writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals.filter (!loopWrites.contains ·), fnPtrs := saved.fnPtrs, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
+  if let some g := earlyExitGuard then
+    return #[.forEachWhile loopVar (.literal bits) (conjoinLoopGuards condVal.expr (some g)) bodyOut.toList]
   pure #[.forEach loopVar (.literal bits) [.ite condVal.expr bodyOut.toList []]]
 
 /-- Lowers an inlined helper `for`/`while` loop. When its body may `break` or
     `continue` (#2710), a fresh exit flag declared before the loop models them: each
     iteration runs only while the flag is below `2` and first resets it to `0`;
     `continue` sets `1` and `break` sets `2`, and the statements after one that may
-    set it run only while it is `0`. A `for` loop that may `break` or `return`
-    (#2916) lowers onto `Stmt.forEachWhile` so it exits on the next test without
-    empty tail iterations; `continue` keeps advancing the counter. `continue` in a
-    `while` loop would skip its final progress step (solc never terminates) and is
-    rejected; a `while (true)` loop keeps its own break guard. -/
+    set it run only while it is `0`. A `for` or `while` loop that may `break`,
+    `continue` or `return` (#2916, #3045) lowers onto `Stmt.forEachWhile` so it exits
+    on the next test without empty tail iterations; `continue` in `for` still runs
+    `loopExpression`, whereas `continue` in `while` must progress the proven bound on
+    every path. -/
 private partial def lowerHelperLoop (s : Json) (lowerBody : Json → M (Array Stmt))
     (returnFlag : Option String := none) :
     M (Array Stmt) := do
@@ -19834,7 +22651,7 @@ private partial def lowerHelperLoop (s : Json) (lowerBody : Json → M (Array St
   let allowReturn := returnFlag.isSome
   let lowerLoop (b : Json → M (Array Stmt)) (guard : Option Expr) : M (Array Stmt) :=
     if isFor then lowerFor s b (earlyExitGuard := guard)
-    else lowerWhile s b (allowReturn := allowReturn)
+    else lowerWhile s b (allowReturn := allowReturn) (earlyExitGuard := guard)
   let guardBody (b : Json) : M (Array Stmt) := do
     let inner ← lowerBody b
     match returnFlag with
@@ -19845,14 +22662,14 @@ private partial def lowerHelperLoop (s : Json) (lowerBody : Json → M (Array St
   let cond := (field? s "condition").getD Json.null
   let whileTrue := !isFor && optStr cond "nodeType" == some "Literal" &&
     optStr cond "value" == some "true"
+  let legacyDoWhile := whileTrue && isLegacyDoWhileTrueOut (← get) s allowReturn
   let outer := (← get).loopExit
   let body ← mField s "body"
   let exits ← stmtContainsBreakOrContinue body
   let hasBreak ← stmtContainsLoopJump "Break" body
-  -- `continue` in a `while` skips the final progress step, so solc would not terminate.
-  if !isFor && (← stmtContainsLoopJump "Continue" body) then
-    failAt s "continue inside an inlined helper while loop is unsupported"
   if !isFor && !whileTrue && (exits || allowReturn) then
+    if exits && condHasNarrowUintComparisonGo 16 cond then
+      failAt cond "helper while loop jumps require a uint256 loop variable"
     let condKind := optStr cond "nodeType"
     if condKind == some "BinaryOperation" then
       let condOp := optStr cond "operator"
@@ -19861,19 +22678,21 @@ private partial def lowerHelperLoop (s : Json) (lowerBody : Json → M (Array St
         let rhs := (field? cond "rightExpression").getD .null
         let lhsTy := ((field? lhs "typeDescriptions").bind (optStr · "typeString")).getD ""
         let rhsTy := ((field? rhs "typeDescriptions").bind (optStr · "typeString")).getD ""
-        let isUint256OrPosConst (ty : String) : Bool :=
-          ty == "uint256" || (ty.startsWith "int_const " && !ty.startsWith "int_const -")
-        unless isUint256OrPosConst lhsTy && isUint256OrPosConst rhsTy do
+        let isNarrowUint (ty : String) : Bool :=
+          ty.startsWith "uint" && (bitsOf ty).any (· < 256)
+        if isNarrowUint lhsTy || isNarrowUint rhsTy then
           failAt cond "helper while loop jumps require a uint256 loop variable"
-    else if condKind != some "FunctionCall" then
+    else if condKind != some "FunctionCall" &&
+        !(condKind == some "UnaryOperation" && optStr cond "operator" == some "!" &&
+          optStr (stripParensOut ((field? cond "subExpression").getD .null)) "nodeType" == some "FunctionCall") then
       failAt cond "helper loop jumps require a proven while iteration bound"
   if isFor && hasBreak then
     let init ← mField s "initializationExpression"
     if optStr init "nodeType" == some "ExpressionStatement" then
       failAt s "a for loop over a pre-declared counter must not break"
-    unless optStr cond "operator" == some "<" do
+    unless optStr cond "operator" == some "<" || isCursorForInitOut init do
       failAt s "break in a helper for loop requires an increasing `i < n` loop"
-  if whileTrue || !exits then
+  if legacyDoWhile || !exits then
     let unwrapped (b : Json) : M (Array Stmt) := do
       modify fun e => { e with loopExit := none }
       let out ← guardBody b
@@ -20071,8 +22890,9 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
         | "ForStatement" =>
             if ← stmtContainsReturn statement then
               let cond := (field? statement "condition").getD .null
+              let init := (field? statement "initializationExpression").getD .null
               let op := optStr cond "operator"
-              unless op == some "<" || op == some ">" do
+              unless op == some "<" || op == some ">" || isCursorForInitOut init do
                 failAt statement "return in a helper for loop requires a bounded `<` or `>` loop"
               lowerHelperLoop statement (lowerHelperLoopBodyWithReturn retFlag retVal) (some retFlag)
             else
@@ -20181,8 +23001,9 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
           -- the rest of its iteration, stops `Stmt.forEachWhile` before the next
           -- iteration, and skips the post-loop continuation.
           let cond := (field? s "condition").getD .null
+          let init := (field? s "initializationExpression").getD .null
           let op := optStr cond "operator"
-          unless op == some "<" || op == some ">" do
+          unless op == some "<" || op == some ">" || isCursorForInitOut init do
             failAt s "return in a helper for loop requires a bounded `<` or `>` loop"
           let retFlag ← fresh
           let retVal ← fresh
@@ -20647,8 +23468,9 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
     | "ForStatement" =>
         if (← stmtContainsReturn s) && ((← plainVoidHelperContext) || (← get).multiHelperResults.isSome) then
           let cond := (field? s "condition").getD .null
+          let init := (field? s "initializationExpression").getD .null
           let op := optStr cond "operator"
-          unless op == some "<" || op == some ">" do
+          unless op == some "<" || op == some ">" || isCursorForInitOut init do
             failAt s "return in a helper for loop requires a bounded `<` or `>` loop"
           if !(← get).helperPost.isEmpty && (← listContainsReturn rest.toArray) then
             failAt s "a return after a returning helper loop is outside this slice"
@@ -26429,15 +29251,67 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             modify fun e => { e with helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, yulNames := savedAsmYul }
             out := out ++ extPre ++ asmStmts
       | "ForStatement" =>
-          out := out ++ (← lowerFor s fun body => do
-            let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
-            let (lowered, _) ← lowerRootStatements statements false
-            pure lowered)
+          let outer := (← get).loopExit
+          let init := (field? s "initializationExpression").getD .null
+          let fBody ← mField s "body"
+          let hasBreak ← stmtContainsLoopJump "Break" fBody
+          let hasContinue ← stmtContainsLoopJump "Continue" fBody
+          let isCursor := isCursorForInitOut init
+          if (isCursor && (hasBreak || hasContinue)) || (!hasBreak && hasContinue) then
+            let flag ← fresh
+            let guard : Option Expr := if hasBreak then some (.lt (.localVar flag) (.literal 2)) else none
+            let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do
+              modify fun e => { e with loopExit := some flag }
+              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
+              let (lowered, _) ← lowerRootStatements statements false
+              modify fun e => { e with loopExit := outer }
+              pure #[.ite (.lt (.localVar flag) (.literal 2))
+                (.assignVar flag (.literal 0) :: lowered.toList) []]
+            out := out ++ #[.letVar flag (.literal 0)] ++ loopStmts
+          else
+            out := out ++ (← lowerFor s fun body => do
+              modify fun e => { e with loopExit := none }
+              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
+              let (lowered, _) ← lowerRootStatements statements false
+              modify fun e => { e with loopExit := outer }
+              pure lowered)
       | "WhileStatement" =>
-          out := out ++ (← lowerWhile s fun body => do
-            let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
-            let (lowered, _) ← lowerRootStatements statements false
-            pure lowered)
+          let outer := (← get).loopExit
+          let cond := (field? s "condition").getD .null
+          let whileTrue := optStr cond "nodeType" == some "Literal" && optStr cond "value" == some "true"
+          let legacyDoWhile := whileTrue && isLegacyDoWhileTrueOut (← get) s false
+          let wBody ← mField s "body"
+          let exits ← stmtContainsBreakOrContinue wBody
+          let hasBreak ← stmtContainsLoopJump "Break" wBody
+          if !legacyDoWhile && exits then
+            if !whileTrue && condHasNarrowUintComparisonGo 16 cond then
+              failAt cond "while loop jumps require a uint256 loop variable"
+            if !whileTrue && optStr cond "nodeType" == some "BinaryOperation" && optStr cond "operator" != some "&&" then
+              let lhs := (field? cond "leftExpression").getD .null
+              let rhs := (field? cond "rightExpression").getD .null
+              let lhsTy := ((field? lhs "typeDescriptions").bind (optStr · "typeString")).getD ""
+              let rhsTy := ((field? rhs "typeDescriptions").bind (optStr · "typeString")).getD ""
+              let isNarrowUint (ty : String) : Bool :=
+                ty.startsWith "uint" && (bitsOf ty).any (· < 256)
+              if isNarrowUint lhsTy || isNarrowUint rhsTy then
+                failAt cond "while loop jumps require a uint256 loop variable"
+            let flag ← fresh
+            let guard : Option Expr := if hasBreak then some (.lt (.localVar flag) (.literal 2)) else none
+            let loopStmts ← lowerWhile s (earlyExitGuard := guard) fun body => do
+              modify fun e => { e with loopExit := some flag }
+              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
+              let (lowered, _) ← lowerRootStatements statements false
+              modify fun e => { e with loopExit := outer }
+              pure #[.ite (.lt (.localVar flag) (.literal 2))
+                (.assignVar flag (.literal 0) :: lowered.toList) []]
+            out := out ++ #[.letVar flag (.literal 0)] ++ loopStmts
+          else
+            out := out ++ (← lowerWhile s fun body => do
+              modify fun e => { e with loopExit := none }
+              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
+              let (lowered, _) ← lowerRootStatements statements false
+              modify fun e => { e with loopExit := outer }
+              pure lowered)
       | "IfStatement" | "TryStatement" =>
           let parts ←
             if (← mKind s) == "IfStatement" then do
@@ -26725,7 +29599,19 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             else
               let captured ← fresh
               out := ((out ++ v.pre).push (.letVar captured v.expr) ++ env.rootPost).push (.returnValues [.localVar captured])
+      | "Break" | "Continue" =>
+          let kind ← mKind s
+          let some flag := (← get).loopExit
+            | failAt s s!"unsupported statement {kind}"
+          out := out.push (.assignVar flag (.literal (if kind == "Continue" then 1 else 2)))
       | kind => failAt s s!"unsupported statement {kind}"
+      if idx + 1 < stmts.size && consumed == 0 then
+        if let some flag := (← get).loopExit then
+          if ← stmtContainsBreakOrContinue s then
+            let restSlice := stmts.extract (idx + 1) stmts.size
+            let (restOut, _) ← lowerRootStatements restSlice isTail
+            out := out.push (.ite (.eq (.localVar flag) (.literal 0)) restOut.toList [])
+            return (out, false)
     catch e =>
       let some sink := (← get).unsupportedSink | throw e
       if e.isInterrupt || e.isRuntime then throw e

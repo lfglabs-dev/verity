@@ -73,6 +73,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "forwarded-bytes-tuple-call-rejections",
     "forwarded-tuple-modifiers",
     "forwarded-tuple-modifiers-legacy",
+    "general-while-helper-continue",
+    "general-while-helper-continue-legacy",
+    "general-while-helper-continue-legacy-solc0838",
+    "general-while-helper-continue-negative",
+    "general-while-helper-continue-solc0838",
     "hashing-programs",
     "hashing-rejections",
     "immutable-lowering",
@@ -580,6 +585,7 @@ class SolidityDifferentialTests(unittest.TestCase):
         # that many, or it fails as a tool error ("at least N transactions ...") on main only.
         declaring = {
             "check_custom_error_dynamic",
+            "check_general_while_and_helper_continue",
             "check_interface_static_call",
             "check_nonview_typed_call",
             "check_try_catch_clauses",

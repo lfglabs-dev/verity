@@ -1111,6 +1111,19 @@ MUTANTS.update({
     'import-for-stride-counter-scale': (
         '    | .literal 0 => .mul (.localVar iterIdx) (.literal kStep)',
         '    | .literal 0 => .localVar iterIdx'),
+    'import-general-while-sentinel-underflow-cap': (
+        '        if checked then\n'
+        '          #[.letVar countBinding (.add v0 (.literal 1)),\n'
+        '            .ite (.ge v0 s0) [.assignVar countBinding (.sub v0 s0)] []]',
+        '        if checked then\n'
+        '          #[.letVar countBinding (.literal 0),\n'
+        '            .ite (.ge v0 s0) [.assignVar countBinding (.sub v0 s0)] []]'),
+    'import-general-while-nonpure-cond-recheck': (
+        '    let recheckStmts : List Stmt :=\n'
+        '      [.assignVar keepGoing (.literal 0)] ++ condNext.pre.toList ++\n'
+        '      [.ite condNextClean [.assignVar keepGoing (.literal 1)] []]',
+        '    let recheckStmts : List Stmt :=\n'
+        '      [.assignVar keepGoing (.literal 0)] ++ condNext.pre.toList'),
 })
 
 
@@ -1233,6 +1246,19 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 
 
 def run(directory, output, name):
+    if name.startswith('import-general-while-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_general_while_and_helper_continue',
+                '--transactions', '45', '--seed', '2449', '--shrink-attempts', '60',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-yul-array-length-shrink-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_yul_array_length_shrink',
                 '--profile', '0834-osaka-viair', '--transactions', '36', '--seed', '2620',
