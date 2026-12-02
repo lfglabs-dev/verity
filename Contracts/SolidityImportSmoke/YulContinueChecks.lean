@@ -35,6 +35,8 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulContinu
   function continueWithLetAfter(uint256,uint256)
   function bodyStepBeforeContinue(uint256)
   function cleanBeforeContinue(uint256)
+  function fixedTripContinue(uint256)
+  function fixedTripNested(uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulContinueOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -52,6 +54,8 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulContinueOne
   function continueWithLetAfter(uint256,uint256)
   function bodyStepBeforeContinue(uint256)
   function cleanBeforeContinue(uint256)
+  function fixedTripContinue(uint256)
+  function fixedTripNested(uint256)
 
 private def run (model : CompilationModel) (name : String) (args : List Nat) :
     Option Denote.DenoteResult :=
@@ -109,13 +113,14 @@ loop, and a taken `break` still skips the post block. -/
 private def continueAndBreakOk (m : CompilationModel) : Bool :=
   returns m "continueAndBreak" [5, 2, 3] 230 && returns m "continueAndBreak" [5, 3, 2] 220 &&
   returns m "continueAndBreak" [5, 5, 9] 550 && returns m "continueAndBreak" [5, 5, 3] 330 &&
-  returns m "continueAndBreak" [0, 0, 0] 0
+  returns m "continueAndBreak" [0, 0, 0] 0 && returns m "continueAndBreak" [3, 1, 1] 230
 
 /-- `break` before `continue`: a taken `break` skips the later `continue` and the post block. -/
 private def breakBeforeContinueOk (m : CompilationModel) : Bool :=
   returns m "breakBeforeContinue" [5, 1, 2] 120 &&
   returns m "breakBeforeContinue" [5, 2, 1] 110 &&
-  returns m "breakBeforeContinue" [4, 9, 9] 440
+  returns m "breakBeforeContinue" [4, 9, 9] 440 &&
+  returns m "breakBeforeContinue" [3, 1, 1] 110
 
 /-- A `continue` inside a `switch` arm skips the statements after the switch as well. -/
 private def inSwitchOk (m : CompilationModel) : Bool :=
@@ -138,6 +143,17 @@ terminates: the positive control for the refusal in `YulContinueRejections.sol`.
 private def bodyStepBeforeContinueOk (m : CompilationModel) : Bool :=
   returns m "bodyStepBeforeContinue" [3] 4 && returns m "bodyStepBeforeContinue" [9] 5 &&
   returns m "bodyStepBeforeContinue" [1] 4
+
+/-- A three-iteration loop whose `continue` sits on the second one: every input word gets `230`,
+because the post block runs on all three iterations and the tail statement only on the two that
+fall through. -/
+private def fixedTripContinueOk (m : CompilationModel) : Bool :=
+  returns m "fixedTripContinue" [0] 120 && returns m "fixedTripContinue" [7] 120
+
+/-- The inner loop's `continue` leaves the outer loop alone: the inner loop adds one on two of its
+three iterations and the outer loop adds `100` on each of its two, for every input word. -/
+private def fixedTripNestedOk (m : CompilationModel) : Bool :=
+  returns m "fixedTripNested" [0] 202 && returns m "fixedTripNested" [7] 202
 
 /-- The zero slot is restored before the `continue`, so every path out of the block is clean: the
 positive control for the dirty-slot refusals. -/
@@ -212,6 +228,8 @@ private def mixedShape (m : CompilationModel) (name : String) : Bool :=
 #guard everywhere continueWithLetAfterOk
 #guard everywhere bodyStepBeforeContinueOk
 #guard everywhere cleanBeforeContinueOk
+#guard everywhere fixedTripContinueOk
+#guard everywhere fixedTripNestedOk
 #guard everywhere (continueOnlyShape · "postRunsAfterContinue")
 #guard everywhere (continueOnlyShape · "skipAt")
 #guard everywhere (mixedShape · "continueAndBreak")
@@ -296,5 +314,79 @@ solidity_import continueRejectScratchWriteBeforeContinueC from "Contracts/Solidi
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract ScratchWriteBeforeContinueC
   function run(uint256)
+
+
+private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
+  (model.functions.find? (·.name == name)).getD
+    { name := "", params := [], returnType := none, body := [] }
+
+--
+-- A `continue` on the second of two fixed iterations, for every input word: the post block runs on
+-- both iterations and the tail statement only on the one that falls through, so the imported model
+-- returns `120` whatever `x` is. A lowering that skipped the post block after a `continue` would
+-- return `110` here.
+theorem fixedTripContinue_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle oneIr.model (fnOf oneIr.model "fixedTripContinue")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [120] := by
+  have f0 : ("skipAt" == "fixedTripContinue") = false := by decide
+  have f1 : ("skipAfterStore" == "fixedTripContinue") = false := by decide
+  have f2 : ("postRunsAfterContinue" == "fixedTripContinue") = false := by decide
+  have f3 : ("postOnFirstIteration" == "fixedTripContinue") = false := by decide
+  have f4 : ("nestedInnerContinue" == "fixedTripContinue") = false := by decide
+  have f5 : ("nestedOuterAndInner" == "fixedTripContinue") = false := by decide
+  have f6 : ("continueAndBreak" == "fixedTripContinue") = false := by decide
+  have f7 : ("breakBeforeContinue" == "fixedTripContinue") = false := by decide
+  have f8 : ("inSwitch" == "fixedTripContinue") = false := by decide
+  have f9 : ("inNestedIf" == "fixedTripContinue") = false := by decide
+  have f10 : ("continueWithLetAfter" == "fixedTripContinue") = false := by decide
+  have f11 : ("bodyStepBeforeContinue" == "fixedTripContinue") = false := by decide
+  have f12 : ("cleanBeforeContinue" == "fixedTripContinue") = false := by decide
+  have h1 : ("fixedTripContinue" == "fixedTripContinue") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams, Denote.effectiveFields,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx] <;> decide
+
+--
+-- A `continue` in the inner loop, for every input word: it leaves only the inner loop, so the inner
+-- body adds one on one of its two iterations and the outer loop still runs both of its own and
+-- adds `100` after each, for `202` whatever `x` is. A lowering that let the inner flag leave the
+-- outer loop would return `101`.
+theorem fixedTripNested_spec (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) :
+    (Denote.denoteFunction oracle oneIr.model (fnOf oneIr.model "fixedTripNested")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [202] := by
+  have f0 : ("skipAt" == "fixedTripNested") = false := by decide
+  have f1 : ("skipAfterStore" == "fixedTripNested") = false := by decide
+  have f2 : ("postRunsAfterContinue" == "fixedTripNested") = false := by decide
+  have f3 : ("postOnFirstIteration" == "fixedTripNested") = false := by decide
+  have f4 : ("nestedInnerContinue" == "fixedTripNested") = false := by decide
+  have f5 : ("nestedOuterAndInner" == "fixedTripNested") = false := by decide
+  have f6 : ("continueAndBreak" == "fixedTripNested") = false := by decide
+  have f7 : ("breakBeforeContinue" == "fixedTripNested") = false := by decide
+  have f8 : ("inSwitch" == "fixedTripNested") = false := by decide
+  have f9 : ("inNestedIf" == "fixedTripNested") = false := by decide
+  have f10 : ("continueWithLetAfter" == "fixedTripNested") = false := by decide
+  have f11 : ("bodyStepBeforeContinue" == "fixedTripNested") = false := by decide
+  have f12 : ("cleanBeforeContinue" == "fixedTripNested") = false := by decide
+  have f13 : ("fixedTripContinue" == "fixedTripNested") = false := by decide
+  have h1 : ("fixedTripNested" == "fixedTripNested") = true := by decide
+  simp only [fnOf, oneIr.model, List.find?, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams, Denote.effectiveFields,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx] <;> decide
 
 end SolidityImportSmoke.YulContinueChecks
