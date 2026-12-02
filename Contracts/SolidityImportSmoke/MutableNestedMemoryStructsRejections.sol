@@ -248,4 +248,42 @@ contract MutableNestedMemoryStructsRejections {
         f2.cfg.alpha = 99;
         return c.alpha;
     }
+
+    function rejectYulHashAfterSubstructMutate(uint256 x) external pure returns (bytes32) {
+        PairCfg memory c = PairCfg(x, 8);
+        FrameContext memory ctx = _openFrame(c);
+        ctx.cfg.alpha = 99;
+        bytes32 h;
+        assembly ("memory-safe") {
+            h := keccak256(c, 0x40)
+        }
+        return h;
+    }
+
+    function _bumpCfgAndRead(PairCfg memory s, uint256 by) private pure returns (uint256) {
+        s.alpha += by;
+        return s.alpha;
+    }
+
+    function _retStructAndBump(uint256 x) private pure returns (PairCfg memory, uint256) {
+        PairCfg memory localS = PairCfg(x, 0);
+        return (localS, _bumpCfgAndRead(localS, 5));
+    }
+
+    function rejectMultiRetStructBeforeMemWrite(uint256 x) external pure returns (uint256, uint256) {
+        (PairCfg memory outS, uint256 v) = _retStructAndBump(x);
+        return (outS.alpha, v);
+    }
+
+    function _returnViaLocalAlias(PairCfg memory cfg) private pure returns (PairCfg memory) {
+        PairCfg memory localAlias = cfg;
+        return localAlias;
+    }
+
+    function rejectLocalMemParamAliasReturn(PairCfg memory rootCfg) external pure returns (uint256) {
+        rootCfg.beta += 1;
+        PairCfg memory aliasCfg = _returnViaLocalAlias(rootCfg);
+        aliasCfg.alpha = 99;
+        return rootCfg.alpha;
+    }
 }
