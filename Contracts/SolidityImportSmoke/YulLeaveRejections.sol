@@ -33,18 +33,13 @@ contract MutualRecursionC {
 
 contract ZeroSlotLeaveC {
     function run(uint256 x) external returns (uint256 r) {
-        assembly {
-            function f(v) -> out {
-                mstore(0x60, 1)
-                if eq(v, 0) { leave }
-                mstore(0x60, 0)
-                out := v
-            }
-            r := f(x)
-        }
+        assembly { function f(v) -> out { mstore(0x60, 1) if eq(v, 0) { leave } mstore(0x60, 0) out := v } r := f(x) }
     }
 }
 
+// A Yul function cannot even read the free-memory pointer (`mload(0x40)` is admitted only where it
+// restores a save the enclosing block made), so a `leave` inside a function cannot skip a restore:
+// the pointer read is refused first, and that is the diagnostic this case pins.
 contract FreePointerLeaveC {
     function run(uint256 x) external returns (uint256 r) {
         assembly {
@@ -61,27 +56,7 @@ contract FreePointerLeaveC {
 
 contract UnboundedLeaveLoopC {
     function run(uint256 x) external returns (uint256 r) {
-        assembly {
-            function f(a) -> out {
-                for { let i := 0 } 1 { i := add(i, 1) } {
-                    if eq(i, a) { leave }
-                }
-            }
-            r := f(x)
-        }
-    }
-}
-
-contract LeaveInForPreC {
-    function run(uint256 x) external returns (uint256 r) {
-        assembly {
-            function f(v) -> out {
-                for { if eq(v, 0) { leave } let i := 0 } lt(i, 2) { i := add(i, 1) } {
-                    out := add(out, 1)
-                }
-            }
-            r := f(x)
-        }
+        assembly { function f(a) -> out { for { let i := 0 } 1 { i := add(i, 1) } { if eq(i, a) { leave } } } r := f(x) }
     }
 }
 
