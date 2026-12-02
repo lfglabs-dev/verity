@@ -669,6 +669,13 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('yul-array-length-shrink-rejections', ['-m',
         'solidity_differential.check_yul_array_length_shrink_rejections',
         '--output', str(output / 'yul-array-length-shrink-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'yul-memory-arena{suffix}', ['-m',
+            'solidity_differential.check_yul_memory_arena', *flags,
+            '--transactions', str(capped('check_yul_memory_arena', transactions, 64)),
+            '--seed', str(seed), '--output', str(output / f'yul-memory-arena{suffix}')]))
     checks.append(('batch-permit-approval', ['-m', 'solidity_differential.check_batch_permit_approval',
         '--transactions', str(capped('check_batch_permit_approval', transactions, 64)), '--seed', str(seed),
         '--output', str(output / 'batch-permit-approval')]))

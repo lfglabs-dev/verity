@@ -123,7 +123,7 @@ SOLIDITY_BUILTINS = {
 # EVM dialect builtins of Yul.
 YUL_BUILTINS = {
     "add", "addmod", "address", "and", "balance", "basefee", "byte", "call", "callcode",
-    "calldatacopy", "calldataload", "caller", "chainid", "clz", "codecopy", "create", "create2",
+    "calldatacopy", "calldataload", "calldatasize", "caller", "chainid", "clz", "codecopy", "create", "create2",
     "delegatecall", "div", "eq", "exp", "extcodecopy", "extcodesize", "gas", "gasprice", "gt",
     "invalid", "iszero", "keccak256", "lt", "mcopy", "mload", "mod", "mstore", "mstore8", "mul",
     "mulmod", "not", "number", "or", "origin", "pop", "return", "returndatacopy", "returndatasize",

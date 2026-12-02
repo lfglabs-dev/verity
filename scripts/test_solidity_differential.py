@@ -257,6 +257,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "batch-permit-approval-rejections",
     "yul-memory-call",
     "yul-memory-call-rejections",
+    "yul-memory-arena",
+    "yul-memory-arena-legacy",
+    "yul-memory-arena-legacy-solc0838",
+    "yul-memory-arena-negative",
+    "yul-memory-arena-solc0838",
     "yul-memory-value-call",
     "yul-narrow-result",
 )

@@ -151,6 +151,38 @@ structure CodeReadSite where
   file : String
   stack : List Nat
 
+/-- Kind of inline-assembly scratch-arena operation recorded for whole-root verification. -/
+inductive YulArenaSiteKind where
+  | freePointerRead (resultBinding : String)
+  | freePointerWrite (operand : Expr)
+  | computedMload (operand : Expr)
+  | computedMstore (operand : Expr)
+  | zeroFillCalldatacopy (dstOperand : Expr) (srcOperand : Expr) (lenOperand : Expr) (srcNode : Json)
+
+/-- Recorded inline-assembly scratch-arena site awaiting whole-root provenance and isolation checks. -/
+structure YulArenaSite where
+  kind : YulArenaSiteKind
+  node : Json
+  file : String
+  stack : List Nat
+
+/-- Root-sticky state for inline-assembly scratch-arena checks, bundled into one sub-record so
+`Env` stays below Lean 4.31's small-constructor allocator limit. -/
+structure YulArenaRootState where
+  sites : Array YulArenaSite := #[]
+  /-- Per-root scalarized `Struct memory` allocations `(startBinding, memberBindings)`,
+      never cleared on block or helper scope exit. -/
+  flatStructAllocs : Array (String × Array String) := #[]
+  /-- Additional `Struct memory` member bindings (such as inlined helper `Struct memory` parameters)
+      that copy or alias a caller's `Struct memory` value without bumping `0x40`. -/
+  flatStructMemberVars : Array String := #[]
+  /-- True if any block or helper in the current root bound a high-level `memory` buffer/array/struct
+      whose scope entry was later restored. -/
+  usedScopedHighLevelMemory : Bool := false
+  /-- Block-scoped flag tracking whether a literal `mstore` in the current Yul block has dirtied
+      `[0x40, 0x60)` without restoring `0x40`. -/
+  yulFreePointerDirty : Bool := false
+
 structure Env extends BytesStructEnv where
   /-- Selected solc pipeline: eager operand order and raw narrow stack words can differ. -/
   viaIR : Bool := true
@@ -329,6 +361,8 @@ structure Env extends BytesStructEnv where
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/
   yulFreePointerBindings : Array String := #[]
+  /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
+  arenaState : YulArenaRootState := {}
   /-- Fresh local bindings initialized directly from a `bytes calldata` parameter's
       `lengthBinding`, mapping `localBinding ↦ (declId, cbLengthBinding)`. Used to
       verify `uint256 length = signature.length` before an un-advanced free-pointer
@@ -1468,6 +1502,2262 @@ def checkLinkedReturnByteWordLoads (body : Array Stmt) : M Unit := do
         failAt node "Yul word load from linked library bytes return is outside this slice"
       finally
         modify fun e => { e with currentFile := savedFile, stack := savedStack }
+
+/-- Alignment or full-width mask that preserves an arena pointer `≥ 0x80` modulo 32 bytes:
+`not(k)` with `k < 32` (such as `not(1)` or `not(0x1f)`) or its constant-folded 256-bit literal
+`2^256 - 1 - k` (including `2^256 - 1`). Narrow `< 256`-bit truncation masks are excluded so
+high bits cannot wrap modulo `2^b` into `[0x00, 0x80)`. -/
+def isArenaAlignMask : Expr → Bool
+  | .bitNot (.literal k) => k < 32
+  | .literal m => m ≥ 2 ^ 256 - 32 && m < 2 ^ 256
+  | _ => false
+
+/-- Maximum downward rounding `k < 32` of an alignment mask `not(k)` / `2^256 - 1 - k`
+    (using `x - (x &&& ~~~k) == (x &&& k) ≤ k`). -/
+private def alignMaskModulus? : Expr → Option Nat
+  | .bitNot (.literal k) => if k < 32 then some k else none
+  | .literal m => if m ≥ 2 ^ 256 - 32 && m < 2 ^ 256 then some (2 ^ 256 - 1 - m) else none
+  | _ => none
+
+/-- Preliminary structural check at Yul lowering time before whole-root `arenaBindings` exist. -/
+def exprCouldBeArenaPtrAux : Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .mload (.literal 64) => true
+  | fuel + 1, .mload addr => exprCouldBeArenaPtrAux fuel addr
+  | _ + 1, .localVar _ => true
+  | fuel + 1, .add a b => exprCouldBeArenaPtrAux fuel a || exprCouldBeArenaPtrAux fuel b
+  | fuel + 1, .bitAnd a b =>
+      (exprCouldBeArenaPtrAux fuel a && isArenaAlignMask b) ||
+      (isArenaAlignMask a && exprCouldBeArenaPtrAux fuel b)
+  | fuel + 1, .bitOr a b => exprCouldBeArenaPtrAux fuel a || exprCouldBeArenaPtrAux fuel b
+  | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
+      k == k' && 1 ≤ k && k ≤ 5 && exprCouldBeArenaPtrAux fuel inner
+  | fuel + 1, .ite _ yes no => exprCouldBeArenaPtrAux fuel yes || exprCouldBeArenaPtrAux fuel no
+  | _ + 1, _ => false
+
+def exprCouldBeArenaPtr (e : Expr) : Bool :=
+  exprCouldBeArenaPtrAux 256 e
+
+/-- Whole-root arena pointer predicate parameterized by verified `arenaBindings`. Non-`0x40`
+`mload` expressions are only admitted when hoisted to a `letVar` binding whose memory slot is
+independently proved to hold a clean seeded arena pointer. -/
+def exprIsArenaPtrAux (arenaBindings : Array String) : Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .mload (.literal 64) => true
+  | _ + 1, .mload _ => false
+  | _ + 1, .localVar name => arenaBindings.contains name
+  | fuel + 1, .add a b =>
+      exprIsArenaPtrAux arenaBindings fuel a || exprIsArenaPtrAux arenaBindings fuel b
+  | fuel + 1, .bitAnd a b =>
+      (exprIsArenaPtrAux arenaBindings fuel a && isArenaAlignMask b) ||
+      (isArenaAlignMask a && exprIsArenaPtrAux arenaBindings fuel b)
+  | fuel + 1, .bitOr a b =>
+      exprIsArenaPtrAux arenaBindings fuel a || exprIsArenaPtrAux arenaBindings fuel b
+  | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
+      k == k' && 1 ≤ k && k ≤ 5 && exprIsArenaPtrAux arenaBindings fuel inner
+  | fuel + 1, .ite _ yes no =>
+      exprIsArenaPtrAux arenaBindings fuel yes && exprIsArenaPtrAux arenaBindings fuel no
+  | _ + 1, _ => false
+
+def exprIsArenaPtr (arenaBindings : Array String) (e : Expr) : Bool :=
+  exprIsArenaPtrAux arenaBindings 256 e
+
+private abbrev ArenaSlot := String × Option Nat
+
+private def mergeStringArrays (a b : Array String) : Array String :=
+  b.foldl (fun acc x => if acc.contains x then acc else acc.push x) a
+
+private def mergeSlotInto (acc : Array ArenaSlot) (entry : ArenaSlot) : Array ArenaSlot :=
+  if !acc.any (fun (o, _) => o == entry.1) then
+    acc.push entry
+  else
+    acc.map fun (o, p) =>
+      if o == entry.1 then (if p == entry.2 then (o, p) else (o, none)) else (o, p)
+
+private def mergeSlotArrays (a b : Array ArenaSlot) : Array ArenaSlot :=
+  b.foldl mergeSlotInto a
+
+/-- Maximum static byte offset / bump / zero-fill length admitted per arena operation (`64 KiB`),
+preventing both mod-`2^256` pointer wraparound and `2^64` memory-expansion OOG divergence. -/
+private def maxArenaByteBound : Nat := 65536
+
+def noteFlatStructAlloc (startBinding : String) (memberBindings : Array String) : M Unit :=
+  modify fun e =>
+    { e with arenaState :=
+        { e.arenaState with
+          flatStructAllocs := e.arenaState.flatStructAllocs.push (startBinding, memberBindings)
+          flatStructMemberVars := mergeStringArrays e.arenaState.flatStructMemberVars memberBindings } }
+
+def noteFlatStructMembers (memberBindings : Array String) : M Unit :=
+  modify fun e =>
+    { e with arenaState :=
+        { e.arenaState with
+          flatStructMemberVars := mergeStringArrays e.arenaState.flatStructMemberVars memberBindings } }
+
+def noteScopedHighLevelMemory : M Unit :=
+  modify fun e =>
+    { e with arenaState := { e.arenaState with usedScopedHighLevelMemory := true } }
+
+private def slotStrictlyContained (isolatedCaps : Array (String × Nat)) : ArenaSlot → Bool
+  | (o, some off) =>
+      match isolatedCaps.find? (·.1 == o) with
+      | some (_, cap) => off + 32 ≤ cap
+      | none => false
+  | (_, none) => false
+
+private def slotsMayOverlap (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) : ArenaSlot → ArenaSlot → Bool
+  | s1@(o1, a?), s2@(o2, b?) =>
+      if rewindPairs.contains (o1, o2) || rewindPairs.contains (o2, o1) then true
+      else if o1 == o2 then
+        match a?, b? with
+        | some a, some b => !(a + 32 ≤ b || b + 32 ≤ a)
+        | _, _ => true
+      else
+        !(slotStrictlyContained isolatedCaps s1 && slotStrictlyContained isolatedCaps s2)
+
+private def slotArraysMayOverlap (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) (xs ys : Array ArenaSlot) : Bool :=
+  xs.any fun x => ys.any fun y => slotsMayOverlap isolatedCaps rewindPairs x y
+
+private def singleRhs? (allBindings : List (String × Expr)) (b : String) : Option Expr :=
+  match allBindings.filterMap (fun (lhs, rhs) => if lhs == b then some rhs else none) with
+  | [rhs] => some rhs
+  | _ => none
+
+private def constLitVal? (allBindings : List (String × Expr)) : Nat → Expr → Option Nat
+  | 0, _ => none
+  | _ + 1, .literal k => if k ≤ maxArenaByteBound then some k else none
+  | fuel + 1, .localVar b =>
+      match singleRhs? allBindings b with
+      | some rhs => constLitVal? allBindings fuel rhs
+      | none => none
+  | fuel + 1, .bitAnd a (.literal m) =>
+      if m == 2 ^ 256 - 1 then constLitVal? allBindings fuel a else none
+  | fuel + 1, .bitAnd (.literal m) b =>
+      if m == 2 ^ 256 - 1 then constLitVal? allBindings fuel b else none
+  | _, _ => none
+
+private def evalConstCapAux (constVars : Array (String × Nat)) : Nat → Expr → Option Nat
+  | 0, _ => none
+  | _ + 1, .literal k => if k ≤ maxArenaByteBound then some k else none
+  | _ + 1, .localVar b => (constVars.find? (·.1 == b)).map Prod.snd
+  | fuel + 1, .bitAnd a (.literal m) | fuel + 1, .bitAnd (.literal m) a =>
+      if m == 2 ^ 256 - 1 then evalConstCapAux constVars fuel a
+      else if m ≤ maxArenaByteBound then (evalConstCapAux constVars fuel a).map (· &&& m)
+      else none
+  | fuel + 1, .shl (.literal s) a =>
+      if s ≤ 16 then
+        (evalConstCapAux constVars fuel a).bind fun v =>
+          let r := v * (2 ^ s)
+          if r ≤ maxArenaByteBound then some r else none
+      else none
+  | fuel + 1, .add a b =>
+      match evalConstCapAux constVars fuel a, evalConstCapAux constVars fuel b with
+      | some x, some y => if x + y ≤ maxArenaByteBound then some (x + y) else none
+      | _, _ => none
+  | fuel + 1, .mul a b =>
+      match evalConstCapAux constVars fuel a, evalConstCapAux constVars fuel b with
+      | some x, some y => if x * y ≤ maxArenaByteBound then some (x * y) else none
+      | _, _ => none
+  | _, _ => none
+
+private def pendingCapRhs? (fpAliases : Array String)
+    (constVars pendingCapVars : Array (String × Nat)) : Expr → Option Nat
+  | .localVar r => (pendingCapVars.find? (·.1 == r)).map Prod.snd
+  | .add (.localVar v) off | .add off (.localVar v) =>
+      if fpAliases.contains v then
+        (evalConstCapAux constVars 16 off).filter fun c => 0 < c && c ≤ maxArenaByteBound
+      else none
+  | _ => none
+
+private def exprIsSmallOffset (smallVars : Array String) : Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .literal k => k ≤ maxArenaByteBound
+  | _ + 1, .localVar b => smallVars.contains b
+  | _ + 1, .bitAnd _ (.literal m) | _ + 1, .bitAnd (.literal m) _ => m ≤ maxArenaByteBound
+  | fuel + 1, .shl (.literal s) inner => s ≤ 8 && exprIsSmallOffset smallVars fuel inner
+  | fuel + 1, .add a b =>
+      exprIsSmallOffset smallVars fuel a && exprIsSmallOffset smallVars fuel b
+  | _, _ => false
+
+private def exprMinSmallOffset (smallVars : Array String)
+    (constVars : Array (String × Nat)) : Nat → Expr → Option Nat
+  | 0, _ => none
+  | _ + 1, .literal k => if k ≤ maxArenaByteBound then some k else none
+  | _ + 1, .localVar b =>
+      match constVars.find? (·.1 == b) with
+      | some (_, c) => some c
+      | none => if smallVars.contains b then some 0 else none
+  | fuel + 1, .bitAnd a (.literal m) | fuel + 1, .bitAnd (.literal m) a =>
+      if m == 2 ^ 256 - 1 then exprMinSmallOffset smallVars constVars fuel a
+      else if m ≤ maxArenaByteBound then some 0
+      else none
+  | fuel + 1, .shl (.literal s) inner =>
+      if s ≤ 8 then (exprMinSmallOffset smallVars constVars fuel inner).map (· * (2 ^ s))
+      else none
+  | fuel + 1, .add a b =>
+      match exprMinSmallOffset smallVars constVars fuel a,
+            exprMinSmallOffset smallVars constVars fuel b with
+      | some ma, some mb => some (ma + mb)
+      | _, _ => none
+  | _, _ => none
+
+private def exprFpBumpMin? (fpAliases smallVars : Array String)
+    (constVars bumpVars : Array (String × Nat)) : Expr → Option Nat
+  | .localVar r => (bumpVars.find? (·.1 == r)).map Prod.snd
+  | .add (.localVar v) off | .add off (.localVar v) =>
+      if fpAliases.contains v && exprIsSmallOffset smallVars 16 off then
+        some ((exprMinSmallOffset smallVars constVars 16 off).getD 0)
+      else none
+  | .bitAnd a b =>
+      let checkSide (inner m : Expr) : Option Nat :=
+        match alignMaskModulus? m with
+        | none => none
+        | some k =>
+            let innerMin? := match inner with
+              | .localVar r => (bumpVars.find? (·.1 == r)).map Prod.snd
+              | .add (.localVar v) off | .add off (.localVar v) =>
+                  if fpAliases.contains v && exprIsSmallOffset smallVars 16 off then
+                    some ((exprMinSmallOffset smallVars constVars 16 off).getD 0)
+                  else none
+              | _ => none
+            match innerMin? with
+            | some d => if d ≥ k then some (d - k) else none
+            | none => none
+      (checkSide a b).orElse fun _ => checkSide b a
+  | _ => none
+
+private def exprIsFpBumpRhs (fpAliases smallVars : Array String)
+    (constVars bumpVars : Array (String × Nat)) (e : Expr) : Bool :=
+  (exprFpBumpMin? fpAliases smallVars constVars bumpVars e).isSome
+
+private def intersectBumpMinVars (a b : Array (String × Nat)) : Array (String × Nat) :=
+  a.filterMap fun (k, va) =>
+    (b.find? (·.1 == k)).map fun (_, vb) => (k, Nat.min va vb)
+
+private structure RewindScanState where
+  liveOrigins : Array String := #[]
+  beforeRewind : Array String := #[]
+  rewindPairs : Array (String × String) := #[]
+  fpAliases : Array String := #[]
+  smallVars : Array String := #[]
+  bumpVars : Array (String × Nat) := #[]
+  constVars : Array (String × Nat) := #[]
+  pendingOrigin : Option String := none
+  pendingCapVars : Array (String × Nat) := #[]
+  seenOrigins : Array String := #[]
+  isolatedCaps : Array (String × Nat) := #[]
+  inLoop : Bool := false
+
+private def mergeStringPairs (a b : Array (String × String)) : Array (String × String) :=
+  b.foldl (fun acc p => if acc.contains p then acc else acc.push p) a
+
+private def intersectConstVars (a b : Array (String × Nat)) : Array (String × Nat) :=
+  a.filter fun kv => b.contains kv
+
+private def mergeIsolatedCaps (preSeen yesSeen noSeen : Array String)
+    (yesCaps noCaps : Array (String × Nat)) : Array (String × Nat) := Id.run do
+  let mut out : Array (String × Nat) := #[]
+  for (o, c) in yesCaps do
+    if !noSeen.contains o || preSeen.contains o || noCaps.contains (o, c) then
+      unless out.any (·.1 == o) do out := out.push (o, c)
+  for (o, c) in noCaps do
+    if !yesSeen.contains o || preSeen.contains o || yesCaps.contains (o, c) then
+      unless out.any (·.1 == o) do out := out.push (o, c)
+  return out
+
+private def stmtListAlwaysTerminatesAux : Nat → List Stmt → Bool
+  | 0, _ => false
+  | _ + 1, [] => false
+  | fuel + 1, s :: rest =>
+      let here := match s with
+        | .return _ | .returnValues _ | .returnArray _ | .returnBytes _
+        | .returnStorageWords _ | .returnCodeData _
+        | .revertEmpty | .revertReturndata | .revertMemory _ _ | .revertError _ _
+        | .panic _ | .panicCode _ | .stop => true
+        | .require (.literal 0) _ | .requireError (.literal 0) _ _ => true
+        | .ite _ yes no =>
+            stmtListAlwaysTerminatesAux fuel yes && stmtListAlwaysTerminatesAux fuel no
+        | .unsafeBlock _ inner => stmtListAlwaysTerminatesAux fuel inner
+        | .matchAdt _ _ branches =>
+            !branches.isEmpty && branches.all fun (_, _, b) => stmtListAlwaysTerminatesAux fuel b
+        | _ => false
+      here || stmtListAlwaysTerminatesAux fuel rest
+
+private def scanArenaRewindsAux (epochBumpBindings : Array String) :
+    Nat → RewindScanState → List Stmt → RewindScanState
+  | 0, st, _ =>
+      let nextBefore := mergeStringArrays st.beforeRewind st.liveOrigins
+      { st with beforeRewind := nextBefore, fpAliases := #[], bumpVars := #[],
+                pendingOrigin := none, pendingCapVars := #[], isolatedCaps := #[] }
+  | _ + 1, st, [] => st
+  | fuel + 1, st, s :: rest =>
+      let st1 := match s with
+        | .letVar b (.mload (.literal 64)) =>
+            let pairs := st.beforeRewind.foldl
+              (fun acc prev => if acc.contains (prev, b) then acc else acc.push (prev, b))
+              st.rewindPairs
+            let alreadySeen := st.seenOrigins.contains b
+            let live := if st.liveOrigins.contains b then st.liveOrigins else st.liveOrigins.push b
+            let nextSeen := if alreadySeen then st.seenOrigins else st.seenOrigins.push b
+            let nextPending := if st.inLoop || alreadySeen then none else some b
+            let nextCaps :=
+              if st.inLoop || alreadySeen then st.isolatedCaps.filter (·.1 != b)
+              else st.isolatedCaps
+            { st with
+              liveOrigins := live, rewindPairs := pairs,
+              fpAliases := #[b], smallVars := st.smallVars.filter (· != b), bumpVars := #[],
+              constVars := st.constVars.filter (·.1 != b),
+              pendingOrigin := nextPending, pendingCapVars := #[],
+              seenOrigins := nextSeen, isolatedCaps := nextCaps }
+        | .letVar b rhs | .assignVar b rhs =>
+            let isStructAlloc := match s with
+              | .letVar _ _ => epochBumpBindings.contains b
+              | _ => false
+            let stPre :=
+              if isStructAlloc then
+                { st with fpAliases := #[], bumpVars := #[],
+                          pendingOrigin := none, pendingCapVars := #[] }
+              else st
+            let isAlias := match rhs with
+              | .localVar r => stPre.fpAliases.contains r
+              | .bitAnd (.localVar r) (.literal m) | .bitAnd (.literal m) (.localVar r) =>
+                  m == 2 ^ 256 - 1 && stPre.fpAliases.contains r
+              | _ => false
+            let baseFp := stPre.fpAliases.filter (· != b)
+            let nextFp := if isAlias then baseFp.push b else baseFp
+            let baseSmall := stPre.smallVars.filter (· != b)
+            let nextSmall :=
+              if exprIsSmallOffset stPre.smallVars 16 rhs then baseSmall.push b else baseSmall
+            let baseBump := stPre.bumpVars.filter (·.1 != b)
+            let nextBump := match exprFpBumpMin? stPre.fpAliases stPre.smallVars stPre.constVars stPre.bumpVars rhs with
+              | some d => baseBump.push (b, d)
+              | none => baseBump
+            let baseConst := stPre.constVars.filter (·.1 != b)
+            let nextConst := match evalConstCapAux stPre.constVars 16 rhs with
+              | some c => baseConst.push (b, c)
+              | none => baseConst
+            let basePendCap := stPre.pendingCapVars.filter (·.1 != b)
+            let nextPendCap :=
+              if stPre.pendingOrigin.isSome then
+                match pendingCapRhs? stPre.fpAliases stPre.constVars stPre.pendingCapVars rhs with
+                | some c => basePendCap.push (b, c)
+                | none => basePendCap
+              else #[]
+            { stPre with
+              fpAliases := nextFp, smallVars := nextSmall, bumpVars := nextBump,
+              constVars := nextConst, pendingCapVars := nextPendCap }
+        | .mstore (.literal 64) val =>
+            let nextCaps := match st.pendingOrigin with
+              | some orig =>
+                  if !st.inLoop then
+                    match pendingCapRhs? st.fpAliases st.constVars st.pendingCapVars val with
+                    | some c => (st.isolatedCaps.filter (·.1 != orig)).push (orig, c)
+                    | none => st.isolatedCaps
+                  else st.isolatedCaps
+              | none => st.isolatedCaps
+            if exprIsFpBumpRhs st.fpAliases st.smallVars st.constVars st.bumpVars val then
+              { st with fpAliases := #[], bumpVars := #[],
+                        pendingOrigin := none, pendingCapVars := #[], isolatedCaps := nextCaps }
+            else
+              let nextBefore := mergeStringArrays st.beforeRewind st.liveOrigins
+              { st with beforeRewind := nextBefore, fpAliases := #[], bumpVars := #[],
+                        pendingOrigin := none, pendingCapVars := #[], isolatedCaps := nextCaps }
+        | .mstore (.literal off) _ =>
+            if off < 0x60 && off + 32 > 0x40 then
+              let nextBefore := mergeStringArrays st.beforeRewind st.liveOrigins
+              { st with beforeRewind := nextBefore, fpAliases := #[], bumpVars := #[],
+                        pendingOrigin := none, pendingCapVars := #[] }
+            else
+              { st with pendingOrigin := none, pendingCapVars := #[] }
+        | .mstore _ _ | .calldatacopy _ _ _ | .returndataCopy _ _ _ =>
+            { st with pendingOrigin := none, pendingCapVars := #[] }
+        | .ite _ yes no =>
+            let branchEntry := { st with pendingOrigin := none, pendingCapVars := #[] }
+            let rYes := scanArenaRewindsAux epochBumpBindings fuel branchEntry yes
+            let rNo := scanArenaRewindsAux epochBumpBindings fuel branchEntry no
+            let yesTerm := stmtListAlwaysTerminatesAux 256 yes
+            let noTerm := stmtListAlwaysTerminatesAux 256 no
+            let mergedCaps := mergeIsolatedCaps st.seenOrigins rYes.seenOrigins rNo.seenOrigins
+              rYes.isolatedCaps rNo.isolatedCaps
+            let mergedSeen := mergeStringArrays rYes.seenOrigins rNo.seenOrigins
+            let mergedPairs := mergeStringPairs rYes.rewindPairs rNo.rewindPairs
+            if yesTerm && !noTerm then
+              { rNo with rewindPairs := mergedPairs, seenOrigins := mergedSeen,
+                         isolatedCaps := mergedCaps, pendingOrigin := none, pendingCapVars := #[] }
+            else if noTerm && !yesTerm then
+              { rYes with rewindPairs := mergedPairs, seenOrigins := mergedSeen,
+                          isolatedCaps := mergedCaps, pendingOrigin := none, pendingCapVars := #[] }
+            else
+              { liveOrigins := mergeStringArrays rYes.liveOrigins rNo.liveOrigins
+                beforeRewind := mergeStringArrays rYes.beforeRewind rNo.beforeRewind
+                rewindPairs := mergedPairs
+                fpAliases := rYes.fpAliases.filter rNo.fpAliases.contains
+                smallVars := rYes.smallVars.filter rNo.smallVars.contains
+                bumpVars := intersectBumpMinVars rYes.bumpVars rNo.bumpVars
+                constVars := intersectConstVars rYes.constVars rNo.constVars
+                pendingOrigin := none
+                pendingCapVars := #[]
+                seenOrigins := mergedSeen
+                isolatedCaps := mergedCaps
+                inLoop := st.inLoop }
+        | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b =>
+            let entry0 := { st with fpAliases := #[], smallVars := #[], bumpVars := #[],
+                                    constVars := #[], pendingOrigin := none, pendingCapVars := #[],
+                                    inLoop := true }
+            let p1 := scanArenaRewindsAux epochBumpBindings fuel entry0 b
+            let entry1 := { p1 with fpAliases := #[], smallVars := #[], bumpVars := #[],
+                                    constVars := #[], pendingOrigin := none, pendingCapVars := #[],
+                                    inLoop := true }
+            let p2 := scanArenaRewindsAux epochBumpBindings fuel entry1 b
+            { p2 with fpAliases := #[], smallVars := #[], bumpVars := #[], constVars := #[],
+                      pendingOrigin := none, pendingCapVars := #[], inLoop := st.inLoop }
+        | .unsafeBlock _ b => scanArenaRewindsAux epochBumpBindings fuel st b
+        | .matchAdt _ _ branches =>
+            let entry := { st with fpAliases := #[], bumpVars := #[], constVars := #[],
+                                   pendingOrigin := none, pendingCapVars := #[] }
+            branches.foldl (fun acc (_, _, b) =>
+              let r := scanArenaRewindsAux epochBumpBindings fuel entry b
+              { acc with
+                liveOrigins := mergeStringArrays acc.liveOrigins r.liveOrigins
+                beforeRewind := mergeStringArrays acc.beforeRewind r.beforeRewind
+                rewindPairs := mergeStringPairs acc.rewindPairs r.rewindPairs
+                seenOrigins := mergeStringArrays acc.seenOrigins r.seenOrigins
+                isolatedCaps := mergeIsolatedCaps st.seenOrigins acc.seenOrigins r.seenOrigins
+                  acc.isolatedCaps r.isolatedCaps
+                fpAliases := #[], smallVars := #[], bumpVars := #[], constVars := #[],
+                pendingOrigin := none, pendingCapVars := #[] }) entry
+        | _ => st
+      scanArenaRewindsAux epochBumpBindings fuel st1 rest
+
+private def collectArenaStoreSitesAux : Nat → List Stmt → Array (Expr × Expr)
+  | 0, _ => #[]
+  | _ + 1, [] => #[]
+  | fuel + 1, s :: rest =>
+      let here := match s with
+        | .mstore (.literal off) val => if off < 0x80 then #[] else #[(.literal off, val)]
+        | .mstore addr val => #[(addr, val)]
+        | .ite _ yes no =>
+            collectArenaStoreSitesAux fuel yes ++ collectArenaStoreSitesAux fuel no
+        | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b | .unsafeBlock _ b =>
+            collectArenaStoreSitesAux fuel b
+        | .matchAdt _ _ branches =>
+            branches.foldl (fun acc (_, _, b) => acc ++ collectArenaStoreSitesAux fuel b) #[]
+        | _ => #[]
+      here ++ collectArenaStoreSitesAux fuel rest
+
+private def exprOriginsAux (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) : Nat → Expr → Array ArenaSlot
+  | 0, _ => #[]
+  | _ + 1, .localVar b => (varOrigins.find? (·.1 == b)).map Prod.snd |>.getD #[]
+  | fuel + 1, .add a b =>
+      match constLitVal? allBindings 16 b, constLitVal? allBindings 16 a with
+      | some k, _ =>
+          (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel a).map
+            fun (o, off?) => (o, off?.map (· + k))
+      | none, some k =>
+          (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel b).map
+            fun (o, off?) => (o, off?.map (· + k))
+      | none, none =>
+          let oa := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel a
+          let ob := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel b
+          mergeSlotArrays (oa.map fun (o, _) => (o, none)) (ob.map fun (o, _) => (o, none))
+  | fuel + 1, .bitAnd a b =>
+      let isFullMask : Expr → Bool
+        | .literal m => m == 2 ^ 256 - 1
+        | .bitNot (.literal 0) => true
+        | _ => false
+      if isFullMask b then
+        exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel a
+      else if isFullMask a then
+        exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel b
+      else if isArenaAlignMask b then
+        (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel a).map
+          fun (o, _) => (o, none)
+      else if isArenaAlignMask a then
+        (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel b).map
+          fun (o, _) => (o, none)
+      else #[]
+  | fuel + 1, .bitOr a b =>
+      let oa := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel a
+      let ob := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel b
+      if b matches .literal 0 then oa
+      else if a matches .literal 0 then ob
+      else mergeSlotArrays (oa.map fun (o, _) => (o, none)) (ob.map fun (o, _) => (o, none))
+  | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
+      if k == k' && 1 ≤ k && k ≤ 5 then
+        (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel inner).map
+          fun (o, _) => (o, none)
+      else #[]
+  | fuel + 1, .ite _ y n =>
+      mergeSlotArrays
+        (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel y)
+        (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel n)
+  | _ + 1, .mload (.literal _) => #[]
+  | fuel + 1, .mload addr =>
+      let aOrigs := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel addr
+      if aOrigs.isEmpty then #[]
+      else
+        storeSites.foldl (fun acc (sAddr, sVal) =>
+          let sOrigs := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel sAddr
+          if slotArraysMayOverlap isolatedCaps rewindPairs aOrigs sOrigs then
+            mergeSlotArrays acc
+              (exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs fuel sVal)
+          else acc) #[]
+  | _, _ => #[]
+
+private def computeArenaOrigins (allBindings : List (String × Expr))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) : Array (String × Array ArenaSlot) := Id.run do
+  let mut allNames : Array String := #[]
+  let mut fpSeeds : Array String := #[]
+  for (lhs, rhs) in allBindings do
+    unless allNames.contains lhs do
+      allNames := allNames.push lhs
+    if rhs matches .mload (.literal 64) then
+      unless fpSeeds.contains lhs do
+        fpSeeds := fpSeeds.push lhs
+  let mut varOrigins : Array (String × Array ArenaSlot) :=
+    allNames.map fun b => (b, if fpSeeds.contains b then #[(b, some 0)] else #[])
+  let maxIter := 2 * allNames.size * (fpSeeds.size + 1) + 4
+  for _ in [:maxIter] do
+    let prev := varOrigins
+    for (lhs, rhs) in allBindings do
+      unless rhs matches .mload (.literal 64) do
+        let addSlots := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 rhs
+        if !addSlots.isEmpty then
+          varOrigins := varOrigins.map fun (b, cur) =>
+            if b == lhs then (b, mergeSlotArrays cur addSlots) else (b, cur)
+    if varOrigins == prev then break
+  return varOrigins
+
+private def isCleanArenaCandidateExprAux (cands : Array String) : Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .literal 0 => true
+  | _ + 1, .localVar name => cands.contains name
+  | fuel + 1, .ite _ yes no =>
+      isCleanArenaCandidateExprAux cands fuel yes && isCleanArenaCandidateExprAux cands fuel no
+  | fuel + 1, e => exprIsArenaPtrAux cands fuel e
+
+private def exprMaySeedArenaAux (seeded : Array String) : Nat → Expr → Bool
+  | 0, _ => false
+  | fuel + 1, .ite _ yes no =>
+      exprMaySeedArenaAux seeded fuel yes || exprMaySeedArenaAux seeded fuel no
+  | fuel + 1, e => exprIsArenaPtrAux seeded fuel e
+
+/-- Compute verified arena-pointer bindings `(arenaOrNullCands, seededArenaBindings)` via a
+slot-aware two-stage fixpoint over `allBindings` and `storeSites`:
+1. Greatest fixpoint `cands` of bindings whose every assignment is `.literal 0`, self-copy, an
+   arena-pointer expression over `cands`, or a memory load from strictly-contained slots whose
+   every potentially overlapping store writes a clean `cands` value at the exact same slot offset
+   (rejecting forged scalars, unbumped/out-of-bounds/rewound overwrites, and misaligned partial
+   overlaps).
+2. Least fixpoint `seeded ⊆ cands` of bindings with at least one assignment seeded from
+   `mload(0x40)` or from a memory slot with at least one seeded pointer store. -/
+private def computeArenaBindingsFull (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) : Array String × Array String := Id.run do
+  let isSelfVar (b : String) : Expr → Bool
+    | .localVar r => r == b
+    | _ => false
+  let getOrigs (e : Expr) : Array ArenaSlot :=
+    exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 e
+  let mut allNames : Array String := #[]
+  for (lhs, _) in allBindings do
+    unless allNames.contains lhs do
+      allNames := allNames.push lhs
+  let mut cands := allNames
+  for _ in [:allNames.size + 1] do
+    let before := cands.size
+    cands := cands.filter fun b =>
+      allBindings.all fun (lhs, rhs) =>
+        if lhs != b || isSelfVar b rhs then true
+        else match rhs with
+          | .mload (.literal 64) => true
+          | .mload addr =>
+              if !exprIsArenaPtrAux cands 256 addr then false
+              else
+                let aOrigs := getOrigs addr
+                if aOrigs.isEmpty || !aOrigs.all (slotStrictlyContained isolatedCaps) then false
+                else
+                  let overlapping := storeSites.filter fun (sAddr, _) =>
+                    let sOrigs := getOrigs sAddr
+                    sOrigs.isEmpty || slotArraysMayOverlap isolatedCaps rewindPairs aOrigs sOrigs
+                  !overlapping.isEmpty &&
+                    overlapping.all fun (sAddr, sVal) =>
+                      let sOrigs := getOrigs sAddr
+                      !sOrigs.isEmpty &&
+                        sOrigs.all (slotStrictlyContained isolatedCaps) &&
+                        aOrigs.all (fun aSlot =>
+                          sOrigs.all fun sSlot =>
+                            !slotsMayOverlap isolatedCaps rewindPairs aSlot sSlot ||
+                              aSlot == sSlot) &&
+                        isCleanArenaCandidateExprAux cands 256 sVal
+          | _ => isCleanArenaCandidateExprAux cands 256 rhs
+    if cands.size == before then break
+  let mut seeded : Array String := #[]
+  for _ in [:cands.size + 1] do
+    let before := seeded.size
+    for (lhs, rhs) in allBindings do
+      if cands.contains lhs && !seeded.contains lhs then
+        let ok := match rhs with
+          | .mload (.literal 64) => true
+          | .mload addr =>
+              exprIsArenaPtrAux seeded 256 addr &&
+                let aOrigs := getOrigs addr
+                !aOrigs.isEmpty && aOrigs.all (slotStrictlyContained isolatedCaps) &&
+                  storeSites.any fun (sAddr, sVal) =>
+                    let sOrigs := getOrigs sAddr
+                    sOrigs.any (fun sSlot => aOrigs.contains sSlot) &&
+                      exprMaySeedArenaAux seeded 256 sVal
+          | _ => exprMaySeedArenaAux seeded 256 rhs
+        if ok then
+          seeded := seeded.push lhs
+    if seeded.size == before then break
+  return (cands, seeded)
+
+def computeArenaBindings (allBindings : List (String × Expr)) : Array String :=
+  (computeArenaBindingsFull allBindings #[] #[] #[] #[]).2
+
+/-- Bindings whose every assignment in `allBindings` is `Expr.calldatasize` (or a copy of another
+such binding), seeded by `Expr.calldatasize`. -/
+def computeCalldataSizeBindings (allBindings : List (String × Expr)) : Array String := Id.run do
+  let isCds : Expr → Bool
+    | .calldatasize => true
+    | _ => false
+  let mut allNames : Array String := #[]
+  for (lhs, _) in allBindings do
+    unless allNames.contains lhs do
+      allNames := allNames.push lhs
+  let mut cands := allNames
+  for _ in [:allNames.size + 1] do
+    let before := cands.size
+    cands := cands.filter fun b =>
+      allBindings.all fun (lhs, rhs) =>
+        lhs != b || isCds rhs ||
+          (match rhs with | .localVar other => cands.contains other | _ => false)
+    if cands.size == before then break
+  let mut seeded : Array String := #[]
+  for _ in [:cands.size + 1] do
+    let before := seeded.size
+    for (lhs, rhs) in allBindings do
+      let ok := isCds rhs ||
+        (match rhs with | .localVar other => seeded.contains other | _ => false)
+      if cands.contains lhs && !seeded.contains lhs && ok then
+        seeded := seeded.push lhs
+    if seeded.size == before then break
+  return seeded
+
+private def arenaOpKey : Expr → Nat × String
+  | .localVar b => (0, b)
+  | .literal n => (1, toString n)
+  | .param p => (2, p)
+  | _ => (3, "")
+
+private abbrev ArenaBoundKey := Bool × String
+
+private def arenaBoundKey : Expr → Option ArenaBoundKey
+  | .localVar b => some (false, b)
+  | .param p => some (true, p)
+  | .bitAnd a (.literal m) | .bitAnd (.literal m) a =>
+      if m == 2 ^ 256 - 1 then arenaBoundKey a else none
+  | _ => none
+
+private def mergeMinBounds (a b : Array (ArenaBoundKey × Nat)) : Array (ArenaBoundKey × Nat) := Id.run do
+  let mut out := a
+  for (k, vb) in b do
+    match out.find? (·.1 == k) with
+    | some (_, va) =>
+        let m := Nat.min va vb
+        out := out.map fun (x, v) => if x == k then (x, m) else (x, v)
+    | none => out := out.push (k, vb)
+  return out
+
+private def intersectMaxBounds (a b : Array (ArenaBoundKey × Nat)) : Array (ArenaBoundKey × Nat) :=
+  a.filterMap fun (k, va) =>
+    (b.find? (·.1 == k)).map fun (_, vb) => (k, Nat.max va vb)
+
+private def exprUpperBoundAux (bounds : Array (ArenaBoundKey × Nat))
+    (nonZeroKeys : Array ArenaBoundKey) : Nat → Expr → Option Nat
+  | 0, _ => none
+  | _ + 1, .literal k => if k ≤ maxArenaByteBound then some k else none
+  | _ + 1, .localVar b => (bounds.find? (·.1 == (false, b))).map Prod.snd
+  | _ + 1, .param p => (bounds.find? (·.1 == (true, p))).map Prod.snd
+  | fuel + 1, .bitAnd a b =>
+      match exprUpperBoundAux bounds nonZeroKeys fuel a,
+            exprUpperBoundAux bounds nonZeroKeys fuel b with
+      | some x, some y => some (Nat.min x y)
+      | some x, none => some x
+      | none, some y => some y
+      | none, none => none
+  | _ + 1, .mod _ (.literal m) =>
+      if 0 < m && m ≤ maxArenaByteBound + 1 then some (m - 1) else none
+  | fuel + 1, .div a (.literal d) =>
+      if d == 0 then none
+      else (exprUpperBoundAux bounds nonZeroKeys fuel a).map (· / d)
+  | fuel + 1, .shr (.literal k) a =>
+      if k ≥ 256 then some 0
+      else if k ≥ 240 then some (2 ^ (256 - k) - 1)
+      else (exprUpperBoundAux bounds nonZeroKeys fuel a).map (· / (2 ^ k))
+  | fuel + 1, .shl (.literal s) a =>
+      if s > 16 then none
+      else
+        (exprUpperBoundAux bounds nonZeroKeys fuel a).bind fun ua =>
+          let v := ua * (2 ^ s)
+          if v ≤ maxArenaByteBound then some v else none
+  | fuel + 1, .add a b | fuel + 1, .bitOr a b | fuel + 1, .bitXor a b =>
+      match exprUpperBoundAux bounds nonZeroKeys fuel a,
+            exprUpperBoundAux bounds nonZeroKeys fuel b with
+      | some ua, some ub => if ua + ub ≤ maxArenaByteBound then some (ua + ub) else none
+      | _, _ => none
+  | fuel + 1, .mul a b =>
+      match exprUpperBoundAux bounds nonZeroKeys fuel a,
+            exprUpperBoundAux bounds nonZeroKeys fuel b with
+      | some ua, some ub => if ua * ub ≤ maxArenaByteBound then some (ua * ub) else none
+      | _, _ => none
+  | fuel + 1, .sub a b =>
+      match a, b with
+      | .literal ma, .literal mb =>
+          if mb ≤ ma && ma - mb ≤ maxArenaByteBound then some (ma - mb) else none
+      | _, .literal 1 =>
+          if (arenaBoundKey a).any nonZeroKeys.contains then
+            (exprUpperBoundAux bounds nonZeroKeys fuel a).map fun ua =>
+              if ua == 0 then 0 else ua - 1
+          else none
+      | _, _ => none
+  | fuel + 1, .min a b =>
+      match exprUpperBoundAux bounds nonZeroKeys fuel a,
+            exprUpperBoundAux bounds nonZeroKeys fuel b with
+      | some ua, some ub => some (Nat.min ua ub)
+      | some ua, none => some ua
+      | none, some ub => some ub
+      | none, none => none
+  | fuel + 1, .max a b | fuel + 1, .ite _ a b =>
+      match exprUpperBoundAux bounds nonZeroKeys fuel a,
+            exprUpperBoundAux bounds nonZeroKeys fuel b with
+      | some ua, some ub => some (Nat.max ua ub)
+      | _, _ => none
+  | _ + 1, .eq _ _ | _ + 1, .lt _ _ | _ + 1, .gt _ _ | _ + 1, .le _ _ | _ + 1, .ge _ _
+  | _ + 1, .slt _ _ | _ + 1, .sgt _ _ | _ + 1, .logicalNot _
+  | _ + 1, .logicalAnd _ _ | _ + 1, .logicalOr _ _ => some 1
+  | _, _ => none
+
+private def condUpperBoundsAux (curBounds : Array (ArenaBoundKey × Nat))
+    (nonZeroKeys : Array ArenaBoundKey)
+    (boolUpper : Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat))) :
+    Nat → Expr → Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat)
+  | 0, _ => (#[], #[])
+  | _ + 1, .localVar b =>
+      match boolUpper.find? fun (k, _, _) => k == b with
+      | some (_, tb, fb) => (tb, fb)
+      | none => (#[], #[])
+  | fuel + 1, .logicalNot inner =>
+      let (t, f) := condUpperBoundsAux curBounds nonZeroKeys boolUpper fuel inner
+      (f, t)
+  | fuel + 1, .logicalAnd a b =>
+      let (ta, _) := condUpperBoundsAux curBounds nonZeroKeys boolUpper fuel a
+      let (tb, _) := condUpperBoundsAux curBounds nonZeroKeys boolUpper fuel b
+      (mergeMinBounds ta tb, #[])
+  | fuel + 1, .logicalOr a b =>
+      let (ta, fa) := condUpperBoundsAux curBounds nonZeroKeys boolUpper fuel a
+      let (tb, fb) := condUpperBoundsAux curBounds nonZeroKeys boolUpper fuel b
+      (intersectMaxBounds ta tb, mergeMinBounds fa fb)
+  | _ + 1, .le x y | _ + 1, .ge y x =>
+      let t := match arenaBoundKey x, exprUpperBoundAux curBounds nonZeroKeys 16 y with
+        | some kx, some uy => #[(kx, uy)]
+        | _, _ => #[]
+      let f := match arenaBoundKey y, exprUpperBoundAux curBounds nonZeroKeys 16 x with
+        | some ky, some ux => if 0 < ux then #[(ky, ux - 1)] else #[]
+        | _, _ => #[]
+      (t, f)
+  | _ + 1, .lt x y | _ + 1, .gt y x =>
+      let t := match arenaBoundKey x, exprUpperBoundAux curBounds nonZeroKeys 16 y with
+        | some kx, some uy => if 0 < uy then #[(kx, uy - 1)] else #[]
+        | _, _ => #[]
+      let f := match arenaBoundKey y, exprUpperBoundAux curBounds nonZeroKeys 16 x with
+        | some ky, some ux => #[(ky, ux)]
+        | _, _ => #[]
+      (t, f)
+  | _ + 1, .eq x y =>
+      let t1 := match arenaBoundKey x, exprUpperBoundAux curBounds nonZeroKeys 16 y with
+        | some kx, some uy => #[(kx, uy)]
+        | _, _ => #[]
+      let t2 := match arenaBoundKey y, exprUpperBoundAux curBounds nonZeroKeys 16 x with
+        | some ky, some ux => #[(ky, ux)]
+        | _, _ => #[]
+      (mergeMinBounds t1 t2, #[])
+  | _, _ => (#[], #[])
+
+private def condNonZeroKeys (e : Expr) : Array ArenaBoundKey × Array ArenaBoundKey :=
+  match e with
+  | .lt (.literal 0) x | .gt x (.literal 0) =>
+      match arenaBoundKey x with | some kx => (#[kx], #[]) | none => (#[], #[])
+  | .eq x (.literal 0) | .eq (.literal 0) x | .le x (.literal 0) | .ge (.literal 0) x =>
+      match arenaBoundKey x with | some kx => (#[], #[kx]) | none => (#[], #[])
+  | _ => (#[], #[])
+
+private def stmtAssignedVarNamesAux : Nat → List Stmt → Array String
+  | 0, _ => #[]
+  | _ + 1, [] => #[]
+  | fuel + 1, s :: rest =>
+      let here := match s with
+        | .letVar b _ | .assignVar b _ => #[b]
+        | .internalCallAssign bs _ _ | .externalCallBind bs _ _ => bs.toArray
+        | .tryExternalCallBind okB bs _ _ => bs.toArray.push okB
+        | .ite _ y n => stmtAssignedVarNamesAux fuel y ++ stmtAssignedVarNamesAux fuel n
+        | .forEach v _ b | .forEachSetBit v _ b | .forEachWhile v _ _ b =>
+            #[v] ++ stmtAssignedVarNamesAux fuel b
+        | .unsafeBlock _ b => stmtAssignedVarNamesAux fuel b
+        | .matchAdt _ _ branches =>
+            branches.foldl (fun acc (_, vs, b) => acc ++ vs.toArray ++ stmtAssignedVarNamesAux fuel b) #[]
+        | _ => #[]
+      here ++ stmtAssignedVarNamesAux fuel rest
+
+private def stmtListGrowsArenaAux (arenaBindings : Array String) : Nat → List Stmt → Bool
+  | 0, _ => true
+  | _ + 1, [] => false
+  | fuel + 1, s :: rest =>
+      let hasAdd : Expr → Bool := fun e => e.anyDeep fun | .add _ _ => true | _ => false
+      let here := match s with
+        | .mstore (.literal 64) _ => true
+        | .letVar b rhs | .assignVar b rhs => arenaBindings.contains b && hasAdd rhs
+        | .ite _ y n =>
+            stmtListGrowsArenaAux arenaBindings fuel y || stmtListGrowsArenaAux arenaBindings fuel n
+        | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b | .unsafeBlock _ b =>
+            stmtListGrowsArenaAux arenaBindings fuel b
+        | .matchAdt _ _ branches =>
+            branches.any fun (_, _, b) => stmtListGrowsArenaAux arenaBindings fuel b
+        | _ => false
+      here || stmtListGrowsArenaAux arenaBindings fuel rest
+
+private def extractGuardedArenaVar (arenaBindings : Array String) : Expr → Option String
+  | .localVar v => if arenaBindings.contains v then some v else none
+  | .bitAnd a b =>
+      if isArenaAlignMask b then extractGuardedArenaVar arenaBindings a
+      else if isArenaAlignMask a then extractGuardedArenaVar arenaBindings b
+      else none
+  | _ => none
+
+/-- Forward MUST-non-null & upper-bound state tracking arena bindings, exact `(orig, byteOff)`
+pointer slots, and non-negative scalar upper bounds `≤ 65536` on ALL paths reaching the current
+program point. -/
+private structure ArenaMustState where
+  mustNonNull : Array String := #[]
+  mustPtrSlots : Array (String × Nat) := #[]
+  boolGuards : Array (String × Array String × Array String) := #[]
+  varUpperBounds : Array (ArenaBoundKey × Nat) := #[]
+  nonZeroKeys : Array ArenaBoundKey := #[]
+  boolUpperBounds : Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat)) := #[]
+  boolCopies : Array (String × String) := #[]
+  fpAliases : Array String := #[]
+  smallVars : Array String := #[]
+  constVars : Array (String × Nat) := #[]
+  bumpVars : Array (String × Nat) := #[]
+  fpDirty : Bool := false
+  unseededKeys : Array (Nat × String) := #[]
+  badLenKeys : Array (Nat × String) := #[]
+  exhausted : Bool := false
+  deriving Inhabited
+
+private def condNonNullGuardsAux (arenaBindings : Array String)
+    (boolGuards : Array (String × Array String × Array String)) :
+    Nat → Expr → Array String × Array String
+  | 0, _ => (#[], #[])
+  | _ + 1, .localVar b =>
+      let (t0, f0) := match boolGuards.find? fun (k, _, _) => k == b with
+        | some (_, tv, fv) => (tv, fv)
+        | none => (#[], #[])
+      let t1 := if arenaBindings.contains b then mergeStringArrays t0 #[b] else t0
+      (t1, f0)
+  | fuel + 1, .logicalNot inner =>
+      let (t, f) := condNonNullGuardsAux arenaBindings boolGuards fuel inner
+      (f, t)
+  | fuel + 1, .logicalAnd a b =>
+      let (ta, _) := condNonNullGuardsAux arenaBindings boolGuards fuel a
+      let (tb, _) := condNonNullGuardsAux arenaBindings boolGuards fuel b
+      (mergeStringArrays ta tb, #[])
+  | fuel + 1, .logicalOr a b =>
+      let (ta, fa) := condNonNullGuardsAux arenaBindings boolGuards fuel a
+      let (tb, fb) := condNonNullGuardsAux arenaBindings boolGuards fuel b
+      (ta.filter tb.contains, mergeStringArrays fa fb)
+  | _ + 1, .eq a (.literal 0) | _ + 1, .eq (.literal 0) a
+  | _ + 1, .le a (.literal 0) | _ + 1, .ge (.literal 0) a =>
+      match extractGuardedArenaVar arenaBindings a with
+      | some v => (#[], #[v])
+      | none => (#[], #[])
+  | _ + 1, .gt a (.literal 0) | _ + 1, .lt (.literal 0) a =>
+      match extractGuardedArenaVar arenaBindings a with
+      | some v => (#[v], #[])
+      | none => (#[], #[])
+  | _, _ => (#[], #[])
+
+private def exprMustBeArenaPtrAux (arenaBindings : Array String)
+    (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String))
+    (st : ArenaMustState) : Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .mload (.literal 64) => true
+  | fuel + 1, .mload addr =>
+      exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel addr &&
+        let aOrigs := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 addr
+        !aOrigs.isEmpty && aOrigs.all fun (o, off?) =>
+          slotStrictlyContained isolatedCaps (o, off?) &&
+            match off? with
+            | some off => st.mustPtrSlots.contains (o, off)
+            | none => false
+  | _ + 1, .localVar name =>
+      arenaBindings.contains name && st.mustNonNull.contains name
+  | fuel + 1, .add a b =>
+      (exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel a &&
+        (exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 b).isSome) ||
+      (exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel b &&
+        (exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 a).isSome)
+  | fuel + 1, .bitAnd a b =>
+      (exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel a &&
+        isArenaAlignMask b) ||
+      (isArenaAlignMask a &&
+        exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel b)
+  | fuel + 1, .bitOr a b =>
+      (exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel a &&
+        (exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 b).isSome) ||
+      ((exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 a).isSome &&
+        exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel b)
+  | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
+      k == k' && 1 ≤ k && k ≤ 5 &&
+        exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel inner
+  | fuel + 1, .ite _ yes no =>
+      exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel yes &&
+      exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites isolatedCaps rewindPairs st fuel no
+  | _ + 1, _ => false
+
+private def joinBoolGuards (condAliases : Array String) (condTrue condFalse : Array String)
+    (yesAssigned noAssigned : Array String) (yesIsEmpty noIsEmpty : Bool)
+    (preYes preNo : Array (String × Array String × Array String)) :
+    Array (String × Array String × Array String) := Id.run do
+  let mut keys : Array String := #[]
+  for (k, _, _) in preYes do
+    unless keys.contains k do keys := keys.push k
+  for (k, _, _) in preNo do
+    unless keys.contains k do keys := keys.push k
+  for k in condAliases do
+    unless keys.contains k do keys := keys.push k
+  let mut out : Array (String × Array String × Array String) := #[]
+  for k in keys do
+    let (ty, fy) := match preYes.find? (fun (x, _, _) => x == k) with
+      | some (_, t, f) => (t, f)
+      | none => (#[], #[])
+    let (tn, fn) := match preNo.find? (fun (x, _, _) => x == k) with
+      | some (_, t, f) => (t, f)
+      | none => (#[], #[])
+    let tJoined :=
+      if noIsEmpty && condAliases.contains k then
+        mergeStringArrays (condTrue.filter (!yesAssigned.contains ·)) ty
+      else
+        ty.filter tn.contains
+    let fJoined :=
+      if yesIsEmpty && condAliases.contains k then
+        mergeStringArrays (condFalse.filter (!noAssigned.contains ·)) fn
+      else
+        fy.filter fn.contains
+    if !tJoined.isEmpty || !fJoined.isEmpty then
+      out := out.push (k, tJoined, fJoined)
+  return out
+
+private def joinBoolUpperBounds (condAliases : Array String)
+    (condTrueB condFalseB : Array (ArenaBoundKey × Nat))
+    (yesAssigned noAssigned : Array String) (yesIsEmpty noIsEmpty : Bool)
+    (preYes preNo : Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat))) :
+    Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat)) := Id.run do
+  let mut keys : Array String := #[]
+  for (k, _, _) in preYes do
+    unless keys.contains k do keys := keys.push k
+  for (k, _, _) in preNo do
+    unless keys.contains k do keys := keys.push k
+  for k in condAliases do
+    unless keys.contains k do keys := keys.push k
+  let mut out : Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat)) := #[]
+  for k in keys do
+    let (ty, fy) := match preYes.find? (fun (x, _, _) => x == k) with
+      | some (_, t, f) => (t, f)
+      | none => (#[], #[])
+    let (tn, fn) := match preNo.find? (fun (x, _, _) => x == k) with
+      | some (_, t, f) => (t, f)
+      | none => (#[], #[])
+    let tJoined :=
+      if noIsEmpty && condAliases.contains k then
+        mergeMinBounds (condTrueB.filter fun ((isP, vn), _) => isP || !yesAssigned.contains vn) ty
+      else
+        intersectMaxBounds ty tn
+    let fJoined :=
+      if yesIsEmpty && condAliases.contains k then
+        mergeMinBounds (condFalseB.filter fun ((isP, vn), _) => isP || !noAssigned.contains vn) fn
+      else
+        intersectMaxBounds fy fn
+    if !tJoined.isEmpty || !fJoined.isEmpty then
+      out := out.push (k, tJoined, fJoined)
+  return out
+
+private def collectUnseededArenaOpsAux (arenaBindings fpSaves epochBumpBindings : Array String)
+    (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String)) :
+    Nat → ArenaMustState → List Stmt → ArenaMustState
+  | 0, st, _ => { st with exhausted := true }
+  | _ + 1, st, [] => st
+  | fuel + 1, st, s :: rest =>
+      let mustPtr (cur : ArenaMustState) (e : Expr) : Bool :=
+        exprMustBeArenaPtrAux arenaBindings allBindings varOrigins storeSites
+          isolatedCaps rewindPairs cur 128 e
+      let getOrigs (e : Expr) : Array ArenaSlot :=
+        exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 e
+      let st1 : ArenaMustState := match s with
+        | .letVar b rhs | .assignVar b rhs =>
+            let badLoad := match rhs with
+              | .mload (.literal 64) =>
+                  if st.fpDirty then #[arenaOpKey (.literal 64)] else #[]
+              | .mload (.literal off) =>
+                  if off + 32 ≤ 0x80 then #[] else #[arenaOpKey (.literal off)]
+              | .mload addr =>
+                  if mustPtr st addr then #[] else #[arenaOpKey addr]
+              | _ => #[]
+            let strippedVars := st.mustNonNull.filter (· != b)
+            let nextVars :=
+              if arenaBindings.contains b && mustPtr st rhs then strippedVars.push b
+              else strippedVars
+            let nextSlotsOnAlloc :=
+              if rhs matches .mload (.literal 64) then
+                st.mustPtrSlots.filter fun (o2, _) => o2 != b
+              else st.mustPtrSlots
+            let cleanedGuards := st.boolGuards.filterMap fun (k, tv, fv) =>
+              if k == b then none
+              else
+                let tv' := tv.filter (· != b)
+                let fv' := fv.filter (· != b)
+                if tv'.isEmpty && fv'.isEmpty then none else some (k, tv', fv')
+            let (rhsTrue, rhsFalse) := condNonNullGuardsAux arenaBindings cleanedGuards 64 rhs
+            let nextGuards :=
+              if !rhsTrue.isEmpty || !rhsFalse.isEmpty then
+                cleanedGuards.push (b, rhsTrue, rhsFalse)
+              else cleanedGuards
+            let bk : ArenaBoundKey := (false, b)
+            let strippedUpper := st.varUpperBounds.filter (·.1 != bk)
+            let nextUpper := match exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 rhs with
+              | some ub => strippedUpper.push (bk, ub)
+              | none => strippedUpper
+            let nextNz :=
+              let baseNz := st.nonZeroKeys.filter (· != bk)
+              match rhs with
+              | .literal k => if k > 0 then baseNz.push bk else baseNz
+              | _ =>
+                  if (arenaBoundKey rhs).any st.nonZeroKeys.contains then baseNz.push bk
+                  else baseNz
+            let cleanedBoolUpper := st.boolUpperBounds.filterMap fun (k, tb, fb) =>
+              if k == b then none
+              else
+                let tb' := tb.filter (·.1 != bk)
+                let fb' := fb.filter (·.1 != bk)
+                if tb'.isEmpty && fb'.isEmpty then none else some (k, tb', fb')
+            let (rhsTb, rhsFb) :=
+              condUpperBoundsAux st.varUpperBounds st.nonZeroKeys cleanedBoolUpper 32 rhs
+            let nextBoolUpper :=
+              if !rhsTb.isEmpty || !rhsFb.isEmpty then
+                cleanedBoolUpper.push (b, rhsTb, rhsFb)
+              else cleanedBoolUpper
+            let baseCopies := st.boolCopies.filter fun (dst, src) => dst != b && src != b
+            let nextCopies := match rhs with
+              | .localVar r =>
+                  let trans := baseCopies.filterMap fun (dst, src) =>
+                    if dst == r then some (b, src) else none
+                  mergeStringPairs (baseCopies.push (b, r)) trans
+              | _ => baseCopies
+            let isStructAlloc := match s with
+              | .letVar _ _ => epochBumpBindings.contains b
+              | _ => false
+            let stFp :=
+              if isStructAlloc then { st with fpAliases := #[], bumpVars := #[] }
+              else st
+            let (nextFp, nextSmall, nextConst, nextBump) :=
+              if rhs matches .mload (.literal 64) then
+                (#[b], stFp.smallVars.filter (· != b), stFp.constVars.filter (·.1 != b), #[])
+              else
+                let isAlias := match rhs with
+                  | .localVar r => stFp.fpAliases.contains r
+                  | .bitAnd (.localVar r) (.literal m) | .bitAnd (.literal m) (.localVar r) =>
+                      m == 2 ^ 256 - 1 && stFp.fpAliases.contains r
+                  | _ => false
+                let bFp := stFp.fpAliases.filter (· != b)
+                let bSm := stFp.smallVars.filter (· != b)
+                let bCs := stFp.constVars.filter (·.1 != b)
+                let nextCs := match evalConstCapAux stFp.constVars 16 rhs with
+                  | some c => bCs.push (b, c)
+                  | none => bCs
+                let bBm := stFp.bumpVars.filter (·.1 != b)
+                let nextBm := match exprFpBumpMin? stFp.fpAliases stFp.smallVars stFp.constVars stFp.bumpVars rhs with
+                  | some d => bBm.push (b, d)
+                  | none => bBm
+                (if isAlias then bFp.push b else bFp,
+                 if exprIsSmallOffset stFp.smallVars 16 rhs then bSm.push b else bSm,
+                 nextCs,
+                 nextBm)
+            let allBad := st.unseededKeys ++ badLoad
+            { st with
+              mustNonNull := nextVars
+              mustPtrSlots := nextSlotsOnAlloc
+              boolGuards := nextGuards
+              varUpperBounds := nextUpper
+              nonZeroKeys := nextNz
+              boolUpperBounds := nextBoolUpper
+              boolCopies := nextCopies
+              fpAliases := nextFp
+              smallVars := nextSmall
+              constVars := nextConst
+              bumpVars := nextBump
+              unseededKeys := allBad }
+        | .mstore (.literal 64) val =>
+            let isSaved := match val with | .localVar b => fpSaves.contains b | _ => false
+            let bad := if isSaved || (!st.fpDirty && mustPtr st val) then #[] else #[arenaOpKey val]
+            let isBump := exprIsFpBumpRhs st.fpAliases st.smallVars st.constVars st.bumpVars val
+            let nextSlots := if isBump then st.mustPtrSlots else #[]
+            let allBad := st.unseededKeys ++ bad
+            { st with
+              mustPtrSlots := nextSlots
+              fpAliases := #[]
+              bumpVars := #[]
+              fpDirty := false
+              unseededKeys := allBad }
+        | .mstore (.literal off) _ =>
+            let overlapsFp := off < 0x60 && off + 32 > 0x40
+            let bad := if off + 32 ≤ 0x80 then #[] else #[arenaOpKey (.literal off)]
+            { st with
+              fpAliases := if overlapsFp then #[] else st.fpAliases
+              bumpVars := if overlapsFp then #[] else st.bumpVars
+              fpDirty := st.fpDirty || overlapsFp
+              unseededKeys := st.unseededKeys ++ bad }
+        | .mstore addr val =>
+            let bad := if mustPtr st addr then #[] else #[arenaOpKey addr]
+            let aOrigs := getOrigs addr
+            let killOverlapping (slots : Array (String × Nat)) : Array (String × Nat) :=
+              slots.filter fun (o2, off2) =>
+                !aOrigs.isEmpty &&
+                  !aOrigs.any fun s1 =>
+                    slotsMayOverlap isolatedCaps rewindPairs s1 (o2, some off2)
+            let nextSlots :=
+              if mustPtr st val then
+                match aOrigs.toList with
+                | [(orig, some off)] =>
+                    let filtered := killOverlapping st.mustPtrSlots
+                    if slotStrictlyContained isolatedCaps (orig, some off) &&
+                        !rewindPairs.any (fun (x, y) => x == orig || y == orig) &&
+                        !filtered.contains (orig, off) then
+                      filtered.push (orig, off)
+                    else filtered
+                | _ => killOverlapping st.mustPtrSlots
+              else killOverlapping st.mustPtrSlots
+            { st with mustPtrSlots := nextSlots, unseededKeys := st.unseededKeys ++ bad }
+        | .calldatacopy dst _ len =>
+            let bad := if mustPtr st dst then #[] else #[arenaOpKey dst]
+            let badLen :=
+              if (exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 len).isSome then #[]
+              else #[arenaOpKey len]
+            let dOrigs := getOrigs dst
+            let nextSlots := st.mustPtrSlots.filter fun (o2, off2) =>
+              !dOrigs.isEmpty &&
+                !dOrigs.any fun (do1, _) =>
+                  slotsMayOverlap isolatedCaps rewindPairs (do1, none) (o2, some off2)
+            { st with
+              mustPtrSlots := nextSlots
+              unseededKeys := st.unseededKeys ++ bad
+              badLenKeys := st.badLenKeys ++ badLen }
+        | .require cond _ | .requireError cond _ _ =>
+            let mergeBk (xs ys : Array ArenaBoundKey) : Array ArenaBoundKey :=
+              ys.foldl (fun acc x => if acc.contains x then acc else acc.push x) xs
+            let (tVars, _) := condNonNullGuardsAux arenaBindings st.boolGuards 64 cond
+            let (tUb, _) :=
+              condUpperBoundsAux st.varUpperBounds st.nonZeroKeys st.boolUpperBounds 32 cond
+            let (tNz, _) := condNonZeroKeys cond
+            { st with
+              mustNonNull := mergeStringArrays st.mustNonNull tVars
+              varUpperBounds := mergeMinBounds st.varUpperBounds tUb
+              nonZeroKeys := mergeBk st.nonZeroKeys tNz }
+        | .ite cond yes no =>
+            let mergeBk (xs ys : Array ArenaBoundKey) : Array ArenaBoundKey :=
+              ys.foldl (fun acc x => if acc.contains x then acc else acc.push x) xs
+            let (tVars, fVars) := condNonNullGuardsAux arenaBindings st.boolGuards 64 cond
+            let (tUb, fUb) :=
+              condUpperBoundsAux st.varUpperBounds st.nonZeroKeys st.boolUpperBounds 32 cond
+            let (tNz, fNz) := condNonZeroKeys cond
+            let yesEntry := { st with
+              mustNonNull := mergeStringArrays st.mustNonNull tVars
+              varUpperBounds := mergeMinBounds st.varUpperBounds tUb
+              nonZeroKeys := mergeBk st.nonZeroKeys tNz
+              unseededKeys := #[], badLenKeys := #[] }
+            let noEntry := { st with
+              mustNonNull := mergeStringArrays st.mustNonNull fVars
+              varUpperBounds := mergeMinBounds st.varUpperBounds fUb
+              nonZeroKeys := mergeBk st.nonZeroKeys fNz
+              unseededKeys := #[], badLenKeys := #[] }
+            let rYes := collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+              varOrigins storeSites isolatedCaps rewindPairs fuel yesEntry yes
+            let rNo := collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+              varOrigins storeSites isolatedCaps rewindPairs fuel noEntry no
+            let yesTerm := stmtListAlwaysTerminatesAux 256 yes
+            let noTerm := stmtListAlwaysTerminatesAux 256 no
+            let allBad := st.unseededKeys ++ rYes.unseededKeys ++ rNo.unseededKeys
+            let allBadLen := st.badLenKeys ++ rYes.badLenKeys ++ rNo.badLenKeys
+            let exh := st.exhausted || rYes.exhausted || rNo.exhausted
+            if yesTerm && !noTerm then
+              { rNo with unseededKeys := allBad, badLenKeys := allBadLen, exhausted := exh }
+            else if noTerm && !yesTerm then
+              { rYes with unseededKeys := allBad, badLenKeys := allBadLen, exhausted := exh }
+            else
+              let condAliases : Array String := match cond with
+                | .localVar cv =>
+                    #[cv] ++ st.boolCopies.filterMap fun (dst, src) =>
+                      if src == cv then some dst else none
+                | _ => #[]
+              let yesAsgn := stmtAssignedVarNamesAux 128 yes
+              let noAsgn := stmtAssignedVarNamesAux 128 no
+              let joinedCopies := rYes.boolCopies.filter rNo.boolCopies.contains
+              { mustNonNull := rYes.mustNonNull.filter rNo.mustNonNull.contains
+                mustPtrSlots := rYes.mustPtrSlots.filter rNo.mustPtrSlots.contains
+                boolGuards := joinBoolGuards condAliases tVars fVars yesAsgn noAsgn
+                  yes.isEmpty no.isEmpty rYes.boolGuards rNo.boolGuards
+                varUpperBounds := intersectMaxBounds rYes.varUpperBounds rNo.varUpperBounds
+                nonZeroKeys := rYes.nonZeroKeys.filter rNo.nonZeroKeys.contains
+                boolUpperBounds := joinBoolUpperBounds condAliases tUb fUb yesAsgn noAsgn
+                  yes.isEmpty no.isEmpty rYes.boolUpperBounds rNo.boolUpperBounds
+                boolCopies := joinedCopies
+                fpAliases := rYes.fpAliases.filter rNo.fpAliases.contains
+                smallVars := rYes.smallVars.filter rNo.smallVars.contains
+                constVars := intersectConstVars rYes.constVars rNo.constVars
+                bumpVars := intersectBumpMinVars rYes.bumpVars rNo.bumpVars
+                fpDirty := rYes.fpDirty || rNo.fpDirty
+                unseededKeys := allBad
+                badLenKeys := allBadLen
+                exhausted := exh }
+        | .forEach loopVar cnt loopBody
+        | .forEachSetBit loopVar cnt loopBody
+        | .forEachWhile loopVar cnt _ loopBody =>
+            let cond? : Option Expr := match s with
+              | .forEachWhile _ _ c _ => some c
+              | _ => none
+            let isSetBit := match s with | .forEachSetBit _ _ _ => true | _ => false
+            let cntUb? := exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 cnt
+            let loopGrowsBad :=
+              if stmtListGrowsArenaAux arenaBindings 128 loopBody then
+                match cntUb? with
+                | some u => !(u ≤ 256)
+                | none => true
+              else false
+            let bodyAsgn := stmtAssignedVarNamesAux 128 loopBody
+            let invUb0 := st.varUpperBounds.filter fun ((isP, vn), _) =>
+              isP || !bodyAsgn.contains vn
+            let invUb :=
+              if isSetBit then mergeMinBounds invUb0 #[((false, loopVar), 255)]
+              else match cntUb? with
+                | some u => mergeMinBounds invUb0 #[((false, loopVar), if u == 0 then 0 else u - 1)]
+                | none => invUb0
+            let invNz := st.nonZeroKeys.filter fun (isP, vn) =>
+              isP || !bodyAsgn.contains vn
+            let (invVars, invSlots, invDirty, invExh) := Id.run do
+              let mut iv := st.mustNonNull
+              let mut islots := st.mustPtrSlots
+              let mut idirty := st.fpDirty
+              let mut exh := false
+              for _ in [:st.mustNonNull.size + st.mustPtrSlots.size + 3] do
+                let entryV := match cond? with
+                  | some c => mergeStringArrays iv (condNonNullGuardsAux arenaBindings #[] 64 c).1
+                  | none => iv
+                let entryUb := match cond? with
+                  | some c => mergeMinBounds invUb (condUpperBoundsAux invUb invNz #[] 32 c).1
+                  | none => invUb
+                let r := collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+                  varOrigins storeSites isolatedCaps rewindPairs fuel
+                  { mustNonNull := entryV, mustPtrSlots := islots, fpDirty := idirty,
+                    varUpperBounds := entryUb, nonZeroKeys := invNz } loopBody
+                if r.exhausted then
+                  exh := true
+                  break
+                let nv := iv.filter r.mustNonNull.contains
+                let ns := islots.filter r.mustPtrSlots.contains
+                let nd := idirty || r.fpDirty
+                if nv.size == iv.size && ns.size == islots.size && nd == idirty then
+                  break
+                iv := nv
+                islots := ns
+                idirty := nd
+              return (iv, islots, idirty, exh)
+            let entryV := match cond? with
+              | some c => mergeStringArrays invVars (condNonNullGuardsAux arenaBindings #[] 64 c).1
+              | none => invVars
+            let entryUb := match cond? with
+              | some c => mergeMinBounds invUb (condUpperBoundsAux invUb invNz #[] 32 c).1
+              | none => invUb
+            let rCheck := collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+              varOrigins storeSites isolatedCaps rewindPairs fuel
+              { mustNonNull := entryV, mustPtrSlots := invSlots, fpDirty := invDirty,
+                varUpperBounds := entryUb, nonZeroKeys := invNz } loopBody
+            let afterUb := invUb0
+            { mustNonNull := invVars
+              mustPtrSlots := invSlots
+              boolGuards := #[]
+              varUpperBounds := afterUb
+              nonZeroKeys := invNz
+              boolUpperBounds := #[]
+              fpDirty := invDirty
+              unseededKeys := st.unseededKeys ++ rCheck.unseededKeys ++
+                (if loopGrowsBad then #[arenaOpKey cnt] else #[])
+              badLenKeys := st.badLenKeys ++ rCheck.badLenKeys
+              exhausted := st.exhausted || invExh || rCheck.exhausted }
+        | .unsafeBlock _ inner =>
+            collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+              varOrigins storeSites isolatedCaps rewindPairs fuel st inner
+        | .matchAdt _ _ branches =>
+            if branches.isEmpty then st
+            else
+              let rs := branches.map fun (_, _, b) =>
+                collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+                  varOrigins storeSites isolatedCaps rewindPairs fuel
+                  { st with unseededKeys := #[], badLenKeys := #[] } b
+              let r0 := rs[0]!
+              let joinedVars := rs.foldl (fun acc r => acc.filter r.mustNonNull.contains) r0.mustNonNull
+              let joinedSlots := rs.foldl (fun acc r => acc.filter r.mustPtrSlots.contains) r0.mustPtrSlots
+              let joinedUb := rs.foldl (fun acc r => intersectMaxBounds acc r.varUpperBounds) r0.varUpperBounds
+              let joinedNz := rs.foldl (fun acc r => acc.filter r.nonZeroKeys.contains) r0.nonZeroKeys
+              let joinedDirty := rs.foldl (fun acc r => acc || r.fpDirty) false
+              let allBad := rs.foldl (fun acc r => acc ++ r.unseededKeys) st.unseededKeys
+              let allBadLen := rs.foldl (fun acc r => acc ++ r.badLenKeys) st.badLenKeys
+              let exh := rs.foldl (fun acc r => acc || r.exhausted) st.exhausted
+              { mustNonNull := joinedVars, mustPtrSlots := joinedSlots, boolGuards := #[],
+                varUpperBounds := joinedUb, nonZeroKeys := joinedNz, boolUpperBounds := #[],
+                fpDirty := joinedDirty,
+                unseededKeys := allBad, badLenKeys := allBadLen, exhausted := exh }
+        | _ => st
+      collectUnseededArenaOpsAux arenaBindings fpSaves epochBumpBindings allBindings
+        varOrigins storeSites isolatedCaps rewindPairs fuel st1 rest
+
+/-- Check whether `e` contains any `Expr.mload (.literal 64)`. -/
+private def exprContainsFreePointerLoad (e : Expr) : Bool :=
+  e.anyDeep fun
+    | .mload (.literal 64) => true
+    | _ => false
+
+/-- Check whether `stmts` reads `mload(0x40)` outside an admitted arena/save `letVar` binding
+or executes `Stmt.emit` (which writes event signature/unindexed words directly at `mload(64)`
+without advancing `0x40` in compiled Yul). -/
+private def stmtListHasNonArenaFreePointerLoadAux (allowed : Array String) : Nat → List Stmt → Bool
+  | 0, _ => true
+  | _ + 1, [] => false
+  | fuel + 1, s :: rest =>
+      let here := match s with
+        | .emit _ _ | .rawLog _ _ _ => true
+        | .letVar b (.mload (.literal 64)) => !allowed.contains b
+        | .letVar _ e | .assignVar _ e | .return e | .returnCodeData e
+        | .require e _ | .panicCode e | .setStorage _ e | .setStorageAddr _ e
+        | .setImmutable _ e | .setStorageWord _ _ e | .storageArrayPush _ e =>
+            exprContainsFreePointerLoad e
+        | .requireError cond _ args =>
+            exprContainsFreePointerLoad cond || args.any exprContainsFreePointerLoad
+        | .revertError _ args | .internalCall _ args | .internalCallAssign _ _ args
+        | .externalCallBind _ _ args | .tryExternalCallBind _ _ _ args =>
+            args.any exprContainsFreePointerLoad
+        | .mstore a b | .tstore a b | .revertMemory a b =>
+            exprContainsFreePointerLoad a || exprContainsFreePointerLoad b
+        | .calldatacopy a b c | .returndataCopy a b c =>
+            exprContainsFreePointerLoad a || exprContainsFreePointerLoad b ||
+              exprContainsFreePointerLoad c
+        | .setMapping _ k v | .setMappingUint _ k v | .setStorageArrayElement _ k v =>
+            exprContainsFreePointerLoad k || exprContainsFreePointerLoad v
+        | .setMappingWord _ k _ v | .setMappingPackedWord _ k _ _ v | .setStructMember _ k _ v =>
+            exprContainsFreePointerLoad k || exprContainsFreePointerLoad v
+        | .setMappingChain _ ks v =>
+            ks.any exprContainsFreePointerLoad || exprContainsFreePointerLoad v
+        | .setMapping2 _ k1 k2 v =>
+            exprContainsFreePointerLoad k1 || exprContainsFreePointerLoad k2 ||
+              exprContainsFreePointerLoad v
+        | .setMapping2Word _ k1 k2 _ v | .setStructMember2 _ k1 k2 _ v =>
+            exprContainsFreePointerLoad k1 || exprContainsFreePointerLoad k2 ||
+              exprContainsFreePointerLoad v
+        | .returnValues es | .ecm _ es => es.any exprContainsFreePointerLoad
+        | .ite cond yes no =>
+            exprContainsFreePointerLoad cond ||
+              stmtListHasNonArenaFreePointerLoadAux allowed fuel yes ||
+              stmtListHasNonArenaFreePointerLoadAux allowed fuel no
+        | .forEach _ cnt body | .forEachSetBit _ cnt body =>
+            exprContainsFreePointerLoad cnt ||
+              stmtListHasNonArenaFreePointerLoadAux allowed fuel body
+        | .forEachWhile _ cnt cond body =>
+            exprContainsFreePointerLoad cnt || exprContainsFreePointerLoad cond ||
+              stmtListHasNonArenaFreePointerLoadAux allowed fuel body
+        | .unsafeBlock _ body => stmtListHasNonArenaFreePointerLoadAux allowed fuel body
+        | .matchAdt _ _ branches =>
+            branches.any fun (_, _, b) => stmtListHasNonArenaFreePointerLoadAux allowed fuel b
+        | _ => false
+      here || stmtListHasNonArenaFreePointerLoadAux allowed fuel rest
+
+private structure StructArenaHazardState where
+  seenArenaOp : Bool := false
+  liveOrigins : Array String := #[]
+  rewoundOrigins : Array String := #[]
+  originsBeforeStruct : Array String := #[]
+  rewoundBeforeStruct : Array String := #[]
+  postArenaStructVars : Array String := #[]
+  deadStructVars : Array String := #[]
+  fpAliases : Array String := #[]
+  smallVars : Array String := #[]
+  constVars : Array (String × Nat) := #[]
+  bumpVars : Array (String × Nat) := #[]
+  violatedDeadStruct : Bool := false
+
+private def stmtMentionsDeadStructVars (dead : Array String) (s : Stmt) : Bool :=
+  if dead.isEmpty then false
+  else
+    let m (e : Expr) : Bool := e.anyDeep fun
+      | .localVar name => dead.contains name
+      | _ => false
+    let boundHit := match s with
+      | .letVar b _ | .assignVar b _ | .returnBytes b | .returnArray b
+      | .returnStorageWords b => dead.contains b
+      | .internalCallAssign bs _ _ | .externalCallBind bs _ _ => bs.any dead.contains
+      | .tryExternalCallBind okB bs _ _ => dead.contains okB || bs.any dead.contains
+      | .forEach v _ _ | .forEachSetBit v _ _ | .forEachWhile v _ _ _ => dead.contains v
+      | .matchAdt scr _ _ => dead.contains scr
+      | _ => false
+    boundHit || s.directMetadata.subexpressions.any m
+
+private def scanStructArenaHazardsAux (flatStructAllocs : Array (String × Array String))
+    (allStructMemberVars : Array String) :
+    Nat → StructArenaHazardState → List Stmt → StructArenaHazardState
+  | 0, st, _ => { st with violatedDeadStruct := true }
+  | _ + 1, st, [] => st
+  | fuel + 1, st, s :: rest =>
+      let deadHit := stmtMentionsDeadStructVars st.deadStructVars s
+      let st0 := { st with violatedDeadStruct := st.violatedDeadStruct || deadHit }
+      let st1 : StructArenaHazardState := match s with
+        | .letVar b rhs =>
+            let matched := flatStructAllocs.filter fun (startB, _) => startB == b
+            let stAfterStruct :=
+              if matched.isEmpty then st0
+              else
+                let nextPost :=
+                  if st0.seenArenaOp then
+                    matched.foldl (fun acc (_, ms) => mergeStringArrays acc ms) st0.postArenaStructVars
+                  else st0.postArenaStructVars
+                { st0 with
+                  originsBeforeStruct := mergeStringArrays st0.originsBeforeStruct st0.liveOrigins
+                  rewoundBeforeStruct := mergeStringArrays st0.rewoundBeforeStruct st0.rewoundOrigins
+                  postArenaStructVars := nextPost
+                  fpAliases := #[]
+                  bumpVars := #[] }
+            let taintsPost := allStructMemberVars.contains b && rhs.anyDeep fun
+              | .localVar v => stAfterStruct.postArenaStructVars.contains v
+              | _ => false
+            let propPost :=
+              if taintsPost then mergeStringArrays stAfterStruct.postArenaStructVars #[b]
+              else stAfterStruct.postArenaStructVars
+            if rhs matches .mload (.literal 64) then
+              { stAfterStruct with
+                seenArenaOp := true
+                liveOrigins := mergeStringArrays stAfterStruct.liveOrigins #[b]
+                postArenaStructVars := propPost
+                fpAliases := #[b]
+                smallVars := stAfterStruct.smallVars.filter (· != b)
+                constVars := stAfterStruct.constVars.filter (·.1 != b)
+                bumpVars := #[] }
+            else
+              let isAlias := match rhs with
+                | .localVar r => stAfterStruct.fpAliases.contains r
+                | .bitAnd (.localVar r) (.literal m) | .bitAnd (.literal m) (.localVar r) =>
+                    m == 2 ^ 256 - 1 && stAfterStruct.fpAliases.contains r
+                | _ => false
+              let bFp := stAfterStruct.fpAliases.filter (· != b)
+              let bSm := stAfterStruct.smallVars.filter (· != b)
+              let bCs := stAfterStruct.constVars.filter (·.1 != b)
+              let nextCs := match evalConstCapAux stAfterStruct.constVars 16 rhs with
+                | some c => bCs.push (b, c)
+                | none => bCs
+              let bBm := stAfterStruct.bumpVars.filter (·.1 != b)
+              let nextBm := match exprFpBumpMin? stAfterStruct.fpAliases stAfterStruct.smallVars
+                  stAfterStruct.constVars stAfterStruct.bumpVars rhs with
+                | some d => bBm.push (b, d)
+                | none => bBm
+              { stAfterStruct with
+                postArenaStructVars := propPost
+                fpAliases := if isAlias then bFp.push b else bFp
+                smallVars := if exprIsSmallOffset stAfterStruct.smallVars 16 rhs then bSm.push b else bSm
+                constVars := nextCs
+                bumpVars := nextBm }
+        | .assignVar b rhs =>
+            let taintsPost := allStructMemberVars.contains b && rhs.anyDeep fun
+              | .localVar v => st0.postArenaStructVars.contains v
+              | _ => false
+            let propPost :=
+              if taintsPost then mergeStringArrays st0.postArenaStructVars #[b]
+              else st0.postArenaStructVars
+            let isAlias := match rhs with
+              | .localVar r => st0.fpAliases.contains r
+              | .bitAnd (.localVar r) (.literal m) | .bitAnd (.literal m) (.localVar r) =>
+                  m == 2 ^ 256 - 1 && st0.fpAliases.contains r
+              | _ => false
+            let bFp := st0.fpAliases.filter (· != b)
+            let bSm := st0.smallVars.filter (· != b)
+            let bCs := st0.constVars.filter (·.1 != b)
+            let nextCs := match evalConstCapAux st0.constVars 16 rhs with
+              | some c => bCs.push (b, c)
+              | none => bCs
+            let bBm := st0.bumpVars.filter (·.1 != b)
+            let nextBm := match exprFpBumpMin? st0.fpAliases st0.smallVars st0.constVars st0.bumpVars rhs with
+              | some d => bBm.push (b, d)
+              | none => bBm
+            { st0 with
+              postArenaStructVars := propPost
+              fpAliases := if isAlias then bFp.push b else bFp
+              smallVars := if exprIsSmallOffset st0.smallVars 16 rhs then bSm.push b else bSm
+              constVars := nextCs
+              bumpVars := nextBm }
+        | .mstore (.literal 64) val =>
+            if exprIsFpBumpRhs st0.fpAliases st0.smallVars st0.constVars st0.bumpVars val then
+              { st0 with seenArenaOp := true, fpAliases := #[], bumpVars := #[] }
+            else
+              { st0 with
+                seenArenaOp := true
+                rewoundOrigins := mergeStringArrays st0.rewoundOrigins st0.liveOrigins
+                deadStructVars := mergeStringArrays st0.deadStructVars st0.postArenaStructVars
+                fpAliases := #[]
+                bumpVars := #[] }
+        | .mstore (.literal off) _ =>
+            if off < 0x60 && off + 32 > 0x40 then
+              { st0 with
+                seenArenaOp := true
+                rewoundOrigins := mergeStringArrays st0.rewoundOrigins st0.liveOrigins
+                deadStructVars := mergeStringArrays st0.deadStructVars st0.postArenaStructVars
+                fpAliases := #[]
+                bumpVars := #[] }
+            else if off < 0x80 then st0
+            else { st0 with seenArenaOp := true }
+        | .mstore _ _ | .calldatacopy _ _ _ =>
+            { st0 with seenArenaOp := true }
+        | .ite _ yes no =>
+            let rYes := scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel st0 yes
+            let rNo := scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel st0 no
+            let yesTerm := stmtListAlwaysTerminatesAux 256 yes
+            let noTerm := stmtListAlwaysTerminatesAux 256 no
+            let viol := st0.violatedDeadStruct || rYes.violatedDeadStruct || rNo.violatedDeadStruct
+            let obs := mergeStringArrays rYes.originsBeforeStruct rNo.originsBeforeStruct
+            let rbs := mergeStringArrays rYes.rewoundBeforeStruct rNo.rewoundBeforeStruct
+            if yesTerm && !noTerm then
+              { rNo with originsBeforeStruct := obs, rewoundBeforeStruct := rbs,
+                         violatedDeadStruct := viol }
+            else if noTerm && !yesTerm then
+              { rYes with originsBeforeStruct := obs, rewoundBeforeStruct := rbs,
+                          violatedDeadStruct := viol }
+            else
+              { seenArenaOp := rYes.seenArenaOp || rNo.seenArenaOp
+                liveOrigins := mergeStringArrays rYes.liveOrigins rNo.liveOrigins
+                rewoundOrigins := mergeStringArrays rYes.rewoundOrigins rNo.rewoundOrigins
+                originsBeforeStruct := obs
+                rewoundBeforeStruct := rbs
+                postArenaStructVars := mergeStringArrays rYes.postArenaStructVars rNo.postArenaStructVars
+                deadStructVars := mergeStringArrays rYes.deadStructVars rNo.deadStructVars
+                fpAliases := rYes.fpAliases.filter rNo.fpAliases.contains
+                smallVars := rYes.smallVars.filter rNo.smallVars.contains
+                constVars := intersectConstVars rYes.constVars rNo.constVars
+                bumpVars := intersectBumpMinVars rYes.bumpVars rNo.bumpVars
+                violatedDeadStruct := viol }
+        | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b =>
+            let e0 := { st0 with fpAliases := #[], smallVars := #[], constVars := #[], bumpVars := #[] }
+            let p1 := scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel e0 b
+            let e1 := { p1 with fpAliases := #[], smallVars := #[], constVars := #[], bumpVars := #[] }
+            scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel e1 b
+        | .unsafeBlock _ b => scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel st0 b
+        | .matchAdt _ _ branches =>
+            let entry := { st0 with fpAliases := #[], constVars := #[], bumpVars := #[] }
+            branches.foldl (fun acc (_, _, b) =>
+              let r := scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel entry b
+              { seenArenaOp := acc.seenArenaOp || r.seenArenaOp
+                liveOrigins := mergeStringArrays acc.liveOrigins r.liveOrigins
+                rewoundOrigins := mergeStringArrays acc.rewoundOrigins r.rewoundOrigins
+                originsBeforeStruct := mergeStringArrays acc.originsBeforeStruct r.originsBeforeStruct
+                rewoundBeforeStruct := mergeStringArrays acc.rewoundBeforeStruct r.rewoundBeforeStruct
+                postArenaStructVars := mergeStringArrays acc.postArenaStructVars r.postArenaStructVars
+                deadStructVars := mergeStringArrays acc.deadStructVars r.deadStructVars
+                fpAliases := #[], smallVars := #[], constVars := #[], bumpVars := #[]
+                violatedDeadStruct := acc.violatedDeadStruct || r.violatedDeadStruct }) entry
+        | _ => st0
+      scanStructArenaHazardsAux flatStructAllocs allStructMemberVars fuel st1 rest
+
+private def exprBelow32Aux (below32Vars : Array String) (boolParams : Array String) :
+    Nat → Expr → Bool
+  | 0, _ => false
+  | _ + 1, .literal k => k < 32
+  | _ + 1, .localVar b => below32Vars.contains b
+  | _ + 1, .param p => boolParams.contains p
+  | fuel + 1, .bitAnd a b =>
+      let litLt32 : Expr → Bool
+        | .literal m => m < 32
+        | _ => false
+      litLt32 a || litLt32 b ||
+        exprBelow32Aux below32Vars boolParams fuel a ||
+        exprBelow32Aux below32Vars boolParams fuel b
+  | _ + 1, .mod _ (.literal m) => 0 < m && m ≤ 32
+  | _ + 1, .shr (.literal k) _ => k ≥ 251 && k ≤ 256
+  | _ + 1, .eq _ _ | _ + 1, .lt _ _ | _ + 1, .gt _ _ | _ + 1, .le _ _ | _ + 1, .ge _ _
+  | _ + 1, .slt _ _ | _ + 1, .sgt _ _ | _ + 1, .logicalNot _
+  | _ + 1, .logicalAnd _ _ | _ + 1, .logicalOr _ _ => true
+  | fuel + 1, .ite _ y n =>
+      exprBelow32Aux below32Vars boolParams fuel y &&
+      exprBelow32Aux below32Vars boolParams fuel n
+  | _, _ => false
+
+private def computeBelow32Vars (allBindings : List (String × Expr))
+    (boolParams : Array String) : Array String := Id.run do
+  let isSelf (b : String) : Expr → Bool
+    | .localVar r => r == b
+    | _ => false
+  let mut allNames : Array String := #[]
+  for (lhs, _) in allBindings do
+    unless allNames.contains lhs do allNames := allNames.push lhs
+  let mut cands := allNames
+  for _ in [:allNames.size + 1] do
+    let before := cands.size
+    cands := cands.filter fun b =>
+      allBindings.all fun (lhs, rhs) =>
+        lhs != b || isSelf b rhs || exprBelow32Aux cands boolParams 128 rhs
+    if cands.size == before then break
+  let mut seeded : Array String := #[]
+  for _ in [:cands.size + 1] do
+    let before := seeded.size
+    for (lhs, rhs) in allBindings do
+      if cands.contains lhs && !seeded.contains lhs && !isSelf lhs rhs &&
+          exprBelow32Aux seeded boolParams 128 rhs then
+        seeded := seeded.push lhs
+    if seeded.size == before then break
+  return seeded
+
+/-- Monotone summary tracking dependence on the transaction's `0x40` base pointer and intermediate
+scalarized `Struct memory` epochs `(0x80 + 32 * k_epoch)`:
+* `mayZero`: may evaluate to the null sentinel `.literal 0`
+* `mayScalar`: may evaluate to a shift-independent scalar (`k`-invariant)
+* `mayPtr`: may evaluate to a unit-slope affine arena pointer `(0x80 + 32 * k_ep) + δ`
+* `ptrEpoch`: `some ep` when every reaching arena pointer comes from the same struct-allocation
+  epoch `ep`; `none` when `mayPtr == false` or when pointers from distinct epochs have been joined
+  (forbidding cross-epoch `p2 - p1` and `p1 ==/<=/</>=/> p2`)
+* `invalid`: non-affine pointer op (`p + p`, `0 - p`, `p - 0x80`, `~p`, `p ^ q`, `p & 0x80`,
+  `p == 0x80`, cross-epoch `p2 - p1`, misaligned pointer-slot overlap, etc.) -/
+private structure ArenaValSummary where
+  mayZero : Bool := false
+  mayScalar : Bool := false
+  mayPtr : Bool := false
+  ptrEpoch : Option Nat := none
+  invalid : Bool := false
+  deriving BEq
+
+private def joinArenaSummary (a b : ArenaValSummary) : ArenaValSummary :=
+  let mz := a.mayZero || b.mayZero
+  let ms := a.mayScalar || b.mayScalar
+  let mp := a.mayPtr || b.mayPtr
+  let ep := match a.mayPtr, b.mayPtr with
+    | true, true => if a.ptrEpoch == b.ptrEpoch then a.ptrEpoch else none
+    | true, false => a.ptrEpoch
+    | false, true => b.ptrEpoch
+    | false, false => none
+  { mayZero := mz, mayScalar := ms, mayPtr := mp, ptrEpoch := ep,
+    invalid := a.invalid || b.invalid || (ms && mp) }
+
+private def exprHasHugeLiteral (e : Expr) : Bool :=
+  e.anyDeep fun
+    | .literal n => n ≥ 2 ^ 128
+    | _ => false
+
+private def evalArenaSummaryAux (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String))
+    (below32Vars boolParams : Array String)
+    (varSummaries : Array (String × ArenaValSummary))
+    (slotSummaries : Array (ArenaSlot × ArenaValSummary))
+    (hasUnknownRawStore : Bool)
+    (currentEpoch : Option Nat) : Nat → Expr → ArenaValSummary
+  | 0, _ => { invalid := true }
+  | _ + 1, .literal 0 => { mayZero := true }
+  | _ + 1, .literal _ => { mayScalar := true }
+  | _ + 1, .localVar b =>
+      (varSummaries.find? (·.1 == b)).map Prod.snd |>.getD { mayScalar := true }
+  | _ + 1, .mload (.literal 64) => { mayPtr := true, ptrEpoch := currentEpoch }
+  | _ + 1, .mload (.literal _) => { mayScalar := true }
+  | fuel + 1, .mload addr =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel addr
+      if wa.invalid || (wa.mayPtr && wa.mayScalar) then { invalid := true }
+      else if hasUnknownRawStore then { invalid := true }
+      else
+        let aOrigs := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 addr
+        if aOrigs.isEmpty then
+          if slotSummaries.any (fun (_, sw) => sw.mayPtr || sw.invalid) then { invalid := true }
+          else { mayScalar := true }
+        else
+          let misalignedPtrOverlap := slotSummaries.any fun (sSlot, sSum) =>
+            (sSum.mayPtr || sSum.invalid) &&
+              aOrigs.any fun aSlot =>
+                slotsMayOverlap isolatedCaps rewindPairs aSlot sSlot &&
+                  !(slotStrictlyContained isolatedCaps aSlot &&
+                    slotStrictlyContained isolatedCaps sSlot &&
+                    aSlot == sSlot)
+          if misalignedPtrOverlap then { invalid := true }
+          else
+            let acc := slotSummaries.foldl (fun acc (sSlot, sSum) =>
+              if aOrigs.any (fun aSlot => slotsMayOverlap isolatedCaps rewindPairs aSlot sSlot) then
+                joinArenaSummary acc sSum
+              else acc) {}
+            if acc.invalid then { invalid := true }
+            else if acc.mayPtr then { acc with mayZero := true }
+            else { mayScalar := true }
+  | fuel + 1, .add a b =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      if wa.invalid || wb.invalid then { invalid := true }
+      else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
+      else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
+        if exprHasHugeLiteral b then { invalid := true } else wa
+      else if !wa.mayPtr && wb.mayPtr && !wb.mayScalar then
+        if exprHasHugeLiteral a then { invalid := true } else wb
+      else { invalid := true }
+  | fuel + 1, .sub a b =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      let isStrict (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayZero && !w.mayScalar
+      if wa.invalid || wb.invalid then { invalid := true }
+      else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
+      else if isStrict wa && isStrict wb && wa.ptrEpoch.isSome && wa.ptrEpoch == wb.ptrEpoch then
+        { mayScalar := true }
+      else { invalid := true }
+  | fuel + 1, .bitAnd a b =>
+      let isLowMask : Expr → Bool
+        | .literal m => m < 32
+        | _ => false
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      if wa.invalid || wb.invalid then { invalid := true }
+      else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
+      else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
+        if isLowMask b then { mayScalar := true }
+        else if isArenaAlignMask b then wa
+        else { invalid := true }
+      else if !wa.mayPtr && wb.mayPtr && !wb.mayScalar then
+        if isLowMask a then { mayScalar := true }
+        else if isArenaAlignMask a then wb
+        else { invalid := true }
+      else { invalid := true }
+  | fuel + 1, .bitOr a b =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      if wa.invalid || wb.invalid then { invalid := true }
+      else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
+      else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
+        if exprBelow32Aux below32Vars boolParams 128 b then wa else { invalid := true }
+      else if !wa.mayPtr && wb.mayPtr && !wb.mayScalar then
+        if exprBelow32Aux below32Vars boolParams 128 a then wb else { invalid := true }
+      else { invalid := true }
+  | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
+      let wi := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel inner
+      if wi.invalid then { invalid := true }
+      else if k == k' && 1 ≤ k && k ≤ 5 then wi
+      else if !wi.mayPtr then { mayScalar := true }
+      else { invalid := true }
+  | fuel + 1, .eq a b | fuel + 1, .lt a b | fuel + 1, .gt a b
+  | fuel + 1, .le a b | fuel + 1, .ge a b =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      let isStrict (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayZero && !w.mayScalar
+      let isClean (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayScalar
+      if wa.invalid || wb.invalid then { invalid := true }
+      else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
+      else if isStrict wa && isStrict wb && wa.ptrEpoch.isSome && wa.ptrEpoch == wb.ptrEpoch then
+        { mayScalar := true }
+      else if isClean wa && (b matches .literal 0) then { mayScalar := true }
+      else if (a matches .literal 0) && isClean wb then { mayScalar := true }
+      else { invalid := true }
+  | fuel + 1, .logicalNot a =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      if wa.invalid || (wa.mayPtr && wa.mayScalar) then { invalid := true }
+      else { mayScalar := true }
+  | fuel + 1, .ite c y n =>
+      let wc := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel c
+      let wy := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel y
+      let wn := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel n
+      if wc.invalid || wc.mayPtr then { invalid := true }
+      else joinArenaSummary wy wn
+  | fuel + 1, .bitNot a =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      if wa.invalid || wa.mayPtr then { invalid := true } else { mayScalar := true }
+  | fuel + 1, .bitXor a b | fuel + 1, .slt a b | fuel + 1, .sgt a b
+  | fuel + 1, .logicalAnd a b | fuel + 1, .logicalOr a b
+  | fuel + 1, .mul a b | fuel + 1, .div a b | fuel + 1, .sdiv a b
+  | fuel + 1, .mod a b | fuel + 1, .smod a b | fuel + 1, .shl a b | fuel + 1, .shr a b
+  | fuel + 1, .sar a b | fuel + 1, .byte a b | fuel + 1, .signextend a b
+  | fuel + 1, .keccak256 a b | fuel + 1, .min a b | fuel + 1, .max a b
+  | fuel + 1, .wMulDown a b | fuel + 1, .wDivUp a b =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      if wa.invalid || wb.invalid || wa.mayPtr || wb.mayPtr then { invalid := true }
+      else { mayScalar := true }
+  | fuel + 1, .mulDivDown a b c | fuel + 1, .mulDivUp a b c =>
+      let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+      let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+      let wc := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel c
+      if wa.invalid || wb.invalid || wc.invalid || wa.mayPtr || wb.mayPtr || wc.mayPtr then
+        { invalid := true }
+      else { mayScalar := true }
+  | _ + 1, e =>
+      let anyRawSlot := hasUnknownRawStore ||
+        slotSummaries.any fun (_, sw) => sw.mayPtr || sw.invalid
+      let tainted := e.anyDeep fun
+        | .mload (.literal 64) => true
+        | .mload (.literal _) => false
+        | .mload _ => anyRawSlot
+        | .localVar b =>
+            match varSummaries.find? (·.1 == b) with
+            | some (_, w) => w.invalid || w.mayPtr
+            | none => false
+        | _ => false
+      if tainted then { invalid := true } else { mayScalar := true }
+
+private structure ArenaSummaryState where
+  varSummaries : Array (String × ArenaValSummary) := #[]
+  slotSummaries : Array (ArenaSlot × ArenaValSummary) := #[]
+  hasUnknownRawStore : Bool := false
+  currentEpoch : Option Nat := some 0
+  nextEpochId : Nat := 1
+  escaped : Bool := false
+  deriving BEq, Inhabited
+
+private def joinVarSummaries (a b : Array (String × ArenaValSummary)) :
+    Array (String × ArenaValSummary) := Id.run do
+  let mut keys : Array String := #[]
+  for (k, _) in a do
+    unless keys.contains k do keys := keys.push k
+  for (k, _) in b do
+    unless keys.contains k do keys := keys.push k
+  let mut out : Array (String × ArenaValSummary) := #[]
+  for k in keys do
+    let wa := (a.find? (·.1 == k)).map Prod.snd |>.getD {}
+    let wb := (b.find? (·.1 == k)).map Prod.snd |>.getD {}
+    out := out.push (k, joinArenaSummary wa wb)
+  return out
+
+private def joinSlotSummaries (a b : Array (ArenaSlot × ArenaValSummary)) :
+    Array (ArenaSlot × ArenaValSummary) := Id.run do
+  let mut out := a
+  for (slot, wb) in b do
+    if out.any (fun (k, _) => k == slot) then
+      out := out.map fun (k, cur) => if k == slot then (k, joinArenaSummary cur wb) else (k, cur)
+    else
+      out := out.push (slot, wb)
+  return out
+
+private def stmtListHasEpochBumpAux (epochBumpBindings : Array String) : Nat → List Stmt → Bool
+  | 0, _ => true
+  | _ + 1, [] => false
+  | fuel + 1, s :: rest =>
+      let here := match s with
+        | .letVar b _ => epochBumpBindings.contains b
+        | .ite _ y n =>
+            stmtListHasEpochBumpAux epochBumpBindings fuel y ||
+            stmtListHasEpochBumpAux epochBumpBindings fuel n
+        | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b | .unsafeBlock _ b =>
+            stmtListHasEpochBumpAux epochBumpBindings fuel b
+        | .matchAdt _ _ branches =>
+            branches.any fun (_, _, b) => stmtListHasEpochBumpAux epochBumpBindings fuel b
+        | _ => false
+      here || stmtListHasEpochBumpAux epochBumpBindings fuel rest
+
+private def flowArenaSummariesAux (allBindings : List (String × Expr))
+    (varOrigins : Array (String × Array ArenaSlot))
+    (storeSites : Array (Expr × Expr))
+    (isolatedCaps : Array (String × Nat))
+    (rewindPairs : Array (String × String))
+    (below32Vars boolParams epochBumpBindings : Array String) :
+    Nat → ArenaSummaryState → List Stmt → ArenaSummaryState
+  | 0, st, _ => { st with escaped := true }
+  | _ + 1, st, [] => st
+  | fuel + 1, st, s :: rest =>
+      let eval (cur : ArenaSummaryState) (e : Expr) : ArenaValSummary :=
+        evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+          below32Vars boolParams cur.varSummaries cur.slotSummaries cur.hasUnknownRawStore
+          cur.currentEpoch 128 e
+      let checkE (cur : ArenaSummaryState) (e : Expr) : Bool := (eval cur e).invalid
+      let leakE (cur : ArenaSummaryState) (e : Expr) : Bool :=
+        let w := eval cur e
+        w.invalid || w.mayPtr
+      let getOrigs (e : Expr) : Array ArenaSlot :=
+        exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 e
+      let st1 : ArenaSummaryState := match s with
+        | .letVar b rhs =>
+            let stPre :=
+              if epochBumpBindings.contains b && st.currentEpoch.isSome then
+                { st with currentEpoch := some st.nextEpochId, nextEpochId := st.nextEpochId + 1 }
+              else st
+            let rw := eval stPre rhs
+            let nextVars := (stPre.varSummaries.filter (·.1 != b)).push (b, rw)
+            { stPre with varSummaries := nextVars, escaped := stPre.escaped || rw.invalid }
+        | .assignVar b rhs =>
+            let rw := eval st rhs
+            let nextVars := (st.varSummaries.filter (·.1 != b)).push (b, rw)
+            { st with varSummaries := nextVars, escaped := st.escaped || rw.invalid }
+        | .require e _ =>
+            { st with escaped := st.escaped || checkE st e }
+        | .mstore (.literal off) val =>
+            let bad := checkE st val
+            if off < 0x80 then
+              { st with escaped := st.escaped || bad }
+            else
+              let nextUnk := st.hasUnknownRawStore || leakE st val
+              { st with hasUnknownRawStore := nextUnk, escaped := st.escaped || bad }
+        | .mstore addr val =>
+            let wa := eval st addr
+            let wv := eval st val
+            let bad := wa.invalid || wv.invalid
+            let sOrigs := getOrigs addr
+            if sOrigs.isEmpty then
+              let nextUnk := st.hasUnknownRawStore || wv.mayPtr || wv.invalid
+              { st with hasUnknownRawStore := nextUnk, escaped := st.escaped || bad }
+            else
+              let added := sOrigs.map fun slot => (slot, wv)
+              let nextSlots := joinSlotSummaries st.slotSummaries added
+              { st with slotSummaries := nextSlots, escaped := st.escaped || bad }
+        | .calldatacopy a b c =>
+            let bad := checkE st a || checkE st b || checkE st c
+            let dOrigs := getOrigs a
+            let lenOpt := evalConstCapAux #[] 16 c
+            let nextSlots :=
+              if dOrigs.isEmpty then
+                st.slotSummaries.map fun (sSlot, sSum) =>
+                  if sSum.mayPtr then (sSlot, { invalid := true }) else (sSlot, sSum)
+              else
+                st.slotSummaries.map fun (sSlot, sSum) =>
+                  let overlaps := dOrigs.any fun (do1, _) =>
+                    slotsMayOverlap isolatedCaps rewindPairs (do1, none) sSlot
+                  if !overlaps then (sSlot, sSum)
+                  else
+                    let fullyCovers := match dOrigs.toList, sSlot, lenOpt with
+                      | [(do1, some dOff)], (so, some sOff), some k =>
+                          do1 == so && dOff ≤ sOff && sOff + 32 ≤ dOff + k
+                      | _, _, _ => false
+                    if fullyCovers then (sSlot, joinArenaSummary sSum { mayZero := true })
+                    else if sSum.mayPtr then (sSlot, { invalid := true })
+                    else (sSlot, joinArenaSummary sSum { mayZero := true })
+            { st with slotSummaries := nextSlots, escaped := st.escaped || bad }
+        | .returndataCopy a b c =>
+            let bad := checkE st a || checkE st b || checkE st c
+            { st with escaped := st.escaped || bad }
+        | .return e | .returnCodeData e | .panicCode e | .setStorage _ e
+        | .setStorageAddr _ e | .setImmutable _ e | .setStorageWord _ _ e
+        | .storageArrayPush _ e =>
+            { st with escaped := st.escaped || leakE st e }
+        | .returnValues es | .emit _ es | .ecm _ es | .revertError _ es
+        | .internalCall _ es | .internalCallAssign _ _ es
+        | .externalCallBind _ _ es | .tryExternalCallBind _ _ _ es =>
+            { st with escaped := st.escaped || es.any (leakE st) }
+        | .rawLog topics a b =>
+            { st with escaped := st.escaped || topics.any (leakE st) || leakE st a || leakE st b }
+        | .requireError cond _ args =>
+            let bad := checkE st cond || args.any (leakE st)
+            { st with escaped := st.escaped || bad }
+        | .tstore a b | .revertMemory a b =>
+            { st with escaped := st.escaped || leakE st a || leakE st b }
+        | .setMapping _ k v | .setMappingUint _ k v | .setStorageArrayElement _ k v =>
+            { st with escaped := st.escaped || leakE st k || leakE st v }
+        | .setMappingWord _ k _ v | .setMappingPackedWord _ k _ _ v | .setStructMember _ k _ v =>
+            { st with escaped := st.escaped || leakE st k || leakE st v }
+        | .setMappingChain _ ks v =>
+            { st with escaped := st.escaped || ks.any (leakE st) || leakE st v }
+        | .setMapping2 _ k1 k2 v =>
+            { st with escaped := st.escaped || leakE st k1 || leakE st k2 || leakE st v }
+        | .setMapping2Word _ k1 k2 _ v | .setStructMember2 _ k1 k2 _ v =>
+            { st with escaped := st.escaped || leakE st k1 || leakE st k2 || leakE st v }
+        | .ite cond yes no =>
+            let badC := checkE st cond
+            let rYes := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+              rewindPairs below32Vars boolParams epochBumpBindings fuel { st with escaped := false } yes
+            let rNo := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+              rewindPairs below32Vars boolParams epochBumpBindings fuel
+              { st with nextEpochId := rYes.nextEpochId, escaped := false } no
+            let yesTerm := stmtListAlwaysTerminatesAux 256 yes
+            let noTerm := stmtListAlwaysTerminatesAux 256 no
+            let esc := st.escaped || badC || rYes.escaped || rNo.escaped
+            if yesTerm && !noTerm then
+              { rNo with escaped := esc }
+            else if noTerm && !yesTerm then
+              { rYes with nextEpochId := rNo.nextEpochId, escaped := esc }
+            else
+              let joinedEp := if rYes.currentEpoch == rNo.currentEpoch then rYes.currentEpoch else none
+              { varSummaries := joinVarSummaries rYes.varSummaries rNo.varSummaries
+                slotSummaries := joinSlotSummaries rYes.slotSummaries rNo.slotSummaries
+                hasUnknownRawStore := rYes.hasUnknownRawStore || rNo.hasUnknownRawStore
+                currentEpoch := joinedEp
+                nextEpochId := rNo.nextEpochId
+                escaped := esc }
+        | .forEach _ cnt body | .forEachSetBit _ cnt body =>
+            let hasBump := stmtListHasEpochBumpAux epochBumpBindings 128 body
+            let loopEp := if hasBump then none else st.currentEpoch
+            let inv := Id.run do
+              let mut cur := { st with currentEpoch := loopEp, escaped := false }
+              let maxIter := 4 * (allBindings.length + storeSites.size + 4)
+              for _ in [:maxIter] do
+                let r := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+                  rewindPairs below32Vars boolParams epochBumpBindings fuel
+                  { cur with currentEpoch := loopEp, escaped := false } body
+                let nv := joinVarSummaries cur.varSummaries r.varSummaries
+                let ns := joinSlotSummaries cur.slotSummaries r.slotSummaries
+                let nu := cur.hasUnknownRawStore || r.hasUnknownRawStore
+                if nv == cur.varSummaries && ns == cur.slotSummaries && nu == cur.hasUnknownRawStore then
+                  break
+                cur := { cur with varSummaries := nv, slotSummaries := ns, hasUnknownRawStore := nu }
+              return cur
+            let rCheck := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+              rewindPairs below32Vars boolParams epochBumpBindings fuel inv body
+            let esc := st.escaped || leakE inv cnt || rCheck.escaped
+            let afterEp := if hasBump then some st.nextEpochId else st.currentEpoch
+            let afterNext := if hasBump then st.nextEpochId + 1 else st.nextEpochId
+            { inv with currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
+        | .forEachWhile _ cnt cond body =>
+            let hasBump := stmtListHasEpochBumpAux epochBumpBindings 128 body
+            let loopEp := if hasBump then none else st.currentEpoch
+            let inv := Id.run do
+              let mut cur := { st with currentEpoch := loopEp, escaped := false }
+              let maxIter := 4 * (allBindings.length + storeSites.size + 4)
+              for _ in [:maxIter] do
+                let r := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+                  rewindPairs below32Vars boolParams epochBumpBindings fuel
+                  { cur with currentEpoch := loopEp, escaped := false } body
+                let nv := joinVarSummaries cur.varSummaries r.varSummaries
+                let ns := joinSlotSummaries cur.slotSummaries r.slotSummaries
+                let nu := cur.hasUnknownRawStore || r.hasUnknownRawStore
+                if nv == cur.varSummaries && ns == cur.slotSummaries && nu == cur.hasUnknownRawStore then
+                  break
+                cur := { cur with varSummaries := nv, slotSummaries := ns, hasUnknownRawStore := nu }
+              return cur
+            let rCheck := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+              rewindPairs below32Vars boolParams epochBumpBindings fuel inv body
+            let esc := st.escaped || leakE inv cnt || checkE inv cond || rCheck.escaped
+            let afterEp := if hasBump then some st.nextEpochId else st.currentEpoch
+            let afterNext := if hasBump then st.nextEpochId + 1 else st.nextEpochId
+            { inv with currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
+        | .unsafeBlock _ body =>
+            flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+              below32Vars boolParams epochBumpBindings fuel st body
+        | .matchAdt scr _ branches =>
+            let badScr := match st.varSummaries.find? (·.1 == scr) with
+              | some (_, w) => w.invalid || w.mayPtr
+              | none => false
+            if branches.isEmpty then
+              { st with escaped := st.escaped || badScr }
+            else
+              let (rs, finalNext) := branches.foldl (fun (acc, nxt) (_, _, b) =>
+                let r := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
+                  rewindPairs below32Vars boolParams epochBumpBindings fuel
+                  { st with nextEpochId := nxt, escaped := false } b
+                (acc.push r, r.nextEpochId)) (#[], st.nextEpochId)
+              let r0 := rs[0]!
+              let joined := rs.foldl (fun acc r =>
+                { varSummaries := joinVarSummaries acc.varSummaries r.varSummaries
+                  slotSummaries := joinSlotSummaries acc.slotSummaries r.slotSummaries
+                  hasUnknownRawStore := acc.hasUnknownRawStore || r.hasUnknownRawStore
+                  currentEpoch := if acc.currentEpoch == r.currentEpoch then acc.currentEpoch else none
+                  nextEpochId := finalNext
+                  escaped := acc.escaped || r.escaped })
+                { r0 with nextEpochId := finalNext, escaped := st.escaped || badScr || r0.escaped }
+              joined
+        | _ => st
+      flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+        below32Vars boolParams epochBumpBindings fuel st1 rest
+
+/-- Verify provenance, must-non-null initialization ordering, bounded offsets/lengths, scalarized
+`Struct memory` epoch/rewind isolation, event/buffer linear-memory isolation, and unconditional
+`0x40` translation invariance of every inline-assembly scratch-memory arena operation recorded in
+`arenaState.sites` for `body`. -/
+def checkYulArenaSites (body : Array Stmt) : M Unit := do
+  let env ← get
+  let sites := env.arenaState.sites
+  let some site0 := sites[0]? | return
+  let fpReadBindings := sites.filterMap fun s =>
+    match s.kind with
+    | .freePointerRead b => some b
+    | _ => none
+  let allowedFpLoads := mergeStringArrays fpReadBindings env.yulFreePointerBindings
+  let hasConflictingHighLevelMemory :=
+    env.arenaState.usedScopedHighLevelMemory ||
+    !env.byteBuffers.isEmpty ||
+    !env.stringBuffers.isEmpty ||
+    !env.newBytesLocals.isEmpty ||
+    !env.shortStringBuffers.isEmpty ||
+    env.usedBytesMemberStruct ||
+    env.allocatingBytesMember ||
+    !env.fixedMemArrays.isEmpty ||
+    !env.nestedMemArrays.isEmpty ||
+    !env.snapshots.isEmpty ||
+    (env.scalarArrays.toList.any fun (_, a) => a.inMemory) ||
+    (env.calldataBytes.toList.any fun (_, cb) => cb.inMemory) ||
+    (env.mems.toList.any fun (_, m) => !m.calldataLocation) ||
+    (env.abiElements.toList.any fun (_, ae) => ae.inMemory) ||
+    env.rootDynamicBytesReturn.isSome ||
+    env.rootDynamicStructReturn.isSome ||
+    env.rootDynamicTupleReturn.isSome ||
+    env.rootMsgDataReturn ||
+    env.rootFixedArrayReturn.isSome ||
+    stmtListRequiresFreePointerInit body.toList ||
+    stmtListHasNonArenaFreePointerLoadAux allowedFpLoads 4096 body.toList
+  if hasConflictingHighLevelMemory then
+    withSavedSite site0.file site0.stack do
+      failAt site0.node
+        "inline-assembly scratch memory arena cannot be combined with high-level memory buffers or ABI allocations in the same root"
+  let flatAllocs := env.arenaState.flatStructAllocs
+  let epochBumpPre := flatAllocs.foldl
+    (fun acc (sb, _) => if acc.contains sb then acc else acc.push sb) #[]
+  let allBindings := body.toList.flatMap stmtBindings
+  let storeSites := collectArenaStoreSitesAux 4096 body.toList
+  let rewindScan := scanArenaRewindsAux epochBumpPre 4096 {} body.toList
+  let rewindPairs := rewindScan.rewindPairs
+  let isolatedCaps := rewindScan.isolatedCaps
+  let varOrigins := computeArenaOrigins allBindings storeSites isolatedCaps rewindPairs
+  let (_, arenaBindings) := computeArenaBindingsFull allBindings varOrigins storeSites
+    isolatedCaps rewindPairs
+  let cdsBindings := computeCalldataSizeBindings allBindings
+  let mut initUpperBounds : Array (ArenaBoundKey × Nat) := #[]
+  let narrowBound? : ParamType → Option Nat
+    | .bool => some 1
+    | .uint8 => some 255
+    | .uint16 => some 65535
+    | .uintN bits => if bits ≤ 16 then some (2 ^ bits - 1) else none
+    | _ => none
+  for (id, expression) in env.values do
+    if let some ty := env.scalarTy.find? id then
+      if let some ub := narrowBound? ty then
+        if let .param p := expression then
+          initUpperBounds := mergeMinBounds initUpperBounds #[((true, p), ub)]
+        if let some rawB := env.rawBindings.find? id then
+          initUpperBounds := mergeMinBounds initUpperBounds #[((false, rawB), ub)]
+  let flow := collectUnseededArenaOpsAux arenaBindings env.yulFreePointerBindings epochBumpPre
+    allBindings varOrigins storeSites isolatedCaps rewindPairs 4096
+    { varUpperBounds := initUpperBounds } body.toList
+  for site in sites do
+    withSavedSite site.file site.stack do
+      match site.kind with
+      | .freePointerRead _ => pure ()
+      | .freePointerWrite op =>
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
+            failAt site.node "inline assembly must restore the free-memory pointer at 0x40 before it ends"
+      | .computedMload op =>
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
+            failAt site.node "unsupported Yul builtin mload"
+      | .computedMstore op =>
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
+            failAt site.node "Yul mstore requires a fixed address below 0x80"
+      | .zeroFillCalldatacopy dstOp srcOp lenOp srcNode =>
+          let validSrc := match srcOp with
+            | .calldatasize => true
+            | .localVar b => cdsBindings.contains b
+            | _ => false
+          unless validSrc do
+            failAt srcNode "Yul calldatacopy source offset must be calldatasize()"
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings dstOp && !flow.unseededKeys.contains (arenaOpKey dstOp) do
+            failAt site.node "Yul calldatacopy destination must be an arena pointer derived from mload(0x40)"
+          unless !flow.badLenKeys.contains (arenaOpKey lenOp) do
+            failAt site.node "Yul calldatacopy zero-fill length must have a proven static upper bound"
+  unless !flow.exhausted && flow.unseededKeys.isEmpty && flow.badLenKeys.isEmpty do
+    withSavedSite site0.file site0.stack do
+      failAt site0.node "unseeded or unbounded inline-assembly arena pointer operation"
+  if !flatAllocs.isEmpty then
+    let sh := scanStructArenaHazardsAux flatAllocs env.arenaState.flatStructMemberVars 4096 {} body.toList
+    if sh.violatedDeadStruct then
+      withSavedSite site0.file site0.stack do
+        failAt site0.node
+          "scalarized memory struct cannot be accessed after resetting the inline-assembly scratch arena"
+    if !sh.originsBeforeStruct.isEmpty then
+      let checkDerefAddr (ptrExpr : Expr) (lenOpt : Option Expr) : Bool :=
+        let origs := exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 ptrExpr
+        if origs.isEmpty then false
+        else
+          origs.all fun (o, off?) =>
+            if !sh.originsBeforeStruct.contains o then true
+            else if sh.rewoundBeforeStruct.contains o then false
+            else
+              match isolatedCaps.find? (·.1 == o), off?, lenOpt with
+              | some (_, cap), some off, none => off + 32 ≤ cap
+              | some (_, cap), some off, some lenE =>
+                  match evalConstCapAux #[] 16 lenE with
+                  | some k => off + k ≤ cap
+                  | none => false
+              | _, _, _ => false
+      let hasBadDeref := Stmt.anyDeepList (fun s =>
+        let badLoad := s.directMetadata.subexpressions.any fun e =>
+          e.anyDeep fun
+            | .mload (.literal _) => false
+            | .mload a => !checkDerefAddr a none
+            | _ => false
+        let badWrite := match s with
+          | .mstore (.literal _) _ => false
+          | .mstore a _ => !checkDerefAddr a none
+          | .calldatacopy dst _ len => !checkDerefAddr dst (some len)
+          | _ => false
+        badLoad || badWrite) body.toList
+      if hasBadDeref then
+        withSavedSite site0.file site0.stack do
+          failAt site0.node
+            "inline-assembly scratch memory arena access before a memory struct allocation requires a statically bounded region"
+  let mut boolParams : Array String := #[]
+  for (id, expression) in env.values do
+    if let .param p := expression then
+      if !boolParams.contains p && env.scalarTy.find? id == some ParamType.bool then
+        boolParams := boolParams.push p
+  let below32Vars := computeBelow32Vars allBindings boolParams
+  let epochBumpBindings := flatAllocs.foldl (fun acc (startB, ms) =>
+    let acc1 := if acc.contains startB then acc else acc.push startB
+    match ms.back? with
+    | some lastB => if acc1.contains lastB then acc1 else acc1.push lastB
+    | none => acc1) #[]
+  let initSummary : ArenaSummaryState :=
+    { varSummaries := allowedFpLoads.map fun b => (b, { mayPtr := true, ptrEpoch := some 0 }) }
+  let sumFlow := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
+    below32Vars boolParams epochBumpBindings 4096 initSummary body.toList
+  if sumFlow.escaped then
+    withSavedSite site0.file site0.stack do
+      failAt site0.node
+        "raw free-memory pointer value cannot escape or be compared to a fixed address"
 
 def bitsOf (ty : String) : Option Nat :=
   if ty == "uint256" || ty == "uint" then some 256
