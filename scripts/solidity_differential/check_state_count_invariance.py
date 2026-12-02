@@ -326,6 +326,67 @@ contract C {
     }
 }
 ''', ['run(uint256)']),
+    inline('general-while-helper-continue', '''contract C {
+    uint256 private slotA;
+
+    function _isDone(uint256 rem) internal pure returns (bool) {
+        return rem == 0;
+    }
+
+    function _readShifted(uint256 base, uint256 idx) internal pure returns (uint256) {
+        return base + idx * 3;
+    }
+
+    function _scanHelper(uint256 depth, uint256 sentinel, uint256 skipIdx)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 acc = 0;
+        while (!_isDone(depth)) {
+            uint256 w = _readShifted(10, --depth);
+            if (depth == skipIdx) {
+                continue;
+            }
+            if (w == sentinel) {
+                return acc + 1000 + depth;
+            }
+            acc += w;
+        }
+        return acc;
+    }
+
+    function executeLoops(uint256 x, uint256 floorVal) external returns (uint256) {
+        uint256 h = x;
+        uint256 acc = _scanHelper(x % 8, 999, 2);
+        while (h > floorVal + 1) {
+            --h;
+            if (h == 1) {
+                continue;
+            }
+            acc += h;
+        }
+        slotA = acc;
+        return acc;
+    }
+}
+''', ['executeLoops(uint256,uint256)']),
+    inline('general-while-continue-skips-progress', '''contract C {
+    uint256 private slotA;
+
+    function badLoop(uint256 n, uint256 skipAt) external returns (uint256 acc) {
+        uint256 i = 0;
+        while (i < n) {
+            if (i == skipAt) {
+                continue;
+            }
+            acc += i;
+            i++;
+        }
+        slotA = acc;
+    }
+}
+''', ['badLoop(uint256,uint256)'], expect='same-rejection'),
     # Contract creation and `try this.f()` reject at the construct in every contract: the
     # multi-slot lowerings were a staticcall to this contract and an oracle call success bit.
     inline('contract-creation', '''contract Child {

@@ -654,6 +654,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('dispatched-spill', ['-m',
         'solidity_differential.check_dispatched_spill',
         '--output', str(output / 'dispatched-spill')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'general-while-helper-continue{suffix}', ['-m',
+            'solidity_differential.check_general_while_and_helper_continue', *flags,
+            '--transactions', str(capped('check_general_while_and_helper_continue', transactions, 64)),
+            '--seed', str(seed),
+            '--output', str(output / f'general-while-helper-continue{suffix}')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
     # checks start at t=0 on a 6-wide pool instead of straggling past the step cap.
     heavy_first = (

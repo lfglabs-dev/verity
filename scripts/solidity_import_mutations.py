@@ -582,6 +582,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-scalar-array-validation',
                    'import-scalar-array-length',
                    'import-abi-length-for-capture', 'import-abi-length-for-zero', 'import-abi-array-length-calldata', 'import-abi-array-length-memory',
+                   'import-general-while-sentinel-underflow-cap',
+                   'import-general-while-nonpure-cond-recheck',
                    'import-nested-dynamic-struct-root-offset',
                    'import-nested-dynamic-struct-root-size',
                    'import-nested-dynamic-struct-calldata-array-size',

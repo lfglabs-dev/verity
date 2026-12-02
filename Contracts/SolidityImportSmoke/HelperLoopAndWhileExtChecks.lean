@@ -113,19 +113,20 @@ solidity_import unboundedForEarlyExit from "Contracts/SolidityImportSmoke" entry
       r.success && r.revertData == none && words == [0]
   | none => false
 
--- Fail-closed control: unbounded uint256 helper `while` early return stays rejected.
-/--
-error: HelperLoopAndWhileExt.sol:150:9: WhileStatement: [solidity-import:unsupported] return in a helper while loop requires a bounded loop of at most 256 iterations
-closure: HelperLoopAndWhileExt.whileHelperUnboundedReturnRejected -> HelperLoopAndWhileExt._helperWhileFindUnbounded
-while (_hasRemaining(remaining)) {
-            acc += remaining;
-            if (remaining == want) {
-                re
--/
-#guard_msgs in
-solidity_import unboundedWhileRejected from "Contracts/SolidityImportSmoke" entry "HelperLoopAndWhileExt.sol"
+-- `Stmt.forEachWhile` (#3045): unbounded uint256 helper `while` early return exits immediately
+-- without no-op tail iterations (even at `remaining > 256`).
+solidity_import unboundedWhileEarlyExit from "Contracts/SolidityImportSmoke" entry "HelperLoopAndWhileExt.sol"
   using extLoopProfile
   contract HelperLoopAndWhileExt
   function whileHelperUnboundedReturnRejected(uint256,uint256)
+
+#guard
+  match unboundedWhileEarlyExit.model.functions.find? (·.name == "whileHelperUnboundedReturnRejected") with
+  | some fn =>
+      let r := denoteFunction oracle unboundedWhileEarlyExit.model fn
+        { sender := 1, functionSelector := 0, args := [1000, 999] } Verity.defaultState
+      let words := if r.returnWords.isEmpty then r.returnValue.toList else r.returnWords
+      r.success && r.revertData == none && words == [20989]
+  | none => false
 
 end SolidityImportSmoke.HelperLoopAndWhileExtChecks
