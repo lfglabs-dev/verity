@@ -1420,6 +1420,113 @@ def executeByteCreate2 (oracle : DenoteOracle) (fields : List Field)
         world := { result.world.installPhysicalMemory result.memory with rawReturndata := some [] }
         bindings := bindValue state.bindings resultVar created }
 
+private def isTransientStorageKey : Verity.StorageKey → Bool
+  | .transient _ | .transientMapChain _ _ => true
+  | .scoped _ inner => isTransientStorageKey inner
+  | _ => false
+
+private def isTargetPersistentForeignKey (target : Verity.Core.Address) : Verity.StorageKey → Bool
+  | .contractSlot c _ => Verity.Core.Address.ofNat c == target
+  | .scoped c inner => Verity.Core.Address.ofNat c == target && !isTransientStorageKey inner
+  | _ => false
+
+/-- Closed `create2(value, offset, size, salt)` transport for general contract creation
+(`type(C).creationCode` + encoded constructor arguments). Enforces EIP-3860 (`size ≤ 49152`),
+physical memory expansion, creator balance and 64-bit nonce pre-checks, creator nonce increment,
+deterministic EIP-1014 address derivation, Osaka target collision (`collidesOsaka`), and
+EIP-170 / EIP-3541 runtime code bounds, while routing constructor execution (`kind := .create2`,
+`calldata := initcode`) to the explicit `ByteExternalCall` adversary. -/
+def executeByteCreate2Dynamic (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule)
+    (resultVar : String) (args : List Expr) :
+    Except String (StmtOutcome × List Verity.StorageKey) := do
+  unless mod == Compiler.ECM.SolidityCreate2Dynamic.module resultVar do
+    throw "closed dynamic create2 metadata differs"
+  let some adversary := state.byteCallAdversary | throw "create2 adversary missing"
+  let some gas := state.byteCallGas | throw "create2 gas environment missing"
+  let some [value, offset, size, salt] := evalExprList oracle fields state args
+    | throw "create2 argument evaluation unsupported"
+  if size > 49152 || (size > 0 && 2 ^ 32 < offset + size) then
+    return (.revertWithData [], [])
+  let expandedMem :=
+    if size == 0 then state.world.byteMemory
+    else state.world.byteMemory.expand (((offset + size + 31) / 32) * 32)
+  let before := state.world.installPhysicalMemory expandedMem
+  let creatorAddr := before.thisAddress
+  let creatorAcct := before.accountWorld creatorAddr
+  if before.selfBalance.val < value then
+    return (.continue { state with
+      world := { before with rawReturndata := Option.some [] }
+      bindings := bindValue state.bindings resultVar 0 }, [])
+  if hNonce : creatorAcct.nonce.val + 1 < 2 ^ 64 then
+    let incremented : Verity.ContractState :=
+      { before.writeAccount creatorAddr
+          { creatorAcct with nonce := ⟨creatorAcct.nonce.val + 1, hNonce⟩ } with
+        selfBalance := before.selfBalance
+        codeSize := before.codeSize }
+    let codeBytes : List DenoteMemory.Byte :=
+      List.ofFn fun index : Fin size => expandedMem.readByte (offset + index.val)
+    let target := DenoteCreate2.derivedAddress (oracleByteHash oracle) creatorAddr
+      (.ofNat salt) codeBytes
+    if (incremented.accountWorld target).collidesOsaka then
+      return (.continue { state with
+        world := { incremented with rawReturndata := Option.some [] }
+        bindings := bindValue state.bindings resultVar 0 }, [])
+    let creatorAfterInc := incremented.accountWorld creatorAddr
+    let targetBefore := incremented.accountWorld target
+    let newCreatorBal :=
+      if creatorAfterInc.balance.val < value then 0
+      else creatorAfterInc.balance - .ofNat value
+    let paidAccounts :=
+      (incremented.writeAccount creatorAddr
+        { creatorAfterInc with balance := newCreatorBal }).writeAccount
+        target { nonce := 1, balance := targetBefore.balance + .ofNat value, code := [] }
+    let paid : Verity.ContractState :=
+      { paidAccounts.withStorageWords (fun k =>
+          if isTargetPersistentForeignKey target k then 0 else before.storageWords k) with
+        selfBalance :=
+          if target == creatorAddr then paidAccounts.selfBalance
+          else before.selfBalance - .ofNat value
+        codeSize := fun raw =>
+          if Verity.Core.Address.ofNat raw == target then 0 else before.codeSize raw }
+    let request : ByteExternalCall.Request :=
+      { kind := .create2
+        caller := creatorAddr.val
+        target := target.val
+        value
+        gas
+        calldata := codeBytes.map fun byte => UInt8.ofNat byte.val }
+    let observed ← ByteExternalCall.executeChecked adversary request paid
+    if !observed.success then
+      return (.continue { state with
+        world := { incremented.installPhysicalMemory expandedMem with
+          rawReturndata := Option.some observed.returndata }
+        bindings := bindValue state.bindings resultVar 0
+        byteCallAccesses := state.byteCallAccesses ++ observed.touched }, observed.touched)
+    if observed.returndata.length > 24576 || observed.returndata.head? == Option.some 0xef then
+      return (.continue { state with
+        world := { incremented.installPhysicalMemory expandedMem with
+          rawReturndata := Option.some [] }
+        bindings := bindValue state.bindings resultVar 0
+        byteCallAccesses := state.byteCallAccesses ++ observed.touched }, observed.touched)
+    let runtimeBytes : List DenoteMemory.Byte := observed.returndata.map fun byte =>
+      ⟨byte.toNat % 256, Nat.mod_lt _ (by decide)⟩
+    let postTarget := observed.world.accountWorld target
+    let postNonce : Fin (2 ^ 64) :=
+      if postTarget.nonce.val == 0 then ⟨1, by decide⟩ else postTarget.nonce
+    let deployedWorld :=
+      (observed.world.writeAccount target
+        { postTarget with nonce := postNonce, code := runtimeBytes }).installPhysicalMemory
+        expandedMem
+    return (.continue { state with
+      world := { deployedWorld with rawReturndata := Option.some [] }
+      bindings := bindValue state.bindings resultVar target.val
+      byteCallAccesses := state.byteCallAccesses ++ observed.touched }, observed.touched)
+  else
+    return (.continue { state with
+      world := { before with rawReturndata := Option.some [] }
+      bindings := bindValue state.bindings resultVar 0 }, [])
+
 /-- The closed event-log transport: topics, then an ABI payload in physical
 memory. The log is recorded with its complete topic list (including the event
 selector) as `indexedArgs` and its payload words as `args`; payloads that are
@@ -2397,6 +2504,10 @@ mutual
         | some (.create2 resultVar) =>
             match executeByteCreate2 oracle fields state mod resultVar args with
             | .ok outcome => outcome
+            | .error _ => .revert
+        | some (.create2Dynamic resultVar) =>
+            match executeByteCreate2Dynamic oracle fields state mod resultVar args with
+            | .ok (outcome, _) => outcome
             | .error _ => .revert
         | some (.log eventName topicCount) =>
             match executeByteLog oracle fields state mod eventName topicCount args with

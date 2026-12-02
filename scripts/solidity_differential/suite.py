@@ -254,6 +254,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('create2-struct-emit-rejections', ['-m',
         'solidity_differential.check_create2_struct_emit_rejections',
         '--output', str(output / 'create2-struct-emit-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'proxy-factory{suffix}', ['-m',
+            'solidity_differential.check_proxy_factory', *flags,
+            '--transactions', str(capped('check_proxy_factory', transactions, 36)),
+            '--seed', str(seed), '--output', str(output / f'proxy-factory{suffix}')]))
+    checks.append(('proxy-factory-rejections', ['-m',
+        'solidity_differential.check_proxy_factory_rejections',
+        '--output', str(output / 'proxy-factory-rejections')]))
     checks.append(('external-code-low-level-call', ['-m',
         'solidity_differential.check_external_code_and_low_level_call',
         '--transactions', str(max(64, min(transactions, 96))), '--seed', str(seed),

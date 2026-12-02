@@ -176,6 +176,9 @@ structure Env extends BytesStructEnv where
   /-- Each contract's `baseContracts` inheritance specifiers, whose arguments run at
   deployment. -/
   contractBaseSpecifiers : RBMap Nat Json compare := RBMap.empty
+  /-- Creation bytecode (`evm.bytecode.object`) indexed by `ContractDefinition` AST id,
+  collected from `solc` only for concrete contracts referenced via `type(C).creationCode`. -/
+  contractCreationCodes : RBMap Nat String compare := RBMap.empty
   linearizedBases : Array Nat := #[]
   duplicateLayoutLabels : Array String := #[]
   structs : RBMap Nat Json compare
@@ -352,8 +355,14 @@ structure Env extends BytesStructEnv where
   initcodeTemplates : Array Nat := #[]
   /-- Root pointer SSA bindings for `initcodeTemplates` locals (`declId ↦ ptrVar`). -/
   initcodeTemplatePtrs : RBMap Nat String compare := RBMap.empty
-  /-- Lowered `create2` sites awaiting whole-root `mcopy` destination taint verification. -/
+  /-- Lowered `create2` sites awaiting whole-root `mcopy` / payload-write taint verification. -/
   create2Sites : Array Create2TemplateSite := #[]
+  /-- Byte-buffer payload pointer SSA bindings written in place by non-`mcopy` operations
+      (e.g. Yul `call`/`staticcall` output ranges or `bytes memory` element stores). -/
+  clobberPtrVars : Array String := #[]
+  /-- True when any `bytes`-member memory struct element (`s.b[i] = ...` or `delete s.b[i]`)
+      is mutated in place in the current root. -/
+  hasStructBytesElemWrite : Bool := false
   /-- Scalar bindings that may hold the executing contract's address: bound or
       assigned a value that mentions `address(this)` (`Expr.contractAddress`) or
       another such binding. Code reads of them are rejected (`mayBeSelfAddress`). -/

@@ -21,6 +21,7 @@ from solidity_differential.engine import HarnessError, command, write_json
 from solidity_differential.mutations import release, snapshot
 
 IMPORT = 'Compiler/SolidityImport/Import.lean'
+YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
 DENOTE = 'Verity/Core/Model/Denote.lean'
 ECM = 'Verity/Core/Model/ECM.lean'
@@ -57,6 +58,8 @@ STATICCALL = (
     'Contracts.SolidityImportSmoke.LowLevelStaticcallSequenceModel')
 MSG_DATA = ('solidity_differential.check_msg_data_return', '--transactions', '60', '--seed', '3017',
             'Contracts.SolidityImportSmoke.MsgDataReturnSequenceModel')
+PROXY_FACTORY = ('solidity_differential.check_proxy_factory', '--transactions', '30', '--seed', '2449',
+                 'Contracts.SolidityImportSmoke.ProxyFactorySequenceModel')
 THIS_VALUE = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'this', '--transactions', '180', '--seed', '2948',
@@ -358,6 +361,43 @@ MUTANTS = {
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
         '              (.literal 1)))', NONVIEW_NARROW),
+    # `type(C).creationCode` + OZ 5.5 `Create2.computeAddress` (#2919):
+    # 1. Dropping the unlinked-placeholder guard admits `__$...$__` bytecode in `type(C).creationCode`.
+    'import-creation-code-unlinked-guard': (IMPORT,
+        "  if hex.any (fun c => c == '_' || c == '$') then\n"
+        '    failAt j s!"type({cname}).creationCode with unlinked library placeholders is unsupported"\n'
+        '  if hex.isEmpty then\n'
+        '    failAt j s!"type({cname}).creationCode has empty creation bytecode"\n'
+        '  unless hex.length % 2 == 0 do\n'
+        '    failAt j s!"invalid creation bytecode hex length {hex.length} for {cname}"\n'
+        '  let chars := hex.toList.toArray\n'
+        '  let mut words : List Expr := []\n'
+        '  let mut word := 0\n'
+        '  for index in [:chars.size] do\n'
+        '    let some digit := Compiler.Hex.hexCharToNat? chars[index]!',
+        '  if hex.isEmpty then\n'
+        '    failAt j s!"type({cname}).creationCode has empty creation bytecode"\n'
+        '  unless hex.length % 2 == 0 do\n'
+        '    failAt j s!"invalid creation bytecode hex length {hex.length} for {cname}"\n'
+        '  let chars := hex.toList.toArray\n'
+        '  let mut words : List Expr := []\n'
+        '  let mut word := 0\n'
+        '  for index in [:chars.size] do\n'
+        '    let some digit := (Compiler.Hex.hexCharToNat? chars[index]! <|> some 0)',
+        ('rejection', 'solidity_differential.check_proxy_factory_rejections',
+         'unlinked-library-placeholder')),
+    # 2. Hashing 84 bytes instead of 85 bytes in `Create2.computeAddress` diverges on `predictProxy`.
+    'import-create2-compute-address-length': (IMPORT,
+        '    let rawKeccak := Expr.keccak256 (.localVar ptrBinding) (.literal 85)',
+        '    let rawKeccak := Expr.keccak256 (.localVar ptrBinding) (.literal 84)',
+        PROXY_FACTORY),
+    # 3. Skipping backward pointer-origin closure in `clobberedCreate2Sites` lets a helper `create2`
+    #    in a loop miss an in-place `mcopy` clobber on the caller's `creationCode` buffer.
+    'yul-mcopy-create2-backward-taint': (YUL_MCOPY,
+        '    let origins0 := computePtrOrigins stmts #[c2.rootPtrVar]',
+        '    let origins0 := #[c2.rootPtrVar]',
+        ('rejection', 'solidity_differential.check_proxy_factory_rejections',
+         'clobbered-creation-code-loop-mcopy')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',

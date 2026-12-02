@@ -47,10 +47,17 @@ def isClosedValueFreeLowLevelCall (mod : Compiler.ECM.ExternalCallModule) : Bool
   | some (.yulMemoryCall false resultVar) => mod == Compiler.ECM.YulMemoryCall.module false resultVar
   | _ => false
 
+/-- The closed dynamic `create2` transport emitted by the importer for
+`type(C).creationCode` deployments (whose constructor may make external calls or re-enter). -/
+def isClosedCreate2Dynamic (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.create2Dynamic resultVar) => mod == Compiler.ECM.SolidityCreate2Dynamic.module resultVar
+  | _ => false
+
 /-- Closed `CALL` transports (value-free or value-bearing) emitted by the importer
 (excludes `YulMemoryDelegateCall`, which stays trailing-only). -/
 def isClosedCallTransport (mod : Compiler.ECM.ExternalCallModule) : Bool :=
-  isClosedValueFreeLowLevelCall mod ||
+  isClosedValueFreeLowLevelCall mod || isClosedCreate2Dynamic mod ||
     match mod.byteTransport with
     | some (.yulMemoryValueCall resultVar) => mod == Compiler.ECM.YulMemoryValueCall.module resultVar
     | _ => false
@@ -283,7 +290,7 @@ partial def stmtAfterTrailingCall : Stmt → Bool
       exprStorageFree condition && yes.all stmtAfterTrailingCall && no.all stmtAfterTrailingCall
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
-      (isClosedLowLevelCall mod || isClosedExtCodeSize mod ||
+      ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
         isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
@@ -350,7 +357,8 @@ partial def onlyTrailingLowLevelCallWindows : List Stmt → Bool
       if !Compiler.CompilationModel.stmtOpensReentrancyWindow statement then
         onlyTrailingLowLevelCallWindows rest
       else match statement with
-        | .ecm mod _ => isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
+        | .ecm mod _ =>
+            !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
         | .ite _ yes no =>
             onlyTrailingLowLevelCallWindows yes && onlyTrailingLowLevelCallWindows no &&
               rest.all stmtAfterTrailingCall
@@ -456,7 +464,7 @@ def stmtIsPersistentStorageWriteOrLogNode (transientFields : List String := []) 
   | .setMapping2 _ _ _ _ | .setMapping2Word _ _ _ _ _
   | .setStructMember _ _ _ _ | .setStructMember2 _ _ _ _ _
   | .emit _ _ | .rawLog _ _ _ => true
-  | .ecm mod _ => isClosedLog mod
+  | .ecm mod _ => isClosedLog mod || isClosedCreate2 mod || isClosedCreate2Dynamic mod
   | .unsafeYul fragment => !fragment.scopeEffects.storageWrites.isEmpty
   | _ => false
 

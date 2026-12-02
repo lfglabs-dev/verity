@@ -113,7 +113,7 @@ SOLC_SIZED_TYPE = re.compile(r"(?:u?int|bytes|u?fixed)(?:\d+(?:x\d+)?)?\Z")
 # Solidity global names, members and builtin functions.
 SOLIDITY_BUILTINS = {
     "abi", "addmod", "address", "balance", "basefee", "block", "call", "chainid", "code",
-    "codehash", "concat", "data", "days", "decode", "delegatecall", "delete", "ecrecover", "encode",
+    "codehash", "concat", "creationCode", "data", "days", "decode", "delegatecall", "delete", "ecrecover", "encode",
     "encodeCall", "encodePacked", "encodeWithSelector", "encodeWithSignature", "ether", "false",
     "gas", "gasleft", "gasprice", "gwei", "hours", "interfaceId", "keccak256", "length", "max", "min",
     "minutes", "msg", "mulmod", "name", "number", "origin", "pop", "push", "require", "return",
@@ -166,10 +166,10 @@ SOLIDITY_LITERAL_SYNTAX = {"E", "e"}
 DRIVER_COMMANDS = {"status", "describe", "run"}
 # Keys of solc's AST and storage-layout JSON read as data, and of solc's standard JSON input.
 SOLC_JSON_FIELDS = {
-    "AST", "Solidity", "arguments", "ast", "baseType", "body", "bytecodeHash", "cases", "components",
-    "condition", "content", "declarations", "enabled", "evmVersion", "expression", "falseBody",
+    "AST", "Solidity", "arguments", "ast", "baseType", "body", "bytecode", "bytecodeHash", "cases", "components",
+    "condition", "content", "declarations", "enabled", "evm", "evmVersion", "expression", "falseBody",
     "indexed", "initialValue", "initializationExpression", "isInlineArray", "label", "language",
-    "leftHandSide", "members", "metadata", "names", "optimizer", "options", "outputSelection",
+    "leftHandSide", "members", "metadata", "names", "object", "optimizer", "options", "outputSelection",
     "parameterTypes",
     "parameters", "runs", "settings", "sources", "statements", "storageLayout", "subExpression",
     "transientStorageLayout", "trueBody", "typeDescriptions", "typeName", "typeString", "types",

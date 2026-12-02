@@ -173,6 +173,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
   | some (.create2 resultVar) =>
       mod == Compiler.ECM.SolidityCreate2.module resultVar && args.length == 4 &&
         exprListCovered args
+  | some (.create2Dynamic resultVar) =>
+      mod == Compiler.ECM.SolidityCreate2Dynamic.module resultVar && args.length == 4 &&
+        exprListCovered args
   | some (.log eventName topicCount) =>
       mod == Compiler.ECM.SolidityLog.module eventName topicCount &&
         decide (topicCount ≤ 4) && args.length == topicCount + 2 && exprListCovered args
@@ -436,6 +439,17 @@ theorem execStmt_ecm_create2_arm (oracle : DenoteOracle) (fields : List Field)
       (match executeByteCreate2 oracle fields state
           (Compiler.ECM.SolidityCreate2.module resultVar) resultVar args with
        | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed dynamic `create2` arm delegates constructor execution to the
+explicit byte-call adversary; an instrumentation error is a payload-free `.revert`. -/
+theorem execStmt_ecm_create2Dynamic_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    execStmt oracle fields state
+        (.ecm (Compiler.ECM.SolidityCreate2Dynamic.module resultVar) args) =
+      (match executeByteCreate2Dynamic oracle fields state
+          (Compiler.ECM.SolidityCreate2Dynamic.module resultVar) resultVar args with
+       | .ok (outcome, _) => outcome
        | .error _ => .revert) := rfl
 
 /-- The closed event-log arm records the physical-memory payload; an

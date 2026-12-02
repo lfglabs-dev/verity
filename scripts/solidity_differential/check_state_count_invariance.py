@@ -407,6 +407,14 @@ contract C {
                 'helperArg(uint256)', 'calldataArg(bytes)', 'storageArg(uint256)',
                 'staticSiblings(uint256,bytes,address)', 'dynamicSiblings(bytes,uint256,uint256)',
                 'helperRevert(uint256,uint256)', 'returned(uint256)']),
+    fixture('fixture-proxy-factory', 'Contracts/SolidityImportSmoke/ProxyFactoryOneSlot.sol',
+            'ProxyFactoryOneSlot', [
+                'predictProxy(address,«ITokenTarget.TokenConfig»,bytes32)',
+                'createProxy(address,«ITokenTarget.TokenConfig»,bytes32)',
+                'deployOnly(address,«ITokenTarget.TokenConfig»,bytes32)',
+                'encodeMemoryConfig(address,«ITokenTarget.TokenConfig»)',
+                'encodeComplexCall(address,«ITokenTarget.ComplexSchedule»,bytes)',
+                'encodeStaticEnumBesideString(«ITokenTarget.ScheduleMode»,uint256,string)']),
     fixture('fixture-event-helper-prelude', 'Contracts/SolidityImportSmoke/EventHelperPreludeOneSlot.sol',
             'EventHelperPreludeOneSlot', [
                 'helperTwice(uint256,uint256)', 'helperAndLocal(uint256)', 'storedPair(uint256,uint256)',

@@ -39,8 +39,11 @@ private def mappingSlot (base key : Nat) : Nat :=
 Custom-error signatures populate this temporary buffer explicitly. -/
 def oracle : DenoteOracle :=
   { mappingSlot, keccakMemorySlice := fun memory offset size =>
+      let wordCount := (size + 31) / 32
+      let words := (List.range wordCount).toArray.map fun w =>
+        (memory (offset + w * 32)).val
       let bytes := (List.range size).toArray.map fun index =>
-        UInt8.ofNat ((memory (offset + index / 32 * 32)).val /
+        UInt8.ofNat (words[index / 32]! /
           2^(8*(31-index % 32)) % 256)
       (KeccakEngine.keccak256 (ByteArray.mk bytes)).data.foldl
         (fun value byte => value * 256 + byte.toNat) 0 }

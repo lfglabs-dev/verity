@@ -48,6 +48,10 @@ structure EncodedBytes where
   helper parameter bound to the buffer emits it at the binding (solc converts
   arguments after evaluating them all); binding it elsewhere rejects under via-IR. -/
   conversionCheck : Option Expr := none
+  /-- True when the buffer's bytes begin with a `type(C).creationCode` prefix (alone or
+  as the leading component of `bytes.concat` / `abi.encodePacked`) and its declaration
+  has never been reassigned. -/
+  hasCreationCodePrefix : Bool := false
 
 inductive SPath where
   | zero (field : String)
