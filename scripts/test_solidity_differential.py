@@ -270,6 +270,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-yul-switch",
     "storage-yul-for-loop",
     "storage-yul-continue",
+    "storage-yul-leave",
     "struct-abi",
     "struct-abi-rejections",
     "struct-copy-write-order",
