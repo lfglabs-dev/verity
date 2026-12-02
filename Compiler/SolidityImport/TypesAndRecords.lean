@@ -246,6 +246,14 @@ structure MemParam where
   /-- The element struct declaration of a root `S[]` parameter (`rootArrayWord`):
   the root tuple has no struct declaration to resolve it from. -/
   rootArrayStructId : Option Nat := none
+  /-- Root allocation stem preserved across `.nestedStruct` projections and pointer copies so
+  `structValueRefIds` recognizes co-aliased `MemParam` views in multi-return tuples. -/
+  originAbiStem : String := ""
+
+def MemParam.effectiveOriginStem (m : MemParam) : String :=
+  if m.originAbiStem != "" then m.originAbiStem
+  else if m.abiStem != "" then m.abiStem
+  else m.headBinding
 
 inductive FnPtr where
   | direct (fnId : Nat)

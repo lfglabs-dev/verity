@@ -593,8 +593,9 @@ private partial def structValueRefIds (j : Json) : M (Array Nat) := do
         let env ← get
         match env.mems.find? uid with
         | some mem =>
+            let origin := mem.effectiveOriginStem
             let coAliases := env.mems.toList.filterMap fun ((mid, m) : Nat × MemParam) =>
-              if m.abiStem == mem.abiStem then some mid else none
+              if origin != "" && m.effectiveOriginStem == origin then some mid else none
             pure (#[uid] ++ coAliases.toArray)
         | none => pure #[uid]
       else
@@ -5506,7 +5507,8 @@ private def readMemStructLeavesGo :
             let subMem : MemParam :=
               { structId := subSid, param := s!"{mem.param}_{mName}", structName := subSname,
                 members := subMembers.toArray, staticTypes := none, calldataLocation := false,
-                headBinding := "", schema := some subSchema, abiStem := subStem }
+                headBinding := "", schema := some subSchema, abiStem := subStem,
+                originAbiStem := mem.effectiveOriginStem }
             modify fun e =>
               { e with mems := e.mems.insert subId subMem,
                        cursorState := { e.cursorState with
@@ -6170,7 +6172,13 @@ private def astSafeOtherMemberAccessCountGo : Nat → Json → Nat → String �
               let exprRaw := (field? j "expression").getD Json.null
               let base := stripParensOut exprRaw
               let m := optStr j "memberName" |>.getD ""
-              if optStr base "nodeType" == some "Identifier" &&
+              let td := (field? j "typeDescriptions").getD Json.null
+              let tId := optStr td "typeIdentifier" |>.getD ""
+              let tStr := optStr td "typeString" |>.getD ""
+              let isScalarField :=
+                !tId.startsWith "t_function_" &&
+                  ((paramType tStr).isSome || tStr.startsWith "enum ")
+              if isScalarField && optStr base "nodeType" == some "Identifier" &&
                   (field? base "referencedDeclaration").bind (·.getNat?.toOption) == some targetId &&
                   astIdentRefCountGo 16 exprRaw targetId == 1 &&
                   m != "" && m != forbiddenMember then 1
@@ -7407,7 +7415,8 @@ private partial def lowerExpr (j : Json) : M Val := do
             else pure false
           if isKnownByteBase then
             if statefulCallIn baseExpression (← get) || statefulCallIn indexExpression (← get) ||
-               assignmentIn baseExpression || assignmentIn indexExpression then
+               assignmentIn baseExpression || assignmentIn indexExpression ||
+               memoryWriteOrderHazard baseExpression indexExpression (← get) then
               failAt j "stateful or assignment byte buffer index is unsupported"
             let idxTy ← mType indexExpression
             unless (idxTy.startsWith "uint" && (bitsOf idxTy).isSome) ||
@@ -7739,10 +7748,11 @@ private partial def lowerRef (j : Json) : M Ref := do
       -- Do not defer its read across an inner key that can change it.
       match base with
       | .structMapping .. =>
-          if assignmentIn indexExpression then
+          if assignmentIn indexExpression || memoryWriteIn indexExpression (← get) then
             failAt indexExpression "effectful inner mapping key requires outer key capture"
       | .path _ (.outer ..) =>
-          if assignmentIn indexExpression || statefulCallIn indexExpression (← get) then
+          if assignmentIn indexExpression || statefulCallIn indexExpression (← get) ||
+              memoryWriteIn indexExpression (← get) then
             failAt indexExpression "effectful inner mapping key requires outer key capture"
       | _ => pure ()
       let rawKey ← lowerExpr indexExpression
@@ -7832,7 +7842,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structFixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path arrInfo (.localVar captured))
       | .structMapping pre path mapInfo =>
-          let (outerCapture, path) ← if statefulCallIn indexExpression (← get) then
+          let (outerCapture, path) ← if statefulCallIn indexExpression (← get) ||
+              memoryWriteIn indexExpression (← get) then
             match path with
             | .one rawName k1 => do
                 let ok1 ← fresh
@@ -8116,6 +8127,8 @@ private partial def lowerRef (j : Json) : M Ref := do
                 if statefulCallIn baseExpression (← get) || statefulCallIn indexExpression (← get) ||
                    assignmentIn baseExpression || assignmentIn indexExpression then
                   failAt j "stateful or assignment fixed-bytes index is unsupported"
+                if memoryWriteOrderHazard baseExpression indexExpression (← get) then
+                  failAt j "memory-writing fixed-bytes index is unsupported"
                 let idxTy ← mType indexExpression
                 unless (idxTy.startsWith "uint" && (bitsOf idxTy).isSome) ||
                     (idxTy.startsWith "int_const" && !idxTy.startsWith "int_const -") do
@@ -8400,7 +8413,8 @@ private partial def lowerRef (j : Json) : M Ref := do
                         calldataLocation := false
                         headBinding := ""
                         schema := some subSchema
-                        abiStem := subStem }
+                        abiStem := subStem
+                        originAbiStem := mem.effectiveOriginStem }
                     modify fun e =>
                       { e with mems := e.mems.insert subId subMem,
                                cursorState := { e.cursorState with
@@ -8734,6 +8748,7 @@ private partial def lowerBinary (j : Json) : M Val := do
     (statefulCallIn leftNode env || statefulCallIn rightNode env)
   let admittedCall := admittedComparison ||
     ((op == "==" || op == "!=") && !env.admittedInterfaceCalls.isEmpty &&
+    !memoryWriteOrderHazard leftNode rightNode env &&
     ((((field? (unparenJson leftNode) "id").bind (·.getNat?.toOption)).any env.admittedInterfaceCalls.contains &&
       !statefulCallIn rightNode env && !assignmentIn rightNode) ||
      (((field? (unparenJson rightNode) "id").bind (·.getNat?.toOption)).any env.admittedInterfaceCalls.contains &&
@@ -9946,7 +9961,8 @@ private partial def lowerEncodedMemBody (id : Nat) (tuple : Expr) (arg : Json) :
               calldataLocation := false
               headBinding := ""
               schema := some subSchema
-              abiStem := subStem }
+              abiStem := subStem
+              originAbiStem := mem.effectiveOriginStem }
           modify fun e =>
             { e with mems := e.mems.insert subId subMem,
                      usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember subSchema }
@@ -10656,7 +10672,7 @@ private partial def lowerCalldataSlice? (j : Json) : M (Option (Array Stmt × Ex
           unless (sTy.startsWith "uint" && (bitsOf sTy).isSome) ||
               (sTy.startsWith "int_const" && !sTy.startsWith "int_const -") do
             failAt sNode s!"calldata slice start index must be unsigned, found {sTy}"
-          if statefulCallIn sNode (← get) || assignmentIn sNode then
+          if statefulCallIn sNode (← get) || assignmentIn sNode || memoryWriteIn sNode (← get) then
             failAt sNode "stateful or assignment calldata slice start index is unsupported"
           atom (← lowerConverted "uint256" sNode)
   let endVal ← match field? j "endExpression" with
@@ -10669,7 +10685,7 @@ private partial def lowerCalldataSlice? (j : Json) : M (Option (Array Stmt × Ex
           unless (eTy.startsWith "uint" && (bitsOf eTy).isSome) ||
               (eTy.startsWith "int_const" && !eTy.startsWith "int_const -") do
             failAt eNode s!"calldata slice end index must be unsigned, found {eTy}"
-          if statefulCallIn eNode (← get) || assignmentIn eNode then
+          if statefulCallIn eNode (← get) || assignmentIn eNode || memoryWriteIn eNode (← get) then
             failAt eNode "stateful or assignment calldata slice end index is unsupported"
           atom (← lowerConverted "uint256" eNode)
   let startAtLeastFour := startVal.pre.isEmpty && match startVal.expr with
@@ -10683,8 +10699,8 @@ private partial def lowerCalldataSlice? (j : Json) : M (Option (Array Stmt × Ex
   let offExpr := match baseOff with
     | .literal 0 => Expr.localVar startVar
     | _ => Expr.add baseOff (.localVar startVar)
-  let slicePre : Array Stmt := basePre ++ startVal.pre ++ endVal.pre ++ #[
-    .letVar startVar startVal.expr,
+  let slicePre : Array Stmt := basePre ++ startVal.pre ++ #[.letVar startVar startVal.expr] ++
+    endVal.pre ++ #[
     .letVar endVar endVal.expr,
     AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),
     AbiLowering.guard (.le (.localVar endVar) baseLen),
@@ -13342,7 +13358,9 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
         failAt arg ("storage reference argument of a typed external call without return " ++
           "values: via-IR checks the callee's code size before encoding it")
   let rawTarget ← atom (← lowerExpr receiver)
-  let target ← if args.any assignmentIn && !(rawTarget.expr matches .literal _) then
+  let envAtCall ← get
+  let target ← if (args.any assignmentIn || args.any (memoryWriteIn · envAtCall)) &&
+      !(rawTarget.expr matches .literal _) then
       let snapshot ← fresh
       pure { pre := rawTarget.pre.push (.letVar snapshot rawTarget.expr), expr := .localVar snapshot }
     else
@@ -13444,7 +13462,7 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
       parseInterfaceBytesTupleCallMeta j
     let receiver ← extractInterfaceReceiver base
     for arg in args do
-      if statefulCallIn arg (← get) || assignmentIn arg then
+      if statefulCallIn arg (← get) || assignmentIn arg || memoryWriteIn arg (← get) then
         failAt arg "effectful arguments in typed external (scalar, bytes memory) call are outside this slice"
     let callId ← mNat (← mField j "id")
     modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
@@ -13504,7 +13522,7 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   let base ← mField callee "expression"
   let receiver ← extractInterfaceReceiver base
   for arg in args do
-    if statefulCallIn arg (← get) || assignmentIn arg then
+    if statefulCallIn arg (← get) || assignmentIn arg || memoryWriteIn arg (← get) then
       failAt arg "typed interface staticcall arguments are outside this slice"
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
@@ -13700,7 +13718,9 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   if isNonpayableCallback || hasDynamicOrStructParam || hasExtendedScalarParam || hasExtendedArg then
     let rawTarget ← lowerExpr receiver
     let boundTarget ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
-    let target ← if args.any assignmentIn && !(boundTarget.expr matches .literal _) then
+    let envAtStatic ← get
+    let target ← if (args.any assignmentIn || args.any (memoryWriteIn · envAtStatic)) &&
+        !(boundTarget.expr matches .literal _) then
         let snapshot ← fresh
         pure { pre := boundTarget.pre.push (.letVar snapshot boundTarget.expr), expr := .localVar snapshot }
       else
@@ -14324,7 +14344,8 @@ private partial def lowerCall (j : Json) : M Val := do
               return ← pushStorageDynamicArray pre fieldName slotExpr elemTy none (readPushed := true)
             else if args.size == 1 then
               let arg := args[0]!
-              if !pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg) then
+              if (!pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg)) ||
+                  memoryWriteOrderHazard base arg (← get) then
                 failAt arg "storage array push prelude with stateful argument is unsupported"
               let val ← atom (← lowerConverted elemTy arg)
               return ← pushStorageDynamicArray (pre ++ val.pre) fieldName slotExpr elemTy (some val.expr)
@@ -14535,7 +14556,10 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             if (← get).sourceNames.contains copyBinding then
               failAt p s!"generated struct pointer name {copyBinding} collides with a source identifier"
             pre := pre ++ effects |>.push (.letVar copyBinding (.localVar (descriptor.abiStem ++ "_memory")))
-            let paramDesc : MemParam := { descriptor with param := pname, abiStem := copyStem, reassignable := true }
+            let paramDesc : MemParam :=
+              { descriptor with
+                param := pname, abiStem := copyStem,
+                originAbiStem := descriptor.effectiveOriginStem, reassignable := true }
             modify fun e =>
               { e with bound := copyBinding :: e.bound,
                        mems := e.mems.insert pid paramDesc,
@@ -21116,7 +21140,8 @@ itself can revert, call or write (a panic in both, or a write the keys read). -/
 private partial def keyOrderObservable (pre : Array Stmt) (target right : Json)
     (rightFirst : Bool := false) : M Bool := do
   if pre.isEmpty then return false
-  if statefulCallIn target (← get) || assignmentIn target then return true
+  if statefulCallIn target (← get) || assignmentIn target || memoryWriteIn target (← get) then
+    return true
   if rightFirst then return false
   return !(← orderInert right)
 
@@ -21180,6 +21205,9 @@ private partial def checkStructConditionalSource (pre : Array Stmt) (target righ
 
 private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (deleting : Bool)
     (target expression : Json) : M (Array Stmt) := do
+  if !deleting then
+    if memoryWriteOrderHazard target (← mField expression "rightHandSide") (← get) then
+      failAt target "memory-writing helper right-hand side with a memory-reading index or key is unsupported"
   if let .rawSlot rawSid baseSlot := path then
     let rawInfo ← resolveRawStructInfo rawSid target
     if deleting then
@@ -22085,7 +22113,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let value ← if deleting then pure ({ pre := #[], expr := (.literal 0 : Expr) } : Val) else do
           let right ← mField expression "rightHandSide"
           let elemTy := (← get).nestedMemArrays.find? outerId.toNat |>.map (·.elementType) |>.getD ""
-          atom (← lowerConverted elemTy right)
+          captureAssignedValue (← atom (← lowerConverted elemTy right))
         let .scalarArray innerId basePre ← lowerRef baseNode
           | failAt target "unsupported nested memory array element"
         let some inner := (← get).scalarArrays.find? innerId | failAt target "unknown nested array element"
@@ -22122,7 +22150,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           -- solc evaluates the right-hand side before the indexed target.
           let value ← if deleting then pure ({ pre := #[], expr := (.literal 0 : Expr) } : Val) else do
             let right ← mField expression "rightHandSide"
-            atom (← lowerConverted arr.elementType right)
+            captureAssignedValue (← atom (← lowerConverted arr.elementType right))
           let key ← atom (← lowerConverted "uint256" indexExpression)
           let stored := cleanHelperResultExpr arr.elementType value
           return (value.pre ++ key.pre ++ fixedMemBoundsGuard arr key.expr).push
@@ -22147,7 +22175,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               (.mstore (.add (.add (.localVar arr.memoryPointer) (.literal 32)) (.mul key.expr (.literal 32))) ptr)
           let value ← if deleting then pure ({ pre := #[], expr := (.literal 0 : Expr) } : Val) else do
             let right ← mField expression "rightHandSide"
-            atom (← lowerConverted arr.elementType right)
+            captureAssignedValue (← atom (← lowerConverted arr.elementType right))
           let key ← atom (← lowerConverted "uint256" indexExpression)
           let stored := cleanHelperResultExpr arr.elementType value
           return (value.pre ++ key.pre).push (.ite (.lt key.expr (.localVar arr.lengthBinding))
@@ -22190,7 +22218,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 let rTy ← mType right
                 unless rTy == "bytes1" do
                   failAt right s!"byte buffer element assignment requires a bytes1 value, found {rTy}"
-                atom (← lowerExpr right)
+                captureAssignedValue (← atom (← lowerExpr right))
             let key ← atom (← lowerConverted "uint256" indexExpression)
             let addr := Expr.add buf.pointer key.expr
             let wordAddr := AbiEncoding.byteWordOffset addr
@@ -22242,7 +22270,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             let rTy ← mType right
             unless rTy == "bytes1" do
               failAt right s!"byte buffer element assignment requires a bytes1 value, found {rTy}"
-            atom (← lowerExpr right)
+            captureAssignedValue (← atom (← lowerExpr right))
         let key ← atom (← lowerConverted "uint256" indexExpression)
         let hdrVar ← fresh
         let lenVar ← fresh
@@ -22266,6 +22294,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           .ite (.lt key.expr (.localVar lenVar)) [] [.panicCode (.literal 0x32)],
           .mstore wordAddr updatedWord]
     let reference ← lowerRef target
+    if !deleting then
+      if memoryWriteOrderHazard target (← mField expression "rightHandSide") (← get) then
+        failAt target "memory-writing helper right-hand side with a memory-reading index or key is unsupported"
     if let .fixedElement pre path index := reference then
       -- Under the pinned via-IR profile, assignment evaluates and captures
       -- the RHS before the LHS mapping keys and index, then checks bounds.
@@ -22633,7 +22664,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
           unless isSupportedCompoundTy arr.elementType do
             failAt target s!"unsupported fixed-size memory array compound assignment type {arr.elementType}"
           -- Right-hand side, then the indexed target, then the current value.
-          let rhsVal ← lowerRhs arr.elementType
+          let rhsVal ← captureAssignedValue (← lowerRhs arr.elementType)
           let key ← atom (← lowerConverted "uint256" indexExpression)
           let addr := fixedMemElementAddr arr key.expr
           let combined ← combineCompound operator arr.elementType (.mload addr) rhsVal.expr expression
@@ -22651,7 +22682,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
               failAt target s!"unsupported dynamic memory array compound assignment type {arr.elementType}"
             -- Right-hand side, then the index and its bounds check, then the
             -- current element.
-            let rhsVal ← lowerRhs arr.elementType
+            let rhsVal ← captureAssignedValue (← lowerRhs arr.elementType)
             let key ← atom (← lowerConverted "uint256" indexExpression)
             let addr := Expr.add (.add (.localVar arr.memoryPointer) (.literal 32)) (.mul key.expr (.literal 32))
             let combined ← combineCompound operator arr.elementType (.mload addr) rhsVal.expr expression
@@ -22682,7 +22713,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
         let mTy := mem.members[mIdx]!.2
         unless isSupportedCompoundTy mTy do
           failAt target s!"unsupported struct member compound assignment type {mTy}"
-        let rhsVal ← lowerRhs mTy
+        let rhsVal ← captureAssignedValue (← lowerRhs mTy)
         let addr := Expr.add (.localVar (mem.abiStem ++ "_memory")) (.literal (32 * mIdx))
         let combined ← combineCompound operator mTy (.mload addr) rhsVal.expr expression
         return rhsVal.pre ++ pre ++ combined.pre |>.push (.mstore addr combined.expr)
@@ -22698,6 +22729,8 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
           let ty ← mType target
           unless isSupportedCompoundTy ty do
             failAt target s!"unsupported raw-slot struct member compound assignment type {ty}"
+          if memoryWriteOrderHazard target right (← get) then
+            failAt target "memory-writing helper right-hand side with a memory-reading member key is unsupported"
           if !pre.isEmpty && (assignmentIn right || statefulCallIn right (← get)) then
             failAt target "raw-slot struct member compound write prelude with stateful RHS is unsupported"
           let rhsVal ← captureAssignedValue (← lowerRhs ty)
@@ -22750,6 +22783,8 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
     | _ => failAt target "member assignment requires a mapping struct storage path"
   if (← mKind target) == "IndexAccess" then
     let reference ← lowerRef target
+    if memoryWriteOrderHazard target right (← get) then
+      failAt target "memory-writing helper right-hand side with a memory-reading index or key is unsupported"
     if let .fixedElement _ _ _ := reference then
       failAt expression "only scalar storage assignment and delete are supported"
     if let .structFixedElement pre (.rawSlot _ baseSlot) arrInfo index := reference then

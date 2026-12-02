@@ -784,7 +784,8 @@ def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     modify fun e =>
       { e with encodingMemory := true,
                usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember schema }
-    return (mat.body.toArray, { descriptor with calldataLocation := false, abiStem := copyStem })
+    return (mat.body.toArray,
+      { descriptor with calldataLocation := false, abiStem := copyStem, originAbiStem := copyStem })
   if let some types := descriptor.staticTypes then
     let mut checks : Array Stmt := #[]
     for (ty, j) in types.zipIdx do
@@ -803,7 +804,8 @@ def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
           checks := checks.push (.ite
             (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord))
             [] [.revertEmpty])
-    return (checks, { descriptor with calldataLocation := false })
+    let originStem ← fresh
+    return (checks, { descriptor with calldataLocation := false, originAbiStem := originStem })
   failAt at_ "struct reference has no supported complete ABI schema"
 
 def isAtom : Expr → Bool

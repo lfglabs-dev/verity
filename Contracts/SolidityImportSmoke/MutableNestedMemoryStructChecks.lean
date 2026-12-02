@@ -141,7 +141,7 @@ private def spanDeltaBytes (before after_ : Nat) : List UInt8 :=
 -- `[s.originA, _bumpSpanAndRead(s, 3)]`, 3-level outer sub-struct rebind, and `byRef` loop bound.
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [26, 29])
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 9999, 7] (false, some (spanDeltaBytes 22 27), [])
-#guard allAgreeOn "readInlineSpanPair" [10] (true, none, [10, 13])
+#guard allAgreeOn "readInlineSpanPair" [10] (true, none, [22, 25])
 
 -- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
 -- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
@@ -434,6 +434,39 @@ solidity_import rejLocalMemParamAliasReturn from "Contracts/SolidityImportSmoke"
   using viaIr0834
   contract MutableNestedMemoryStructsRejections
   function rejectLocalMemParamAliasReturn(PairCfg)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectUsingForTrampolineSubstructEscape -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejUsingForTrampolineSubstructEscape from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectUsingForTrampolineSubstructEscape(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:312:27: Identifier: [solidity-import:unsupported] returning one memory struct in two tuple components (an alias) is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectMemSubstructLocalCoAlias -> MutableNestedMemoryStructsRejections._dupCalldataConverted
+memCfg
+-/
+#guard_msgs in
+solidity_import rejMemSubstructLocalCoAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectMemSubstructLocalCoAlias(PairCfg)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:327:35: FunctionCall: [solidity-import:unsupported] effectful inner mapping key requires outer key capture
+closure: MutableNestedMemoryStructsRejections.rejectNestedMapMemWriteInnerKey
+_bumpCfgAndRead(s, 5)
+-/
+#guard_msgs in
+solidity_import rejNestedMapMemWriteInnerKey from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectNestedMapMemWriteInnerKey(uint256)
 
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
