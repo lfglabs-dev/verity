@@ -3210,6 +3210,24 @@ private partial def yulStmtHasBreak (node : Json) : Bool :=
       | .arr items => items.any yulStmtHasBreak
       | _ => false
 
+/-- Whether a Yul node reaches a `continue` that applies to the Yul `for` loop enclosing it. A
+nested `for` loop owns its own `continue`s and a Yul function body is a separate scope, so
+neither is entered. -/
+private partial def yulStmtHasContinue (node : Json) : Bool :=
+  match optStr node "nodeType" with
+  | some "YulContinue" => true
+  | some "YulForLoop" | some "YulFunctionDefinition" => false
+  | _ =>
+      match node with
+      | .obj kvs => kvs.foldl (fun acc _ v => yulStmtHasContinue v || acc) false
+      | .arr items => items.any yulStmtHasContinue
+      | _ => false
+
+/-- Whether a Yul node may leave the iteration of the `for` loop enclosing it, with `break` or
+`continue`. -/
+private def yulStmtHasLoopJump (node : Json) : Bool :=
+  yulStmtHasBreak node || yulStmtHasContinue node
+
 /-- Every binding a statement or one of its nested bodies assigns with `assignVar`. -/
 private partial def assignedBindings : Stmt → List String
   | .assignVar binding _ => [binding]
@@ -3495,20 +3513,31 @@ private def yulForLoopBound? (condNode : Json) (condExpr : Expr) (postStmts body
   -- counter. The condition then decides which of them is the loop's counter, so a loop that also
   -- moves an accumulator is not mistaken for one that counts it.
   let mut candidates : Array (String × String × YulLoopStep) := #[]
-  for src in #[postStmts, bodyStmts] do
-    for st in src do
-      let stKind ← mKind st
-      if stKind == "YulAssignment" then
-        let vars ← mArr (← mField st "variableNames")
-        if vars.size == 1 then
-          let vName := (optStr vars[0]! "name").getD ""
-          match counterOf vName with
-          | some binding =>
-              unless candidates.any fun c => c.2.1 == binding do
-                match ← yulLoopStep? vName (← mField st "value") with
-                | some step => candidates := candidates.push (vName, binding, step)
-                | none => pure ()
-          | none => pure ()
+  let scan (found : Array (String × String × YulLoopStep)) (st : Json) :
+      M (Array (String × String × YulLoopStep)) := do
+    let stKind ← mKind st
+    if stKind == "YulAssignment" then
+      let vars ← mArr (← mField st "variableNames")
+      if vars.size == 1 then
+        let vName := (optStr vars[0]! "name").getD ""
+        match counterOf vName with
+        | some binding =>
+            unless found.any fun c => c.2.1 == binding do
+              match ← yulLoopStep? vName (← mField st "value") with
+              | some moved => return found.push (vName, binding, moved)
+              | none => pure ()
+        | none => pure ()
+    return found
+  -- `continue` always runs `post`, so every top-level step of `post` bounds every iteration.
+  for st in postStmts do
+    candidates ← scan candidates st
+  -- A step of the `body` runs only up to the first `continue` in it: a counter moved after one is
+  -- left unchanged on every continuing iteration, so a loop bounded by it would be given a finite
+  -- count and silently return where the EVM diverges. Only the steps before the first statement
+  -- that may `continue` are candidates; if `post` has none, the loop keeps failing closed.
+  for st in bodyStmts do
+    if yulStmtHasContinue st then break
+    candidates ← scan candidates st
   for (vName, binding, step) in candidates do
     let bound? ← yulLoopBoundOf vName binding step condNode assignedInLoop afterPre
     if let some bound := bound? then return some bound
@@ -4090,6 +4119,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         unless (← mKind bodyNode) == "YulBlock" do
           failAt bodyNode "a Yul for loop body must be a block"
         let beforeLoop ← get
+        let outerLoopExit := (← get).yulLoopExit
+        -- A `for` loop's `pre` block may not `break` or `continue` out of the loop enclosing it
+        -- (solc 9615), and this loop's own flag does not exist yet: `pre` is lowered with the flag
+        -- cleared, so a bare jump there fails closed while an inner loop it opens installs its own.
+        modify fun e => { e with yulLoopExit := none }
         let preStmts ← mArr (← mField preNode "statements")
         let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preStmts refs retName
           atRootAbiExit yulLocals freePointerSaves
@@ -4100,16 +4134,17 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             "evaluated before every iteration")
         let postStmts ← mArr (← mField postNode "statements")
         let bodyStmts ← mArr (← mField bodyNode "statements")
-        -- A `break` in the body leaves this loop, so a loop whose body may `break` carries an
-        -- exit flag: the body is lowered under it, and the flag caches the condition's truth
-        -- value, so the guard never re-reads the source condition. `break` is not allowed in a
-        -- `post` block, so `post` is lowered with the flag cleared; an inner loop inside `post`
-        -- manages its own.
+        -- A `break` or a `continue` in the body leaves the current iteration through this loop's
+        -- flag, so a loop whose body may do either carries one: `0` keeps running, `1` means
+        -- `continue` (skip the rest of the body, still run `post` and re-test the condition) and
+        -- `2` means `break` (skip the rest of the body, `post` and the re-test). Neither jump is
+        -- allowed in a `post` block (solc 2461), so `post` is lowered with the flag cleared; an
+        -- inner loop inside `post` manages its own.
         let hasBreak := bodyStmts.any yulStmtHasBreak
-        let outerBreakFlag := (← get).yulBreakFlag
-        let breakFlag? : Option String ←
-          if hasBreak then do pure (some (← fresh)) else pure none
-        modify fun e => { e with yulBreakFlag := breakFlag? }
+        let hasContinue := bodyStmts.any yulStmtHasContinue
+        let loopFlag? : Option String ←
+          if hasBreak || hasContinue then do pure (some (← fresh)) else pure none
+        modify fun e => { e with yulLoopExit := loopFlag? }
         -- `body` and `post` are lowered unconditionally, so an unsupported statement inside a
         -- loop that would run zero times still fails closed at its own node.
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
@@ -4117,11 +4152,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- `body` and `post` may not run at all, so the block-scoped Yul state they leave does
         -- not hold after the loop: rewind it to the state `init` left before lowering `post`.
         modify fun e => restoreYulBlockScope afterPre e
-        modify fun e => { e with yulBreakFlag := none }
+        modify fun e => { e with yulLoopExit := none }
         let (postOut, _) ← lowerYulStmtSliceWithLocals j postStmts refs retName atRootAbiExit
           postPreLocals freePointerSaves
         modify fun e => restoreYulBlockScope afterPre e
-        modify fun e => { e with yulBreakFlag := outerBreakFlag }
+        modify fun e => { e with yulLoopExit := outerLoopExit }
         let some boundExpr ← yulForLoopBound? condNode condVal.expr postStmts bodyStmts bodyOut
           postOut afterPre
           | failAt stmt ("a Yul for loop must have a counter this importer can prove reaches " ++
@@ -4146,43 +4181,67 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                      yulFreePointerDirty := afterPre.arenaState.yulFreePointerDirty,
                      yulScratchBase := restoreYulScratchBase afterPre.arenaState.yulScratchBase e.arenaState.yulScratchBase } }
         out := out ++ preOut
-        match breakFlag? with
+        match loopFlag? with
         | none =>
-            -- A loop that cannot `break` keeps the plain condition and post block: the guard is
-            -- the source condition and the body is `body` followed by `post`.
+            -- A loop that cannot `break` or `continue` keeps the plain condition and post block:
+            -- the guard is the source condition and the body is `body` followed by `post`.
             out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
               (bodyOut.toList ++ postOut.toList))
-        | some breakFlag =>
-            -- The flag caches the condition's truth value, so the guard reads one word while the
-            -- source condition is evaluated exactly where Yul evaluates it: once after `init` and
-            -- once after every normal `post`, and never after a `break`. Both alternatives are
-            -- wrong: `and(cond, flag)` in the guard re-reads the condition after a `break` (a
-            -- compiled `and` is eager), and testing the condition only inside the iteration drops
-            -- the test Yul performs on a zero-iteration loop and after the last `post` block.
-            let testCond : Expr := .eq condVal.expr (.literal 0)
-            let retest : Stmt := .assignVar breakFlag testCond
-            let afterBody : List Stmt :=
-              [.ite (.eq (.localVar breakFlag) (.literal 0)) (postOut.toList ++ [retest]) []]
-            out := out.push (.letVar breakFlag testCond)
-            out := out.push (.forEachWhile loopIdx boundExpr
-              (.eq (.localVar breakFlag) (.literal 0)) (bodyOut.toList ++ afterBody))
+        | some loopFlag =>
+            match hasBreak with
+            | false =>
+              -- `continue` alone: the guard stays the source condition, so it is evaluated
+              -- exactly where Yul evaluates it — before every iteration and once more after the
+              -- final `post` — and `post` runs after every body that did not `break` out. The
+              -- flag starts at `0` inside each iteration and `continue` sets it to `1`, which
+              -- fences off the rest of that body only.
+              out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
+                (.letVar loopFlag (.literal 0) :: bodyOut.toList ++ postOut.toList))
+            | true =>
+              -- `break`, with or without `continue`: the flag caches the condition's truth value,
+              -- so the guard reads one word while the source condition is evaluated exactly where
+              -- Yul evaluates it — once after `init` and once after every `post` that runs, and
+              -- never after a `break`. Both alternatives are wrong: `and(cond, flag)` in the guard
+              -- re-reads the condition after a `break` (a compiled `and` is eager), and testing the
+              -- condition only inside the iteration drops the test Yul performs on a zero-iteration
+              -- loop and after the last `post` block.
+              let testCond : Expr := .eq condVal.expr (.literal 0)
+              let retest : Stmt := .assignVar loopFlag testCond
+              -- `continue` (`1`) has not left the loop, so `post` and the re-test still run;
+              -- `break` (`2`) has, so the fence drops both.
+              let postFence : Expr :=
+                if hasContinue then .lt (.localVar loopFlag) (.literal 2)
+                else .eq (.localVar loopFlag) (.literal 0)
+              let afterBody : List Stmt :=
+                [.ite postFence (postOut.toList ++ [retest]) []]
+              out := out.push (.letVar loopFlag testCond)
+              out := out.push (.forEachWhile loopIdx boundExpr
+                (.eq (.localVar loopFlag) (.literal 0)) (bodyOut.toList ++ afterBody))
     | "YulBreak" =>
         -- `break` leaves the innermost Yul `for` loop: it skips the rest of that iteration, the
         -- loop's `post` block, the condition test that would follow it and every later iteration,
         -- and execution continues after the loop. The loop's exit flag carries that out of a
         -- nested block or switch arm, and the loop's guard stops on it.
-        let some flag := (← get).yulBreakFlag
+        let some flag := (← get).yulLoopExit
           | failAt stmt "Yul break outside a for loop body"
+        out := out.push (.assignVar flag (.literal 2))
+    | "YulContinue" =>
+        -- `continue` ends the current iteration of the innermost Yul `for` loop: it skips the rest
+        -- of the body, but the loop's `post` block still runs and the condition is tested again.
+        -- It is not a `break` (it never leaves the loop) and not a no-op (the rest of the body is
+        -- skipped), and the loop's flag carries it out of a nested block or switch arm.
+        let some flag := (← get).yulLoopExit
+          | failAt stmt "Yul continue outside a for loop body"
         out := out.push (.assignVar flag (.literal 1))
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
-    -- Everything after a statement that may `break` runs only while the loop's exit flag is still
-    -- `0`. The rest of the block is lowered here, in its own scope, so that a `let` it declares
-    -- stays inside the fence, dead code after a bare `break` still fails closed at its own node,
-    -- and a zero-slot or free-pointer restore it performs does not clear the enclosing block's
-    -- dirty bit — a store skipped on the breaking path is never taken for a restore.
-    if i + 1 < stmts.size && yulStmtHasBreak stmt then
-      let some flag := (← get).yulBreakFlag
-        | failAt stmt "Yul break outside a for loop body"
+    -- Everything after a statement that may `break` or `continue` runs only while the loop's exit
+    -- flag is still `0`. The rest of the block is lowered here, in its own scope, so that a `let`
+    -- it declares stays inside the fence, dead code after a bare jump still fails closed at its
+    -- own node, and a zero-slot or free-pointer restore it performs does not clear the enclosing
+    -- block's dirty bit — a store skipped on the jumping path is never taken for a restore.
+    if i + 1 < stmts.size && yulStmtHasLoopJump stmt then
+      let some flag := (← get).yulLoopExit
+        | failAt stmt "Yul break or continue outside a for loop body"
       let restStmts := stmts.extract (i + 1) stmts.size
       let beforeRest ← get
       let (restOut, _) ← lowerYulStmtSliceWithLocals j restStmts refs retName atRootAbiExit
@@ -4657,16 +4716,18 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
   let savedDeclared := (← get).yulDeclaredNames
   let savedCursorOnly := (← get).yulCursorOnlyNames
   let savedScratchBase := (← get).arenaState.yulScratchBase
+  let savedLoopExit := (← get).yulLoopExit
   modify fun e =>
     { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
              yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
+             yulLoopExit := none,
              arenaState := { e.arenaState with yulScratchBase := none } }
   if let some shrinkRes := Lowering.checkYulArrayLengthShrink? j (← get) then
     modify fun e =>
       { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
                yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
                yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-               yulCursorOnlyNames := savedCursorOnly,
+               yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     match shrinkRes with
     | .error (errNode, errMsg) => failAt errNode errMsg
@@ -4686,7 +4747,7 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
       { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
                yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
                yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-               yulCursorOnlyNames := savedCursorOnly,
+               yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return prefixStmts
   if let some rdStmts ← lowerYulReturndataCopyBlock? stmts then
@@ -4694,7 +4755,7 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
       { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
                yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
                yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-               yulCursorOnlyNames := savedCursorOnly,
+               yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return rdStmts
   if let some scStmts ← lowerYulFreePtrStaticCallBlock? j stmts refs retName atRootAbiExit then
@@ -4702,7 +4763,7 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
       { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
                yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
                yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-               yulCursorOnlyNames := savedCursorOnly,
+               yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return scStmts
   let out ← lowerYulStmtSlice j stmts refs retName atRootAbiExit
@@ -4710,7 +4771,7 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
     { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
              yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
              yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-             yulCursorOnlyNames := savedCursorOnly,
+             yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
              arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
   pure out
 
@@ -4742,9 +4803,11 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
   let savedDeclared := (← get).yulDeclaredNames
   let savedCursorOnly := (← get).yulCursorOnlyNames
   let savedScratchBase := (← get).arenaState.yulScratchBase
+  let savedLoopExit := (← get).yulLoopExit
   modify fun e =>
     { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
              yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
+             yulLoopExit := none,
              arenaState := { e.arenaState with yulScratchBase := none } }
   let prefixStmts ← lowerYulStmtSlice j stmts.pop refs ""
   let wroteScratch0 := (← get).yulScratch0
@@ -4752,7 +4815,7 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
     { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
              yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
              yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
-             yulCursorOnlyNames := savedCursorOnly,
+             yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
              arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
   unless wroteScratch0 do
     failAt last "Yul return(0, 32) requires a preceding scratch write at offset 0"
