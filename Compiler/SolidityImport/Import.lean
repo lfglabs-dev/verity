@@ -3728,6 +3728,32 @@ private def yulForLoopBound? (condNode : Json) (condExpr : Expr) (postStmts body
     if let some bound := bound? then return some bound
   return none
 
+/-- A `let` in a `for` loop's `init` block whose binding must outlive the fence that keeps the
+statements after a `leave` from running: a single, untyped declaration initialised with a number
+literal, or with nothing at all (which Yul initialises to `0`). Yul scopes it over the loop's
+condition, body and `post`, so the caller hoists it in front of the fence; every other declaration
+keeps its place. -/
+private def yulForInitHoist? (stmt : Json) : M (Option (Array Stmt × String × String)) := do
+  unless optStr stmt "nodeType" == some "YulVariableDeclaration" do return none
+  let .arr vars := (field? stmt "variables").getD .null | return none
+  unless vars.size == 1 do return none
+  let varNode := vars[0]!
+  unless optStr varNode "type" == some "" do return none
+  let name ← mStr (← mField varNode "name")
+  unless name.all (fun c => c.isAlphanum || c == '_') && name != "" do return none
+  unless !((← get).yulNames.contains name || (← get).yulDeclaredNames.contains name) do return none
+  let init ←
+    match (field? stmt "value").filter (!·.isNull) with
+    | none => pure (.literal 0)
+    | some valueNode =>
+        match ← yulNumber? valueNode with
+        | some n => pure (.literal n)
+        | none => return none
+  let binding ← freshFor name
+  modify fun e => { e with yulNames := e.yulNames.insert name (.localVar binding),
+                             yulDeclaredNames := e.yulDeclaredNames.push name }
+  pure (some (#[.letVar binding init], name, binding))
+
 private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array Json)
     (retName : String) (atRootAbiExit := false)
     (outerLocals : RBMap String String compare := RBMap.empty)
@@ -4497,20 +4523,24 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let preStmts ← mArr (← mField preNode "statements")
         -- A `leave` in `init` exits the function before the loop runs: from that statement on, the
         -- rest of `init`, the first condition read, the body, the `post` block and every statement
-        -- after the loop run only while the function's leave flag is still clear. The prefix (the
-        -- statements up to and including the one that may `leave`) always runs, so the `let`s it
-        -- declares stay in scope for the guarded part.
-        let preLeaveAt? := (List.range preStmts.size).find? fun i => yulStmtHasLeave preStmts[i]!
-        let prePrefixOut ← match preLeaveAt? with
-          | some k =>
-              pure (← lowerYulStmtSliceWithLocals j (preStmts.extract 0 (k + 1)) refs retName
-                atRootAbiExit yulLocals freePointerSaves (isContinuation := true)).1
-          | none => pure #[]
-        let preRest := match preLeaveAt? with
-          | some k => preStmts.extract (k + 1) preStmts.size
-          | none => preStmts
-        let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preRest refs retName
-          atRootAbiExit yulLocals freePointerSaves (isContinuation := preLeaveAt?.isSome)
+        -- after the loop run only while the function's leave flag is still clear. The statements
+        -- before the first such exit are unguarded, and the loop is fenced again after `init`, so a
+        -- second `leave` there keeps it from running as well.
+        let preMayLeave := preStmts.any yulStmtHasLeave
+        -- Yul scopes a `let` of `init` over the condition, the body and the `post` block, but the
+        -- fence that keeps the statements after a `leave` from running leaves its binding inside a
+        -- branch the loop is not part of. A declaration with a literal (or no) initialiser is
+        -- hoisted in front of the fence instead, which is where it takes effect anyway.
+        let mut preHoisted : Array Stmt := #[]
+        let mut preKept : Array Json := #[]
+        for stmtPre in preStmts do
+          match ← yulForInitHoist? stmtPre with
+          | some (hoisted, hoistName, hoistBinding) =>
+              preHoisted := preHoisted ++ hoisted
+              yulLocals := yulLocals.insert hoistName hoistBinding
+          | none => preKept := preKept.push stmtPre
+        let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preKept refs retName
+          atRootAbiExit yulLocals freePointerSaves
         let afterPre ← get
         let condVal ← lowerYul condNode hook
         if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
@@ -4644,14 +4674,16 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- `init`'s `leave` gates the whole loop: nothing of it — not even the first condition read —
         -- runs once the flag is set, and the statements after the loop are already fenced by the
         -- enclosing block.
-        if preLeaveAt?.isSome then
+        out := out ++ preHoisted ++ preOut
+        if preMayLeave then
           let some leaveFlag := (← get).yulFnsGet.leaveFlag
             | failAt preNode "Yul leave outside a Yul function"
-          out := out ++ prePrefixOut
-          out := out.push (.ite (.eq (.localVar leaveFlag) (.literal 0))
-            (preOut.toList ++ loopOut.toList) [])
+          -- The loop runs only while the function's leave flag is still clear, so any `leave` in
+          -- `init` — the first one or a later one — keeps it, its first condition read and its
+          -- `post` block from running.
+          out := out.push (.ite (.eq (.localVar leaveFlag) (.literal 0)) loopOut.toList [])
         else
-          out := out ++ prePrefixOut ++ preOut ++ loopOut
+          out := out ++ loopOut
     | "YulBreak" =>
         -- `break` leaves the innermost Yul `for` loop: it skips the rest of that iteration, the
         -- loop's `post` block, the condition test that would follow it and every later iteration,
