@@ -15,6 +15,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "MutableNest
   function applyZeroedOutcome(uint256,int128,uint256)
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
+  function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readSummary()
 
 def model : CompilationModel := imported.model

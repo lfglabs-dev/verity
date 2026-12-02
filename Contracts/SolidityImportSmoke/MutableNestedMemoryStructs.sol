@@ -39,6 +39,20 @@ contract MutableNestedMemoryStructsExample {
         SignedVec secondary;
     }
 
+    struct SingleOuter {
+        PairCfg sub;
+    }
+
+    struct DeepFrame {
+        SingleOuter mid;
+        uint256 mark;
+    }
+
+    struct BytesBox {
+        uint256 alpha;
+        bytes tag;
+    }
+
     uint256 public storedTotal;
     int256 public storedSigned;
     uint256 public storedFlags;
@@ -83,6 +97,35 @@ contract MutableNestedMemoryStructsExample {
         span.originA += by;
         span.originB -= int256(by);
         return span.originA;
+    }
+
+    function _readAndBumpSpan(SpanBounds memory span, uint256 by)
+        private
+        pure
+        returns (uint256, uint256)
+    {
+        return (span.originA, _bumpSpanAndRead(span, by));
+    }
+
+    function _rebindSingleSub(SingleOuter memory mid, uint256 nextAlpha) private pure {
+        mid.sub = PairCfg(nextAlpha, 3);
+    }
+
+    function _aliasBytesBoxTuple(
+        BytesBox memory left,
+        BytesBox memory right,
+        uint256 first,
+        uint256 second
+    ) private pure {
+        (left.alpha, right.alpha) = (first, second);
+    }
+
+    function _sumBelowOrigin(SpanBounds memory span) private pure returns (uint256 acc) {
+        uint256 i = 0;
+        while (i < span.originA) {
+            acc += i + 1;
+            i += 1;
+        }
     }
 
     function _combineOrdered(uint256 first, uint256 second) private pure returns (uint256) {
@@ -276,6 +319,32 @@ contract MutableNestedMemoryStructsExample {
         storedTotal = next;
         stepCount += 1;
         return next;
+    }
+
+    function applyTupleAndAliasCorners(uint256 initAlpha, uint256 markBias, uint256 seed)
+        external
+        returns (uint256, uint256)
+    {
+        uint256 s = seed % 1000;
+        BytesBox memory box = BytesBox(initAlpha % 1000, hex"01");
+        (box.alpha, box.alpha) = (s + 7, s + 88);
+        uint256 selfDupAlpha = box.alpha;
+        _aliasBytesBoxTuple(box, box, s + 11, s + 99);
+
+        SpanBounds memory span = SpanBounds(s + 10, int256(s) - 7);
+        (uint256 preHelper, uint256 postHelper) = _readAndBumpSpan(span, 5);
+
+        DeepFrame memory deep = DeepFrame(SingleOuter(PairCfg(1, 2)), 7);
+        _rebindSingleSub(deep.mid, (s % 50) + 4);
+
+        SpanBounds memory loopSpan = SpanBounds((s % 4) + 1, 0);
+        uint256 loopSum = _sumBelowOrigin(loopSpan);
+
+        storedTotal = selfDupAlpha + box.alpha + preHelper + postHelper +
+            deep.mid.sub.alpha + uint256(deep.mid.sub.beta) + loopSum;
+        storedFlags = (markBias & 0xffff) + deep.mark;
+        stepCount += 1;
+        return (span.originA, _bumpSpanAndRead(span, 3));
     }
 
     function readSummary() external view returns (uint256, int256, uint256, uint256) {

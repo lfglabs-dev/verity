@@ -49,6 +49,26 @@ CASES = (
      'rejectMissingReturnPath(uint256,bool)',
      'Fixture.sol:94:9: IfStatement: [solidity-import:unsupported] '
      'inlined helper does not return on every path'),
+    ('rej-self-alias-callee', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectSelfAliasCallee(uint256)',
+     'Fixture.sol:123:17: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-dup-substruct-callee', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectDupSubstructCallee(uint256)',
+     'Fixture.sol:133:18: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-two-helper-escape', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectTwoHelperEscape(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-single-field-wrapper-inner-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectSingleFieldWrapperInnerAlias(uint256)',
+     'Fixture.sol:156:9: MemberAccess: [solidity-import:unsupported] '
+     'rebinding a nested struct member while an inner struct alias is live is outside this slice'),
+    ('rej-aliased-while-bound', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectAliasedWhileBound(uint256)',
+     'Fixture.sol:167:16: BinaryOperation: [solidity-import:unsupported] '
+     'a while loop condition must test v != 0 or v > 0'),
 )
 
 
