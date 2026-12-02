@@ -532,7 +532,21 @@ private partial def refersToByRefStruct (j : Json) : M Bool := do
   match ← mKind j with
   | "Identifier" =>
       let id ← refInt j
-      pure (id ≥ 0 && (← get).byRefFlatStructs.contains id.toNat)
+      if id < 0 then pure false
+      else
+        let uid := id.toNat
+        let env ← get
+        let isHelperMemParam := match env.stack with
+          | calleeId :: _ =>
+              match env.funs.find? calleeId with
+              | some fn =>
+                  let ps := (field? fn "parameters").bind (field? · "parameters")
+                    |>.bind (·.getArr?.toOption) |>.getD #[]
+                  ps.any (fun p => (field? p "id").bind (·.getNat?.toOption) == some uid) &&
+                    (env.mems.find? uid).any (!·.calldataLocation)
+              | none => false
+          | [] => false
+        pure (env.byRefFlatStructs.contains uid || isHelperMemParam)
   | "TupleExpression" =>
       (← mArr (← mField j "components")).anyM fun c =>
         if c.isNull then pure false else refersToByRefStruct c
@@ -561,6 +575,9 @@ private partial def refersToMemoryStructElement (j : Json) : M Bool := do
   | "Conditional" =>
       pure ((← refersToMemoryStructElement (← mField j "trueExpression")) ||
         (← refersToMemoryStructElement (← mField j "falseExpression")))
+  | "MemberAccess" =>
+      if (← mType j).startsWith "struct " then refersToMemoryStructElement (← mField j "expression")
+      else pure false
   | _ => pure false
 
 /-- The declarations whose struct value `j` may denote (through tuples,
@@ -6311,12 +6328,32 @@ private def lhsTupleOuterStructHitsGo :
         | some p => if pred p then 1 else 0
         | none => 0
 
+/-- Whether struct `ancSid` equals `targetSid` or transitively contains `targetSid` as a static
+struct member (fails closed to `true` on fuel exhaustion or missing declaration metadata). -/
+private def structContainsOrEqGo : Nat → RBMap Nat Json compare → Nat → Nat → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, structs, ancSid, targetSid =>
+      if ancSid == targetSid then true
+      else
+        match structs.find? ancSid with
+        | none => true
+        | some sDecl =>
+            let members := (field? sDecl "members").bind (·.getArr?.toOption) |>.getD #[]
+            members.any fun mNode =>
+              let mTy := (field? mNode "typeDescriptions").bind (optStr · "typeString") |>.getD ""
+              if mTy.startsWith "struct " && !mTy.contains "[" then
+                match (field? mNode "typeName").bind (field? · "referencedDeclaration")
+                    |>.bind (·.getNat?.toOption) with
+                | some childSid => structContainsOrEqGo fuel structs childSid targetSid
+                | none => true
+              else false
+
 private def astCountOuterSubmemberWritesGo :
     Nat → Env → Json → Nat → String → Bool → Nat
   | 0, _, _, _, _, _ => 2
   | fuel + 1, env, node, outerSid, subMember, strictOnly =>
       let pred (p : String) : Bool :=
-        if strictOnly then p.startsWith (subMember ++ ".")
+        if strictOnly then p == "" || p.startsWith (subMember ++ ".")
         else structMemberPathOverlaps p subMember
       match node with
       | .arr xs =>
@@ -6334,7 +6371,12 @@ private def astCountOuterSubmemberWritesGo :
             | some lhs => lhsTupleOuterStructHitsGo 8 lhs outerSid pred
             | none => 0
           let callHits :=
-            if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+            if kind == some "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
+              let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+              let wrapsOuter := callArgs.any fun a =>
+                (nodeMemStructSid? a).any (structContainsOrEqGo 16 env.structs · outerSid)
+              if wrapsOuter then 2 else 0
+            else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
               let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
               let callee := (field? j "expression").getD Json.null
               let recvExpr? :=
@@ -6343,26 +6385,31 @@ private def astCountOuterSubmemberWritesGo :
               let candidates := match recvExpr? with
                 | some r => #[r] ++ callArgs
                 | none => callArgs
-              let anyRelevant := candidates.any fun a =>
-                (lhsOuterStructSubpathGo 16 a outerSid).any (structMemberPathOverlaps · subMember)
-              if !anyRelevant then 0
-              else match resolveInternalCallTargetOut? env j with
-                | some (fnId, actuals) =>
-                    match (env.funs.find? fnId).bind (field? · "parameters")
-                          |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
-                    | some params =>
-                        let hit := (params.zip actuals).any fun (p, a) =>
-                          match lhsOuterStructSubpathGo 16 a outerSid,
-                                (field? p "id").bind (·.getNat?.toOption) with
-                          | some subPfx, some pid =>
-                              structMemberPathOverlaps subPfx subMember &&
-                                helperMayWriteStructMember env fnId pid
-                                  (stripSubstructQueryPrefix subPfx subMember)
-                          | some _, none => true
-                          | none, _ => false
-                        if hit then 2 else 0
-                    | none => 2
-                | none => 2
+              let anyAncestor := candidates.any fun a =>
+                (nodeMemStructSid? a).any fun aSid =>
+                  aSid != outerSid && structContainsOrEqGo 16 env.structs aSid outerSid
+              if anyAncestor then 2
+              else
+                let anyRelevant := candidates.any fun a =>
+                  (lhsOuterStructSubpathGo 16 a outerSid).any (structMemberPathOverlaps · subMember)
+                if !anyRelevant then 0
+                else match resolveInternalCallTargetOut? env j with
+                  | some (fnId, actuals) =>
+                      match (env.funs.find? fnId).bind (field? · "parameters")
+                            |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
+                      | some params =>
+                          let hit := (params.zip actuals).any fun (p, a) =>
+                            match lhsOuterStructSubpathGo 16 a outerSid,
+                                  (field? p "id").bind (·.getNat?.toOption) with
+                            | some subPfx, some pid =>
+                                structMemberPathOverlaps subPfx subMember &&
+                                  helperMayWriteStructMember env fnId pid
+                                    (stripSubstructQueryPrefix subPfx subMember)
+                            | some _, none => true
+                            | none, _ => false
+                          if hit then 2 else 0
+                      | none => 2
+                  | none => 2
             else 0
           o.foldl
             (fun acc _ v =>
@@ -6424,25 +6471,12 @@ private def isMutableLocalBinding (env : Env) (name : String) : Bool :=
   env.writableLocals.toList.any (fun (_, b) => b == name) ||
     env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name))
 
-/-- Whether struct `ancSid` equals `targetSid` or transitively contains `targetSid` as a static
-struct member (fails closed to `true` on fuel exhaustion or missing declaration metadata). -/
-private def structContainsOrEqGo : Nat → RBMap Nat Json compare → Nat → Nat → Bool
-  | 0, _, _, _ => true
-  | fuel + 1, structs, ancSid, targetSid =>
-      if ancSid == targetSid then true
-      else
-        match structs.find? ancSid with
-        | none => true
-        | some sDecl =>
-            let members := (field? sDecl "members").bind (·.getArr?.toOption) |>.getD #[]
-            members.any fun mNode =>
-              let mTy := (field? mNode "typeDescriptions").bind (optStr · "typeString") |>.getD ""
-              if mTy.startsWith "struct " && !mTy.contains "[" then
-                match (field? mNode "typeName").bind (field? · "referencedDeclaration")
-                    |>.bind (·.getNat?.toOption) with
-                | some childSid => structContainsOrEqGo fuel structs childSid targetSid
-                | none => true
-              else false
+private def fnNamedReturnIdsOut (fn : Json) : List Nat :=
+  (((field? fn "returnParameters").bind (field? · "parameters")
+    |>.bind (·.getArr?.toOption)).getD #[]).toList.filterMap fun r =>
+    if (optStr r "name" |>.getD "") != "" then
+      (field? r "id").bind (·.getNat?.toOption)
+    else none
 
 private def astIdentInNonCastCallGo : Nat → Json → Nat → Bool
   | 0, _, _ => true
@@ -6485,12 +6519,12 @@ private def declaredVarIdsOut (st : Json) : List Nat :=
         (field? d "id").bind (·.getNat?.toOption)
   | _ => []
 
-/-- Whether `rhs` is a `memory` struct parameter of the currently inlined helper that can be
+/-- Whether `rhs` is a flat `memory` struct parameter of the currently inlined helper that can be
 copied by value into nested member `subMember` of struct `outerSid` without observable aliasing
-divergence: the callee references `pid` once outside loops without mutating `pid` or `outerSid`'s
-`subMember`, and either `pid` was bound from a fresh value or after the call statement either the
-caller's source struct is dead or neither the source struct nor `outerSid.subMember` can change
-or re-alias. -/
+divergence: `pid` is a `FlatStructLocal` (never a `MemParam` or `AbiElementLocal`), the callee
+references `pid` once outside loops without mutating `pid`, `outerSid.subMember`, or wrapping
+`outerSid` into an ancestor struct, and either `pid` was bound from a fresh value or after the call
+statement the caller's source struct is neither a named return parameter nor mutated/aliased. -/
 private def canCopyHelperStructParamIntoSubstruct
     (env : Env) (rhs : Json) (outerSid : Nat) (subMember : String) (isAssign : Bool) : Bool :=
   let u := stripParensOut rhs
@@ -6500,9 +6534,8 @@ private def canCopyHelperStructParamIntoSubstruct
     | some pid, calleeId :: callerStack =>
         if callerStack.isEmpty then false
         else
-          match env.funs.find? calleeId with
-          | none => false
-          | some calleeFn =>
+          match env.funs.find? calleeId, env.flatStructs.find? pid with
+          | some calleeFn, some pFlat =>
               let params := (field? calleeFn "parameters").bind (field? · "parameters")
                 |>.bind (·.getArr?.toOption) |>.getD #[]
               let isMemParam := params.any fun p =>
@@ -6510,7 +6543,8 @@ private def canCopyHelperStructParamIntoSubstruct
                   optStr p "storageLocation" == some "memory"
               let calleeBody := (field? calleeFn "body").getD Json.null
               let maxCalleeWrites := if isAssign then 1 else 0
-              if !isMemParam || calleeBody.isNull ||
+              if !isMemParam || env.mems.contains pid || env.abiElements.contains pid ||
+                  calleeBody.isNull ||
                   stmtWritesStructMemberViaHelper env calleeBody pid "" ||
                   astIdentRefCountGo 256 calleeBody pid != 1 ||
                   astIdentInLoopGo 256 false calleeBody pid ||
@@ -6519,78 +6553,71 @@ private def canCopyHelperStructParamIntoSubstruct
                     maxCalleeWrites then
                 false
               else
-                let isByRef := env.byRefFlatStructs.contains pid ||
-                  (env.mems.find? pid).any (!·.calldataLocation)
+                let isByRef := env.byRefFlatStructs.contains pid
                 if !isByRef then true
                 else
-                  let flatAliases := match env.flatStructs.find? pid with
-                    | some pFlat =>
-                        env.flatStructs.toList.filterMap fun ((cid, cFlat) : Nat × FlatStructLocal) =>
-                          if cid < 1000000000 && cid != pid &&
-                              cFlat.members.any (fun (_, _, cb) =>
-                                pFlat.members.any (fun (_, _, pb) => cb == pb)) then
-                            some cid
-                          else none
-                    | none => []
-                  let memAliases := match env.mems.find? pid with
-                    | some pMem =>
-                        env.mems.toList.filterMap fun ((cid, cMem) : Nat × MemParam) =>
-                          if cid < 1000000000 && cid != pid && !cMem.calldataLocation &&
-                              cMem.abiStem == pMem.abiStem && cMem.param == pMem.param then
-                            some cid
-                          else none
-                    | none => []
-                  let aliasedIds := flatAliases ++ memAliases
-                  let callerFrames := callerStack.zip (calleeId :: callerStack)
-                  callerFrames.all fun (callerFnId, calledFnId) =>
-                    match (env.funs.find? callerFnId).bind (field? · "body") with
-                    | none => false
-                    | some callerBody =>
-                        if callerBody.isNull then false
-                        else
-                          let stmts := (field? callerBody "statements")
-                            |>.bind (·.getArr?.toOption) |>.getD #[]
-                          let hitIdxs := (List.range stmts.size).filter fun idx =>
-                            astCallCountToFnGo 256 (stmts.getD idx Json.null) calledFnId > 0
-                          match hitIdxs with
-                          | [callIdx] =>
-                              let callStmt := stmts.getD callIdx Json.null
-                              let singleStraightLineCall :=
-                                topLevelDirectCallId? callStmt == some calledFnId &&
-                                astCallCountToFnGo 256 callStmt calledFnId == 1 &&
-                                aliasedIds.all (fun cid =>
-                                  astIdentRefCountGo 256 callStmt cid ≤ 1) &&
-                                astCountOuterSubmemberWritesGo 256 env callStmt outerSid
-                                  subMember false == 0
-                              if singleStraightLineCall then
-                                let headBlock := Json.mkObj [
-                                  ("nodeType", Json.str "Block"),
-                                  ("statements", Json.arr (stmts.extract 0 callIdx))
-                                ]
-                                let tailBlock := Json.mkObj [
-                                  ("nodeType", Json.str "Block"),
-                                  ("statements", Json.arr (stmts.extract (callIdx + 1) stmts.size))
-                                ]
-                                let deadAfterCall := aliasedIds.all fun cid =>
-                                  astIdentRefCountGo 512 tailBlock cid == 0
-                                deadAfterCall ||
-                                  (callerStack.length == 1 &&
-                                    aliasedIds.all (fun cid =>
-                                      !astIdentInStructCallGo 512 headBlock cid &&
-                                      !astIdentInNonCastCallGo 512 tailBlock cid &&
-                                      !stmtWritesStructMemberViaHelper env tailBlock cid "") &&
-                                    astCountOuterSubmemberWritesGo 512 env tailBlock outerSid
-                                      subMember false == 0 &&
-                                    (declaredVarIdsOut callStmt).all fun did =>
-                                      !astIdentInStructCallGo 512 tailBlock did)
-                              else
+                  let aliasedIds := env.flatStructs.toList.filterMap fun ((cid, cFlat) : Nat × FlatStructLocal) =>
+                    if cid < 1000000000 && cid != pid &&
+                        cFlat.members.any (fun (_, _, cb) =>
+                          pFlat.members.any (fun (_, _, pb) => cb == pb)) then
+                      some cid
+                    else none
+                  if aliasedIds.isEmpty then false
+                  else
+                    let callerFrames := callerStack.zip (calleeId :: callerStack)
+                    callerFrames.all fun (callerFnId, calledFnId) =>
+                      match env.funs.find? callerFnId with
+                      | none => false
+                      | some callerFn =>
+                          let callerNamedRetIds := fnNamedReturnIdsOut callerFn
+                          let callerBody := (field? callerFn "body").getD Json.null
+                          if callerBody.isNull || aliasedIds.any callerNamedRetIds.contains then
+                            false
+                          else
+                            let stmts := (field? callerBody "statements")
+                              |>.bind (·.getArr?.toOption) |>.getD #[]
+                            let hitIdxs := (List.range stmts.size).filter fun idx =>
+                              astCallCountToFnGo 256 (stmts.getD idx Json.null) calledFnId > 0
+                            match hitIdxs with
+                            | [callIdx] =>
+                                let callStmt := stmts.getD callIdx Json.null
+                                let singleStraightLineCall :=
+                                  topLevelDirectCallId? callStmt == some calledFnId &&
+                                  astCallCountToFnGo 256 callStmt calledFnId == 1 &&
+                                  aliasedIds.all (fun cid =>
+                                    astIdentRefCountGo 256 callStmt cid ≤ 1) &&
+                                  astCountOuterSubmemberWritesGo 256 env callStmt outerSid
+                                    subMember false == 0
+                                if singleStraightLineCall then
+                                  let headBlock := Json.mkObj [
+                                    ("nodeType", Json.str "Block"),
+                                    ("statements", Json.arr (stmts.extract 0 callIdx))
+                                  ]
+                                  let tailBlock := Json.mkObj [
+                                    ("nodeType", Json.str "Block"),
+                                    ("statements", Json.arr (stmts.extract (callIdx + 1) stmts.size))
+                                  ]
+                                  let deadAfterCall := aliasedIds.all fun cid =>
+                                    astIdentRefCountGo 512 tailBlock cid == 0
+                                  deadAfterCall ||
+                                    (callerStack.length == 1 &&
+                                      aliasedIds.all (fun cid =>
+                                        !astIdentInStructCallGo 512 headBlock cid &&
+                                        !astIdentInNonCastCallGo 512 tailBlock cid &&
+                                        !stmtWritesStructMemberViaHelper env tailBlock cid "") &&
+                                      astCountOuterSubmemberWritesGo 512 env tailBlock outerSid
+                                        subMember false == 0 &&
+                                      (declaredVarIdsOut callStmt).all fun did =>
+                                        !astIdentInStructCallGo 512 tailBlock did)
+                                else
+                                  aliasedIds.all fun cid =>
+                                    astIdentRefCountGo 512 callerBody cid ≤ 1 &&
+                                      !astIdentInLoopGo 512 false callerBody cid
+                            | _ =>
                                 aliasedIds.all fun cid =>
                                   astIdentRefCountGo 512 callerBody cid ≤ 1 &&
                                     !astIdentInLoopGo 512 false callerBody cid
-                          | _ =>
-                              aliasedIds.all fun cid =>
-                                astIdentRefCountGo 512 callerBody cid ≤ 1 &&
-                                  !astIdentInLoopGo 512 false callerBody cid
+          | _, _ => false
     | _, _ => false
 
 /-- The call a statement evaluates at its top level (`x = f(..)`, `T x = f(..)`, `f(..);`). -/
@@ -21759,6 +21786,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
       failAt expression s!"tuple assignment arity {cs.size} does not match helper return arity {retExprs.size}"
     let mut seenIds : Array Nat := #[]
     let mut seenFlatBindings : Array String := #[]
+    let mut lvalPre : Array Stmt := #[]
     let mut deferredTargetWrites : Array Stmt := #[]
     let mut assigns : Array Stmt := #[]
     for k in [:cs.size] do
@@ -21802,7 +21830,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               | failAt c s!"unknown flat struct member {member}"
             let stored := cleanHelperResultExpr mTy converted
             let snap ← fresh
-            assigns := assigns ++ converted.pre ++ #[.letVar snap stored]
+            lvalPre := lvalPre ++ converted.pre ++ #[.letVar snap stored]
             -- Solidity evaluates LHS lvalues before popping tuple values right-to-left:
             -- emit deferred memory/flat-struct writes in reverse component order so the
             -- leftmost aliased target wins even across runtime-aliased memory pointers.
@@ -21819,10 +21847,12 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               | failAt c s!"member {member} is outside memory struct member assignment"
             let mTy := mem.members[mIdx]!.2
             let stored := cleanHelperResultExpr mTy converted
-            let snap ← fresh
-            assigns := assigns ++ converted.pre ++ #[.letVar snap stored] ++ pre
+            let valSnap ← fresh
+            let addrSnap ← fresh
+            lvalPre := lvalPre ++ converted.pre ++ #[.letVar valSnap stored] ++ pre ++
+              #[.letVar addrSnap (.add (.localVar (mem.abiStem ++ "_memory")) (.literal (32 * mIdx)))]
             deferredTargetWrites := deferredTargetWrites.push
-              (.mstore (.add (.localVar (mem.abiStem ++ "_memory")) (.literal (32 * mIdx))) (.localVar snap))
+              (.mstore (.localVar addrSnap) (.localVar valSnap))
         | .path pre path =>
             if let .rawSlot structId baseSlot := path then
               let rawInfo ← resolveRawStructInfo structId c
@@ -21906,7 +21936,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           markField name
           let storedExpr := cleanHelperResultExpr cty converted
           assigns := assigns ++ pre ++ converted.pre |>.push (.setStorage name storedExpr)
-    return callPre ++ assigns ++ deferredTargetWrites.reverse
+    return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse
   if (← mKind target) == "Identifier" then
     let id ← refInt target
     if id ≥ 0 then

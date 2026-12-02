@@ -69,6 +69,22 @@ CASES = (
      'rejectAliasedWhileBound(uint256)',
      'Fixture.sol:167:16: BinaryOperation: [solidity-import:unsupported] '
      'a while loop condition must test v != 0 or v > 0'),
+    ('rej-named-return-substruct-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectNamedReturnSubstructAlias(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-deep-ancestor-helper-write', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectDeepAncestorHelperWrite(uint256)',
+     'Fixture.sol:200:52: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-array-elem-into-substruct', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectArrayElemIntoSubstruct(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-returned-mem-param-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectReturnedMemParamAlias(PairCfg)',
+     'Fixture.sol:43:16: Identifier: [solidity-import:unsupported] '
+     'returning a memory struct parameter (an alias) is outside this slice'),
 )
 
 

@@ -176,4 +176,50 @@ contract MutableNestedMemoryStructsRejections {
         PairCfg memory s = PairCfg((x % 4) + 1, 2);
         return _aliasedWhile(s, s);
     }
+
+    struct DeepFrame {
+        SingleOuter mid;
+        uint256 mark;
+    }
+
+    function _helperNamedRet(uint256 x) private pure returns (PairCfg memory c) {
+        FrameContext memory f = _openFrame(c);
+        f.cfg.alpha = x + 99;
+    }
+
+    function rejectNamedReturnSubstructAlias(uint256 x) external pure returns (uint256) {
+        PairCfg memory out = _helperNamedRet(x);
+        return out.alpha;
+    }
+
+    function _mutateDeep(DeepFrame memory df) private pure {
+        df.mid.sub.alpha = 99;
+    }
+
+    function _makeDeepViaHelper(PairCfg memory c) private pure returns (DeepFrame memory) {
+        DeepFrame memory d = DeepFrame(SingleOuter(c), 7);
+        _mutateDeep(d);
+        return d;
+    }
+
+    function rejectDeepAncestorHelperWrite(uint256 x) external pure returns (uint256) {
+        PairCfg memory localC = PairCfg(x, 20);
+        DeepFrame memory out = _makeDeepViaHelper(localC);
+        return localC.alpha + out.mid.sub.alpha;
+    }
+
+    function rejectArrayElemIntoSubstruct(uint256 x) external pure returns (uint256) {
+        PairCfg[] memory arr = new PairCfg[](1);
+        arr[0] = PairCfg(x, 20);
+        FrameContext memory f = _openFrame(arr[0]);
+        arr[0].alpha = 99;
+        return f.cfg.alpha;
+    }
+
+    function rejectReturnedMemParamAlias(PairCfg memory rootCfg) external pure returns (uint256) {
+        rootCfg.beta += 1;
+        PairCfg memory aliasCfg = _returnParamAlias(rootCfg);
+        aliasCfg.alpha = 99;
+        return rootCfg.alpha;
+    }
 }
