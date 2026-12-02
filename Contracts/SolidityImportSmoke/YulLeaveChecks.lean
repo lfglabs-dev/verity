@@ -330,108 +330,6 @@ private def preLeaveGateShape (m : CompilationModel) (name : String) : Bool :=
 #guard everywhere (leaveLoopShape · "leaveFromNestedLoop")
 #guard everywhere (leaveLoopShape · "leaveFromForPost")
 
-private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
-  (model.functions.find? (·.name == name)).getD
-    { name := "", params := [], returnType := none, body := [] }
-
---
--- The fixed-trip theorems below unroll the imported model, which needs a deeper recursion budget
--- than the default (heartbeats are untouched).
-set_option maxRecDepth 8000
-
-/-- A `leave` from the nested block: `7` (`+ 3` in the caller) for `x = 0`. -/
-theorem fixedTripLeave_zero (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
-    (sender selector : Nat) :
-    (Denote.denoteFunction oracle fixedIr.model (fnOf fixedIr.model "leaveInNestedBlock")
-      { sender := sender, functionSelector := selector, args := [0] } world).returnWords
-      = [10] := by
-  have h1 : ("leaveInNestedBlock" == "leaveInNestedBlock") = true := by decide
-  simp only [fnOf, fixedIr.model, List.find?, h1, Denote.denoteFunction,
-    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
-    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
-    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
-    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
-    Denote.successResult, Denote.lookupValue, Denote.bindValue,
-    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
-
-/-- The same nested block for every word that does not leave: `7 + 1 + 100 + 3 = 111`. -/
-theorem fixedTripLeave_fallthrough (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
-    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx1 : 1 ≤ x) :
-    (Denote.denoteFunction oracle fixedIr.model (fnOf fixedIr.model "leaveInNestedBlock")
-      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
-      = [111] := by
-  have hmod : x % 2 ^ 256 = x := Nat.mod_eq_of_lt hx
-  have e0 : ¬ (x = 0) := by omega
-  have h1 : ("leaveInNestedBlock" == "leaveInNestedBlock") = true := by decide
-  simp only [fnOf, fixedIr.model, List.find?, h1, Denote.denoteFunction,
-    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
-    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
-    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
-    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
-    Denote.successResult, Denote.lookupValue, Denote.bindValue,
-    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, hmod, e0] <;> decide
-
-/-- A `leave` from the first loop iteration: `0`, with the `post` block and the post-loop `+ 100`
-skipped. -/
-theorem loopTripLeave_first (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
-    (sender selector : Nat) :
-    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
-      { sender := sender, functionSelector := selector, args := [0] } world).returnWords
-      = [0] := by
-  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
-  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
-    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
-    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
-    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
-    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
-    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
-    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
-
-/-- A `leave` from the second iteration: `1 + 10 + 0 = 11`, with the rest of the body, the `post`
-block, the re-test and the post-loop `+ 100` skipped. -/
-theorem loopTripLeave_second (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
-    (sender selector : Nat) :
-    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
-      { sender := sender, functionSelector := selector, args := [1] } world).returnWords
-      = [11] := by
-  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
-  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
-    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
-    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
-    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
-    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
-    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
-    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
-
-/-- No `leave` fires for `2 ≤ x < 2^256`: both iterations run their body and `post` block and the
-post-loop `+ 100` runs too, for `1 + 10 + 1 + 10 + 100 = 122`. -/
-theorem loopTripLeave_fallthrough (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
-    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx2 : 2 ≤ x) :
-    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
-      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
-      = [122] := by
-  have hmod : x % 2 ^ 256 = x := Nat.mod_eq_of_lt hx
-  have e0 : ¬ (0 = x) := by omega
-  have e1 : ¬ (1 = x) := by omega
-  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
-  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
-    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
-    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
-    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
-    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
-    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
-    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, hmod, e0, e1] <;> decide
-
 --
 -- Rejections. Each refused construct is reported at its own node, so nothing this importer cannot
 -- lower becomes an approximation: direct and mutual recursion (inlining them would not terminate),
@@ -535,5 +433,107 @@ solidity_import leaveRejectStatefulSiblingBuiltinC from "Contracts/SolidityImpor
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract StatefulSiblingBuiltinC
   function run(uint256)
+
+private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
+  (model.functions.find? (·.name == name)).getD
+    { name := "", params := [], returnType := none, body := [] }
+
+--
+-- The fixed-trip theorems below unroll the imported model, which needs a deeper recursion budget
+-- than the default (heartbeats are untouched).
+set_option maxRecDepth 8000
+
+/-- A `leave` from the nested block: `7` (`+ 3` in the caller) for `x = 0`. -/
+theorem fixedTripLeave_zero (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector : Nat) :
+    (Denote.denoteFunction oracle fixedIr.model (fnOf fixedIr.model "leaveInNestedBlock")
+      { sender := sender, functionSelector := selector, args := [0] } world).returnWords
+      = [10] := by
+  have h1 : ("leaveInNestedBlock" == "leaveInNestedBlock") = true := by decide
+  simp only [fnOf, fixedIr.model, List.find?, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
+
+/-- The same nested block for every word that does not leave: `7 + 1 + 100 + 3 = 111`. -/
+theorem fixedTripLeave_fallthrough (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx1 : 1 ≤ x) :
+    (Denote.denoteFunction oracle fixedIr.model (fnOf fixedIr.model "leaveInNestedBlock")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [111] := by
+  have hmod : x % 2 ^ 256 = x := Nat.mod_eq_of_lt hx
+  have e0 : ¬ (x = 0) := by omega
+  have h1 : ("leaveInNestedBlock" == "leaveInNestedBlock") = true := by decide
+  simp only [fnOf, fixedIr.model, List.find?, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, hmod, e0] <;> decide
+
+/-- A `leave` from the first loop iteration: `0`, with the `post` block and the post-loop `+ 100`
+skipped. -/
+theorem loopTripLeave_first (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector : Nat) :
+    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
+      { sender := sender, functionSelector := selector, args := [0] } world).returnWords
+      = [0] := by
+  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
+  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
+
+/-- A `leave` from the second iteration: `1 + 10 + 0 = 11`, with the rest of the body, the `post`
+block, the re-test and the post-loop `+ 100` skipped. -/
+theorem loopTripLeave_second (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector : Nat) :
+    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
+      { sender := sender, functionSelector := selector, args := [1] } world).returnWords
+      = [11] := by
+  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
+  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp_all [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;> decide
+
+/-- No `leave` fires for `2 ≤ x < 2^256`: both iterations run their body and `post` block and the
+post-loop `+ 100` runs too, for `1 + 10 + 1 + 10 + 100 = 122`. -/
+theorem loopTripLeave_fallthrough (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx2 : 2 ≤ x) :
+    (Denote.denoteFunction oracle loopIr.model (fnOf loopIr.model "leaveFromLoop")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [122] := by
+  have hmod : x % 2 ^ 256 = x := Nat.mod_eq_of_lt hx
+  have e0 : ¬ (0 = x) := by omega
+  have e1 : ¬ (1 = x) := by omega
+  have h1 : ("leaveFromLoop" == "leaveFromLoop") = true := by decide
+  simp only [fnOf, loopIr.model, List.find?, h1, Denote.denoteFunction,
+    Option.getD, Denote.bindExternalParams, DynamicAbi.bindExternalParams,
+    DynamicAbi.bindSupportedParams, FunctionSpec.bindingParams,
+    DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, hmod, e0, e1] <;> decide
 
 end SolidityImportSmoke.YulLeaveChecks
