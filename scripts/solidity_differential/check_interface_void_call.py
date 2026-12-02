@@ -22,6 +22,7 @@ shrunk to a deletion-minimal sequence.
 """
 import argparse
 import hashlib
+import shutil
 from pathlib import Path
 import random
 import sys
@@ -199,9 +200,14 @@ FLAG_SINK_PARAMETERS = (0, False, 0)
 def flag_transactions(count, seed, caller, oracles, sinks):
     """Transactions plus the assertion each one carries.
 
-    A successful `notifyFlag(sink, oracle)` must leave `flag` in the sink's slot 6; a reverting
-    oracle and a codeless sink must revert without recording anything.
+    At 40 transactions the plan is 12 successful relays, 20 expected reverts and 8 reads: every
+    sink against every oracle, a codeless sink, and a shuffled tail with those exact counts, so a
+    green run states the coverage instead of leaving it to the seed. A successful relay must leave
+    the sink's recorded calldata in slots 3..8; a reverting oracle and a codeless sink must revert
+    with no committed change.
     """
+    if count != 40:
+        raise HarnessError('the flag plan is defined for exactly 40 transactions')
     rng = random.Random(seed)
     calls, expectations = [], []
 
@@ -220,30 +226,38 @@ def flag_transactions(count, seed, caller, oracles, sinks):
     def relay(sink, oracle, expect):
         add('notifyFlag(address,address)', ['address', 'address'], [sink, oracle], expect)
 
-    # Deterministic prefix: every sink against every oracle, then a codeless sink, then a read.
+    def success(sink, flag):
+        return {'kind': 'flag', 'sink': sink, 'word': 1 if flag else 0}
+
+    # Deterministic prefix: both sinks against true and false, each against the reverting oracle,
+    # and a codeless sink after a valid oracle.
     for sink in sinks:
         for index, oracle in enumerate(oracles):
             if index == ORACLE_REVERTING:
-                relay(sink, oracle, {'kind': 'revert'})
+                relay(sink, oracle, {'kind': 'revert', 'why': 'reverting-oracle'})
             else:
-                relay(sink, oracle, {'kind': 'flag', 'sink': int(sink, 16),
-                                     'word': 1 if index == ORACLE_TRUE else 0})
-        relay(FLAG_EMPTY, oracles[ORACLE_TRUE], {'kind': 'revert'})
+                relay(sink, oracle, success(sink, index == ORACLE_TRUE))
+        relay(FLAG_EMPTY, oracles[ORACLE_TRUE], {'kind': 'revert', 'why': 'codeless-sink'})
         add('read()', [], [], None)
-    while len(calls) < count:
-        choice = rng.randrange(4)
-        if choice == 0:
-            index = rng.choice([ORACLE_TRUE, ORACLE_FALSE])
-            sink = rng.choice(sinks)
-            relay(sink, oracles[index],
-                  {'kind': 'flag', 'sink': int(sink, 16),
-                   'word': 1 if index == ORACLE_TRUE else 0})
-        elif choice == 1:
-            relay(rng.choice(sinks), oracles[ORACLE_REVERTING], {'kind': 'revert'})
-        elif choice == 2:
-            relay(FLAG_EMPTY, oracles[rng.choice([ORACLE_TRUE, ORACLE_FALSE])], {'kind': 'revert'})
+    # Tail: 8 successes, 16 reverts and 6 reads, order shuffled by the seed.
+    tail = ([('success', i) for i in range(8)] + [('revert', i) for i in range(16)] +
+            [('read', i) for i in range(6)])
+    rng.shuffle(tail)
+    for kind, index in tail:
+        if kind == 'success':
+            sink = sinks[index % len(sinks)]
+            relay(sink, oracles[ORACLE_TRUE if index % 2 == 0 else ORACLE_FALSE],
+                  success(sink, index % 2 == 0))
+        elif kind == 'revert':
+            if index % 2 == 0:
+                relay(sinks[index % len(sinks)], oracles[ORACLE_REVERTING],
+                      {'kind': 'revert', 'why': 'reverting-oracle'})
+            else:
+                relay(FLAG_EMPTY, oracles[ORACLE_TRUE], {'kind': 'revert', 'why': 'codeless-sink'})
         else:
             add('read()', [], [], None)
+    if len(calls) != count:
+        raise HarnessError('flag plan length mismatch')
     return calls, expectations
 
 
@@ -292,6 +306,11 @@ def flag_campaign(directory, source, template, transactions, seed, shrink_attemp
     caller_c = '0x' + next(iter(generated.values()))['evm']['bytecode']['object']
     oracle_bytecode = compiled[FLAG_ORACLE.name]['WordStaticOracle']['evm']['bytecode']['object']
     sink_bytecode = compiled[FLAG_SINK.name]['RecordingCallResponder']['evm']['bytecode']['object']
+    # The model needs the deployed runtime code: the responder answers calls, but `EXTCODESIZE`
+    # at the void-call guard reads `accountCode`, so without it a deployed sink looks codeless and
+    # the relay reverts in Denote while both EVM routes succeed.
+    oracle_runtime = compiled[FLAG_ORACLE.name]['WordStaticOracle']['evm']['deployedBytecode']['object']
+    sink_runtime = compiled[FLAG_SINK.name]['RecordingCallResponder']['evm']['deployedBytecode']['object']
     caller = address(0)
     accounts = [address(i + 1) for i in range(len(FLAG_ORACLES) + FLAG_SINKS)]
     oracles = ['0x' + oracle_bytecode + encode(['uint256', 'bool', 'uint256', 'uint256'],
@@ -319,7 +338,9 @@ def flag_campaign(directory, source, template, transactions, seed, shrink_attemp
                    'gas': '1000000'}
     adapters = {
         'source': EVM(directory / 'A', [caller_a, *oracles, *sinks], initial),
-        'model': Denote(directory / 'B', driver, caller, initial, byte_call_environment=environment),
+        'model': Denote(directory / 'B', driver, caller, initial, byte_call_environment=environment,
+                        account_code=[(a, '0x' + oracle_runtime) for a in oracle_accounts] +
+                                     [(a, '0x' + sink_runtime) for a in sink_accounts]),
         'compiled': EVM(directory / 'C', [caller_c, *oracles, *sinks], initial)}
     result = replay_three_routes(calls, adapters)
     report = {'pipeline': pipeline, 'transactions': calls,
@@ -335,40 +356,89 @@ def flag_campaign(directory, source, template, transactions, seed, shrink_attemp
         write_json(directory / 'reduced.json', reduced)
         write_json(directory / 'campaign.json', report)
         return 1, report
-    check_flag_observations(result['observations'], calls, expectations)
+    tallies = check_flag_observations(result['observations'], calls, expectations,
+                                       sink_accounts)
+    report['tallies'] = tallies
     write_json(directory / 'campaign.json', report)
     return 0, report
 
 
-def check_flag_observations(observations, calls, expectations):
-    """Assert what each relay must have done, on every route, not just that the routes agree."""
-    recorded = 0
+def _flag_chunks(sender, flag):
+    """The four 32-byte chunks a recording sink stores: `selector || abi.encode(sender, flag)`."""
+    data = keccak(text='setFlag(address,bool)')[:4] + encode(['address', 'bool'],
+                                                              [sender, bool(flag)])
+    return [data[index:index + 32].ljust(32, b'\x00').hex() for index in range(0, 128, 32)]
+
+
+def _observed(storage):
+    """`validate_observation` returns hex keys and values; compare as integers."""
+    def number(value):
+        return int(value, 16) if isinstance(value, str) else int(value)
+    return {(number(owner), number(slot)): number(value) for (owner, slot), value in storage.items()}
+
+
+def check_flag_observations(observations, calls, expectations, sinks):
+    """Assert what each relay did on every route, not just that the routes agree.
+
+    A successful relay must leave the recording sink's counter incremented and its recorded
+    calldata in slots 4..8. A reverting oracle and a codeless sink must revert with no data, no
+    logs and no committed caller or sink change. Returns the per-route tallies.
+    """
+    caller = int(calls[0]['target'], 16)
+    sink_accounts = [int(sink, 16) for sink in sinks]
+    tallies = {}
     for route, rows in observations.items():
+        counts = {sink: 0 for sink in sink_accounts}
+        committed = {}
+        tally = {'success': 0, 'revert': 0, 'read': 0}
         for row, call, expect in zip(rows, calls, expectations):
-            if expect is None:
-                continue
             _, storage = validate_observation(row)
+            values = _observed(storage)
+            if expect is None:
+                tally['read'] += 1
+                if row['status'] != 'ok':
+                    raise HarnessError(f'{route}: read {call["id"]} expected success')
+                continue
             if expect['kind'] == 'revert':
                 if row['status'] != 'revert':
-                    raise HarnessError(
-                        f'{route}: {call["function"]} {call["id"]} expected a revert')
-                if storage.get((int(FLAG_EMPTY[2:], 16), 6)) not in (None, 0):
-                    raise HarnessError(f'{route}: a failed relay recorded a flag at {call["id"]}')
+                    raise HarnessError(f'{route}: {expect["why"]} {call["id"]} expected a revert')
+                if row['data'] != '0x':
+                    raise HarnessError(f'{route}: {expect["why"]} {call["id"]} returned data')
+                if row['events']:
+                    raise HarnessError(f'{route}: {expect["why"]} {call["id"]} logged an event')
+                for key, value in committed.items():
+                    if values.get(key, 0) != value:
+                        raise HarnessError(f'{route}: {expect["why"]} {call["id"]} changed {key}')
+                for key, value in values.items():
+                    # Only the caller and the sinks must be unchanged: the oracle's own
+                    # constructor-seeded slots are expected to be visible and nonzero.
+                    if value and key[0] in (caller, *sink_accounts) and key not in committed:
+                        raise HarnessError(
+                            f'{route}: {expect["why"]} {call["id"]} committed {key} = {value}')
+                tally['revert'] += 1
                 continue
+            sink = int(expect['sink'], 16)
             if row['status'] != 'ok':
-                raise HarnessError(f'{route}: {call["function"]} {call["id"]} expected success')
-            word = storage.get((expect['sink'], 6))
-            if word != expect['word']:
-                raise HarnessError(
-                    f'{route}: sink {expect["sink"]} recorded {word}, expected {expect["word"]} '
-                    f'at {call["id"]}')
-            if storage.get((expect['sink'], 5)) != int(SENDER, 16):
-                raise HarnessError(f'{route}: sink {expect["sink"]} recorded the wrong sender '
-                                   f'at {call["id"]}')
-            recorded += 1
-    if not recorded:
-        raise HarnessError('campaign observed no successful relay')
-    return recorded
+                raise HarnessError(f'{route}: relay {call["id"]} expected success')
+            counts[sink] += 1
+            expected = {3: counts[sink], 4: 68}
+            for offset, chunk in enumerate(_flag_chunks(SENDER, expect['word'])):
+                expected[5 + offset] = int(chunk, 16)
+            for slot, want in expected.items():
+                got = values.get((sink, slot), 0)
+                if got != want:
+                    raise HarnessError(
+                        f'{route}: sink {sink} slot {slot} = {got:#x}, expected {want:#x} '
+                        f'at {call["id"]}')
+            for key, value in values.items():
+                if key[0] in (caller, *sink_accounts):
+                    committed[key] = value
+            tally['success'] += 1
+        expected_tally = {'success': 12, 'revert': 20, 'read': 8}
+        if tally != expected_tally:
+            raise HarnessError(f'{route}: tally {tally}, expected {expected_tally}')
+        tallies[route] = tally
+    return tallies
 
 
 def main():
@@ -383,6 +453,10 @@ def main():
     args = parser.parse_args()
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='interface-void-call-', dir='.lake')).resolve())
+    if args.part == 'flag':
+        # The flag campaign owns its directory: both pipeline runs write fixed subpaths, so a
+        # stale run must not be mistaken for this one.
+        shutil.rmtree(output, ignore_errors=True)
     output.mkdir(parents=True, exist_ok=args.output is None)
     if args.part == 'flag':
         minimum = (len(FLAG_ORACLES) + 2) * FLAG_SINKS + 4
@@ -395,8 +469,7 @@ def main():
             if code:
                 raise SystemExit(f'interface void call flag divergence ({pipeline}): '
                                  f'{output / pipeline}')
-            recorded[pipeline] = check_flag_observations(
-                report['observations'], report['transactions'], report['expectations'])
+            recorded[pipeline] = report['tallies']
         write_json(output / 'summary.json', {'passed': True, 'part': 'flag',
             'transactions': args.transactions, 'seed': args.seed, 'recorded': recorded,
             'scope': 'read-only oracle and recording sink: the flag observed at the sink on '
