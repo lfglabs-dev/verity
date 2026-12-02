@@ -536,6 +536,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-yul-empty-revert-drop',
                    'import-yul-switch-drop-default',
                    'import-yul-for-loop-swap-body-post',
+                   'import-yul-continue-skip-post',
                    'import-yul-revert-memory-empty', 'import-yul-revert-memory-offset',
                    'import-yul-mcopy-snapshot', 'import-yul-mcopy-keep', 'import-yul-mcopy-direction',
                    'import-yul-buffer-mcopy-direction',

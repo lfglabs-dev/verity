@@ -1262,6 +1262,30 @@ def stateful_yul_for_loop_source(fixture: str, variant: str) -> str:
     raise ValueError(f'unknown yul-for-loop variant: {variant}')
 
 
+def stateful_yul_continue_source(fixture: str, variant: str) -> str:
+    """Yul `continue` loops: renamed state variables, and the accumulators' post updates written
+    with the operands in the other order. Both preserve the observable behaviour, so the skipped
+    body tail and the running post block must still be visible in `total`."""
+    if variant == 'baseline':
+        return fixture
+    if variant == 'renamed':
+        out = fixture
+        for old, new in (('total', 'totalRenamed'), ('last', 'lastRenamed')):
+            if len(re.findall(rf'\b{old}\b', out)) < 2:
+                raise ValueError(f'missing yul-continue anchor {old}')
+            out = re.sub(rf'\b{old}\b', new, out)
+        return out
+    if variant == 'commuted-add':
+        out = fixture
+        for old, new in (('r := add(r, 10)', 'r := add(10, r)'),
+                         ('s := add(s, 10)', 's := add(10, s)')):
+            if fixture.count(old) < 1:
+                raise ValueError(f'missing yul-continue anchor {old}')
+            out = out.replace(old, new, 1)
+        return out
+    raise ValueError(f'unknown yul-continue variant: {variant}')
+
+
 def stateful_yul_buffer_mcopy_source(fixture: str, variant: str) -> str:
     """Yul `mcopy` between modelled byte buffers: renamed identifiers, and commuted `add(...)`
     operand order on cursor and payload offsets, agree."""

@@ -611,6 +611,13 @@ MUTANTS.update({
     'import-yul-for-loop-swap-body-post': (
         '          (bodyOut.toList ++ postOut.toList))\n',
         '          (postOut.toList ++ bodyOut.toList))\n'),
+    # Fences the `post`-and-retest tail of a loop that may `continue` on `flag == 0`, so a
+    # `continue` (`1`) skips the post block and the condition re-test that Yul still runs: the
+    # accumulating post update in `YulContinueSequence.change` is lost on every continuing
+    # iteration.
+    'import-yul-continue-skip-post': (
+        '.lt (.localVar loopFlag) (.literal 2)',
+        '.eq (.localVar loopFlag) (.literal 0)'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
@@ -1466,6 +1473,8 @@ def run(directory, output, name):
         fixture = "YulSwitchSequence"
     if name.startswith("import-yul-for-loop-"):
         fixture = "YulForLoopSequence"
+    if name.startswith("import-yul-continue-"):
+        fixture = "YulContinueSequence"
     if name.startswith("import-yul-mcopy-"):
         fixture = "YulMcopySequence"
     if name.startswith("import-yul-buffer-mcopy-"):
