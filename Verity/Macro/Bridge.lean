@@ -124,6 +124,7 @@ def mkViewFrameTheoremCommand (fnDecl : FunctionDecl) (functions : Array Functio
           Contracts.externalStaticCallEffectWords,
           Contracts.externalStaticCallEffectWordsResolved,
           Contracts.externalStaticCallEffectWordsTo,
+          Contracts.externalCallAbiTo,
           Contracts.commonExternalCall,
           Compiler.CompilationModel.DenoteExternalCalls.externalCall,
           Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,

@@ -14,6 +14,7 @@ interface ISafe {
         external
         returns (bool success, bytes memory returnData);
     function notify(bytes calldata data) external;
+    function notifyView(bytes calldata data) external view;
 }
 
 /// A view callee whose answers are hashes of its exact calldata, so the caller's result
@@ -230,6 +231,18 @@ contract InterfaceBytesCallSmokeTest is Test, YulTestBase {
             assertTrue(ok, "notifyVia reverted");
             assertEq(safe.lastData(), abi.encodeCall(ISafe.notify, (data)), "notify calldata");
         }
+        // Code-less targets (EOA and undeployed) revert with empty data (#3015).
+        address eoa = vm.addr(0xBEEF);
+        vm.deal(eoa, 1 ether);
+        (bool okEoa, bytes memory errEoa) =
+            smoke.call(abi.encodeWithSignature("notifyVia(address,bytes)", eoa, hex"1234"));
+        assertFalse(okEoa, "notifyVia must revert on EOA");
+        assertEq(errEoa.length, 0, "notifyVia EOA revert must be empty");
+
+        (bool okViewEoa, bytes memory errViewEoa) =
+            smoke.staticcall(abi.encodeWithSignature("notifyViewVia(address,bytes)", eoa, hex"1234"));
+        assertFalse(okViewEoa, "notifyViewVia must revert on EOA");
+        assertEq(errViewEoa.length, 0, "notifyViewVia EOA revert must be empty");
     }
 
     function testViewCallsSendSolidityCalldata() public {

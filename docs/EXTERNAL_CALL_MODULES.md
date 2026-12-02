@@ -119,7 +119,12 @@ call with one static ABI-word return emits
 `IERC20.balanceOf` plus the exact ABI selector in trust reports. Non-`view`
 single-return calls continue to use `Compiler.Modules.Calls.withReturnModule`
 and select `call`. Interface methods with no `returns` clause lower to
-`Compiler.Modules.Calls.noReturnModule` in statement position. Tuple
+`Compiler.Modules.Calls.noReturnModule` in statement position (`call` for
+non-`view` methods, `staticcall` for `view` methods): before the call it checks
+`iszero(extcodesize(target))` and reverts with empty data (`revert(0, 0)`),
+matching `solc` 0.8 high-level void calls so a code-less target (EOA or
+undeployed address) cannot silently succeed and commit post-call state (#3015).
+Tuple
 destructuring binds (`let (a, b) ← s.m x`) over static single-word returns use
 `Compiler.Modules.Oracle.typedReadWordsSummaryModule` for `view` methods and
 `Compiler.Modules.Calls.withReturnsModule` (ABI `call`, several return words)
@@ -147,10 +152,15 @@ the returndata; otherwise `revert(0, 0)`); `ret` is read with `bytesLength ret`,
 `bytesWord ret k` (the big-endian word at byte `32 * k`, zero past the end, `k` a
 literal) and `revertBytes ret` (revert with exactly those bytes,
 `Compiler.Modules.Calls.revertMemoryBytesModule`). A failed call bubbles its
-revert data exactly. `view` ABI-frame methods use `staticcall` through the same
+revert data exactly; when a method declares no return values (`AbiCallReturnShape.words []`),
+`abiCallModule` likewise reverts with empty data before the call when
+`iszero(extcodesize(target))` (#3015). `view` ABI-frame methods use `staticcall` through the same
 module, not the oracle summary. In the executable plane the call journals
 `Contracts.abiCallBytes selector args`, the same bytes, and the adversary
 answers it (`Contracts.externalCallAbiTo`, `Contracts.externalCallAbiBoolBytesTo`;
+at `arity = 0`, `Contracts.externalCallAbiTo` mirrors `Contracts.externalCallEffectWordsTo` /
+`Contracts.externalStaticCallEffectWordsTo` by reverting with `.empty` before the call when
+`state.codeSize target.toNat = 0`;
 returndata stays word-granular there, and `revertBytes` reverts with exactly
 the returned bytes, `.raw`, as the compiled `revert(offset, length)` does).
 `test/InterfaceBytesCallSmoke.t.sol` checks the compiled calldata against
@@ -217,7 +227,9 @@ Standard modules ship in `Compiler/Modules/`:
 | `Precompiles.bn256Pairing` | Precompile 0x08 (EIP-197) | BN254 optimal-Ate pairing check over a caller-supplied input region; binds the single 32-byte boolean word | `evm_bn256_pairing_precompile` |
 | `Callbacks.callback` | Parameterized | ABI-encode selector + static args + bytes, call target | `callback_target_interface` |
 | `Calls.withReturn` | Parameterized | Generic call/staticcall with single uint256 return | `external_call_abi_interface` |
-| `Calls.abiCallModule` | Typed-interface ABI-frame call | Head/tail ABI encoding with `bytes` arguments (forwarded parameters or `abi.encodeWithSelector` payloads), call/staticcall, exact revert bubbling, static word returns or a validated `(bool, bytes)` return | `external_call_abi_interface` |
+| `Calls.withReturnsModule` | Parameterized | Generic call/staticcall binding several static ABI return words (`returndatasize >= 32 * n`) | `external_call_abi_interface` |
+| `Calls.noReturn` / `Calls.noReturnModule` | Parameterized | Void typed-interface call/staticcall: checks `extcodesize(target) > 0` (empty revert when zero), ABI-encodes selector + static args, bubbles revert returndata on failure, ignores successful returndata | `external_call_abi_interface` |
+| `Calls.abiCallModule` | Typed-interface ABI-frame call | Head/tail ABI encoding with `bytes` arguments (forwarded parameters or `abi.encodeWithSelector` payloads), pre-call `extcodesize(target) > 0` check on empty returns, call/staticcall, exact revert bubbling, static word returns or a validated `(bool, bytes)` return | `external_call_abi_interface` |
 | `Calls.revertMemoryBytesModule` | `revertBytes` | `revert(offset, length)` of the bytes of an ABI-frame `(bool, bytes)` return | none |
 | `Oracle.typedReadWordSummary` | Typed-interface `view` read | ABI-encode selector + static args, `staticcall` target, bind one static ABI-word return, and surface the source-shaped summary name and selector | `oracle_summary:<Interface.method>` (`oracle_summary:{summaryName}` in the module template) |
 | `Oracle.oracleReadUint256` | Legacy generic oracle read | ABI-encode selector + static args, `staticcall` target, bind one uint256 return | `oracle_read_uint256_interface` |

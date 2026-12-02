@@ -188,11 +188,13 @@ example :
   decide
 
 -- Void (no-`returns`) interface methods lower to the no-output `externalCallNoReturn` ECM:
--- a selector+args `call(...)` that bubbles failure returndata but performs no `returndatasize`
--- check and binds no result. This is what real void callees (e.g. Aave V3 `supply`/`borrow`,
--- ERC20 `approve` in OZ's no-return variant) need; the strict `externalCallWithReturn` ECM would
--- otherwise revert after the callee already ran. The selector is computed from the params only, so
--- a void method's canonical signature matches its non-void counterpart exactly.
+-- a selector+args `call(...)` / `staticcall(...)` that reverts with empty data before the call
+-- when `iszero(extcodesize(target))` (#3015), bubbles failure returndata, and performs no
+-- `returndatasize` check or return decode on success. This is what real void callees (e.g. Aave V3
+-- `supply`/`borrow`, ERC20 `approve` in OZ's no-return variant) need; the strict
+-- `externalCallWithReturn` ECM would otherwise revert after the callee already ran. The selector is
+-- computed from the params only, so a void method's canonical signature matches its non-void
+-- counterpart exactly.
 verity_contract VoidInterfaceCallSmoke where
   storage
 
