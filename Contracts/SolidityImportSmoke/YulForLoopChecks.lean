@@ -291,8 +291,8 @@ private def downInclusiveOk (m : CompilationModel) : Bool :=
 #guard everywhere downInclusiveOk
 
 -- Rejections. A loop the importer cannot bound is refused at the loop node, a counter or bound
--- written inside the loop is refused, and `break`/`continue` are still refused at their own node
--- rather than approximated.
+-- written inside the loop is refused, and `continue` is still refused at its own node rather than
+-- approximated. `break` is lowered now: `YulBreakChecks` covers it.
 
 --
 -- A condition the counter cannot satisfy: `1` is true forever, so no bound exists.
@@ -391,22 +391,9 @@ solidity_import effectfulBoundLoop from "Contracts/SolidityImportSmoke" entry "Y
   function run(uint256)
 
 --
--- `break` is not lowered yet: exiting the loop early would be silently dropped.
-/--
-error: YulForLoopRejections.sol:92:31: YulBreak: [solidity-import:unsupported] unsupported Yul statement YulBreak
-closure: BreakLoopC.run
-break
--/
-#guard_msgs in
-solidity_import breakLoop from "Contracts/SolidityImportSmoke" entry "YulForLoopRejections.sol"
-  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
-  contract BreakLoopC
-  function run(uint256)
-
---
 -- `continue` is not lowered yet: skipping the rest of the iteration would be dropped too.
 /--
-error: YulForLoopRejections.sol:104:31: YulContinue: [solidity-import:unsupported] unsupported Yul statement YulContinue
+error: YulForLoopRejections.sol:91:31: YulContinue: [solidity-import:unsupported] unsupported Yul statement YulContinue
 closure: ContinueLoopC.run
 continue
 -/
@@ -420,7 +407,7 @@ solidity_import continueLoop from "Contracts/SolidityImportSmoke" entry "YulForL
 -- `eq(i, 0)` is true at zero, so it is not a test the counter has left zero, and it proves no
 -- ordering: the loop is refused instead of being given a count of zero.
 /--
-error: YulForLoopRejections.sol:116:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
+error: YulForLoopRejections.sol:103:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
 closure: EqualityGuardLoopC.run
 for { let i := 0 } eq(i, 0) { i := sub(i, 1) } { r := add(r, 1) }
 -/
@@ -435,7 +422,7 @@ solidity_import equalityGuardLoop from "Contracts/SolidityImportSmoke"
 -- `¬(i > 2 ∧ i > 4)` implies neither `i ≤ 2` nor `i ≤ 4`, so negating one conjunct would bound
 -- the loop below its real trip count; the loop is refused.
 /--
-error: YulForLoopRejections.sol:126:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
+error: YulForLoopRejections.sol:113:13: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
 closure: NegatedConjunctionLoopC.run
 for { let i := 0 } iszero(and(gt(i, 2), gt(i, 4))) { i := add(i, 1) } { r := add(r, 1) }
 -/

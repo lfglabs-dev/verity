@@ -217,6 +217,11 @@ structure Env extends BytesStructEnv where
       `continue`: `0` runs the body, `1` skips the rest of this iteration, `2`
       skips every remaining iteration. -/
   loopExit : Option String := none
+  /-- Exit flag of the innermost Yul `for` loop body that may `break`: `0` keeps the loop
+      running, nonzero means the loop has left (a `break`, or a condition that turned false).
+      Tracked apart from `loopExit` because a Yul loop can sit inside an inlined helper loop,
+      whose own flag a Yul `break` must never touch. -/
+  yulBreakFlag : Option String := none
   helperReturnId : Option Nat := none
   /-- Size binding of a named `bytes memory` helper result. It is consulted
       only while `helperResult` carries the `bytes memory` marker type, whose
