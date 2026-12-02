@@ -120,8 +120,11 @@ static / nested struct arrays. Dynamic-element arrays (`Array Bytes`,
 `Array String`) support `arrayLength` only; indexed reads and `returnArray` are
 rejected for those until offset-aware lowering lands.
 
-Memory arrays of single-word elements are allocated zeroed, written, and
-returned like Solidity's `T[] memory`:
+Memory arrays of single-word elements are allocated, written, and returned like
+Solidity's `T[] memory`. `allocArray n` starts with `n` zero elements: the
+compiled code clears the memory it takes (`calldatacopy` from past the end of
+calldata, as `new T[](n)` does), so an element never written reads and returns
+as 0, even where the call wrote that memory before:
 
 ```verity
 let arr : Array Address ← allocArray count   -- `let arr ← allocArray n` is `Array Uint256`

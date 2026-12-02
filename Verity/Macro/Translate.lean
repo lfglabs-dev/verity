@@ -1730,6 +1730,14 @@ private partial def translateDoElem
                     (← `(Compiler.CompilationModel.Stmt.unsafeBlock
                           "allocate memory-backed uint256 array"
                           [Compiler.CompilationModel.Stmt.mstore $arrayHeadExpr $lengthLocal,
+                           -- Zero the elements, as `allocArray` is `len` zero words in the
+                           -- EDSL: copying from past the end of calldata reads zeros
+                           -- (Solidity's `new T[](n)` does the same).
+                           Compiler.CompilationModel.Stmt.calldatacopy
+                            $dataOffsetLocal
+                            Compiler.CompilationModel.Expr.calldatasize
+                            (Compiler.CompilationModel.Expr.mul
+                              $lengthLocal (Compiler.CompilationModel.Expr.literal 32)),
                            Compiler.CompilationModel.Stmt.mstore
                             (Compiler.CompilationModel.Expr.literal 64)
                             $freePtrExpr]))
