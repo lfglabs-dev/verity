@@ -2,9 +2,10 @@
 pragma solidity 0.8.34;
 
 // Yul `continue` with a fixed, small trip count and the argument as the skip index: the trip count
-// does not depend on the input, so the imported model can be evaluated for every word and the
-// piecewise return is a Lean theorem over the actual import (`YulContinueChecks`). A lowering that
-// skipped the post block, or that left the loop like a `break`, changes one of the cases.
+// does not depend on the input, so the piecewise return is a Lean theorem over the actual import for
+// every word — `22` when the first iteration continues, `21` when the second does, and `23` for
+// every index at or above the trip count (`YulContinueChecks`). A lowering that skipped the post
+// block, or that left the loop like a `break`, changes one of the cases.
 contract YulContinueFixedTrip {
     /// The argument is the skip index of a two-iteration loop: the post block adds `10` on both
     /// iterations and the body adds `1 + i`, so skipping the first iteration returns `22`, the

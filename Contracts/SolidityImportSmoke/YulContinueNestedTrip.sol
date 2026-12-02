@@ -2,8 +2,9 @@
 pragma solidity 0.8.34;
 
 // Yul `continue` in an inner loop with a fixed trip count and the argument as the skip index: the
-// outer loop must still run both of its iterations, and the skip must leave the other inner
-// iteration observable, so a lowering that left the inner loop (a `break`) changes the answer.
+// outer loop must still run its iterations, and the skip must leave the other inner iteration
+// observable, so a lowering that left the inner loop (a `break`) changes the answer. The
+// single-outer-iteration form carries the theorems over every word (`102`, `101` and `103`).
 contract YulContinueNestedTrip {
     /// The same skip index in an inner loop: the inner body adds `1 + j`, so skipping the first
     /// inner iteration returns `204`, the second `202`, and an out-of-range index falls through for
