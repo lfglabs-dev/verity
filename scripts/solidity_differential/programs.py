@@ -1286,6 +1286,32 @@ def stateful_yul_continue_source(fixture: str, variant: str) -> str:
     raise ValueError(f'unknown yul-continue variant: {variant}')
 
 
+def stateful_yul_leave_source(fixture: str, variant: str) -> str:
+    """Yul `leave` in a nested block, a loop, a nested loop and a `0`-return helper: renamed state
+    variables, and the accumulator updates written with the operands in the other order. Both
+    preserve the observable behaviour, so a `leave` that skipped the wrong statements — the post
+    block it must skip, the caller's statement after the call it must not — still has to agree."""
+    if variant == 'baseline':
+        return fixture
+    if variant == 'renamed':
+        out = fixture
+        for old, new_name in (('total', 'totalRenamed'), ('last', 'lastRenamed')):
+            if len(re.findall(rf'\b{old}\b', out)) < 2:
+                raise ValueError(f'missing yul-leave anchor {old}')
+            out = re.sub(rf'\b{old}\b', new_name, out)
+        return out
+    if variant == 'commuted-add':
+        out = fixture
+        for old, new_text in (('out := add(out, 10)', 'out := add(10, out)'),
+                              ('out := add(out, 1000)', 'out := add(1000, out)'),
+                              ('a := add(block(n), 100)', 'a := add(100, block(n))')):
+            if old not in out:
+                raise ValueError(f'missing yul-leave anchor {old}')
+            out = out.replace(old, new_text, 1)
+        return out
+    raise ValueError(f'unknown yul-leave variant: {variant}')
+
+
 def stateful_yul_buffer_mcopy_source(fixture: str, variant: str) -> str:
     """Yul `mcopy` between modelled byte buffers: renamed identifiers, and commuted `add(...)`
     operand order on cursor and payload offsets, agree."""
