@@ -14,6 +14,9 @@ on:
       - 'lakefile.lean'
       - 'lake-manifest.json'
       - 'lean-toolchain'
+      - 'turbo-lean.toml'
+      - 'scripts/setup_solc_import.py'
+      - 'scripts/generate_print_axioms.py'
       - '.github/workflows/turbo-lean-cache.yml'
   pull_request:
     paths:
@@ -27,6 +30,9 @@ on:
       - 'lakefile.lean'
       - 'lake-manifest.json'
       - 'lean-toolchain'
+      - 'turbo-lean.toml'
+      - 'scripts/setup_solc_import.py'
+      - 'scripts/generate_print_axioms.py'
       - '.github/workflows/turbo-lean-cache.yml'
   workflow_dispatch:
     inputs:
