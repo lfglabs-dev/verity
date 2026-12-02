@@ -5379,6 +5379,128 @@ private partial def hasBytesStructType (j : Json) : M Bool := do
   let (sid, _) ← resolveStructDeclFromType j
   return (← bytesStructSchema? sid).isSome
 
+private def collectFlatStructLeavesGo :
+    Nat → Nat → Json → Bool → M (String × Array (String × String))
+  | 0, _, at_, _ => failAt at_ "nested struct depth exceeds limit"
+  | fuel + 1, sid, at_, isReturn => do
+      let some sDecl := (← get).structs.find? sid
+        | failAt at_ "unknown struct declaration"
+      let sName ← mStr (← mField sDecl "name")
+      let sMembers ← mArr (← mField sDecl "members")
+      if sMembers.isEmpty then
+        failAt at_ s!"empty struct {sName} is unsupported"
+      rejectUnsupportedBytesStructMember sMembers isReturn
+      let mut out : Array (String × String) := #[]
+      for mNode in sMembers do
+        let mName ← mStr (← mField mNode "name")
+        let mTy ← mType mNode
+        if mTy.startsWith "struct " && !mTy.contains "[" then
+          let subSid ← refInt (← mField mNode "typeName")
+          if subSid < 0 then
+            failAt mNode "builtin struct"
+          if (← bytesStructSchema? subSid.toNat).isSome then
+            if isReturn then
+              failAt mNode s!"unsupported flat struct return member {mName} of type {mTy}"
+            else
+              failAt mNode s!"unsupported flat struct member type {mTy}"
+          let (_, subLeaves) ← collectFlatStructLeavesGo fuel subSid.toNat mNode isReturn
+          for (leaf, leafTy) in subLeaves do
+            out := out.push (s!"{mName}.{leaf}", leafTy)
+        else
+          unless (paramType mTy).isSome do
+            if isReturn then
+              failAt mNode s!"unsupported flat struct return member {mName} of type {mTy}"
+            else
+              failAt mNode s!"unsupported flat struct member type {mTy}"
+          discard (validateEnumTypeIfNeeded mNode mTy)
+          out := out.push (mName, mTy)
+      return (sName, out)
+
+private def collectFlatStructLeaves (sid : Nat) (at_ : Json) (isReturn : Bool) :
+    M (String × Array (String × String)) :=
+  collectFlatStructLeavesGo 8 sid at_ isReturn
+
+private def isStaticMemStructSchema : Nat → List AbiSchema.Member → Bool
+  | 0, _ => false
+  | _, [] => true
+  | fuel + 1, item :: rest =>
+      let okItem := match item with
+        | .scalar _ => true
+        | .nestedStruct _ _ _ _ subSchema => isStaticMemStructSchema fuel subSchema
+        | _ => false
+      okItem && isStaticMemStructSchema (fuel + 1) rest
+
+private def readMemStructLeavesGo :
+    Nat → Nat → Array Stmt → Option Nat → Json →
+    M (Nat × String × Array Stmt × Array (String × String × Expr))
+  | 0, _, _, _, at_ => failAt at_ "nested struct depth exceeds limit"
+  | fuel + 1, srcId, memPre, expectedSid?, at_ => do
+      let some mem := (← get).mems.find? srcId
+        | failAt at_ "unknown memory struct local"
+      let sid := mem.structId
+      if let some expectedSid := expectedSid? then
+        unless sid == expectedSid do
+          failAt at_ "struct source type mismatch"
+      let some sDecl := (← get).structs.find? sid
+        | failAt at_ "unknown struct declaration"
+      let sName ← mStr (← mField sDecl "name")
+      let sMembers ← mArr (← mField sDecl "members")
+      let isStaticStruct := mem.staticTypes.isSome ||
+        match mem.schema with
+        | some s => isStaticMemStructSchema 8 s
+        | none => false
+      unless isStaticStruct && mem.members.size == sMembers.size && !sMembers.isEmpty do
+        failAt at_ "struct value copy requires a static scalar-member struct"
+      let mut pre : Array Stmt := memPre
+      let mut memberVals : Array (String × String × Expr) := #[]
+      for idx in [:sMembers.size] do
+        let mNode := sMembers[idx]!
+        let mName ← mStr (← mField mNode "name")
+        let mTy ← mType mNode
+        if mTy.startsWith "struct " && !mTy.contains "[" then
+          let some (.nestedStruct _ subSid subSname subMembers subSchema) :=
+              mem.schema.bind (·[idx]?)
+            | failAt mNode s!"unsupported flat struct member type {mTy}"
+          let subId := 1000000000 + (← get).next
+          modify fun e => { e with next := e.next + 1 }
+          let subPre ← if mem.calldataLocation then do
+            let subStem ← freshAbiStem subSchema false
+            let checks := AbiLowering.nestedStructCalldataHead
+              (.localVar (mem.abiStem ++ "_calldata")) idx subSchema.length (subStem ++ "_calldata")
+            let subMem : MemParam :=
+              { structId := subSid, param := s!"{mem.param}_{mName}", structName := subSname,
+                members := subMembers.toArray, staticTypes := none, calldataLocation := true,
+                headBinding := "", schema := some subSchema, abiStem := subStem }
+            modify fun e => { e with mems := e.mems.insert subId subMem }
+            pure checks.toArray
+          else do
+            let subStem ← freshAbiStem subSchema true
+            let loadPtr := Stmt.letVar (subStem ++ "_memory") (mem.memoryMemberWord idx)
+            let subMem : MemParam :=
+              { structId := subSid, param := s!"{mem.param}_{mName}", structName := subSname,
+                members := subMembers.toArray, staticTypes := none, calldataLocation := false,
+                headBinding := "", schema := some subSchema, abiStem := subStem }
+            modify fun e => { e with mems := e.mems.insert subId subMem }
+            pure #[loadPtr]
+          let (_, _, childPre, childVals) ←
+            readMemStructLeavesGo fuel subId subPre (some subSid) mNode
+          pre := pre ++ childPre
+          for (leaf, leafTy, leafExpr) in childVals do
+            memberVals := memberVals.push (s!"{mName}.{leaf}", leafTy, leafExpr)
+        else
+          unless (paramType mTy).isSome do
+            failAt mNode s!"unsupported flat struct member type {mTy}"
+          discard (validateEnumTypeIfNeeded mNode mTy)
+          let readVal ← atom (← readAbiMember srcId #[] mName at_)
+          pre := pre ++ readVal.pre
+          memberVals := memberVals.push (mName, mTy, readVal.expr)
+      return (sid, sName, pre, memberVals)
+
+private def readMemStructLeaves (srcId : Nat) (memPre : Array Stmt)
+    (expectedSid? : Option Nat) (at_ : Json) :
+    M (Nat × String × Array Stmt × Array (String × String × Expr)) :=
+  readMemStructLeavesGo 8 srcId memPre expectedSid? at_
+
 /-- A fresh length-prefixed memory copy of `len` bytes at `src` (calldata or
 memory), with the bytes after the end of the last word zeroed as solc's copy
 routines leave them. Returns the header pointer. -/
@@ -5592,6 +5714,37 @@ private partial def substAstIdents (subst : Std.HashMap Nat Json) : Json → Jso
   | .arr xs => .arr (xs.map (substAstIdents subst))
   | other => other
 
+private def structMemberPathOverlaps (writtenPath queryMember : String) : Bool :=
+  writtenPath == "" || queryMember == "" || writtenPath == queryMember ||
+    writtenPath.startsWith (queryMember ++ ".") || queryMember.startsWith (writtenPath ++ ".")
+
+private def lhsStructMemberPathGo : Nat → Json → Nat → Option String
+  | 0, _, _ => none
+  | fuel + 1, lhs, structId =>
+      let u := stripParensOut lhs
+      if optStr u "nodeType" == some "Identifier" then
+        if (field? u "referencedDeclaration").bind (·.getNat?.toOption) == some structId then
+          some ""
+        else none
+      else if optStr u "nodeType" == some "MemberAccess" then
+        match optStr u "memberName", field? u "expression" with
+        | some mName, some base =>
+            (lhsStructMemberPathGo fuel base structId).map fun pfx =>
+              if pfx == "" then mName else s!"{pfx}.{mName}"
+        | _, _ => none
+      else none
+
+private def lhsWritesStructMemberGo : Nat → Json → Nat → String → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, lhs, structId, member =>
+      let u := stripParensOut lhs
+      if optStr u "nodeType" == some "TupleExpression" &&
+          (field? u "isInlineArray") != some (.bool true) then
+        let cs := (field? u "components").bind (·.getArr?.toOption) |>.getD #[]
+        cs.any fun c => !c.isNull && lhsWritesStructMemberGo fuel c structId member
+      else
+        (lhsStructMemberPathGo 16 u structId).any (structMemberPathOverlaps · member)
+
 /-- Whether `st` assigns `structId` itself or its member `member` directly. -/
 private partial def stmtWritesStructMember (st : Json) (structId : Nat) (member : String) : Bool :=
   match st with
@@ -5605,16 +5758,7 @@ private partial def stmtWritesStructMember (st : Json) (structId : Nat) (member 
           field? st "subExpression"
         else none
       let hit := match lhs? with
-        | some lhs =>
-            let isWhole := optStr lhs "nodeType" == some "Identifier" &&
-              (field? lhs "referencedDeclaration").bind (·.getNat?.toOption) == some structId
-            let isMember := optStr lhs "nodeType" == some "MemberAccess" &&
-              optStr lhs "memberName" == some member &&
-              ((field? lhs "expression").bind (fun b =>
-                if optStr b "nodeType" == some "Identifier" then
-                  (field? b "referencedDeclaration").bind (·.getNat?.toOption)
-                else none) == some structId)
-            isWhole || isMember
+        | some lhs => lhsWritesStructMemberGo 8 lhs structId member
         | none => false
       hit || o.foldl (fun acc _ v => acc || stmtWritesStructMember v structId member) false
   | _ => false
@@ -5795,45 +5939,87 @@ private def isIdentRefOut (node : Json) (targetId : Nat) : Bool :=
   optStr n "nodeType" == some "Identifier" &&
     (field? n "referencedDeclaration").bind (·.getNat?.toOption) == some targetId
 
+private def nodeMentionsIdentGo : Nat → Nat → Json → Bool
+  | 0, _, _ => true
+  | fuel + 1, targetId, node =>
+      match node with
+      | .arr items => items.any (nodeMentionsIdentGo fuel targetId)
+      | j@(.obj o) =>
+          if optStr j "nodeType" == some "Identifier" &&
+              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then
+            true
+          else
+            o.foldl (fun acc _ v => acc || nodeMentionsIdentGo fuel targetId v) false
+      | _ => false
+
+private def collectCallsWithStructPathGo :
+    Nat → Env → Nat → Json → (Array (Nat × Nat × String × Json) × Bool)
+  | 0, _, _, _ => (#[], true)
+  | fuel + 1, env, sId, node =>
+      match node with
+      | .arr items =>
+          items.foldl (fun (acc, unres) v =>
+            let (c, u) := collectCallsWithStructPathGo fuel env sId v
+            (acc ++ c, unres || u)) (#[], false)
+      | j@(.obj o) =>
+          let (childCalls, childUnres) :=
+            o.foldl (fun (acc, unres) _ v =>
+              let (c, u) := collectCallsWithStructPathGo fuel env sId v
+              (acc ++ c, unres || u)) (#[], false)
+          if optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+            let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+            let callee := (field? j "expression").getD Json.null
+            let recvExpr? :=
+              if optStr callee "nodeType" == some "MemberAccess" then field? callee "expression"
+              else none
+            let candidates := match recvExpr? with
+              | some r => #[r] ++ callArgs
+              | none => callArgs
+            let anyPathHit := candidates.any fun a => (lhsStructMemberPathGo 16 a sId).isSome
+            let anyOpaqueHit := candidates.any fun a =>
+              (lhsStructMemberPathGo 16 a sId).isNone && memoryReferenceNode a &&
+                nodeMentionsIdentGo 64 sId a
+            if anyOpaqueHit then
+              (childCalls, true)
+            else if anyPathHit then
+              match resolveInternalCallTargetOut? env j with
+              | some (fnId, actuals) =>
+                  match (env.funs.find? fnId).bind (field? · "parameters")
+                        |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
+                  | some params =>
+                      let (matched, unresArg) := (params.zip actuals).foldl
+                        (fun (acc, u) (p, a) =>
+                          match lhsStructMemberPathGo 16 a sId with
+                          | some subPfx =>
+                              match (field? p "id").bind (·.getNat?.toOption) with
+                              | some pid => (acc.push (fnId, pid, subPfx, j), u)
+                              | none => (acc, true)
+                          | none =>
+                              if memoryReferenceNode a && nodeMentionsIdentGo 64 sId a then
+                                (acc, true)
+                              else (acc, u))
+                        (#[], false)
+                      (childCalls ++ matched, childUnres || unresArg)
+                  | none => (childCalls, true)
+              | none => (childCalls, true)
+            else (childCalls, childUnres)
+          else (childCalls, childUnres)
+      | _ => (#[], false)
+
 /-- Every call in `node` passing `sId` (as argument or using-for receiver) to a resolved internal
 helper, as `(fnId, paramId, callNode)`; the flag is set when such a call does not resolve. -/
 private partial def collectCallsWithStructArgOut (env : Env) (sId : Nat) (node : Json) :
     (Array (Nat × Nat × Json) × Bool) :=
-  match node with
-  | .arr items =>
-      items.foldl (fun (acc, unres) v =>
-        let (c, u) := collectCallsWithStructArgOut env sId v
-        (acc ++ c, unres || u)) (#[], false)
-  | j@(.obj o) =>
-      let (childCalls, childUnres) :=
-        o.foldl (fun (acc, unres) _ v =>
-          let (c, u) := collectCallsWithStructArgOut env sId v
-          (acc ++ c, unres || u)) (#[], false)
-      if optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" then
-        let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
-        let callee := (field? j "expression").getD Json.null
-        let receiverHit :=
-          optStr callee "nodeType" == some "MemberAccess" &&
-            isIdentRefOut ((field? callee "expression").getD Json.null) sId
-        let argHit := callArgs.any (isIdentRefOut · sId)
-        if receiverHit || argHit then
-          match resolveInternalCallTargetOut? env j with
-          | some (fnId, actuals) =>
-              match (env.funs.find? fnId).bind (field? · "parameters")
-                    |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
-              | some params =>
-                  let matched := (params.zip actuals).foldl (fun acc (p, a) =>
-                    if isIdentRefOut a sId then
-                      match (field? p "id").bind (·.getNat?.toOption) with
-                      | some pid => acc.push (fnId, pid, j)
-                      | none => acc
-                    else acc) #[]
-                  (childCalls ++ matched, childUnres)
-              | none => (childCalls, true)
-          | none => (childCalls, true)
-        else (childCalls, childUnres)
-      else (childCalls, childUnres)
-  | _ => (#[], false)
+  let (calls, unres) := collectCallsWithStructPathGo 256 env sId node
+  let directCalls := calls.filterMap fun (fnId, pid, subPfx, call) =>
+    if subPfx == "" then some (fnId, pid, call) else none
+  let hasSubCall := calls.any fun (_, _, subPfx, _) => subPfx != ""
+  (directCalls, unres || hasSubCall)
+
+private def stripSubstructQueryPrefix (subPfx queryMember : String) : String :=
+  if subPfx == "" then queryMember
+  else if queryMember == "" || queryMember == subPfx || subPfx.startsWith (queryMember ++ ".") then ""
+  else (queryMember.drop (subPfx.length + 1)).toString
 
 /-- Conservatively, whether helper `fnId` may write member `mName` of its struct parameter
 `paramId`, directly or through nested helpers (`true` when unknown or out of fuel). -/
@@ -5851,18 +6037,278 @@ private partial def helperMayWriteStructMember (env : Env) (fnId paramId : Nat) 
             else if stmtWritesStructMember body paramId mName ||
                 (bodyAssignedIds body).contains paramId then true
             else
-              let (subCalls, hasUnres) := collectCallsWithStructArgOut env paramId body
+              let (subCalls, hasUnres) := collectCallsWithStructPathGo 256 env paramId body
               if hasUnres then true
-              else subCalls.any fun (subFnId, subPid, _) =>
-                helperMayWriteStructMember env subFnId subPid mName (fuel - 1)
+              else subCalls.any fun (subFnId, subPid, subPfx, _) =>
+                structMemberPathOverlaps subPfx mName &&
+                  helperMayWriteStructMember env subFnId subPid
+                    (stripSubstructQueryPrefix subPfx mName) (fuel - 1)
 
 /-- Whether `st` may write `sId.mName`, directly or through a helper it passes `sId` to. -/
 private def stmtWritesStructMemberViaHelper (env : Env) (st : Json) (sId : Nat) (mName : String) :
     Bool :=
   if stmtWritesStructMember st sId mName then true
   else
-    let (calls, hasUnres) := collectCallsWithStructArgOut env sId st
-    hasUnres || calls.any fun (fnId, pid, _) => helperMayWriteStructMember env fnId pid mName
+    let (calls, hasUnres) := collectCallsWithStructPathGo 256 env sId st
+    hasUnres || calls.any fun (fnId, pid, subPfx, _) =>
+      structMemberPathOverlaps subPfx mName &&
+        helperMayWriteStructMember env fnId pid (stripSubstructQueryPrefix subPfx mName)
+
+private def nodeMemStructSid? (j : Json) : Option Nat := do
+  let tid ← (field? j "typeDescriptions").bind (optStr · "typeIdentifier")
+  guard (tid.startsWith "t_struct$_" && tid.endsWith "_memory_ptr")
+  let lastSeg ← (tid.splitOn "_$").getLast?
+  let digits := String.ofList (lastSeg.toList.takeWhile Char.isDigit)
+  digits.toNat?
+
+private def lhsOuterStructSubpathGo : Nat → Json → Nat → Option String
+  | 0, _, _ => none
+  | fuel + 1, node, outerSid =>
+      let u := stripParensOut node
+      if nodeMemStructSid? u == some outerSid then
+        some ""
+      else if optStr u "nodeType" == some "MemberAccess" then
+        match optStr u "memberName", field? u "expression" with
+        | some mName, some base =>
+            (lhsOuterStructSubpathGo fuel base outerSid).map fun pfx =>
+              if pfx == "" then mName else s!"{pfx}.{mName}"
+        | _, _ => none
+      else none
+
+private def lhsTupleOuterStructHitsGo :
+    Nat → Json → Nat → (String → Bool) → Nat
+  | 0, _, _, _ => 2
+  | fuel + 1, lhs, outerSid, pred =>
+      let u := stripParensOut lhs
+      if optStr u "nodeType" == some "TupleExpression" &&
+          (field? u "isInlineArray") != some (.bool true) then
+        let cs := (field? u "components").bind (·.getArr?.toOption) |>.getD #[]
+        cs.foldl (fun acc c =>
+          if c.isNull then acc else acc + lhsTupleOuterStructHitsGo fuel c outerSid pred) 0
+      else
+        match lhsOuterStructSubpathGo 16 u outerSid with
+        | some p => if pred p then 1 else 0
+        | none => 0
+
+private def astCountOuterSubmemberWritesGo :
+    Nat → Env → Json → Nat → String → Bool → Nat
+  | 0, _, _, _, _, _ => 2
+  | fuel + 1, env, node, outerSid, subMember, strictOnly =>
+      let pred (p : String) : Bool :=
+        if strictOnly then p.startsWith (subMember ++ ".")
+        else structMemberPathOverlaps p subMember
+      match node with
+      | .arr xs =>
+          xs.foldl (fun acc x =>
+            acc + astCountOuterSubmemberWritesGo fuel env x outerSid subMember strictOnly) 0
+      | j@(.obj o) =>
+          let kind := optStr j "nodeType"
+          let op := optStr j "operator" |>.getD ""
+          let lhs? :=
+            if kind == some "Assignment" then field? j "leftHandSide"
+            else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+              field? j "subExpression"
+            else none
+          let directHits := match lhs? with
+            | some lhs => lhsTupleOuterStructHitsGo 8 lhs outerSid pred
+            | none => 0
+          let callHits :=
+            if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+              let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
+              let callee := (field? j "expression").getD Json.null
+              let recvExpr? :=
+                if optStr callee "nodeType" == some "MemberAccess" then field? callee "expression"
+                else none
+              let candidates := match recvExpr? with
+                | some r => #[r] ++ callArgs
+                | none => callArgs
+              let anyRelevant := candidates.any fun a =>
+                (lhsOuterStructSubpathGo 16 a outerSid).any (structMemberPathOverlaps · subMember)
+              if !anyRelevant then 0
+              else match resolveInternalCallTargetOut? env j with
+                | some (fnId, actuals) =>
+                    match (env.funs.find? fnId).bind (field? · "parameters")
+                          |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
+                    | some params =>
+                        let hit := (params.zip actuals).any fun (p, a) =>
+                          match lhsOuterStructSubpathGo 16 a outerSid,
+                                (field? p "id").bind (·.getNat?.toOption) with
+                          | some subPfx, some pid =>
+                              structMemberPathOverlaps subPfx subMember &&
+                                helperMayWriteStructMember env fnId pid
+                                  (stripSubstructQueryPrefix subPfx subMember)
+                          | some _, none => true
+                          | none, _ => false
+                        if hit then 2 else 0
+                    | none => 2
+                | none => 2
+            else 0
+          o.foldl
+            (fun acc _ v =>
+              acc + astCountOuterSubmemberWritesGo fuel env v outerSid subMember strictOnly)
+            (directHits + callHits)
+      | _ => 0
+
+private def astIdentRefCountGo : Nat → Json → Nat → Nat
+  | 0, _, _ => 2
+  | fuel + 1, node, targetId =>
+      match node with
+      | .arr xs => xs.foldl (fun acc x => acc + astIdentRefCountGo fuel x targetId) 0
+      | j@(.obj o) =>
+          let own :=
+            if optStr j "nodeType" == some "Identifier" &&
+                (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then 1
+            else 0
+          o.foldl (fun acc _ v => acc + astIdentRefCountGo fuel v targetId) own
+      | _ => 0
+
+private def astIdentInLoopGo : Nat → Bool → Json → Nat → Bool
+  | 0, _, _, _ => true
+  | fuel + 1, inLoop, node, targetId =>
+      match node with
+      | .arr xs => xs.any (astIdentInLoopGo fuel inLoop · targetId)
+      | j@(.obj o) =>
+          let kind := optStr j "nodeType"
+          let nowInLoop := inLoop ||
+            kind == some "ForStatement" || kind == some "WhileStatement" ||
+            kind == some "DoWhileStatement"
+          if optStr j "nodeType" == some "Identifier" &&
+              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then
+            nowInLoop
+          else
+            o.foldl (fun acc _ v => acc || astIdentInLoopGo fuel nowInLoop v targetId) false
+      | _ => false
+
+private def astCallTargetId? (j : Json) : Option Nat :=
+  if optStr j "nodeType" != some "FunctionCall" || optStr j "kind" != some "functionCall" then
+    none
+  else
+    let expr := stripParensOut ((field? j "expression").getD Json.null)
+    match optStr expr "nodeType" with
+    | some "Identifier" | some "MemberAccess" =>
+        (field? expr "referencedDeclaration").bind (·.getNat?.toOption)
+    | _ => none
+
+private def astCallCountToFnGo : Nat → Json → Nat → Nat
+  | 0, _, _ => 2
+  | fuel + 1, node, targetFnId =>
+      match node with
+      | .arr xs => xs.foldl (fun acc x => acc + astCallCountToFnGo fuel x targetFnId) 0
+      | j@(.obj o) =>
+          let own := if astCallTargetId? j == some targetFnId then 1 else 0
+          o.foldl (fun acc _ v => acc + astCallCountToFnGo fuel v targetFnId) own
+      | _ => 0
+
+/-- Whether `rhs` is a `memory` struct parameter of the currently inlined helper that can be
+copied by value into nested member `subMember` of struct `outerSid` without observable aliasing
+divergence: either the parameter was bound from a fresh/copied value, or after the call statement
+either the caller's source struct is never referenced again or neither the source struct nor
+`outerSid.subMember` is mutated. -/
+private def canCopyHelperStructParamIntoSubstruct
+    (env : Env) (rhs : Json) (outerSid : Nat) (subMember : String) (isAssign : Bool) : Bool :=
+  let u := stripParensOut rhs
+  if optStr u "nodeType" != some "Identifier" then false
+  else
+    match (field? u "referencedDeclaration").bind (·.getNat?.toOption), env.stack with
+    | some pid, calleeId :: callerStack =>
+        if callerStack.isEmpty then false
+        else
+          match env.funs.find? calleeId with
+          | none => false
+          | some calleeFn =>
+              let params := (field? calleeFn "parameters").bind (field? · "parameters")
+                |>.bind (·.getArr?.toOption) |>.getD #[]
+              let isMemParam := params.any fun p =>
+                (field? p "id").bind (·.getNat?.toOption) == some pid &&
+                  optStr p "storageLocation" == some "memory"
+              let calleeBody := (field? calleeFn "body").getD Json.null
+              if !isMemParam || calleeBody.isNull ||
+                  stmtWritesStructMemberViaHelper env calleeBody pid "" then
+                false
+              else
+                let isByRef := env.byRefFlatStructs.contains pid ||
+                  (env.mems.find? pid).any (!·.calldataLocation)
+                if !isByRef then true
+                else
+                  let maxCalleeWrites := if isAssign then 1 else 0
+                  if astCountOuterSubmemberWritesGo 256 env calleeBody outerSid subMember true > 0 ||
+                      astCountOuterSubmemberWritesGo 256 env calleeBody outerSid subMember false >
+                        maxCalleeWrites then
+                    false
+                  else
+                    let flatAliases := match env.flatStructs.find? pid with
+                      | some pFlat =>
+                          env.flatStructs.toList.filterMap fun ((cid, cFlat) : Nat × FlatStructLocal) =>
+                            if cid < 1000000000 && cid != pid &&
+                                cFlat.members.any (fun (_, _, cb) =>
+                                  pFlat.members.any (fun (_, _, pb) => cb == pb)) then
+                              some cid
+                            else none
+                      | none => []
+                    let memAliases := match env.mems.find? pid with
+                      | some pMem =>
+                          env.mems.toList.filterMap fun ((cid, cMem) : Nat × MemParam) =>
+                            if cid < 1000000000 && cid != pid && !cMem.calldataLocation &&
+                                cMem.abiStem == pMem.abiStem && cMem.param == pMem.param then
+                              some cid
+                            else none
+                      | none => []
+                    let aliasedIds := flatAliases ++ memAliases
+                    let callerFrames := callerStack.zip (calleeId :: callerStack)
+                    callerFrames.all fun (callerFnId, calledFnId) =>
+                      match (env.funs.find? callerFnId).bind (field? · "body") with
+                      | none => false
+                      | some callerBody =>
+                          if callerBody.isNull then false
+                          else
+                            let stmts := (field? callerBody "statements")
+                              |>.bind (·.getArr?.toOption) |>.getD #[]
+                            let hitIdxs := (List.range stmts.size).filter fun idx =>
+                              astCallCountToFnGo 256 (stmts.getD idx Json.null) calledFnId > 0
+                            match hitIdxs with
+                            | [callIdx] =>
+                                let callStmt := stmts.getD callIdx Json.null
+                                let stmtKind := optStr callStmt "nodeType"
+                                let singleStraightLineCall :=
+                                  (stmtKind == some "VariableDeclarationStatement" ||
+                                    stmtKind == some "ExpressionStatement" ||
+                                    stmtKind == some "Return") &&
+                                  astCallCountToFnGo 256 callStmt calledFnId == 1 &&
+                                  aliasedIds.all (fun cid =>
+                                    astIdentRefCountGo 256 callStmt cid ≤ 1) &&
+                                  astCountOuterSubmemberWritesGo 256 env callStmt outerSid
+                                    subMember false == 0
+                                if singleStraightLineCall then
+                                  let tailBlock := Json.mkObj [
+                                    ("nodeType", Json.str "Block"),
+                                    ("statements", Json.arr (stmts.extract (callIdx + 1) stmts.size))
+                                  ]
+                                  let deadAfterCall := aliasedIds.all fun cid =>
+                                    astIdentRefCountGo 512 tailBlock cid == 0
+                                  deadAfterCall ||
+                                    (aliasedIds.all (fun cid =>
+                                        !stmtWritesStructMemberViaHelper env tailBlock cid "") &&
+                                      astCountOuterSubmemberWritesGo 512 env tailBlock outerSid
+                                        subMember false == 0)
+                                else
+                                  let deadAfterCall := aliasedIds.all fun cid =>
+                                    astIdentRefCountGo 512 callerBody cid ≤ 1 &&
+                                      !astIdentInLoopGo 512 false callerBody cid
+                                  deadAfterCall ||
+                                    (aliasedIds.all (fun cid =>
+                                        !stmtWritesStructMemberViaHelper env callerBody cid "") &&
+                                      astCountOuterSubmemberWritesGo 512 env callerBody outerSid
+                                        subMember false == 0)
+                            | _ =>
+                                let deadAfterCall := aliasedIds.all fun cid =>
+                                  astIdentRefCountGo 512 callerBody cid ≤ 1 &&
+                                    !astIdentInLoopGo 512 false callerBody cid
+                                deadAfterCall ||
+                                  (aliasedIds.all (fun cid =>
+                                      !stmtWritesStructMemberViaHelper env callerBody cid "") &&
+                                    astCountOuterSubmemberWritesGo 512 env callerBody outerSid
+                                      subMember false == 0)
+    | _, _ => false
 
 /-- The call a statement evaluates at its top level (`x = f(..)`, `T x = f(..)`, `f(..);`). -/
 private def topLevelCallInStmtOut? (st : Json) : Option Json :=
@@ -6345,7 +6791,7 @@ private def findGeneralBoolWhilePlan? (env : Env) (cond body : Json)
                     let b := stripParensOut b
                     optStr b "nodeType" == some "Identifier" &&
                       (field? b "referencedDeclaration").bind (·.getNat?.toOption) == some sId),
-                fun st => stmtWritesStructMember st sId mName)
+                fun st => stmtWritesStructMemberViaHelper env st sId mName)
             else none
         | _, _, _ => none
     | _ => none
@@ -7741,7 +8187,10 @@ private partial def lowerRef (j : Json) : M Ref := do
                          cursorState := { e.cursorState with
                            byRefFlatStructs :=
                              if e.byRefFlatStructs.contains id then subId :: e.byRefFlatStructs.erase subId
-                             else e.byRefFlatStructs.filter (· != subId) } }
+                             else e.byRefFlatStructs.filter (· != subId),
+                           mutableByRefFlatStructs :=
+                             if e.mutableByRefFlatStructs.contains id then subId :: e.mutableByRefFlatStructs.erase subId
+                             else e.mutableByRefFlatStructs.filter (· != subId) } }
               pure (.flatStruct subId)
         | .mem id pre =>
             let some mem := (← get).mems.find? id | failAt j "unknown ABI root"
@@ -12023,6 +12472,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         optStr recv "nodeType" != some "Identifier" &&
         !args.all (fun arg => optStr (unparenJson arg) "nodeType" == some "Literal") then
       failAt j "computed calldata receiver with nontrivial arguments requires legacy receiver-last evaluation"
+    if optStr recv "nodeType" != some "Identifier" &&
+        args.any (fun arg => memoryWriteOrderHazard recv arg env) then
+      failAt j "computed receiver with memory-writing argument requires explicit evaluation-order support"
   -- An effect-free scalar sibling (any reads, view helpers, checked arithmetic) is bound to a
   -- temporary at its own position below, so it sees exactly the writes on its left.
   let pureScalar := fun (n : Json) =>
@@ -12116,14 +12568,15 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         | .abiElement rootId memberIndex pointer inMemory pre =>
             vals := vals.push (.abiElement { rootId, memberIndex, pointer, inMemory } pre)
         | .flatStruct refId =>
-            if argTy.endsWith " memory" && (← get).mutableByRefFlatStructs.contains refId then
-              -- A bounded `while` cursor: the helper shares the caller's member bindings, so
-              -- its member writes reach the caller as in solc.
+            if argTy.endsWith " memory" then
+              -- Pass-by-reference: the helper shares the caller's member bindings, so
+              -- its member writes reach the caller as in solc (`byRef` still guards
+              -- returning the parameter as an aliased struct result).
               let some flat := (← get).flatStructs.find? refId
                 | failAt arg "unknown flat struct argument"
               let memberVals := flat.members.map fun (n, t, b) => (n, t, Expr.localVar b)
               vals := vals.push
-                (.flatStruct flat.structId flat.structName memberVals #[] false (some flat.members))
+                (.flatStruct flat.structId flat.structName memberVals #[] true (some flat.members))
             else
               let (sid, sName, initPre, memberVals) ← lowerFlatStructValue arg none true
               vals := vals.push (.flatStruct sid sName memberVals initPre (argTy.endsWith " memory"))
@@ -12399,7 +12852,14 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       let (fpre, ptr) ← lowerFnPtrInit arg
       vals := vals.push (.fnPtr ptr fpre)
     else
-      let val ← lowerExpr arg
+      let rawVal ← lowerExpr arg
+      let envSnap ← get
+      let val ← if !sequence && memoryReferenceIn arg &&
+          nodes.any (fun other => other != arg && memoryWriteIn other envSnap) then do
+        let snap ← fresh
+        pure { pre := rawVal.pre.push (.letVar snap rawVal.expr), expr := .localVar snap }
+      else
+        pure rawVal
       if sequence then
         -- Even a bare local must capture its current value before a later write.
         let binding ← fresh
@@ -13856,6 +14316,33 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         if descriptor.calldataLocation && location == "memory" && (descriptor.schema.isSome || !(← get).stateVars.isEmpty) then
           let (convStmts, memDesc) ← convertStructCalldataToMemory descriptor p
           let isBytesStruct := (← bytesStructSchema? descriptor.structId).isSome
+          if !isBytesStruct then
+            let isFlatOrNestedStatic := memDesc.staticTypes.isSome ||
+              memDesc.schema.any (isStaticMemStructSchema 8)
+            if isFlatOrNestedStatic then
+              if (bodyAssignedIds body).contains pid then
+                failAt p "reassigned flat struct parameters are outside this slice"
+              let tempId := 1000000000 + (← get).next
+              modify fun e => { e with next := e.next + 1, mems := e.mems.insert tempId memDesc }
+              let (_, sName, readPre, memberVals) ←
+                readMemStructLeaves tempId #[] (some descriptor.structId) p
+              pre := pre ++ effects ++ convStmts ++ readPre
+              let mut members : Array (String × String × String) := #[]
+              for (mName, mTy, mExpr) in memberVals do
+                let binding ← freshFor s!"{if pname == "" then "struct_param" else pname}_{mName}"
+                pre := pre.push (.letVar binding mExpr)
+                members := members.push (mName, mTy, binding)
+              modify fun e =>
+                { e with flatStructs := e.flatStructs.insert pid
+                           { structId := descriptor.structId, structName := sName, members },
+                         cursorState := { e.cursorState with
+                           byRefFlatStructs := e.byRefFlatStructs.erase pid,
+                           mutableByRefFlatStructs := e.mutableByRefFlatStructs.erase pid },
+                         yulMemoryStructs :=
+                           if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
+              if pname != "" then
+                yul := yul.erase pname
+              continue
           pre := pre ++ effects ++ convStmts
           modify fun e =>
             { e with mems := e.mems.insert pid { memDesc with reassignable := isBytesStruct },
@@ -14290,12 +14777,14 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           failAt p "reassigned flat struct parameters are outside this slice"
         pre := pre ++ effects
         if let some refMembers := byRefBindings then
-          -- A bounded `while` cursor shares the caller's bindings: member writes alias.
+          -- Caller memory struct passed by reference: member writes reach the caller, while
+          -- `byRefFlatStructs` keeps rejecting aliased struct returns when `byRef` is set.
           modify fun e =>
             { e with flatStructs := e.flatStructs.insert pid
                        { structId := argSid, structName := sName, members := refMembers },
                      cursorState := { e.cursorState with
-                       byRefFlatStructs := e.byRefFlatStructs.erase pid,
+                       byRefFlatStructs :=
+                         if byRef then pid :: e.byRefFlatStructs.erase pid else e.byRefFlatStructs.erase pid,
                        mutableByRefFlatStructs := pid :: e.mutableByRefFlatStructs.erase pid },
                      yulMemoryStructs :=
                        if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
@@ -15684,12 +16173,8 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
   modify fun e => { e with yulNames := yul }
   let mut memberBindings : Array (String × String × String) := #[]
   let mut memberExprs : Array (String × String × Expr) := #[]
-  for mNode in retMembers do
-    let mName ← mStr (← mField mNode "name")
-    let mTy ← mType mNode
-    unless (paramType mTy).isSome do
-      failAt mNode s!"unsupported flat struct return member {mName} of type {mTy}"
-    discard (validateEnumTypeIfNeeded mNode mTy)
+  let (_, retLeaves) ← collectFlatStructLeaves retSid r true
+  for (mName, mTy) in retLeaves do
     let binding ← freshFor s!"{if rname == "" then "ret_struct" else rname}_{mName}"
     pre := pre.push (.letVar binding (.literal 0))
     memberBindings := memberBindings.push (mName, mTy, binding)
@@ -16204,7 +16689,7 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
       results := results.push (ptr, rty, rname != "") |>.push (len, "uint256", rname != "")
       retExprs := retExprs ++ #[(buf.pointer, rty), (buf.size, "uint256")]
     else if rloc == "memory" && rty.startsWith "struct " && !rty.contains "[" then
-      let (retSid, retDecl) ← resolveStructDeclFromType r
+      let (retSid, _) ← resolveStructDeclFromType r
       if (← bytesStructSchema? retSid).isSome then
         if rname != "" then
           let (allocPre, desc) ← zeroedBytesStructAlloc retSid r
@@ -16223,18 +16708,9 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
           results := results.push (ptrBinding, rty, false)
           retExprs := retExprs.push (.localVar ptrBinding, rty)
         continue
-      let retStructName ← mStr (← mField retDecl "name")
-      let retMembers ← mArr (← mField retDecl "members")
-      unless !retMembers.isEmpty do
-        failAt r s!"empty struct {retStructName} is unsupported"
-      rejectUnsupportedBytesStructMember retMembers true
+      let (retStructName, retLeaves) ← collectFlatStructLeaves retSid r true
       let mut memberBindings : Array (String × String × String) := #[]
-      for mNode in retMembers do
-        let mName ← mStr (← mField mNode "name")
-        let mTy ← mType mNode
-        unless (paramType mTy).isSome do
-          failAt mNode s!"unsupported flat struct return member {mName} of type {mTy}"
-        discard (validateEnumTypeIfNeeded mNode mTy)
+      for (mName, mTy) in retLeaves do
         let binding ← freshFor s!"{if rname == "" then "ret_struct" else rname}_{mName}"
         pre := pre.push (.letVar binding (.literal 0))
         results := results.push (binding, mTy, rname != "")
@@ -16364,7 +16840,10 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
         pre := pre ++ val.pre
         let finalExpr ← match val.expr with
           | .localVar name => do
-              if (← get).writableLocals.toList.any (fun (_, b) => b == name) then
+              let envNow ← get
+              if envNow.writableLocals.toList.any (fun (_, b) => b == name) ||
+                  envNow.flatStructs.toList.any (fun (_, f) =>
+                    f.members.any (fun (_, _, b) => b == name)) then
                 let snap ← fresh
                 pre := pre.push (.letVar snap (.localVar name))
                 pure (.localVar snap)
@@ -16655,7 +17134,7 @@ private partial def lowerHelper (stmts : Array Json) (retName : String) : M Val 
   let (pre, result) ← lowerHelperFrom stmts.toList retName
   match result with
   | some expr => pure { pre, expr }
-  | none => throwError "inlined helper did not return"
+  | none => failAt (stmts.back?.getD Json.null) "inlined helper does not return on every path"
 
 /-- Splits an `if` into its lowered boolean condition and branch statements.
     A branch that is not a block is a single statement. -/
@@ -18951,7 +19430,8 @@ private partial def lowerHelperLoopBodyWithReturn (retFlag retVal : String) (bod
 /-- Lowers helper statements to a prelude and, when the list returns, its
     result. A returning `if` branch ends the list; the continuation after the
     `if` is lowered once, inside the branch that falls through. -/
-private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
+private partial def lowerHelperFrom (stmts : List Json) (retName : String)
+    (inTail : Bool := true) :
     M (Array Stmt × Option Expr) := do
   match stmts with
   | [] =>
@@ -18971,7 +19451,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
         let blockReturns ← helperListReturns blockStmts
         if blockReturns then
           if let some next := rest.head? then failAt next "statement after helper result"
-          let (inner, res) ← lowerHelperFrom blockStmts.toList retName
+          let (inner, res) ← lowerHelperFrom blockStmts.toList retName inTail
           restore
           pure (inner, res)
         else if ← listContainsReturn blockStmts then
@@ -18984,11 +19464,11 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           let scope := (← get).helperBlockScopes.size
           let blockScope := (saved.yulNames, saved.yulMemoryArrays, saved.yulMemoryStructs)
           modify fun e => { e with helperBlockScopes := e.helperBlockScopes.push blockScope }
-          lowerHelperFrom (blockStmts.toList ++ uncheckedEnd scope :: rest) retName
+          lowerHelperFrom (blockStmts.toList ++ uncheckedEnd scope :: rest) retName inTail
         else
-          let (inner, _) ← lowerHelperFrom blockStmts.toList retName
+          let (inner, _) ← lowerHelperFrom blockStmts.toList retName false
           restore
-          let (tail, res) ← lowerHelperFrom rest retName
+          let (tail, res) ← lowerHelperFrom rest retName inTail
           pure (inner ++ tail, res)
     | "VerityUncheckedEnd" =>
         -- `unchecked` blocks cannot nest; restore the compiler default and the
@@ -18997,14 +19477,14 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
             (← get).helperBlockScopes[(← mNat (← mField s "scope"))]?
           | failAt s "unchecked helper block end without a recorded scope"
         modify fun e => { e with unchecked := e.legacyWrapping, yulNames, yulMemoryArrays, yulMemoryStructs }
-        lowerHelperFrom rest retName
+        lowerHelperFrom rest retName inTail
     | "VerityScopeEnd" =>
         -- The branch's declarations go out of scope; Yul resolves identifiers by name.
         restoreScopeEnd s
-        lowerHelperFrom rest retName
+        lowerHelperFrom rest retName inTail
     | "VariableDeclarationStatement" =>
         let pre ← lowerLocal s
-        let (tail, result) ← lowerHelperFrom rest retName
+        let (tail, result) ← lowerHelperFrom rest retName inTail
         pure (pre ++ tail, result)
     | "ExpressionStatement" =>
         -- Use the same exact assignment/delete and require rules as root bodies.
@@ -19014,12 +19494,12 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           if let some next := rest.head? then failAt next "statement after helper revert"
           pure (pre, some ((← get).helperResult.map (fun (b, _) => Expr.localVar b) |>.getD (.literal 0)))
         else
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (pre ++ tail, result)
     | "EmitStatement" =>
         -- Preserve helper events before its scalar-result continuation.
         let emitted ← lowerEmit s
-        let (tail, result) ← lowerHelperFrom rest retName
+        let (tail, result) ← lowerHelperFrom rest retName inTail
         pure (emitted ++ tail, result)
     | "RevertStatement" =>
         if let some next := rest.head? then failAt next "statement after helper revert"
@@ -19037,7 +19517,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           let retFlag ← fresh
           let retVal ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag retVal) (some retFlag)
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           let some tailExpr := result
             | failAt s "inlined helper does not return on every path"
           let tailBranch := tail.push (.assignVar retVal tailExpr)
@@ -19046,7 +19526,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           pure (stmts, some (.localVar retVal))
         else
           let pre ← lowerHelperLoop s lowerHelperLoopBody
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (pre ++ tail, result)
     | "WhileStatement" =>
         if ← stmtContainsReturn s then
@@ -19055,7 +19535,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           let retFlag ← fresh
           let retVal ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag retVal) (some retFlag)
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           let some tailExpr := result
             | failAt s "inlined helper does not return on every path"
           let tailBranch := tail.push (.assignVar retVal tailExpr)
@@ -19064,7 +19544,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           pure (stmts, some (.localVar retVal))
         else
           let wPre ← lowerHelperLoop s lowerHelperLoopBody
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (wPre ++ tail, result)
     | "Return" =>
         if let some next := rest.head? then failAt next "statement after helper result"
@@ -19125,7 +19605,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
             let extPre ← bindYulExternalConstants s
             let v ← lowerAssembly s retName
             modify fun e => { e with yulNames := savedAsmYul }
-            let (tail, result) ← lowerHelperFrom rest retName
+            let (tail, result) ← lowerHelperFrom rest retName inTail
             pure ((extPre ++ v.pre).push (.assignVar binding v.expr) ++ tail, result)
           else
             if let some next := rest.head? then failAt next "statement after helper result"
@@ -19134,7 +19614,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
             let v ← lowerAssembly s retName
             modify fun e => { e with yulNames := savedAsmYul }
             pure (extPre ++ v.pre, some v.expr)
-        else if (← get).helperResult.isSome || !rest.isEmpty then
+        else if !inTail || (← get).helperResult.isSome || !rest.isEmpty then
           if let some (_, ty) := (← get).helperResult then
             if ty.startsWith "enum " then
               failAt s "Yul assignment to an enum result is unsupported"
@@ -19142,7 +19622,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           let extPre ← bindYulExternalConstants s
           let asmStmts ← lowerAssemblyStmts s retName
           modify fun e => { e with yulNames := savedAsmYul }
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (extPre ++ asmStmts ++ tail, result)
         else
           if let some next := rest.head? then failAt next "statement after helper result"
@@ -19165,14 +19645,14 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
         let restReturns ← helperListReturns rest.toArray
         let yesHasReturn ← listContainsReturn yes
         let noHasReturn ← listContainsReturn no
-        if ((!yesReturns && !noReturns) || (!rest.isEmpty && !restReturns)) && !yesHasReturn && !noHasReturn then
+        if (!inTail || (!yesReturns && !noReturns) || (!rest.isEmpty && !restReturns)) && !yesHasReturn && !noHasReturn then
           -- Neither branch returns: branch-local declarations stay scoped and
           -- the continuation is lowered once after the conditional.
-          let (yesPre, _) ← lowerHelperFrom yes.toList retName
+          let (yesPre, _) ← lowerHelperFrom yes.toList retName false
           restore
-          let (noPre, _) ← lowerHelperFrom no.toList retName
+          let (noPre, _) ← lowerHelperFrom no.toList retName false
           restore
-          let (tail, result) ← lowerHelperFrom rest retName
+          let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (condition.pre.push (.ite condition.expr yesPre.toList noPre.toList) ++ tail, result)
         else
           -- The continuation is lowered inside each branch that falls through. That
@@ -19181,9 +19661,9 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String) :
           let branchEnd ← pushScopeEnd s
           let yesList := if yesReturns then yes.toList else yes.toList ++ branchEnd :: rest
           let noList := if noReturns then no.toList else no.toList ++ branchEnd :: rest
-          let (yesPre, yesResult) ← lowerHelperFrom yesList retName
+          let (yesPre, yesResult) ← lowerHelperFrom yesList retName inTail
           restore
-          let (noPre, noResult) ← lowerHelperFrom noList retName
+          let (noPre, noResult) ← lowerHelperFrom noList retName inTail
           restore
           let dest ← fresh
           let assign (pre : Array Stmt) (result : Option Expr) : Array Stmt :=
@@ -20058,9 +20538,12 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         let mTy ← mType mNode
         if mTy.startsWith "struct " && !mTy.contains "[" then
           -- A static nested struct member: its value's leaves (a fresh
-          -- constructor or helper result; a memory struct local would be shared).
+          -- constructor or helper result, or a non-diverging helper parameter).
           let subSid ← refInt (← mField mNode "typeName")
-          let (_, _, subPre, subVals) ← lowerFlatStructValue arg (some subSid.toNat) false
+          let allowSubParam :=
+            canCopyHelperStructParamIntoSubstruct (← get) arg sid.toNat mName false
+          let (_, _, subPre, subVals) ←
+            lowerFlatStructValue arg (some subSid.toNat) allowSubParam
           pre := pre ++ subPre
           memberVals := memberVals ++ subVals.map fun (n, t, e) => (s!"{mName}.{n}", t, e)
           continue
@@ -20103,7 +20586,10 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         let mTy ← mType mNode
         if mTy.startsWith "struct " && !mTy.contains "[" then
           let subSid ← refInt (← mField mNode "typeName")
-          let (_, _, subPre, subVals) ← lowerFlatStructValue arg (some subSid.toNat) false
+          let allowSubParam :=
+            canCopyHelperStructParamIntoSubstruct (← get) arg sid.toNat argName false
+          let (_, _, subPre, subVals) ←
+            lowerFlatStructValue arg (some subSid.toNat) allowSubParam
           pre := pre ++ subPre
           evaluatedByName := evaluatedByName ++ subVals.map fun (n, t, e) => (s!"{argName}.{n}", t, e)
           continue
@@ -20249,32 +20735,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
   | .mem srcId memPre =>
       unless allowFlatLocalSource do
         failAt j "memory struct local aliasing is outside this slice"
-      let some mem := (← get).mems.find? srcId
-        | failAt j "unknown memory struct local"
-      let (sid, sDecl) ← resolveStructDeclFromType j
+      let (sid, _) ← resolveStructDeclFromType j
       if let some expectedSid := expectedSid? then
         unless sid == expectedSid do
           failAt j "struct source type mismatch"
-      let sName ← mStr (← mField sDecl "name")
-      let sMembers ← mArr (← mField sDecl "members")
-      let isStaticStruct := mem.staticTypes.isSome ||
-        match mem.schema with
-        | some s => s.all (fun item => match item with | .scalar _ => true | _ => false)
-        | none => false
-      unless isStaticStruct && mem.members.size == sMembers.size && !sMembers.isEmpty do
-        failAt j "struct value copy requires a static scalar-member struct"
-      let mut pre : Array Stmt := memPre
-      let mut memberVals : Array (String × String × Expr) := #[]
-      for mNode in sMembers do
-        let mName ← mStr (← mField mNode "name")
-        let mTy ← mType mNode
-        unless (paramType mTy).isSome do
-          failAt mNode s!"unsupported flat struct member type {mTy}"
-        discard (validateEnumTypeIfNeeded mNode mTy)
-        let readVal ← atom (← readAbiMember srcId #[] mName j)
-        pre := pre ++ readVal.pre
-        memberVals := memberVals.push (mName, mTy, readVal.expr)
-      return (sid, sName, pre, memberVals)
+      return ← readMemStructLeaves srcId memPre (some sid) j
   | .abiElement id memberIndex pointer inMemory elemPre =>
       unless allowFlatLocalSource do
         failAt j "memory struct local aliasing is outside this slice"
@@ -20905,6 +21370,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         failAt expression "a string/bytes helper result requires a string memory or bytes memory local target"
       failAt expression s!"tuple assignment arity {cs.size} does not match helper return arity {retExprs.size}"
     let mut seenIds : Array Nat := #[]
+    let mut seenFlatBindings : Array String := #[]
+    let mut seenMemSlots : Array (String × Nat) := #[]
     let mut assigns : Array Stmt := #[]
     for k in [:cs.size] do
       let c := cs[k]!
@@ -20946,7 +21413,28 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)
               | failAt c s!"unknown flat struct member {member}"
             let stored := cleanHelperResultExpr mTy converted
-            assigns := assigns ++ converted.pre |>.push (.assignVar binding stored)
+            assigns := assigns ++ converted.pre
+            -- Solidity pops tuple targets right-to-left: when two aliased struct
+            -- member targets resolve to the same binding, the leftmost wins.
+            if !seenFlatBindings.contains binding then
+              seenFlatBindings := seenFlatBindings.push binding
+              assigns := assigns.push (.assignVar binding stored)
+        | .mem id pre =>
+            let some mem := (← get).mems.find? id | failAt c "unknown memory struct"
+            unless !mem.calldataLocation do failAt c "calldata struct members are read-only"
+            let some schema := mem.schema | failAt c "struct member write requires a schema-checked memory struct"
+            let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+              | failAt c s!"unknown struct member {member}"
+            let some (.scalar _) := schema[mIdx]?
+              | failAt c s!"member {member} is outside memory struct member assignment"
+            let mTy := mem.members[mIdx]!.2
+            let stored := cleanHelperResultExpr mTy converted
+            let snap ← fresh
+            assigns := assigns ++ converted.pre ++ #[.letVar snap stored] ++ pre
+            if !seenMemSlots.contains (mem.abiStem, mIdx) then
+              seenMemSlots := seenMemSlots.push (mem.abiStem, mIdx)
+              assigns := assigns.push
+                (.mstore (.add (.localVar (mem.abiStem ++ "_memory")) (.literal (32 * mIdx))) (.localVar snap))
         | .path pre path =>
             if let .rawSlot structId baseSlot := path then
               let rawInfo ← resolveRawStructInfo structId c
@@ -21172,13 +21660,21 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let pfx := s!"{member}."
         let sub := flat.members.filter fun (mName, _, _) => mName.startsWith pfx
         if !sub.isEmpty then
-          -- `s.m = v` for a static nested struct member: every leaf. solc
-          -- would share a memory struct local's pointer, so only fresh values
-          -- (constructors, helper results, storage reads) are admitted.
+          -- `s.m = v` for a static nested struct member: every leaf. Reject when an
+          -- inner sub-struct parameter alias currently borrows `sub`'s bindings directly.
+          let hasInnerAlias := (← get).flatStructs.toList.any fun (otherId, otherFlat) =>
+            otherId < 1000000000 && otherId != structLocalId &&
+              otherFlat.members.size < flat.members.size &&
+              otherFlat.members.any (fun (_, _, ob) => sub.any (fun (_, _, sb) => ob == sb))
+          if hasInnerAlias then
+            failAt target "rebinding a nested struct member while an inner struct alias is live is outside this slice"
           if deleting then
             return sub.map fun (_, _, binding) => Stmt.assignVar binding (.literal 0)
           let (subSid, _) ← resolveStructDeclFromType target
-          let (_, _, rhsPre, memberVals) ← lowerFlatStructValue (← mField expression "rightHandSide") (some subSid) false
+          let rhs ← mField expression "rightHandSide"
+          let allowSubParam :=
+            canCopyHelperStructParamIntoSubstruct (← get) rhs flat.structId member true
+          let (_, _, rhsPre, memberVals) ← lowerFlatStructValue rhs (some subSid) allowSubParam
           unless memberVals.size == sub.size do
             failAt expression "nested struct assignment member count mismatch"
           let mut out := rhsPre
@@ -22228,6 +22724,24 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
         let combined ← combineCompound compoundOp mTy (.localVar oldVar) (.literal 1) j
         let stmts := #[Stmt.letVar oldVar (.localVar binding)] ++ combined.pre |>.push (.assignVar binding combined.expr)
         return { pre := stmts, expr := if isPrefix then .localVar binding else .localVar oldVar }
+    | .mem id pre =>
+        let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
+        unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        let some schema := mem.schema | failAt target "struct member increment/decrement requires a schema-checked memory struct"
+        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == cMember)
+          | failAt target s!"unknown struct member {cMember}"
+        let some (.scalar _) := schema[mIdx]?
+          | failAt target s!"member {cMember} is outside memory struct increment/decrement"
+        let mTy := mem.members[mIdx]!.2
+        unless isSupportedIncDecTy mTy do
+          failAt target s!"unsupported struct member increment/decrement type {mTy}"
+        let addr := Expr.add (.localVar (mem.abiStem ++ "_memory")) (.literal (32 * mIdx))
+        let oldVar ← fresh
+        let newVar ← fresh
+        let combined ← combineCompound compoundOp mTy (.localVar oldVar) (.literal 1) j
+        let stmts := (pre.push (.letVar oldVar (.mload addr)) ++ combined.pre).push
+          (.letVar newVar combined.expr) |>.push (.mstore addr (.localVar newVar))
+        return { pre := stmts, expr := if isPrefix then .localVar newVar else .localVar oldVar }
     | .path pre path =>
         if let .rawSlot structId baseSlot := path then
           let rawInfo ← resolveRawStructInfo structId target
@@ -23307,13 +23821,13 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         let loc := optStr d "storageLocation" |>.getD "default"
         let dTy ← mType d
         if loc == "memory" && dTy.startsWith "struct " && !dTy.contains "[" then
-          let (sid, sDecl) ← resolveStructDeclFromType d
+          let (sid, _) ← resolveStructDeclFromType d
           if (← bytesStructSchema? sid).isSome then
             expectedTypes := expectedTypes.push none
           else
-            let sMembers ← mArr (← mField sDecl "members")
-            for mNode in sMembers do
-              expectedTypes := expectedTypes.push (some (← mType mNode))
+            let (_, sLeaves) ← collectFlatStructLeaves sid d false
+            for (_, mTy) in sLeaves do
+              expectedTypes := expectedTypes.push (some mTy)
         else if loc == "memory" && (dTy == "bytes" || dTy == "string") then
           -- A helper's `string` / `bytes memory` result is two raw words
           -- (pointer, size); the binding below checks their types.
@@ -23352,7 +23866,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       let loc := optStr d "storageLocation" |>.getD "default"
       let ty ← mType d
       if loc == "memory" && ty.startsWith "struct " && !ty.contains "[" then
-        let (sid, sDecl) ← resolveStructDeclFromType d
+        let (sid, _) ← resolveStructDeclFromType d
         if (← bytesStructSchema? sid).isSome then
           let (retExpr, retTy) := retExprs.getD off (.literal 0, "")
           let baseTy := if ty.endsWith " memory" then (ty.dropEnd 7).toString else ty
@@ -23368,13 +23882,10 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                      yulMemoryStructs := e.yulMemoryStructs.insert name id }
           off := off + 1
           continue
-        let sName ← mStr (← mField sDecl "name")
-        let sMembers ← mArr (← mField sDecl "members")
+        let (sName, sLeaves) ← collectFlatStructLeaves sid d false
         let mut boundMembers : Array (String × String × String) := #[]
-        for mIdx in [:sMembers.size] do
-          let mNode := sMembers[mIdx]!
-          let mName ← mStr (← mField mNode "name")
-          let mTy ← mType mNode
+        for mIdx in [:sLeaves.size] do
+          let (mName, mTy) := sLeaves[mIdx]!
           let (retExpr, retTy) := retExprs.getD (off + mIdx) (.literal 0, "")
           let converted ← convert mTy retTy { pre := #[], expr := retExpr } d
           let mBinding ← freshFor s!"{name}_{mName}"
@@ -23385,7 +23896,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                    yulNames := e.yulNames.erase name,
                    yulMemoryArrays := e.yulMemoryArrays.erase name,
                    yulMemoryStructs := e.yulMemoryStructs.insert name id }
-        off := off + sMembers.size
+        off := off + sLeaves.size
         continue
       if loc == "memory" then
         let (retExpr, retTy) := retExprs.getD off (.literal 0, "")
@@ -23545,22 +24056,10 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                    yulNames := e.yulNames.erase name,
                    yulMemoryStructs := e.yulMemoryStructs.insert name id }
         return allocPre
-      let some sDecl := (← get).structs.find? sid.toNat | failAt d "unknown struct declaration"
-      let sName ← mStr (← mField sDecl "name")
-      let sMembers ← mArr (← mField sDecl "members")
-      if sMembers.isEmpty then
-        failAt d s!"empty struct {sName} is unsupported"
-      rejectUnsupportedBytesStructMember sMembers false
+      let (sName, sLeaves) ← collectFlatStructLeaves sid.toNat d false
       let mut out : Array Stmt := #[]
       let mut members : Array (String × String × String) := #[]
-      for mNode in sMembers do
-        let mName ← mStr (← mField mNode "name")
-        let mTy ← mType mNode
-        if mTy.startsWith "struct " && !mTy.contains '[' then
-          failAt d "uninitialized nested struct locals are outside this slice"
-        unless (paramType mTy).isSome do
-          failAt mNode s!"unsupported flat struct member type {mTy}"
-        discard (validateEnumTypeIfNeeded mNode mTy)
+      for (mName, mTy) in sLeaves do
         let binding ← freshFor s!"{name}_{mName}"
         out := out.push (.letVar binding (.literal 0))
         members := members.push (mName, mTy, binding)
@@ -24685,10 +25184,14 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
 private def bindRoot (fn : Json) : M (Array SrcParam) := do
   noteProfiledFn fn
   discard bindChainImmutables
-  let rootAssigned := match (field? fn "body").filter (!·.isNull) with
-    | some b => bodyAssignedIds b
-    | none => []
+  let rootBody := (field? fn "body").getD Json.null
+  let rootAssigned := if !rootBody.isNull then bodyAssignedIds rootBody else []
   let params ← mArr (← mField (← mField fn "parameters") "parameters")
+  let envRoot ← get
+  let anyMutatedRootMemStruct := !rootBody.isNull && params.any fun paramNode =>
+    optStr paramNode "storageLocation" == some "memory" &&
+      ((field? paramNode "id").bind (·.getNat?.toOption)).any fun paramId =>
+        stmtWritesStructMemberViaHelper envRoot rootBody paramId ""
   let mut out : Array SrcParam := #[]
   -- ABI head word of the current parameter (static tuples and `T[N]` span
   -- several words); checked against the model parameters after lowering.
@@ -24836,7 +25339,8 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
       let some decl := (← get).structs.find? sid.toNat | failAt p s!"unresolved struct {ty}"
       let members ← structMemberList decl
       let sname ← mStr (← mField decl "name")
-      let staticTypes := members.toList.mapM (fun (_, ty) => if ty.startsWith "enum " || ty == "bytes4" || ty == "bytes1" then none else paramType ty)
+      let staticTypes := if anyMutatedRootMemStruct then none
+        else members.toList.mapM (fun (_, ty) => if ty.startsWith "enum " || ty == "bytes4" || ty == "bytes1" then none else paramType ty)
       let schema ← if staticTypes.isSome then pure none else do
         let env ← get
         let structs := env.structs

@@ -1179,6 +1179,14 @@ MUTANTS.update({
     'import-yul-array-length-shrink-bound-guard': (
         '            if knownLe st lhs capLen then (st, some .proved)',
         '            if true then (st, some .proved)'),
+    'import-mutable-nested-memory-structs-copy-param': (
+        '                (.flatStruct flat.structId flat.structName memberVals #[] true (some flat.members))',
+        '                (.flatStruct flat.structId flat.structName memberVals #[] false none)'),
+    'import-mutable-nested-memory-structs-tuple-no-flat-snapshot': (
+        '              if envNow.writableLocals.toList.any (fun (_, b) => b == name) ||\n'
+        '                  envNow.flatStructs.toList.any (fun (_, f) =>\n'
+        '                    f.members.any (fun (_, _, b) => b == name)) then',
+        '              if envNow.writableLocals.toList.any (fun (_, b) => b == name) then'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
@@ -1206,6 +1214,19 @@ def run(directory, output, name):
         argv = [sys.executable, '-m', 'solidity_differential.check_yul_array_length_shrink',
                 '--profile', '0834-osaka-viair', '--transactions', '36', '--seed', '2620',
                 '--shrink-attempts', '60', '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
+    if name.startswith('import-mutable-nested-memory-structs-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_mutable_nested_memory_structs',
+                '--transactions', '40', '--seed', '2449', '--shrink-attempts', '60',
+                '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
         result = subprocess.run(argv, cwd=directory, env=environment,

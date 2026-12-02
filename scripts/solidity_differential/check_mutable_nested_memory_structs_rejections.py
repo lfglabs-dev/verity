@@ -1,0 +1,111 @@
+"""Located near-miss rejections and positive controls for mutable & nested memory structs
+and nested reverting guards in value-returning helpers (`Refs #3045`, `Refs #2736`).
+
+Positive controls must elaborate, have `denoteCovered == true`, compile through
+`CompilationModel.compile`, and leave an `.olean`. Rejections must fail with the exact
+located `[solidity-import:unsupported]` diagnostic and leave no `.olean`.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+FIXTURE = Path('Contracts/SolidityImportSmoke/MutableNestedMemoryStructsRejections.sol')
+POSITIVE_FIXTURE = Path('Contracts/SolidityImportSmoke/MutableNestedMemoryStructsOneSlot.sol')
+
+# (case_name, fixture_path, contract_name, fn_sig, expected_diagnostic_or_none)
+CASES = (
+    ('pos-struct-ops', POSITIVE_FIXTURE, 'MutableNestedMemoryStructsOneSlot',
+     'runStructOps(uint256)', None),
+    ('pos-nested-guard', POSITIVE_FIXTURE, 'MutableNestedMemoryStructsOneSlot',
+     'runNestedGuard(uint256,uint256,bool)', None),
+    ('rej-reassigned-param', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectReassignedParam(uint256)',
+     'Fixture.sol:32:34: VariableDeclaration: [solidity-import:unsupported] '
+     'reassigned flat struct parameters are outside this slice'),
+    ('rej-returned-param-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectReturnedParamAlias(uint256)',
+     'Fixture.sol:43:16: Identifier: [solidity-import:unsupported] '
+     'returning a memory struct parameter (an alias) is outside this slice'),
+    ('rej-mutated-escaped-substruct-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectMutatedEscapedSubstructAlias(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-rebind-sub-while-inner-aliased', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectRebindSubWhileInnerAliased(uint256)',
+     'Fixture.sol:69:9: MemberAccess: [solidity-import:unsupported] '
+     'rebinding a nested struct member while an inner struct alias is live is outside this slice'),
+    ('rej-dyn-nested-return', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectDynNestedReturn()',
+     'Fixture.sol:16:9: VariableDeclaration: [solidity-import:unsupported] '
+     'unsupported flat struct return member items of type uint256[]'),
+    ('rej-dyn-nested-uninit-local', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectDynNestedUninitLocal()',
+     'Fixture.sol:16:9: VariableDeclaration: [solidity-import:unsupported] '
+     'unsupported flat struct member type uint256[]'),
+    ('rej-missing-return-path', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectMissingReturnPath(uint256,bool)',
+     'Fixture.sol:94:9: IfStatement: [solidity-import:unsupported] '
+     'inlined helper does not return on every path'),
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--only')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    root = Path.cwd()
+    lake_dir = root / '.lake'
+    lake_dir.mkdir(parents=True, exist_ok=True)
+    output = (args.output.resolve() if args.output else
+              Path(tempfile.mkdtemp(prefix='mutable-nested-memory-structs-rejections-', dir=lake_dir)))
+    output.mkdir(parents=True, exist_ok=True)
+    results = []
+    for name, src_path, contract_name, fn_sig, expected in CASES:
+        if args.only and args.only != name:
+            continue
+        directory = output / name
+        directory.mkdir(parents=True, exist_ok=True)
+        text = src_path.read_text()
+        (directory / 'Fixture.sol').write_text(text)
+        compile_guard = 'import Compiler.Codegen\n' if expected is None else ''
+        compile_checks = (
+            '#guard tested.report.functions.all (·.denoteCovered)\n'
+            '#guard (Compiler.CompilationModel.compile tested.model [0x1] .osaka).isOk\n'
+            if expected is None else ''
+        )
+        driver = directory / 'Check.lean'
+        driver.write_text(f'''import Compiler.SolidityImport.Import
+{compile_guard}solidity_import tested from "{directory}" entry "Fixture.sol"
+  using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
+  contract {contract_name}
+  function {fn_sig}
+{compile_checks}''')
+        artifact = directory / 'Check.olean'
+        result = subprocess.run(
+            ['lake', 'env', 'lean', str(driver), '-o', str(artifact)],
+            cwd=root, text=True, capture_output=True, timeout=900,
+        )
+        log = result.stdout + result.stderr
+        (directory / 'check.log').write_text(log)
+        if expected is None:
+            if result.returncode or not artifact.exists():
+                raise SystemExit(f'{name}: positive control failed\n{log}')
+        else:
+            if result.returncode == 0 or artifact.exists() or expected not in log:
+                raise SystemExit(f'{name}: expected exact located rejection {expected!r}\n{log}')
+        results.append({
+            'case': name,
+            'diagnostic': expected,
+            'sourceSha256': hashlib.sha256(text.encode()).hexdigest(),
+        })
+        (output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
+        print(f'pass mutable-nested-memory-structs-{name}', flush=True)
+    print(f'mutable nested memory structs rejections passed ({len(results)} cases): {output}')
+
+
+if __name__ == '__main__':
+    main()

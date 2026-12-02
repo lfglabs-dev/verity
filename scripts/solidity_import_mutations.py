@@ -608,7 +608,9 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-root-param-bytes-element-bound', 'import-root-param-bytes-element-base',
                    'import-root-param-lowering-memory-wrapper',
                    'import-bytes-member-struct-delete-in-place',
-                   'import-bytes-member-struct-copy-instead-of-share')
+                   'import-bytes-member-struct-copy-instead-of-share',
+                   'import-mutable-nested-memory-structs-copy-param',
+                   'import-mutable-nested-memory-structs-tuple-no-flat-snapshot')
 
 # Removing an order guard must change a located rejection to admission.
 GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard')
