@@ -1742,6 +1742,25 @@ private def noteReturndataRead (j : Json) : M Unit := do
   if env.rootReturndataRead.isNone then
     set { env with rootReturndataRead := some j }
 
+/-- Whether `node` is built solely from Yul literals, function calls, and bound non-cursor
+`YulIdentifier`s in `yulNames` (so non-scalar identifiers in `mload(...)` preserve their
+existing `unsupported Yul builtin mload` diagnostic). -/
+private def yulExprAllIdentsBound (yulNames : RBMap String Expr compare)
+    (cursorOnly : Array String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, j =>
+      match optStr j "nodeType" with
+      | some "YulLiteral" => true
+      | some "YulIdentifier" =>
+          match optStr j "name" with
+          | some name => !cursorOnly.contains name && yulNames.contains name
+          | none => false
+      | some "YulFunctionCall" =>
+          match field? j "arguments" with
+          | some (.arr xs) => xs.all (yulExprAllIdentsBound yulNames cursorOnly fuel)
+          | _ => false
+      | _ => false
+
 private partial def lowerYul (j : Json) : M Val := do
   match ← mKind j with
   | "YulLiteral" =>
@@ -1786,19 +1805,48 @@ private partial def lowerYul (j : Json) : M Val := do
             return v
           if let some v ← yulByteBufferLoad? j args[0]! lowerYul then
             return v
-          -- A scratch word this block wrote, or the zero slot. Anything else below 0x80 holds
-          -- what solc's code generator left there (mapping hashes, the free-memory pointer),
-          -- which the model does not reproduce. `let p := mload(0x40)` is lowered by
-          -- `lowerYulStmtSlice` (`yulFreePointerSave?`).
-          let addr ← if (← mKind args[0]!) == "YulLiteral" then lowerYul args[0]!
-            else failAt j "unsupported Yul builtin mload"
-          if let .literal off := addr.expr then
-            if addr.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd then
-              let env ← get
-              unless (off == 0 && env.yulScratch0) || (off == 32 && env.yulScratch32) ||
-                  off == yulZeroSlot do
-                failAt j "Yul mload below 0x80 must read a scratch word this block wrote or the zero slot"
-              return { pre := #[], expr := .mload (.literal off) }
+          -- A scratch word this block wrote, the zero slot, `0x40` free-memory pointer, or a
+          -- verified arena pointer (`checkYulArenaSites`). Anything else below 0x80 holds what
+          -- solc's code generator left there, which the model does not reproduce.
+          if (← mKind args[0]!) == "YulLiteral" then
+            let addr ← lowerYul args[0]!
+            if let .literal off := addr.expr then
+              if addr.pre.isEmpty && off == 0x40 then
+                if (← get).arenaState.yulFreePointerDirty then
+                  failAt j "Yul mload(0x40) cannot read a dirtied free-memory pointer"
+                let res ← fresh
+                let env ← get
+                let site : YulArenaSite :=
+                  { kind := .freePointerRead res, node := j,
+                    file := env.currentFile, stack := env.stack }
+                modify fun e =>
+                  { e with encodingMemory := true,
+                           arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+                return { pre := #[.letVar res (.mload (.literal 64))], expr := .localVar res }
+              if addr.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd then
+                let env ← get
+                unless (off == 0 && env.yulScratch0) || (off == 32 && env.yulScratch32) ||
+                    off == yulZeroSlot do
+                  failAt j "Yul mload below 0x80 must read a scratch word this block wrote or the zero slot"
+                return { pre := #[], expr := .mload (.literal off) }
+          else
+            let savedEnv ← get
+            if yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256 args[0]! then
+              let addr ← lowerYul args[0]!
+              if exprCouldBeArenaPtr addr.expr then
+                let addrAtom ← atom addr
+                let res ← fresh
+                let envNow ← get
+                let site : YulArenaSite :=
+                  { kind := .computedMload addrAtom.expr, node := j,
+                    file := envNow.currentFile, stack := envNow.stack }
+                modify fun e =>
+                  { e with encodingMemory := true,
+                           arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+                return { pre := addrAtom.pre.push (.letVar res (.mload addrAtom.expr)),
+                         expr := .localVar res }
+              else
+                set savedEnv
         failAt j "unsupported Yul builtin mload"
       if fname == "call" || fname == "staticcall" then
         let isStatic := fname == "staticcall"
@@ -1884,7 +1932,7 @@ private partial def lowerYul (j : Json) : M Val := do
         failAt j "Yul create2 must be the whole value of a Yul assignment or variable declaration"
       let expectedArity? : Option Nat := match fname with
         | "caller" | "address" | "timestamp" | "number" | "chainid"
-        | "selfbalance" | "origin" => some 0
+        | "selfbalance" | "origin" | "calldatasize" => some 0
         | "iszero" | "not" | "tload" | "sload" | "clz" => some 1
         | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "exp"
         | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
@@ -1952,6 +2000,7 @@ private partial def lowerYul (j : Json) : M Val := do
       | "chainid", #[] => pure { pre, expr := .chainid }
       | "selfbalance", #[] => pure { pre, expr := .selfBalance }
       | "origin", #[] => pure { pre, expr := .txOrigin }
+      | "calldatasize", #[] => pure { pre, expr := .calldatasize }
       -- Unreachable while the arity table above omits them: Yul basefee() / gasprice() stay
       -- rejected until a differential route pins a base fee and a gas price (#2831).
       | "basefee", #[] => pure { pre, expr := .baseFee }
@@ -2819,9 +2868,26 @@ private partial def yulFreePointerUses (name : String) : Json → Nat
         else acc + yulFreePointerUses name items[i]!) 0
   | _ => 0
 
+/-- Whether any `mstore` inside `ast` writes to `0x40` (hex or decimal `64`). -/
+private def yulAstWritesFreePointer : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs => xs.any (yulAstWritesFreePointer fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      let isLit64 (e : Json) : Bool :=
+        optStr e "nodeType" == some "YulLiteral" &&
+          ((optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40
+      let here :=
+        optStr j "nodeType" == some "YulFunctionCall" &&
+          (field? j "functionName").bind (optStr · "name") == some "mstore" &&
+          match field? j "arguments" with
+          | some (.arr #[a, _]) => isLit64 a
+          | _ => false
+      here || kvs.foldl (fun acc _ v => acc || yulAstWritesFreePointer fuel v) false
+  | _ + 1, _ => false
+
 /-- `let name := mload(0x40)` in the block `j` whose every other use of `name` restores the
-free-memory pointer or places a bubbled revert. The model's free pointer may differ from
-solc's (its allocations are not solc's), so no other use is sound. -/
+free-memory pointer or places a bubbled revert. When the block itself updates `0x40` (scratch
+arena bump or alignment), returns `false` so `lowerYul` lowers `mload(0x40)` via `yulArenaSites`. -/
 private def yulFreePointerSave? (j stmt : Json) (name : String) : M Bool := do
   let some value := (field? stmt "value").filter (!·.isNull) | return false
   unless optStr value "nodeType" == some "YulFunctionCall" &&
@@ -2830,10 +2896,11 @@ private def yulFreePointerSave? (j stmt : Json) (name : String) : M Bool := do
   unless optStr addr "nodeType" == some "YulLiteral" &&
       ((optStr addr "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40 do return false
   let ast := (field? j "AST").getD .null
-  -- The declaration names `name` once; every use must be an admitted one.
-  unless yulIdentifierUses name ast == yulFreePointerUses name ast do
-    failAt value "Yul reads of the free-memory pointer may only restore it or place a bubbled revert"
-  return true
+  if yulIdentifierUses name ast == yulFreePointerUses name ast then
+    return true
+  if yulAstWritesFreePointer 256 ast then
+    return false
+  failAt value "Yul reads of the free-memory pointer may only restore it or place a bubbled revert"
 
 /-- `returndatacopy(p, 0, returndatasize())` followed by `revert(p, returndatasize())` with
 the same `p`: forwarding the complete return data as the revert payload. -/
@@ -2971,7 +3038,7 @@ private partial def mentionsYulBufferIdent (refs : Array Json) : Json → M Bool
 may evaluate one once and reuse the word. -/
 private def yulPureBuiltin (name : String) : Bool :=
   ["add", "sub", "mul", "div", "mod", "and", "or", "xor", "not", "eq", "lt", "gt", "iszero",
-    "shl", "shr", "sar", "signextend", "byte"].contains name
+    "shl", "shr", "sar", "signextend", "byte", "calldatasize"].contains name
 
 /-- Whether a Yul node is a word expression built only from literals, identifiers and
 `yulPureBuiltin` calls. -/
@@ -3034,7 +3101,8 @@ private def restoreYulBlockScope (snap : Env) (e : Env) : Env :=
            yulMemoryStructs := snap.yulMemoryStructs, yulScratch0 := snap.yulScratch0,
            yulScratch32 := snap.yulScratch32, yulWrittenBytes := snap.yulWrittenBytes,
            yulBufCursors := snap.yulBufCursors, yulDeclaredNames := snap.yulDeclaredNames,
-           yulCursorOnlyNames := snap.yulCursorOnlyNames }
+           yulCursorOnlyNames := snap.yulCursorOnlyNames,
+           arenaState := { e.arenaState with yulFreePointerDirty := snap.arenaState.yulFreePointerDirty } }
 
 /-- How a Yul `for` loop's counter moves toward the value that makes its condition false. -/
 private inductive YulLoopStep
@@ -3388,7 +3456,10 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                      yulCursorOnlyNames := e.yulCursorOnlyNames.push vname }
           out := out ++ pre
           continue
-        let v ← if savesFreePointer then pure { pre := #[], expr := .mload (.literal 0x40) }
+        let v ← if savesFreePointer then do
+          if (← get).arenaState.yulFreePointerDirty then
+            failAt stmt "Yul mload(0x40) cannot read a dirtied free-memory pointer"
+          pure { pre := #[], expr := .mload (.literal 0x40) }
           else match valOpt with
           | some valNode => lowerYulValue valNode
           | none => pure { pre := #[], expr := .literal 0 }
@@ -3449,26 +3520,55 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let offVal ← lowerYul args[0]!
           let valVal ← lowerYul args[1]!
           checkYulOperandOrder expr #[offVal, valVal]
-          let .literal off := offVal.expr
-            | failAt expr "Yul mstore requires a fixed address below 0x80"
-          unless offVal.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd do
-            failAt expr "Yul mstore requires a fixed address below 0x80"
-          modify fun e =>
-            { e with yulWrittenBytes := Nat.lor e.yulWrittenBytes (Nat.shiftLeft (2^32 - 1) off) }
-          -- A scratch word counts as written only when an mstore covers all of it.
-          if off == 0 then
-            modify fun e => { e with yulScratch0 := true }
-          if off == 32 then
-            modify fun e => { e with yulScratch32 := true }
-          if off < 0x60 && off + 32 > 0x40 then
-            freePointerDirty := !(off == 0x40 && valVal.pre.isEmpty &&
-              (match valVal.expr with
-               | .localVar b => freePointerSaves.contains b
-               | _ => false))
-          if off + 32 > yulZeroSlot then
-            zeroSlotDirty := !(off == yulZeroSlot && valVal.pre.isEmpty &&
-              (match valVal.expr with | .literal 0 => true | _ => false))
-          out := out ++ valVal.pre |>.push (.mstore (.literal off) valVal.expr)
+          match offVal.expr with
+          | .literal off =>
+              unless offVal.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd do
+                failAt expr "Yul mstore requires a fixed address below 0x80"
+              modify fun e =>
+                { e with yulWrittenBytes := Nat.lor e.yulWrittenBytes (Nat.shiftLeft (2^32 - 1) off) }
+              -- A scratch word counts as written only when an mstore covers all of it.
+              if off == 0 then
+                modify fun e => { e with yulScratch0 := true }
+              if off == 32 then
+                modify fun e => { e with yulScratch32 := true }
+              let restoresSavedFp := off == 0x40 && valVal.pre.isEmpty &&
+                (match valVal.expr with
+                 | .localVar b => freePointerSaves.contains b
+                 | _ => false)
+              if off == 0x40 && !freePointerDirty && !(← get).arenaState.yulFreePointerDirty &&
+                  !restoresSavedFp && exprCouldBeArenaPtr valVal.expr then
+                freePointerDirty := false
+                let valAtom ← atom valVal
+                let envNow ← get
+                let site : YulArenaSite :=
+                  { kind := .freePointerWrite valAtom.expr, node := j,
+                    file := envNow.currentFile, stack := envNow.stack }
+                modify fun e =>
+                  { e with encodingMemory := true,
+                           arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+                out := out ++ valAtom.pre |>.push (.mstore (.literal 64) valAtom.expr)
+              else
+                if off < 0x60 && off + 32 > 0x40 then
+                  freePointerDirty := !restoresSavedFp
+                  modify fun e =>
+                    { e with arenaState := { e.arenaState with yulFreePointerDirty := !restoresSavedFp } }
+                if off + 32 > yulZeroSlot then
+                  zeroSlotDirty := !(off == yulZeroSlot && valVal.pre.isEmpty &&
+                    (match valVal.expr with | .literal 0 => true | _ => false))
+                out := out ++ valVal.pre |>.push (.mstore (.literal off) valVal.expr)
+          | _ =>
+              unless exprCouldBeArenaPtr offVal.expr do
+                failAt expr "Yul mstore requires a fixed address below 0x80"
+              let valAtom ← atom valVal
+              let offAtom ← atom offVal
+              let envNow ← get
+              let site : YulArenaSite :=
+                { kind := .computedMstore offAtom.expr, node := expr,
+                  file := envNow.currentFile, stack := envNow.stack }
+              modify fun e =>
+                { e with encodingMemory := true,
+                         arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+              out := out ++ valAtom.pre ++ offAtom.pre |>.push (.mstore offAtom.expr valAtom.expr)
         else if fname == "mstore8" then
           unless args.size == 2 do failAt expr "mstore8 expects 2 arguments"
           let addrVal ← atom (← lowerYul args[0]!)
@@ -3663,6 +3763,30 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 failAt expr ("Yul mcopy is supported only for a zero size, or a literal range " ++
                   "inside the scratch words below 0x40 whose source bytes this Yul block " ++
                   "wrote on every path")
+        else if fname == "calldatacopy" then
+          unless args.size == 3 do failAt expr "calldatacopy requires three arguments"
+          let dstVal ← lowerYul args[0]!
+          let srcVal ← lowerYul args[1]!
+          let lenVal ← lowerYul args[2]!
+          checkYulOperandOrder expr #[dstVal, srcVal, lenVal]
+          let srcCouldBeCds := match srcVal.expr with
+            | .calldatasize | .localVar _ => true
+            | _ => false
+          unless srcCouldBeCds do
+            failAt args[1]! "Yul calldatacopy source offset must be calldatasize()"
+          unless exprCouldBeArenaPtr dstVal.expr do
+            failAt expr "Yul calldatacopy destination must be an arena pointer derived from mload(0x40)"
+          let lenAtom ← atom lenVal
+          let dstAtom ← atom dstVal
+          let envNow ← get
+          let site : YulArenaSite :=
+            { kind := .zeroFillCalldatacopy dstAtom.expr srcVal.expr lenAtom.expr args[1]!,
+              node := expr, file := envNow.currentFile, stack := envNow.stack }
+          modify fun e =>
+            { e with encodingMemory := true,
+                     arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+          out := out ++ lenAtom.pre ++ srcVal.pre ++ dstAtom.pre
+            |>.push (.calldatacopy dstAtom.expr .calldatasize lenAtom.expr)
         else
           failAt stmt s!"unsupported Yul expression statement {fname} (unsupported statement InlineAssembly)"
     | "YulIf" =>
@@ -3704,7 +3828,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    yulWrittenBytes := base.yulWrittenBytes,
                    yulBufCursors := base.yulBufCursors,
                    yulDeclaredNames := base.yulDeclaredNames,
-                   yulCursorOnlyNames := base.yulCursorOnlyNames }
+                   yulCursorOnlyNames := base.yulCursorOnlyNames,
+                   arenaState := { e.arenaState with yulFreePointerDirty := base.arenaState.yulFreePointerDirty } }
         let mut arms : Array (Nat × Array Stmt) := #[]
         let mut labels : Array Nat := #[]
         let mut defaultArm : Array Stmt := #[]
@@ -3812,7 +3937,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    yulCursorOnlyNames := beforeLoop.yulCursorOnlyNames,
                    yulScratch0 := afterPre.yulScratch0,
                    yulScratch32 := afterPre.yulScratch32,
-                   yulWrittenBytes := afterPre.yulWrittenBytes }
+                   yulWrittenBytes := afterPre.yulWrittenBytes,
+                   arenaState := { e.arenaState with yulFreePointerDirty := afterPre.arenaState.yulFreePointerDirty } }
         out := out ++ preOut
         match breakFlag? with
         | none =>
@@ -3868,7 +3994,13 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
 private def lowerYulStmtSlice (j : Json) (stmts refs : Array Json) (retName : String)
     (atRootAbiExit := false) (outerLocals : RBMap String String compare := RBMap.empty) :
     M (Array Stmt) := do
-  return (← lowerYulStmtSliceWithLocals j stmts refs retName atRootAbiExit outerLocals).1
+  if outerLocals.isEmpty then
+    modify fun e => { e with arenaState := { e.arenaState with yulFreePointerDirty := false } }
+  try
+    return (← lowerYulStmtSliceWithLocals j stmts refs retName atRootAbiExit outerLocals).1
+  finally
+    if outerLocals.isEmpty then
+      modify fun e => { e with arenaState := { e.arenaState with yulFreePointerDirty := false } }
 
 private def lowerYulReturndataCopyBlock? (stmts : Array Json) : M (Option (Array Stmt)) := do
   let some resName := matchYulReturndataCopyBlock? stmts | return none
@@ -10877,6 +11009,7 @@ private partial def lowerRef (j : Json) : M Ref := do
           for index in [:constants.size] do
             pre := pre.push (.ite (.eq key.expr (.literal index))
               [.assignVar dest (.literal constants[index]!)] [])
+          noteScopedHighLevelMemory
           return .expr { pre, expr := .localVar dest }
       let base ← lowerRef baseExpression
       let indexExpression ← mField j "indexExpression"
@@ -15971,6 +16104,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
           failAt arg "stateful helper call arguments require explicit evaluation-order support"
     if nodes.size > 1 && assignmentIn arg && !sequence then
       failAt arg "assignment expression in multi-argument call requires explicit evaluation-order support"
+    if hasArgMemoryHazard && ((!env.viaIR && receiver?.isSome) ||
+        field? j "reorderedScalarArguments" == some (.bool true)) then
+      failAt j "memory-writing helper call arguments require explicit evaluation-order support"
     if argTy.startsWith "struct " && !argTy.contains "[" then
       if (((← mKind arg) == "FunctionCall" &&
           (optStr arg "kind" == some "structConstructorCall" || optStr arg "kind" == some "functionCall")) ||
@@ -17705,6 +17841,9 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
       modify fun e =>
         { e with yulMemoryArrays := e.yulMemoryArrays.erase pname,
                  yulMemoryStructs := e.yulMemoryStructs.erase pname }
+    if optStr p "storageLocation" == some "memory" &&
+        !(arg matches .flatStruct .. | .storagePath ..) then
+      noteScopedHighLevelMemory
     match arg with
     | .scalar value =>
         let converted ← convert pty argTy value at_
@@ -18173,6 +18312,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
               let binding ← freshFor s!"{if pname == "" then "struct_param" else pname}_{mName}"
               pre := pre ++ readVal.pre |>.push (.letVar binding readVal.expr)
               members := members.push (mName, mTy, binding)
+            if let some (_, _, b0) := members[0]? then
+              noteFlatStructAlloc b0 (members.map (·.2.2))
             modify fun e =>
               { e with flatStructs := e.flatStructs.insert pid { structId := argSid, structName := sName, members },
                        cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase pid },
@@ -18207,6 +18348,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
               let binding ← freshFor s!"{if pname == "" then "struct_param" else pname}_{mName}"
               pre := pre ++ readVal.pre |>.push (.letVar binding readVal.expr)
               members := members.push (mName, mTy, binding)
+            if let some (_, _, b0) := members[0]? then
+              noteFlatStructAlloc b0 (members.map (·.2.2))
             modify fun e =>
               { e with flatStructs := e.flatStructs.insert pid { structId := argSid, structName := sName, members },
                        cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase pid },
@@ -18266,6 +18409,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
                        if byRef then pid :: e.byRefFlatStructs.erase pid else e.byRefFlatStructs.erase pid,
                      mutableByRefFlatStructs := e.mutableByRefFlatStructs.erase pid },
                    yulMemoryStructs := if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
+        noteFlatStructMembers (members.map (·.2.2))
         if pname != "" then
           yul := yul.erase pname
     | .storageBytes (storageName, slotExpr, effects) isString =>
@@ -19645,6 +19789,8 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
     pre := pre.push (.letVar binding (.literal 0))
     memberBindings := memberBindings.push (mName, mTy, binding)
     memberExprs := memberExprs.push (mName, mTy, .localVar binding)
+  if let some (_, _, b0) := memberBindings[0]? then
+    noteFlatStructAlloc b0 (memberBindings.map (·.2.2))
   if rname != "" then
     modify fun e =>
       { e with flatStructs := e.flatStructs.insert rid { structId := retSid, structName := retStructName, members := memberBindings },
@@ -20182,6 +20328,8 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
         results := results.push (binding, mTy, rname != "")
         retExprs := retExprs.push (.localVar binding, mTy)
         memberBindings := memberBindings.push (mName, mTy, binding)
+      if let some (_, _, b0) := memberBindings[0]? then
+        noteFlatStructAlloc b0 (memberBindings.map (·.2.2))
       if rname != "" then
         modify fun e =>
           { e with flatStructs := e.flatStructs.insert rid { structId := retSid, structName := retStructName, members := memberBindings },
@@ -24181,6 +24329,12 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
     rejectUnsupportedBytesStructMember sMembers false
     for mNode in sMembers do
       discard (validateEnumTypeIfNeeded mNode (← mType mNode))
+    let mut startMarkPrefix : Array Stmt := #[]
+    let mut startMarkName? : Option String := none
+    if !(← get).arenaState.sites.isEmpty then
+      let sm ← fresh
+      startMarkPrefix := #[.letVar sm (.literal 0)]
+      startMarkName? := some sm
     if names.isEmpty then
       let mut pre : Array Stmt := #[]
       let mut memberVals : Array (String × String × Expr) := #[]
@@ -24210,7 +24364,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         let snap ← fresh
         pre := (pre ++ convVal.pre).push (.letVar snap normExpr)
         memberVals := memberVals.push (mName, mTy, .localVar snap)
-      return (sid.toNat, sName, pre, memberVals)
+      let snapNames := memberVals.filterMap fun (_, _, e) =>
+        match e with | .localVar sn => some sn | _ => none
+      if let some firstSn := startMarkName? <|> snapNames[0]? then
+        noteFlatStructAlloc firstSn snapNames
+      return (sid.toNat, sName, startMarkPrefix ++ pre, memberVals)
     else
       unless names.size == args.size do
         failAt j "named struct constructor name/argument count mismatch"
@@ -24267,7 +24425,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         if leaves.isEmpty then
           failAt j s!"missing struct constructor member {mName}"
         memberVals := memberVals ++ leaves
-      return (sid.toNat, sName, pre, memberVals)
+      let snapNames := memberVals.filterMap fun (_, _, e) =>
+        match e with | .localVar sn => some sn | _ => none
+      if let some firstSn := startMarkName? <|> snapNames[0]? then
+        noteFlatStructAlloc firstSn snapNames
+      return (sid.toNat, sName, startMarkPrefix ++ pre, memberVals)
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "functionCall" &&
       (← mType j).startsWith "struct " && !(← mType j).contains "[" &&
       (← mType j).endsWith " memory" then
@@ -24280,7 +24442,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
       if let some expectedSid := expectedSid? then
         unless callSid == expectedSid do
           failAt j "struct abi.decode return type mismatch"
-      return (callSid, callSName, decodePre, callMembers)
+      let decMark ← fresh
+      let decSnaps := callMembers.filterMap fun (_, _, e) =>
+        match e with | .localVar sn => some sn | _ => none
+      noteFlatStructAlloc decMark decSnaps
+      return (callSid, callSName, #[.letVar decMark (.literal 0)] ++ decodePre, callMembers)
     let (fnId, vals) ← resolveCallTargetAndArgs j
     let (callSid, callSName, callPre, callMembers) ← inlineFlatStructFn fnId vals j
     if let some expectedSid := expectedSid? then
@@ -24313,6 +24479,10 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
       tBranch := tBranch.push (.assignVar tmp tExpr)
       fBranch := fBranch.push (.assignVar tmp fExpr)
       memberVals := memberVals.push (tName, tTy, .localVar tmp)
+    let tmpNames := memberVals.filterMap fun (_, _, e) =>
+      match e with | .localVar sn => some sn | _ => none
+    if let some firstTmp := tmpNames[0]? then
+      noteFlatStructAlloc firstTmp tmpNames
     pre := pre.push (.ite condVal.expr tBranch.toList fBranch.toList)
     return (tSid, sName, pre, memberVals)
   match ← (match ref? with | some ref => pure ref | none => lowerRef j) with
@@ -24341,7 +24511,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
           let readVal ← atom (← storageEnumRead mNode rawRead)
           pre := pre ++ readVal.pre
           memberVals := memberVals.push (mName, mTy, readVal.expr)
-        return (sid, sName, pre, memberVals)
+        let rawSnaps := memberVals.filterMap fun (_, _, e) =>
+          match e with | .localVar sn => some sn | _ => none
+        let rawMark ← fresh
+        noteFlatStructAlloc rawMark rawSnaps
+        return (sid, sName, #[.letVar rawMark (.literal 0)] ++ pre, memberVals)
       let (fieldName, count) ← match path with
         | .zero field => pure (field, 0)
         | .one field _ => pure (field, 1)
@@ -24375,7 +24549,11 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         let readVal ← atom (← storageEnumRead mNode rawRead)
         pre := pre ++ readVal.pre
         memberVals := memberVals.push (mName, mTy, readVal.expr)
-      return (sid, sName, pre, memberVals)
+      let pathSnaps := memberVals.filterMap fun (_, _, e) =>
+        match e with | .localVar sn => some sn | _ => none
+      let pathMark ← fresh
+      noteFlatStructAlloc pathMark pathSnaps
+      return (sid, sName, #[.letVar pathMark (.literal 0)] ++ pre, memberVals)
   | .flatStruct srcId =>
       unless allowFlatLocalSource do
         failAt j "memory struct local aliasing is outside this slice"
@@ -25239,7 +25417,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           let mut out : Array Stmt := #[]
           for (_, _, binding) in flat.members do
             out := out.push (.assignVar binding (.literal 0))
-          return out
+          let delMark ← fresh
+          noteFlatStructAlloc delMark (flat.members.map (·.2.2))
+          return #[.letVar delMark (.literal 0)] ++ out
         let right ← mField expression "rightHandSide"
         let (_, _, rhsPre, memberVals) ← lowerFlatStructValue right (some flat.structId) false
         unless memberVals.size == flat.members.size do
@@ -27307,11 +27487,27 @@ private partial def selectorComparisonCall? (expr : Json) : M (Option Json) := d
 /-- A single-variable declaration may admit its whole initializer as a
 typed-interface call; tuple declarations admit none. -/
 private partial def lowerLocal (s : Json) : M (Array Stmt) := do
-  let single := match field? s "declarations" with
-    | some (.arr declarations) => declarations.size == 1
-    | _ => false
-  recoverAt s #[] <|
-    withAdmittedInterfaceCall (if single then field? s "initialValue" else none) (lowerLocalCore s)
+  let decls := match field? s "declarations" with
+    | some (.arr ds) => ds
+    | _ => #[]
+  let single := decls.size == 1
+  recoverAt s #[] do
+    let stmts ← withAdmittedInterfaceCall (if single then field? s "initialValue" else none)
+      (lowerLocalCore s)
+    let afterEnv ← get
+    let firstLet? := stmts.findSome? fun
+      | .letVar b _ => some b
+      | _ => none
+    for d in decls do
+      if !d.isNull then
+        if let some did := (field? d "id").bind (·.getNat?.toOption) then
+          if let some fs := afterEnv.flatStructs.find? did then
+            let mbs := fs.members.map (·.2.2)
+            if let some startB := firstLet? <|> mbs[0]? then
+              noteFlatStructAlloc startB mbs
+          else if optStr d "storageLocation" == some "memory" then
+            noteScopedHighLevelMemory
+    return stmts
 
 private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
   let assignedHere := bodyAssignedIds s
@@ -30317,6 +30513,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
         rootRetExprs := rootRetExprs.push (.localVar binding)
       memberBindings := memberBindings.push (mName, mTy, binding)
     if rname != "" then
+      if let some (_, _, b0) := memberBindings[0]? then
+        noteFlatStructAlloc b0 (memberBindings.map (·.2.2))
       modify fun e =>
         { e with flatStructs := e.flatStructs.insert rid { structId := retSid, structName := retStructName, members := memberBindings },
                  yulNames := e.yulNames.erase rname,
@@ -30549,6 +30747,7 @@ private def lowerRootChecked (fn : Json) : M (Array Stmt × Array SrcParam) := d
   checkLinkedBytesShortStringCopies lowered.1
   checkLinkedReturnByteWordLoads lowered.1
   checkBytesStructInlineAssembly
+  checkYulArenaSites lowered.1
   return lowered
 
 /-! ### Named call arguments
@@ -31589,7 +31788,7 @@ def importSlice
       -- do not leak between functions. Field layouts and the closure are shared.
       env := { env with currentFile := rootFile, next := 0, bound := [], values := RBMap.empty, paths := RBMap.empty,
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
-                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], calldataLengthAliases := RBMap.empty,
+                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],

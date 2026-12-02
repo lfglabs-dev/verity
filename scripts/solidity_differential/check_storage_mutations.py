@@ -117,6 +117,17 @@ MUTANTS.update({
                                     '(.ite condition.expr noPre.toList yesPre.toList) ++ tail'),
 })
 
+MUTANTS.update({
+    # Skips zero-fill length on Yul `calldatacopy(dst, calldatasize(), len)` (#3045).
+    'import-yul-arena-zero-fill-skip': (
+        '            |>.push (.calldatacopy dstAtom.expr .calldatasize lenAtom.expr)\n',
+        '            |>.push (.calldatacopy dstAtom.expr .calldatasize (.literal 0))\n'),
+    # Drops free-memory pointer (`0x40`) update on arena bump/align/reset (#3045).
+    'import-yul-arena-free-ptr-update-drop': (
+        '                out := out ++ valAtom.pre |>.push (.mstore (.literal 64) valAtom.expr)\n',
+        '                out := out ++ valAtom.pre\n'),
+})
+
 # An address immutable assigned from a constructor argument read as the contract's own
 # address: the rule this slice replaces.
 MUTANTS.update({'import-immutable-self-address': (
@@ -1523,6 +1534,8 @@ def run(directory, output, name):
         fixture = "SignedEventSequence"
     if name.startswith("import-constant-array-"):
         fixture = "ConstantArraySequence"
+    if name.startswith("import-yul-arena-"):
+        fixture = "YulMemoryArenaSequence"
     if name.startswith("import-numeric-"):
         fixture = "NumericLiteralSequence"
     if name.startswith("import-mapping-"):
@@ -1547,6 +1560,12 @@ def run(directory, output, name):
     if fixture == 'DynamicRevertStringSequence':
         # Every `next % 5` arm and a holding condition whose message helper reverts.
         argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 5, 1000, 65535, 70000])])
+    if fixture == 'YulMemoryArenaSequence':
+        # Mode 0 (`x % 4 == 0`, dirty-arena reuse + zero-fill) kills `import-yul-arena-zero-fill-skip`
+        # and mode 1 (`x % 4 == 1`, multi-word bump allocation) kills `import-yul-arena-free-ptr-update-drop`.
+        argv[argv.index('--transactions') + 1] = '12'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 5])])
     if fixture == 'CustomErrorFixedBytesSequence':
         # Each `next % 4` arm with nonzero `bytesN` contents, and `next * 3` overflow.
         argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 0xdeadbeef * 2 ** 224 + 1, 0x0123456789abcdef * 2 ** 192 + 0x7e, 2 ** 200 + 3, 2 ** 256 - 1, 2 ** 256 - 4])])

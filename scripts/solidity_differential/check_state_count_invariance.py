@@ -734,6 +734,10 @@ contract C {
     fixture('fixture-encoding-scalar-unordered',
             'Contracts/SolidityImportSmoke/EncodingScalarUnorderedSequence.sol',
             'SequenceFixture', ['change(uint256)', 'fail()', 'read()']),
+    fixture('fixture-yul-memory-arena',
+            'Contracts/SolidityImportSmoke/YulMemoryArenaOneSlot.sol',
+            'YulMemoryArenaOneSlot',
+            ['runArena(uint256, uint256)', 'inspectCalldataSize(uint256)']),
     inline('encoding-scalar-binary-unordered', '''interface ITarget {
     function accept(uint256 a, uint256 b) external;
     function pair(uint256 a, uint256 b) external view returns (uint256, uint256);

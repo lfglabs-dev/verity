@@ -540,6 +540,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-yul-mcopy-snapshot', 'import-yul-mcopy-keep', 'import-yul-mcopy-direction',
                    'import-yul-buffer-mcopy-direction',
                    'import-yul-array-length-shrink-ignore', 'import-yul-array-length-shrink-off-by-one',
+                   'import-yul-arena-zero-fill-skip', 'import-yul-arena-free-ptr-update-drop',
                    'import-signed-struct-member-raw-read', 'import-signed-struct-member-layout-read',
                    'import-signed-struct-member-raw-read-width', 'import-signed-struct-member-layout-read-width',
                    'import-signed-compound-operator', 'import-signed-compound-overflow',
