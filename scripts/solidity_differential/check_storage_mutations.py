@@ -1205,10 +1205,11 @@ MUTANTS.update({
         '                (.flatStruct flat.structId flat.structName memberVals #[] true (some flat.members))',
         '                (.flatStruct flat.structId flat.structName memberVals #[] false none)'),
     'import-mutable-nested-memory-structs-tuple-no-flat-snapshot': (
-        '              if envNow.writableLocals.toList.any (fun (_, b) => b == name) ||\n'
-        '                  envNow.flatStructs.toList.any (fun (_, f) =>\n'
-        '                    f.members.any (fun (_, _, b) => b == name)) then',
-        '              if envNow.writableLocals.toList.any (fun (_, b) => b == name) then'),
+        'private def isMutableLocalBinding (env : Env) (name : String) : Bool :=\n'
+        '  env.writableLocals.toList.any (fun (_, b) => b == name) ||\n'
+        '    env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name))',
+        'private def isMutableLocalBinding (env : Env) (name : String) : Bool :=\n'
+        '  env.writableLocals.toList.any (fun (_, b) => b == name)'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',

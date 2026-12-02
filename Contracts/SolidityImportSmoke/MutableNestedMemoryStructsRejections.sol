@@ -103,4 +103,77 @@ contract MutableNestedMemoryStructsRejections {
     function rejectMissingReturnPath(uint256 a, bool flag) external pure returns (uint256) {
         return _missingReturnAfterNestedGuard(a, flag);
     }
+
+    struct DualFrame {
+        PairCfg left;
+        PairCfg right;
+    }
+
+    struct AltFrame {
+        PairCfg cfg;
+        uint256 tag;
+    }
+
+    struct SingleOuter {
+        PairCfg sub;
+    }
+
+    function _selfAliasCallee(PairCfg memory c) private pure returns (uint256) {
+        FrameContext memory f;
+        f.cfg = c;
+        f.cfg.alpha = 99;
+        return c.alpha;
+    }
+
+    function rejectSelfAliasCallee(uint256 x) external pure returns (uint256) {
+        return _selfAliasCallee(PairCfg(x, 20));
+    }
+
+    function _dupSub(PairCfg memory c) private pure returns (DualFrame memory d) {
+        d.left = c;
+        d.right = c;
+    }
+
+    function rejectDupSubstructCallee(uint256 x) external pure returns (uint256) {
+        DualFrame memory d = _dupSub(PairCfg(x, 2));
+        d.left.alpha = 99;
+        return d.right.alpha;
+    }
+
+    function _openAlt(PairCfg memory cfg) private pure returns (AltFrame memory alt) {
+        alt.cfg = cfg;
+    }
+
+    function rejectTwoHelperEscape(uint256 x) external pure returns (uint256) {
+        PairCfg memory c = PairCfg(x, 4);
+        FrameContext memory f1 = _openFrame(c);
+        AltFrame memory f2 = _openAlt(c);
+        f2.cfg.alpha = 77;
+        return f1.cfg.alpha;
+    }
+
+    function _rebindSingleWhileInnerAliased(SingleOuter memory outer, PairCfg memory inner) private pure {
+        outer.sub = PairCfg(100, 200);
+        inner.alpha += 1;
+    }
+
+    function rejectSingleFieldWrapperInnerAlias(uint256 x) external pure returns (uint256) {
+        SingleOuter memory outer = SingleOuter(PairCfg(x, 2));
+        _rebindSingleWhileInnerAliased(outer, outer.sub);
+        return outer.sub.alpha;
+    }
+
+    function _aliasedWhile(PairCfg memory a, PairCfg memory b) private pure returns (uint256 i) {
+        while (i < a.alpha) {
+            if (i == 0) {
+                b.alpha += 3;
+            }
+            i += 1;
+        }
+    }
+
+    function rejectAliasedWhileBound(uint256 x) external pure returns (uint256) {
+        PairCfg memory s = PairCfg((x % 4) + 1, 2);
+        return _aliasedWhile(s, s);
+    }
 }

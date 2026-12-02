@@ -54,6 +54,7 @@ solidity_import mainViaIr0834 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyZeroedOutcome(uint256,int128,uint256)
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
+  function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readSummary()
 
 solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -63,6 +64,7 @@ solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyZeroedOutcome(uint256,int128,uint256)
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
+  function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readSummary()
 
 solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -72,6 +74,7 @@ solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyZeroedOutcome(uint256,int128,uint256)
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
+  function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readSummary()
 
 solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -81,6 +84,7 @@ solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyZeroedOutcome(uint256,int128,uint256)
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
+  function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readSummary()
 
 private def allProfiles : List CompilationModel :=
@@ -120,6 +124,11 @@ private def guardHaltedBytes (code : Nat) : List UInt8 :=
 
 -- `calldata -> memory` copy isolation, `_doubleAliasSpan(d, d)` R-to-L tuple target, and `ctx.cfg` write.
 #guard allAgreeOn "applyCalldataAndAlias" [10, negWord 20, 7] (true, none, [81])
+
+-- Duplicate root `.mem` tuple target + runtime-aliased `BytesBox` `.mem` tuple target,
+-- multi-return helper + root tuple `(s.originA, _bumpSpanAndRead(s, ...))`, 3-level outer
+-- sub-struct rebind, and unaliased `byRef` loop bound.
+#guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [22, 25])
 
 -- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
 -- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
@@ -258,6 +267,61 @@ solidity_import rejMissingReturnPath from "Contracts/SolidityImportSmoke" entry 
   using viaIr0834
   contract MutableNestedMemoryStructsRejections
   function rejectMissingReturnPath(uint256,bool)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:123:17: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectSelfAliasCallee -> MutableNestedMemoryStructsRejections._selfAliasCallee
+c
+-/
+#guard_msgs in
+solidity_import rejSelfAliasCallee from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectSelfAliasCallee(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:133:18: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectDupSubstructCallee -> MutableNestedMemoryStructsRejections._dupSub
+c
+-/
+#guard_msgs in
+solidity_import rejDupSubstructCallee from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectDupSubstructCallee(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectTwoHelperEscape -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejTwoHelperEscape from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectTwoHelperEscape(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:156:9: MemberAccess: [solidity-import:unsupported] rebinding a nested struct member while an inner struct alias is live is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectSingleFieldWrapperInnerAlias -> MutableNestedMemoryStructsRejections._rebindSingleWhileInnerAliased
+outer.sub
+-/
+#guard_msgs in
+solidity_import rejSingleFieldWrapperInnerAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectSingleFieldWrapperInnerAlias(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:167:16: BinaryOperation: [solidity-import:unsupported] a while loop condition must test v != 0 or v > 0
+closure: MutableNestedMemoryStructsRejections.rejectAliasedWhileBound -> MutableNestedMemoryStructsRejections._aliasedWhile
+i < a.alpha
+-/
+#guard_msgs in
+solidity_import rejAliasedWhileBound from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectAliasedWhileBound(uint256)
 
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=

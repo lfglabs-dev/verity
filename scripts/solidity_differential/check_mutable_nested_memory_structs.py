@@ -53,6 +53,8 @@ FUNCTIONS = (
      'applyCalldataAndAlias((uint256,int256),uint256)'),
     ('applyGuardedUpdate', 'applyGuardedUpdate(uint256,uint256,uint256)',
      'applyGuardedUpdate(uint256,uint256,uint256)'),
+    ('applyTupleAndAliasCorners', 'applyTupleAndAliasCorners(uint256,uint256,uint256)',
+     'applyTupleAndAliasCorners(uint256,uint256,uint256)'),
     ('readSummary', 'readSummary()', 'readSummary()'),
 )
 ABI_SIG_BY_NAME = {name: abi_sig for name, _, abi_sig in FUNCTIONS}
@@ -142,8 +144,14 @@ def transactions_for(count, seed, contract, identifiers):
     add('applyGuardedUpdate', [50, 50, 15], ('ok',))
     add('readSummary', [], ('ok',))
 
+    # 5. Duplicate `.mem` tuple targets (root `PairCfg` + aliased `BytesBox`), multi-return + root
+    #    tuple `(s.a, _bump(s))`, 3-level outer sub-struct rebind, and unaliased `byRef` while bound.
+    add('applyTupleAndAliasCorners', [1, 2, 7], ('ok_words', [22, 25]))
+    add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [15, 18]))
+    add('readSummary', [], ('ok',))
+
     while len(calls) < count:
-        choice = rng.randrange(9)
+        choice = rng.randrange(11)
         if choice in (0, 1):
             add('applySpanAndFrame', [rng.randrange(0, 1 << 32), rng.randrange(0, 1 << 20)])
         elif choice in (2, 3):
@@ -164,6 +172,12 @@ def transactions_for(count, seed, contract, identifiers):
                 rng.randrange(0, 160),
                 rng.randrange(0, 16),
             ])
+        elif choice in (8, 9):
+            add('applyTupleAndAliasCorners', [
+                rng.randrange(0, 1 << 32),
+                rng.randrange(0, 1 << 32),
+                rng.randrange(0, 10_000),
+            ])
         else:
             add('readSummary', [])
     return calls, checks
@@ -181,6 +195,10 @@ def verify_non_vacuous(rows_by_id, checks):
                 raise HarnessError(f'tx {ident}: expected ok, got {row}')
         elif kind == 'ok_word':
             want = f'0x{spec[1]:064x}'
+            if row['status'] != 'ok' or row['data'].lower() != want:
+                raise HarnessError(f'tx {ident}: expected ok {want}, got {row}')
+        elif kind == 'ok_words':
+            want = '0x' + ''.join(f'{w:064x}' for w in spec[1])
             if row['status'] != 'ok' or row['data'].lower() != want:
                 raise HarnessError(f'tx {ident}: expected ok {want}, got {row}')
         elif kind == 'panic11':
