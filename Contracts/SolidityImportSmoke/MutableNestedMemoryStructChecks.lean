@@ -136,9 +136,10 @@ private def spanDeltaBytes (before after_ : Nat) : List UInt8 :=
 
 -- Duplicate root `.mem` tuple target + runtime-aliased `BytesBox` `.mem` tuple target,
 -- multi-return helper + root tuple `(s.originA, _bumpSpanAndRead(s, ...))`, custom-error
--- sibling snapshot `SpanDelta(s.originA, _bumpSpanAndRead(s, 5))`, root inline-array
+-- sibling snapshot `SpanDelta(s.originA, _bumpSpanAndRead(s, 5))`, struct-event indexed topic
+-- snapshot `SpanLogged(box.tag, s.originA, _bumpSpanAndRead(s, 4))`, root inline-array
 -- `[s.originA, _bumpSpanAndRead(s, 3)]`, 3-level outer sub-struct rebind, and `byRef` loop bound.
-#guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [22, 25])
+#guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [26, 29])
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 9999, 7] (false, some (spanDeltaBytes 22 27), [])
 #guard allAgreeOn "readInlineSpanPair" [10] (true, none, [10, 13])
 
@@ -400,6 +401,39 @@ solidity_import rejExprStmtSubstructRewrap from "Contracts/SolidityImportSmoke" 
   using viaIr0834
   contract MutableNestedMemoryStructsRejections
   function rejectExprStmtSubstructRewrap(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectYulHashAfterSubstructMutate -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejYulHashAfterSubstructMutate from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectYulHashAfterSubstructMutate(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:270:17: Identifier: [solidity-import:unsupported] memory struct multi-return component before a memory-writing sibling is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectMultiRetStructBeforeMemWrite -> MutableNestedMemoryStructsRejections._retStructAndBump
+localS
+-/
+#guard_msgs in
+solidity_import rejMultiRetStructBeforeMemWrite from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectMultiRetStructBeforeMemWrite(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:280:16: Identifier: [solidity-import:unsupported] returning a memory struct parameter (an alias) is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectLocalMemParamAliasReturn -> MutableNestedMemoryStructsRejections._returnViaLocalAlias
+localAlias
+-/
+#guard_msgs in
+solidity_import rejLocalMemParamAliasReturn from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectLocalMemParamAliasReturn(PairCfg)
 
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=

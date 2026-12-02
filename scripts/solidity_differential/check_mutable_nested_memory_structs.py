@@ -147,10 +147,11 @@ def transactions_for(count, seed, contract, identifiers):
     add('readSummary', [], ('ok',))
 
     # 5. Duplicate `.mem` tuple targets, multi-return + root tuple `(s.a, _bump(s))`, custom-error
-    #    sibling snapshot `SpanDelta(s.a, _bump(s))`, root inline-array `[s.a, _bump(s)]`, 3-level
-    #    outer sub-struct rebind, and unaliased `byRef` while bound.
-    add('applyTupleAndAliasCorners', [1, 2, 7], ('ok_words', [22, 25]))
-    add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [15, 18]))
+    #    sibling snapshot `SpanDelta(s.a, _bump(s))`, struct-event indexed topic snapshot
+    #    `SpanLogged(tag, s.a, _bump(s))`, root inline-array `[s.a, _bump(s)]`, 3-level outer
+    #    sub-struct rebind, and unaliased `byRef` while bound.
+    add('applyTupleAndAliasCorners', [1, 2, 7], ('ok_words', [26, 29]))
+    add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [19, 22]))
     add('applyTupleAndAliasCorners', [1, 9999, 7], ('span_delta_22_27',))
     add('readInlineSpanPair', [10], ('ok_words', [10, 13]))
     add('readSummary', [], ('ok',))

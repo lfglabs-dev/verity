@@ -588,7 +588,17 @@ private partial def structValueRefIds (j : Json) : M (Array Nat) := do
   match ← mKind j with
   | "Identifier" =>
       let id ← refInt j
-      pure (if id ≥ 0 && (← mType j).startsWith "struct " then #[id.toNat] else #[])
+      if id ≥ 0 && (← mType j).startsWith "struct " then
+        let uid := id.toNat
+        let env ← get
+        match env.mems.find? uid with
+        | some mem =>
+            let coAliases := env.mems.toList.filterMap fun ((mid, m) : Nat × MemParam) =>
+              if m.abiStem == mem.abiStem then some mid else none
+            pure (#[uid] ++ coAliases.toArray)
+        | none => pure #[uid]
+      else
+        pure #[]
   | "TupleExpression" =>
       (← mArr (← mField j "components")).foldlM (init := #[]) fun acc c => do
         if c.isNull then pure acc else pure (acc ++ (← structValueRefIds c))
@@ -5497,7 +5507,12 @@ private def readMemStructLeavesGo :
               { structId := subSid, param := s!"{mem.param}_{mName}", structName := subSname,
                 members := subMembers.toArray, staticTypes := none, calldataLocation := false,
                 headBinding := "", schema := some subSchema, abiStem := subStem }
-            modify fun e => { e with mems := e.mems.insert subId subMem }
+            modify fun e =>
+              { e with mems := e.mems.insert subId subMem,
+                       cursorState := { e.cursorState with
+                         byRefFlatStructs :=
+                           if e.byRefFlatStructs.contains srcId then subId :: e.byRefFlatStructs.erase subId
+                           else e.byRefFlatStructs.erase subId } }
             pure #[loadPtr]
           let (_, _, childPre, childVals) ←
             readMemStructLeavesGo fuel subId subPre (some subSid) mNode
@@ -5962,8 +5977,9 @@ private def nodeMentionsIdentGo : Nat → Nat → Json → Bool
       match node with
       | .arr items => items.any (nodeMentionsIdentGo fuel targetId)
       | j@(.obj o) =>
-          if optStr j "nodeType" == some "Identifier" &&
-              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then
+          if (optStr j "nodeType" == some "Identifier" &&
+              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId) ||
+              (field? j "declaration").bind (·.getNat?.toOption) == some targetId then
             true
           else
             o.foldl (fun acc _ v => acc || nodeMentionsIdentGo fuel targetId v) false
@@ -6134,8 +6150,9 @@ private def astIdentRefCountGo : Nat → Json → Nat → Nat
       | .arr xs => xs.foldl (fun acc x => acc + astIdentRefCountGo fuel x targetId) 0
       | j@(.obj o) =>
           let own :=
-            if optStr j "nodeType" == some "Identifier" &&
-                (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then 1
+            if (optStr j "nodeType" == some "Identifier" &&
+                (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId) ||
+                (field? j "declaration").bind (·.getNat?.toOption) == some targetId then 1
             else 0
           o.foldl (fun acc _ v => acc + astIdentRefCountGo fuel v targetId) own
       | _ => 0
@@ -6244,6 +6261,16 @@ private def astCountOuterSubmemberWritesGo :
             (directHits + callHits)
       | _ => 0
 
+private def astHasYulLoopGo : Nat → Json → Bool
+  | 0, _ => true
+  | fuel + 1, node =>
+      match node with
+      | .arr xs => xs.any (astHasYulLoopGo fuel)
+      | j@(.obj o) =>
+          optStr j "nodeType" == some "YulForLoop" ||
+            o.foldl (fun acc _ v => acc || astHasYulLoopGo fuel v) false
+      | _ => false
+
 private def astIdentInLoopGo : Nat → Bool → Json → Nat → Bool
   | 0, _, _, _ => true
   | fuel + 1, inLoop, node, targetId =>
@@ -6253,9 +6280,12 @@ private def astIdentInLoopGo : Nat → Bool → Json → Nat → Bool
           let kind := optStr j "nodeType"
           let nowInLoop := inLoop ||
             kind == some "ForStatement" || kind == some "WhileStatement" ||
-            kind == some "DoWhileStatement"
-          if optStr j "nodeType" == some "Identifier" &&
-              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then
+            kind == some "DoWhileStatement" ||
+            (kind == some "InlineAssembly" &&
+              astHasYulLoopGo 128 ((field? j "AST").getD Json.null))
+          if (kind == some "Identifier" &&
+              (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId) ||
+              (field? j "declaration").bind (·.getNat?.toOption) == some targetId then
             nowInLoop
           else
             o.foldl (fun acc _ v => acc || astIdentInLoopGo fuel nowInLoop v targetId) false
@@ -6383,9 +6413,11 @@ private def canCopyHelperStructParamIntoSubstruct
                       match env.funs.find? callerFnId with
                       | none => false
                       | some callerFn =>
+                          let callerHasMods :=
+                            ((field? callerFn "modifiers").bind (·.getArr?.toOption)).any (!·.isEmpty)
                           let callerNamedRetIds := fnNamedReturnIdsOut callerFn
                           let callerBody := (field? callerFn "body").getD Json.null
-                          if callerBody.isNull || aliasedIds.any callerNamedRetIds.contains then
+                          if callerHasMods || callerBody.isNull || aliasedIds.any callerNamedRetIds.contains then
                             false
                           else
                             let stmts := (field? callerBody "statements")
@@ -8371,6 +8403,10 @@ private partial def lowerRef (j : Json) : M Ref := do
                         abiStem := subStem }
                     modify fun e =>
                       { e with mems := e.mems.insert subId subMem,
+                               cursorState := { e.cursorState with
+                                 byRefFlatStructs :=
+                                   if e.byRefFlatStructs.contains id then subId :: e.byRefFlatStructs.erase subId
+                                   else e.byRefFlatStructs.erase subId },
                                usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember subSchema }
                     return .mem subId (pre.push loadPtr)
             pure (.expr (← readAbiMember id pre member j))
@@ -8533,7 +8569,8 @@ private partial def lowerRef (j : Json) : M Ref := do
             return .path pushStmts pushPath
           else if args.size == 1 then
             let arg := args[0]!
-            if !pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg) then
+            if (!pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg)) ||
+                memoryWriteOrderHazard base arg (← get) then
               failAt arg "storage array push prelude with stateful argument is unsupported"
             let (argSid, _, argPre, memberVals) ← lowerFlatStructValue arg (some elemSid) true
             unless argSid == elemSid do
@@ -14485,6 +14522,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           pre := pre ++ effects ++ convStmts
           modify fun e =>
             { e with mems := e.mems.insert pid { memDesc with reassignable := isBytesStruct },
+                     cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase pid },
                      usedBytesMemberStruct := e.usedBytesMemberStruct || isBytesStruct || descriptor.schema.any schemaHasBytesMember,
                      yulMemoryStructs := if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
         else if location == expected then
@@ -14501,11 +14539,18 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             modify fun e =>
               { e with bound := copyBinding :: e.bound,
                        mems := e.mems.insert pid paramDesc,
+                       cursorState := { e.cursorState with
+                         byRefFlatStructs := pid :: e.byRefFlatStructs.erase pid },
                        yulMemoryStructs := if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
           else
             pre := pre ++ effects
             modify fun e =>
               { e with mems := e.mems.insert pid descriptor,
+                       cursorState := { e.cursorState with
+                         byRefFlatStructs :=
+                           if location == "memory" && !descriptor.calldataLocation then
+                             pid :: e.byRefFlatStructs.erase pid
+                           else e.byRefFlatStructs.erase pid },
                        yulMemoryStructs := if location == "memory" && pname != "" then e.yulMemoryStructs.insert pname pid else e.yulMemoryStructs }
         else
           failAt p "reference argument location conversion is unsupported"
@@ -20183,6 +20228,9 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                     failAt c "returning a memory struct parameter (an alias) is outside this slice"
                   if ← refersToMemoryStructElement c then
                     failAt c "returning a memory struct array element (an alias) is outside this slice"
+                  if cTy.endsWith " memory" && !(← isStructValueSource c) &&
+                      (cs.extract (i + 1) cs.size).any (memoryWriteIn · (← get)) then
+                    failAt c "memory struct multi-return component before a memory-writing sibling is outside this slice"
                   let (_, _, valPre, memberVals) ← lowerFlatStructValue c none true
                   pre := pre ++ valPre
                   for (_, _, mExpr) in memberVals do
@@ -21326,7 +21374,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 return (← pushStorageDynamicStructArray pre fieldName slotExpr elemSid none expression).1
               else if args.size == 1 then
                 let arg := args[0]!
-                if !pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg) then
+                if (!pre.isEmpty && (statefulCallIn arg (← get) || assignmentIn arg)) ||
+                    memoryWriteOrderHazard base arg (← get) then
                   failAt arg "storage array push prelude with stateful argument is unsupported"
                 let (argSid, _, argPre, memberVals) ← lowerFlatStructValue arg (some elemSid) true
                 unless argSid == elemSid do
@@ -21342,6 +21391,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             if args.isEmpty then
               return (← pushStorageDynamicArray pre fieldName slotExpr elemTy none).pre
             else if args.size == 1 then
+              if memoryWriteOrderHazard base args[0]! (← get) then
+                failAt args[0]! "storage array push prelude with memory-writing argument is unsupported"
               let val ← atom (← lowerConverted elemTy args[0]!)
               return (← pushStorageDynamicArray (pre ++ val.pre) fieldName slotExpr elemTy (some val.expr)).pre
             else
@@ -23567,8 +23618,10 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
       unless payloads.isEmpty do
         guardPayloads := guardPayloads.push (argument, payloads)
       let topic ← atom { value with expr := cleanHelperResultExpr ty value }
-      pre := pre ++ topic.pre
-      topics := topics.push topic.expr
+      let (snapPre, snappedTopic) ←
+        snapshotWordBeforeMemoryWrite topic.expr (arguments.extract (index + 1) arguments.size)
+      pre := pre ++ topic.pre ++ snapPre
+      topics := topics.push snappedTopic
       params := params ++ [{ name := parameterName, ty := modelType, kind := .indexed }]
     else
       let modelType ← if ty.startsWith "struct " then
@@ -24583,6 +24636,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       let (boundPre, desc) ← bindBytesStructPointer sid.toNat valPre ptr d (reassignable := true)
       modify fun e =>
         { e with mems := e.mems.insert id desc,
+                 cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                  yulNames := e.yulNames.erase name,
                  yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return boundPre
@@ -24596,6 +24650,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         failAt d "struct local declaration differs from initializer"
       modify fun e =>
         { e with mems := e.mems.insert id descriptor,
+                 cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                  yulNames := e.yulNames.erase name,
                  yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return decodePre
@@ -24612,6 +24667,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         members := members.push (mName, mTy, binding)
       modify fun e =>
         { e with flatStructs := e.flatStructs.insert id { structId := sid.toNat, structName := sName, members },
+                 cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                  yulNames := e.yulNames.erase name,
                  yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return out
@@ -24628,6 +24684,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           members := members.push (mName, mTy, binding)
         modify fun e =>
           { e with flatStructs := e.flatStructs.insert id { structId := sid.toNat, structName := sName, members },
+                   cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                    yulNames := e.yulNames.erase name,
                    yulMemoryStructs := e.yulMemoryStructs.insert name id }
         return out
@@ -24643,18 +24700,24 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
             failAt d "cannot initialize calldata struct local from memory struct"
           modify fun e =>
             { e with mems := e.mems.insert id descriptor,
+                     cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                      yulNames := e.yulNames.erase name }
           return effects
         else if descriptor.calldataLocation then
           let (convStmts, memDesc) ← convertStructCalldataToMemory descriptor d
           modify fun e =>
             { e with mems := e.mems.insert id memDesc,
+                     cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
                      yulNames := e.yulNames.erase name,
                      yulMemoryStructs := e.yulMemoryStructs.insert name id }
           return effects ++ convStmts
         else
           modify fun e =>
             { e with mems := e.mems.insert id descriptor,
+                     cursorState := { e.cursorState with
+                       byRefFlatStructs :=
+                         if e.byRefFlatStructs.contains rootId then id :: e.byRefFlatStructs.erase id
+                         else e.byRefFlatStructs.erase id },
                      yulNames := e.yulNames.erase name,
                      yulMemoryStructs := e.yulMemoryStructs.insert name id }
           return effects

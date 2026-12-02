@@ -93,6 +93,18 @@ CASES = (
      'rejectExprStmtSubstructRewrap(uint256)',
      'Fixture.sol:227:19: Identifier: [solidity-import:unsupported] '
      'memory struct local aliasing is outside this slice'),
+    ('rej-yul-hash-after-substruct-mutate', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectYulHashAfterSubstructMutate(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-multi-ret-struct-before-mem-write', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectMultiRetStructBeforeMemWrite(uint256)',
+     'Fixture.sol:270:17: Identifier: [solidity-import:unsupported] '
+     'memory struct multi-return component before a memory-writing sibling is outside this slice'),
+    ('rej-local-mem-param-alias-return', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectLocalMemParamAliasReturn(PairCfg)',
+     'Fixture.sol:280:16: Identifier: [solidity-import:unsupported] '
+     'returning a memory struct parameter (an alias) is outside this slice'),
 )
 
 
