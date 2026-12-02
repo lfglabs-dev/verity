@@ -37,6 +37,7 @@ MAX_UINT256 = MASK256
 MIN_INT256 = -(1 << 255)
 PANIC_OVERFLOW = '0x4e487b71' + f'{0x11:064x}'
 GUARD_HALTED_60 = '0xd4f1f4ad' + f'{60:064x}'
+SPAN_DELTA_22_27 = '0x657a9105' + f'{22:064x}{27:064x}'
 
 COMPILERS = {
     '0.8.34': ('solc-0.8.34', '0.8.34+commit.80d5c536'),
@@ -55,6 +56,7 @@ FUNCTIONS = (
      'applyGuardedUpdate(uint256,uint256,uint256)'),
     ('applyTupleAndAliasCorners', 'applyTupleAndAliasCorners(uint256,uint256,uint256)',
      'applyTupleAndAliasCorners(uint256,uint256,uint256)'),
+    ('readInlineSpanPair', 'readInlineSpanPair(uint256)', 'readInlineSpanPair(uint256)'),
     ('readSummary', 'readSummary()', 'readSummary()'),
 )
 ABI_SIG_BY_NAME = {name: abi_sig for name, _, abi_sig in FUNCTIONS}
@@ -144,14 +146,17 @@ def transactions_for(count, seed, contract, identifiers):
     add('applyGuardedUpdate', [50, 50, 15], ('ok',))
     add('readSummary', [], ('ok',))
 
-    # 5. Duplicate `.mem` tuple targets (root `PairCfg` + aliased `BytesBox`), multi-return + root
-    #    tuple `(s.a, _bump(s))`, 3-level outer sub-struct rebind, and unaliased `byRef` while bound.
+    # 5. Duplicate `.mem` tuple targets, multi-return + root tuple `(s.a, _bump(s))`, custom-error
+    #    sibling snapshot `SpanDelta(s.a, _bump(s))`, root inline-array `[s.a, _bump(s)]`, 3-level
+    #    outer sub-struct rebind, and unaliased `byRef` while bound.
     add('applyTupleAndAliasCorners', [1, 2, 7], ('ok_words', [22, 25]))
     add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [15, 18]))
+    add('applyTupleAndAliasCorners', [1, 9999, 7], ('span_delta_22_27',))
+    add('readInlineSpanPair', [10], ('ok_words', [10, 13]))
     add('readSummary', [], ('ok',))
 
     while len(calls) < count:
-        choice = rng.randrange(11)
+        choice = rng.randrange(12)
         if choice in (0, 1):
             add('applySpanAndFrame', [rng.randrange(0, 1 << 32), rng.randrange(0, 1 << 20)])
         elif choice in (2, 3):
@@ -175,9 +180,11 @@ def transactions_for(count, seed, contract, identifiers):
         elif choice in (8, 9):
             add('applyTupleAndAliasCorners', [
                 rng.randrange(0, 1 << 32),
-                rng.randrange(0, 1 << 32),
+                rng.choice([rng.randrange(0, 1 << 16), 9999]),
                 rng.randrange(0, 10_000),
             ])
+        elif choice == 10:
+            add('readInlineSpanPair', [rng.randrange(0, 50_000)])
         else:
             add('readSummary', [])
     return calls, checks
@@ -207,6 +214,9 @@ def verify_non_vacuous(rows_by_id, checks):
         elif kind == 'guard_halted_60':
             if row['status'] != 'revert' or row['data'].lower() != GUARD_HALTED_60:
                 raise HarnessError(f'tx {ident}: expected GuardHalted(60), got {row}')
+        elif kind == 'span_delta_22_27':
+            if row['status'] != 'revert' or row['data'].lower() != SPAN_DELTA_22_27:
+                raise HarnessError(f'tx {ident}: expected SpanDelta(22, 27), got {row}')
         elif kind == 'empty_revert':
             if row['status'] != 'revert' or row['data'].lower() not in ('0x', ''):
                 raise HarnessError(f'tx {ident}: expected empty ABI revert, got {row}')

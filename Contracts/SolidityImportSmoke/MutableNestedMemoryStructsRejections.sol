@@ -222,4 +222,30 @@ contract MutableNestedMemoryStructsRejections {
         aliasCfg.alpha = 99;
         return rootCfg.alpha;
     }
+
+    function _setFrameCfg(FrameContext memory ctx, PairCfg memory cfg) private pure {
+        ctx.cfg = cfg;
+    }
+
+    function _setAltCfg(AltFrame memory alt, PairCfg memory cfg) private pure {
+        alt.cfg = cfg;
+    }
+
+    function rejectVoidHelperSubstructRewrap(uint256 x) external pure returns (uint256) {
+        PairCfg memory c = PairCfg(x, 8);
+        FrameContext memory f1 = _openFrame(c);
+        AltFrame memory f2;
+        _setAltCfg(f2, f1.cfg);
+        f2.cfg.alpha = 99;
+        return c.alpha;
+    }
+
+    function rejectExprStmtSubstructRewrap(uint256 x) external pure returns (uint256) {
+        PairCfg memory c = PairCfg(x, 8);
+        FrameContext memory f1;
+        _setFrameCfg(f1, c);
+        AltFrame memory f2 = _openAlt(f1.cfg);
+        f2.cfg.alpha = 99;
+        return c.alpha;
+    }
 }

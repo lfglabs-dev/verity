@@ -55,6 +55,7 @@ solidity_import mainViaIr0834 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
+  function readInlineSpanPair(uint256)
   function readSummary()
 
 solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -65,6 +66,7 @@ solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
+  function readInlineSpanPair(uint256)
   function readSummary()
 
 solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -75,6 +77,7 @@ solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
+  function readInlineSpanPair(uint256)
   function readSummary()
 
 solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -85,6 +88,7 @@ solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyCalldataAndAlias(SpanBounds,uint256)
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
+  function readInlineSpanPair(uint256)
   function readSummary()
 
 private def allProfiles : List CompilationModel :=
@@ -114,6 +118,11 @@ private def guardHaltedBytes (code : Nat) : List UInt8 :=
   ([0xd4, 0xf1, 0xf4, 0xad] : List UInt8) ++
     (List.range 32).map fun i => UInt8.ofNat ((code >>> ((31 - i) * 8)) &&& 0xff)
 
+private def spanDeltaBytes (before after_ : Nat) : List UInt8 :=
+  ([0x65, 0x7a, 0x91, 0x05] : List UInt8) ++
+    ((List.range 32).map fun i => UInt8.ofNat ((before >>> ((31 - i) * 8)) &&& 0xff)) ++
+    ((List.range 32).map fun i => UInt8.ofNat ((after_ >>> ((31 - i) * 8)) &&& 0xff))
+
 -- (1a) + (1b): tuple member writes, self-swap, `openFrame`, `|=` flags, and L-to-R sibling args.
 #guard allAgreeOn "applySpanAndFrame" [17, 0xff] (true, none, [2107])
 #guard allAgreeOn "applySpanAndFrame" [42, 0x1234] (true, none, [4477])
@@ -126,9 +135,12 @@ private def guardHaltedBytes (code : Nat) : List UInt8 :=
 #guard allAgreeOn "applyCalldataAndAlias" [10, negWord 20, 7] (true, none, [81])
 
 -- Duplicate root `.mem` tuple target + runtime-aliased `BytesBox` `.mem` tuple target,
--- multi-return helper + root tuple `(s.originA, _bumpSpanAndRead(s, ...))`, 3-level outer
--- sub-struct rebind, and unaliased `byRef` loop bound.
+-- multi-return helper + root tuple `(s.originA, _bumpSpanAndRead(s, ...))`, custom-error
+-- sibling snapshot `SpanDelta(s.originA, _bumpSpanAndRead(s, 5))`, root inline-array
+-- `[s.originA, _bumpSpanAndRead(s, 3)]`, 3-level outer sub-struct rebind, and `byRef` loop bound.
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [22, 25])
+#guard allAgreeOn "applyTupleAndAliasCorners" [1, 9999, 7] (false, some (spanDeltaBytes 22 27), [])
+#guard allAgreeOn "readInlineSpanPair" [10] (true, none, [10, 13])
 
 -- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
 -- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
@@ -366,6 +378,28 @@ solidity_import rejReturnedMemParamAlias from "Contracts/SolidityImportSmoke" en
   using viaIr0834
   contract MutableNestedMemoryStructsRejections
   function rejectReturnedMemParamAlias(PairCfg)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectVoidHelperSubstructRewrap -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejVoidHelperSubstructRewrap from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectVoidHelperSubstructRewrap(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:227:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectExprStmtSubstructRewrap -> MutableNestedMemoryStructsRejections._setFrameCfg
+cfg
+-/
+#guard_msgs in
+solidity_import rejExprStmtSubstructRewrap from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectExprStmtSubstructRewrap(uint256)
 
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
