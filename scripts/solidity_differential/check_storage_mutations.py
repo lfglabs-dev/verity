@@ -1943,6 +1943,13 @@ def run(directory, output, name):
         # fills the 28 argument bytes of calldata word 0 that the msg.sig mask clears.
         argv[argv.index('--transactions') + 1] = '16'
         argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 10, 17, 999, 1000, (1 << 256) - 1])])
+    if fixture == 'YulLeaveSequence':
+        # Every `x % 4` arm: the nested block leaves at `x = 0`, the loop at `x = 0..2`, the inner
+        # loop at `0..3` and the `0`-return helper at `x = 0`, so a `leave` that does nothing (or
+        # that still runs the loop's `post` block) diverges on the first calls.
+        argv[argv.index('--transactions') + 1] = '24'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 5, 6, 7, (1 << 256) - 1])])
     if fixture == 'YulNumericSequence':
         argv = argv[:argv.index('--change-prefix')] + ['--change-prefix', *map(str, [0, 1, 2, 3, 19, 20, 21, 30, 31, 32, 33, 255, 256, (1 << 255) - 1, 1 << 255, (1 << 256) - 2, (1 << 256) - 1])]
     if fixture == 'NamedHelperReturnSequence':
