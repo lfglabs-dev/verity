@@ -125,6 +125,10 @@ inductive ByteTransport where
   | staticBytesBool (resultVar : String) (selector : Nat)
   /-- `resultVar := create2(value, offset, size, salt)` over physical memory. -/
   | create2 (resultVar : String)
+  /-- `resultVar := create2(value, offset, size, salt)` over physical memory for
+  general contract creation (`type(C).creationCode`), routed to the adversarial
+  byte-call boundary. -/
+  | create2Dynamic (resultVar : String)
   /-- `log{topicCount}(offset, size, topics...)` of an ABI-encoded event payload. -/
   | log (eventName : String) (topicCount : Nat)
   /-- Value-free low-level `CALL` of `selector ++ words` whose returndata is
@@ -627,6 +631,27 @@ def module (resultVar : String) : ExternalCallModule where
   summaryMutability := .call
 
 end SolidityCreate2
+
+namespace SolidityCreate2Dynamic
+
+/-- `create2` over constructor initcode (`type(C).creationCode` + encoded constructor
+arguments). Compiles to the same `create2(value, offset, size, salt)` Yul builtin as
+`SolidityCreate2`, while Denote routes constructor execution to the explicit
+`ByteExternalCall` adversary rather than assuming an SSTORE2 copy-return template. -/
+def module (resultVar : String) : ExternalCallModule where
+  name := "solidityCreate2Dynamic"
+  numArgs := 4
+  resultVars := [resultVar]
+  writesState := true
+  readsState := true
+  compile := fun _ args => SolidityCreate2.compile resultVar args
+  byteTransport := some (.create2Dynamic resultVar)
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_create2_dynamic_initcode"
+  summaryMutability := .call
+
+end SolidityCreate2Dynamic
 
 namespace SolidityLog
 
@@ -1140,6 +1165,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
   | some (.create2 resultVar) =>
       unless module == SolidityCreate2.module resultVar do
         throw "closed Solidity create2 transport metadata differs"
+      SolidityCreate2.compile resultVar args
+  | some (.create2Dynamic resultVar) =>
+      unless module == SolidityCreate2Dynamic.module resultVar do
+        throw "closed Solidity dynamic create2 transport metadata differs"
       SolidityCreate2.compile resultVar args
   | some (.log eventName topicCount) =>
       unless module == SolidityLog.module eventName topicCount do

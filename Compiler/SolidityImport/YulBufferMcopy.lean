@@ -909,14 +909,68 @@ def unprovedMcopySites (stmts : List Stmt) (sites : Array McopySite)
     if cleanSites.isEmpty then #[] else (stepList {} stmts cleanSites).2
   taintedSites.map (·, .shortStringBuffer) ++ unprovedClean.map (·, .unprovedBounds)
 
-/-- Return all `create2` sites whose underlying `initcodeTemplates` allocation pointer may flow
-into the destination pointer (`dstPtrVar`) of any buffer `mcopy` site in `stmts` (across direct
-writes, pointer aliases, ternaries, helper parameters, rebindings, or loop back-edges). -/
+/-- Direct pointer-copy or constant-offset SSA origins of `Expr`, stopping before `mload`,
+`keccak256`, or non-constant arithmetic. Fuel-bounded (`fuel := 64`) so no `partial`
+declaration is introduced. -/
+private def directPtrVars : Nat → Expr → List String
+  | 0, _ => []
+  | _ + 1, .localVar v => [v]
+  | _ + 1, .param v => [v]
+  | fuel + 1, .add a (.literal _) | fuel + 1, .add (.literal _) a
+  | fuel + 1, .sub a (.literal _) => directPtrVars fuel a
+  | _, _ => []
+
+/-- Whole-root backward fixpoint closure of upstream pointer variables from which `seeds`
+may copy or offset a buffer pointer (across aliases, ternaries, helper parameters, or
+loop back-edges). -/
+private def computePtrOrigins (stmts : List Stmt) (seeds : Array String) : Array String :=
+  if seeds.isEmpty then #[] else
+  let edges := stmts.flatMap collectAssignEdges
+  let origins :=
+    (List.range (edges.length + 1)).foldl
+      (fun acc _ =>
+        edges.foldl
+          (fun cur (lhs, rhs) =>
+            if !cur.contains lhs then cur
+            else (directPtrVars 64 rhs).foldl
+              (fun c v => if c.contains v then c else v :: c) cur)
+          acc)
+      seeds.toList
+  origins.toArray
+
+/-- Return all `create2` sites whose underlying initcode / `creationCode` allocation pointer may
+flow into or from any in-place payload write (`mcopy` destination in `mcopySites`, call-output /
+element-store pointer in `clobberPtrVars`, or `bytes`-struct member aliasing via
+`storedPtrExprs` / `loadedPtrVars`) across direct writes, pointer aliases, ternaries,
+helper parameters, rebindings, or loop back-edges. -/
 def clobberedCreate2Sites (stmts : List Stmt) (create2Sites : Array Create2TemplateSite)
-    (mcopySites : Array McopySite) : Array Create2TemplateSite :=
-  if create2Sites.isEmpty || mcopySites.isEmpty then #[] else
+    (mcopySites : Array McopySite) (clobberPtrVars : Array String := #[])
+    (storedPtrExprs : Array Expr := #[]) (loadedPtrVars : Array String := #[])
+    (hasStructBytesElemWrite : Bool := false) : Array Create2TemplateSite :=
+  if create2Sites.isEmpty ||
+      (mcopySites.isEmpty && clobberPtrVars.isEmpty && !hasStructBytesElemWrite) then #[] else
   create2Sites.filter fun c2 =>
-    let tainted := computePtrTaint stmts #[c2.rootPtrVar]
-    mcopySites.any fun m => tainted.contains m.dstPtrVar
+    let origins0 := computePtrOrigins stmts #[c2.rootPtrVar]
+    let origins :=
+      if loadedPtrVars.any origins0.contains then
+        let storedVars := storedPtrExprs.foldl
+          (fun acc e => (directPtrVars 64 e).foldl
+            (fun c v => if c.contains v then c else c.push v) acc)
+          origins0
+        computePtrOrigins stmts storedVars
+      else origins0
+    let tainted0 := computePtrTaint stmts origins
+    let storedHit := storedPtrExprs.any (exprMentionsAny tainted0)
+    let tainted :=
+      if storedHit && !loadedPtrVars.isEmpty then
+        let merged := loadedPtrVars.foldl
+          (fun acc v => if acc.contains v then acc else acc.push v)
+          tainted0.toArray
+        computePtrTaint stmts merged
+      else tainted0
+    let storedHitFinal := storedPtrExprs.any (exprMentionsAny tainted)
+    (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||
+      (clobberPtrVars.any tainted.contains) ||
+      (hasStructBytesElemWrite && storedHitFinal)
 
 end Compiler.CompilationModel.SolidityImport

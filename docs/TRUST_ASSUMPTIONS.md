@@ -2250,6 +2250,45 @@ Trust boundary changes:
   discovered from EVM CREATE2 traces), not a proof. `DenoteAgreement` excludes
   every closed byte transport, so no source-semantics agreement is claimed.
 
+### Imported `type(C).creationCode` and adversarial constructor `create2`
+
+`solidity_import` admits `type(C).creationCode` for a concrete, non-abstract contract `C`
+whose `solc` `evm.bytecode.object` is non-empty and free of unlinked library placeholders
+(`__$...$__`), together with Yul `create2(amount, add(buf, 0x20), mload(buf), salt)` where
+`amount` is constant `0` and `buf` is an un-reassigned `bytes memory` buffer whose bytes
+begin with `type(C).creationCode` (alone or via `bytes.concat` / `abi.encodePacked`,
+including through internal `bytes memory` helpers and OpenZeppelin `Create2.deploy`). It
+lowers to the closed byte transport `SolidityCreate2Dynamic.module resultVar`, executed in
+Denote by `executeByteCreate2Dynamic`, pinned by `execStmt_ecm_create2Dynamic_arm`, and
+admitted by `closedTransportCovered`.
+
+Trust boundary changes:
+- `solc` compiles `C`'s creation bytecode under the exact import `Profile` (`evmVersion`,
+  `viaIR`, `optimizerRuns`, `bytecodeHash`, `remappings`); interfaces, libraries, abstract
+  contracts, empty creation bytecode, and unlinked library placeholders fail closed with a
+  located diagnostic.
+- Because `C`'s constructor executes arbitrary EVM initcode (which may call external
+  contracts, deploy contracts, revert with custom error data, or re-enter the factory),
+  `SolidityCreate2Dynamic` is **never** `reentrancyTrusted`. Every root containing it is
+  classified under `onlyClosedCallStateWindows` with `reentrancyAdversarial := true` and
+  `solidity_post_call_state_access`.
+- `executeByteCreate2Dynamic` enforces EIP-3860 (`size ≤ 49152`), physical memory expansion,
+  creator balance and 64-bit nonce pre-checks, creator nonce increment, deterministic
+  EIP-1014 address derivation `keccak256(0xff ++ thisAddress ++ salt ++ keccak256(initcode))[12:]`,
+  Osaka collision (`collidesOsaka`), and EIP-170 / EIP-3541 runtime code bounds (`≤ 24576`
+  bytes, non-`0xef` prefix), while routing constructor execution (`ByteExternalCall.Kind.create2`,
+  `calldata := initcode`) to the explicit `ByteExternalCall` adversary:
+  - On constructor success, `observed.world` is committed with `target`'s returned runtime
+    code and `nonce ≥ 1` (so a second `CREATE2` with the same `(salt, initcode)` collides),
+    `rawReturndata` is cleared to `[]` (EIP-211), and `resultVar` binds `target`.
+  - On constructor revert or exceptional halt, child state rolls back to the post-nonce-increment
+    parent world, `rawReturndata` holds `observed.returndata` (exact revert bytes for
+    `LowLevelCall.bubbleRevert()`, or `[]` on collision / exceptional halt), and `resultVar`
+    binds `0`.
+- Compilation keeps `proofStatus := .assumed`, backed by smoke checks, located fail-closed
+  controls, and the 4-cell A/B/C differential campaign `check_proxy_factory` (`0.8.34`/`0.8.38`
+  × `via-IR`/`legacy` + negative control).
+
 ### Imported inline-assembly `call` / `staticcall` over memory
 
 `solidity_import` admits, inside inline assembly, `call(gas(), target, 0, inOffset,

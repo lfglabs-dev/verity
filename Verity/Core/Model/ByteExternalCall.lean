@@ -15,7 +15,7 @@ namespace Compiler.CompilationModel.ByteExternalCall
 abbrev Bytes := List UInt8
 
 inductive Kind where
-  | call | staticcall | delegatecall
+  | call | staticcall | delegatecall | create2
   deriving BEq, DecidableEq, Repr
 
 structure Request where

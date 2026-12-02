@@ -131,6 +131,11 @@ partial def quoteStmt : Stmt → m Term
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm
             (Compiler.ECM.SolidityCreate2.module $(quote resultVar)) $quotedArgs)
+      | some (.create2Dynamic resultVar) =>
+          unless module == Compiler.ECM.SolidityCreate2Dynamic.module resultVar do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm
+            (Compiler.ECM.SolidityCreate2Dynamic.module $(quote resultVar)) $quotedArgs)
       | some (.log eventName topicCount) =>
           unless module == Compiler.ECM.SolidityLog.module eventName topicCount do
             throwError "internal: closed ECM metadata differs from its descriptor"
