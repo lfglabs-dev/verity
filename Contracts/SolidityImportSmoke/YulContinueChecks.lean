@@ -172,9 +172,10 @@ private def bodyStepBeforeContinueOk (m : CompilationModel) : Bool :=
 
 /-- The argument is the skip index of a two-iteration loop, so the result is piecewise: skipping
 the first iteration gives `22`, the second `21`, and an out-of-range index falls through for `23`
-(the post block still adds `10` on both). The two in-range cases are proved as theorems over the
-import below; the out-of-range word is anchored here for `x = 2` and `x = 2^256 - 1`. A lowering
-that skipped the post block, or that treated `continue` as `break`, changes one of the three. -/
+(the post block still adds `10` on both). All three cases are proved as theorems over the import
+below, so the result is known for every word; these anchored values, `x = 2` and `x = 2^256 - 1`
+included, are the independent check against the compiled bytecode. A lowering that skipped the post
+block, or that treated `continue` as `break`, changes one of the three. -/
 private def fixedTripContinueOk (m : CompilationModel) : Bool :=
   returns m "fixedTripContinue" [0] 22 && returns m "fixedTripContinue" [1] 21 &&
   returns m "fixedTripContinue" [2] 23 && returns m "fixedTripContinue" [2 ^ 256 - 1] 23
@@ -403,6 +404,28 @@ theorem fixedTripContinue_skipLast (oracle : Denote.DenoteOracle) (world : Verit
     Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;>
     first | decide | omega
 
+/-- Every skip index at or above the trip count falls through both iterations: `23` for all
+`2 ≤ x < 2^256`. The two guards are Nat equalities on the imported model, so `¬ (0 = x)` and
+`¬ (1 = x)` from `2 ≤ x` resolve them before the arithmetic is decided. -/
+theorem fixedTripContinue_skipNone (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx2 : 2 ≤ x) :
+    (Denote.denoteFunction oracle fixedIr.model (fnOf fixedIr.model "fixedTripContinue")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [23] := by
+  have e0 : ¬ (0 = x) := by omega
+  have e1 : ¬ (1 = x) := by omega
+  have h1 : ("fixedTripContinue" == "fixedTripContinue") = true := by decide
+  simp only [fnOf, fixedIr.model, List.find?, h1, Denote.denoteFunction, Option.getD,
+    Denote.bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    FunctionSpec.bindingParams, DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx,
+    e0, e1]
+  first | decide | omega
+
 /-- A `continue` on the *first* inner iteration leaves the second one observable: the inner body
 skips its `1 + 0` and still adds `1 + 1`, so the imported model returns `102`. -/
 theorem fixedTripNestedOnce_skipFirst (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
@@ -443,5 +466,27 @@ theorem fixedTripNestedOnce_skipLast (oracle : Denote.DenoteOracle) (world : Ver
     Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
     Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map] <;>
     first | decide | omega
+
+/-- The same for the inner loop: an out-of-range index falls through both inner iterations for
+`103`, for all `2 ≤ x < 2^256`, and the outer loop still runs. -/
+theorem fixedTripNestedOnce_skipNone (oracle : Denote.DenoteOracle) (world : Verity.ContractState)
+    (sender selector x : Nat) (hx : x < 2 ^ 256) (hx2 : 2 ≤ x) :
+    (Denote.denoteFunction oracle nestedIr.model (fnOf nestedIr.model "fixedTripNestedOnce")
+      { sender := sender, functionSelector := selector, args := [x] } world).returnWords
+      = [103] := by
+  have e0 : ¬ (0 = x) := by omega
+  have e1 : ¬ (1 = x) := by omega
+  have f0 : ("fixedTripNested" == "fixedTripNestedOnce") = false := by decide
+  have h1 : ("fixedTripNestedOnce" == "fixedTripNestedOnce") = true := by decide
+  simp only [fnOf, nestedIr.model, List.find?, f0, h1, Denote.denoteFunction, Option.getD,
+    Denote.bindExternalParams, DynamicAbi.bindExternalParams, DynamicAbi.bindSupportedParams,
+    FunctionSpec.bindingParams, DynamicAbi.decodeSupportedParamWord, DynamicAbi.wordNormalize,
+    Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
+  simp [Denote.execStmtList, Denote.execStmt, Denote.evalExpr, Denote.evalExprList,
+    Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
+    Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
+    Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, Nat.mod_eq_of_lt hx,
+    e0, e1]
+  first | decide | omega
 
 end SolidityImportSmoke.YulContinueChecks
