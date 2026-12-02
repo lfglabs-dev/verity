@@ -116,6 +116,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "interface-static-call",
     "interface-static-call-rejections",
     "interface-void-call",
+    "interface-void-call-flag",
     "interface-word-static-call",
     "interface-word-static-call-rejections",
     "linked-library-call",
