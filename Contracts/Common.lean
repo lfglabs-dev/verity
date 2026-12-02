@@ -579,6 +579,24 @@ def revertReturndata : Contract Unit := fun state =>
           (Compiler.CompilationModel.Denote.returndataRevertBytes state.returndata)))
         state := rfl
 
+/-- `returndatacopy(0, 0, returndatasize())` then `return(0, returndatasize())`: the call ends
+successfully with the last call's returndata bytes, any length, recorded in `rawReturn`, as the
+compiled code and the model (`Stmt.returnReturndata`, `DenoteState.observedReturnBytes`) do.
+`verity_contract` admits it only as the last statement of a `Unit` function, so nothing runs
+after it. -/
+def returnReturndata : Contract Unit := fun state =>
+  ContractResult.success ()
+    { state with
+      rawReturn := some (state.rawReturndata.getD
+        (Compiler.CompilationModel.Denote.returndataRevertBytes state.returndata)) }
+
+@[simp] theorem returnReturndata_run (state : ContractState) :
+    returnReturndata.run state =
+      ContractResult.success ()
+        { state with
+          rawReturn := some (state.rawReturndata.getD
+            (Compiler.CompilationModel.Denote.returndataRevertBytes state.returndata)) } := rfl
+
 /-- `revert(0, 0)`: the call reverts with empty revert data, as the compiled code and the model
 (`Stmt.revertEmpty`) do. It journals no external call. -/
 def revertEmpty : Contract Unit := fun state =>

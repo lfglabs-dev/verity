@@ -41,7 +41,8 @@ def toRuntimeState (s : DenoteState) : SourceSemantics.RuntimeState :=
       ⟨s.externalCallSucceeded n, s.externalCallReturnValues n, s.externalCallPostWorld n,
         s.externalCallRevertData n⟩,
     externalCallIndex := s.externalCallIndex,
-    observedReturnWords := s.observedReturnWords, errors := s.errors }
+    observedReturnWords := s.observedReturnWords, observedReturnBytes := s.observedReturnBytes,
+    errors := s.errors }
 
 @[simp] theorem toRuntimeState_world (s : DenoteState) :
     (toRuntimeState s).world = s.world := rfl
@@ -854,6 +855,10 @@ private theorem execStmt_revertMemory_eq (fields : List Field) (st : DenoteState
 private theorem execStmt_revertReturndata_eq (fields : List Field) (st : DenoteState) :
     StmtAgree fields st .revertReturndata := rfl
 
+/-- Forwarded-returndata success agreement: both lanes stop with the same exact bytes. -/
+private theorem execStmt_returnReturndata_eq (fields : List Field) (st : DenoteState) :
+    StmtAgree fields st .returnReturndata := rfl
+
 mutual
 
 /-- Statement agreement on byte-free statements. Closed byte transports execute
@@ -895,6 +900,7 @@ theorem execStmt_eq (fields : List Field) :
   | st, .returnBytes name, _ => execStmt_returnBytes_eq fields st name
   | st, .revertMemory offset size, _ => execStmt_revertMemory_eq fields st offset size
   | st, .revertReturndata, _ => execStmt_revertReturndata_eq fields st
+  | st, .returnReturndata, _ => execStmt_returnReturndata_eq fields st
   | _, .stop, _ | _, .returnArray .., _ | _, .returnStorageWords .., _
   | _, .returnCodeData .., _ | _, .revertEmpty, _
   | _, .internalCall .., _ | _, .internalCallAssign .., _ | _, .rawLog .., _

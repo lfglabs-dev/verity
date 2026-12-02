@@ -603,6 +603,14 @@
       "proof_status": "proved"
     },
     {
+      "feature": "returnReturndata",
+      "constructor": "Stmt.returnReturndata",
+      "SourceInterpreter_basic": "supported",
+      "SourceInterpreter_fuel": "supported",
+      "IRInterpreter": "n/a",
+      "proof_status": "partial"
+    },
+    {
       "feature": "rawLog",
       "constructor": "Stmt.rawLog",
       "SourceInterpreter_basic": "unsupported",

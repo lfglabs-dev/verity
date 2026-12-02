@@ -446,6 +446,10 @@ structure ContractState where
       failed call's revert bytes (a custom error is 4 + 32n bytes). `none`
       means `returndata` is exact. Every returndata reader consults it first. -/
   rawReturndata : Option (List UInt8) := none
+  /-- The exact bytes this frame ended with when a statement returned a raw payload
+      (`Contracts.returnReturndata`: the last call's returndata, any length) instead of an
+      ABI return value. `none` means no such statement ran. -/
+  rawReturn : Option (List UInt8) := none
 
 namespace ContractState
 
@@ -3040,12 +3044,12 @@ def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8))
     (slot : StorageSlot Uint256) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata).readUint slot = s.readUint slot :=
+      codeSize accountWorld returndata rawReturndata rawReturn).readUint slot = s.readUint slot :=
   ContractState.readUint_writeMap s n k v slot
 
 @[simp] theorem ContractState.readAddr_mk_writeMap
@@ -3058,12 +3062,12 @@ def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8))
     (slot : StorageSlot Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata).readAddr slot = s.readAddr slot :=
+      codeSize accountWorld returndata rawReturndata rawReturn).readAddr slot = s.readAddr slot :=
   ContractState.readAddr_writeMap s n k v slot
 
 @[simp] theorem ContractState.readMap_mk_writeMap
@@ -3076,12 +3080,12 @@ def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8))
     (slot : StorageSlot (Address → Uint256)) (k' : Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata).readMap slot k' =
+      codeSize accountWorld returndata rawReturndata rawReturn).readMap slot k' =
         (s.writeMap n k v).readMap slot k' := rfl
 
 @[simp] theorem ContractState.readMap2_mk_writeMap
@@ -3094,12 +3098,13 @@ def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8))
     (slot : StorageSlot (Address → Address → Uint256)) (k1 k2 : Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata).readMap2 slot k1 k2 = s.readMap2 slot k1 k2 :=
+      codeSize accountWorld returndata rawReturndata rawReturn).readMap2 slot k1 k2 =
+        s.readMap2 slot k1 k2 :=
   ContractState.readMap2_writeMap s n k v slot k1 k2
 
 @[simp] theorem readUint_setStorage_same

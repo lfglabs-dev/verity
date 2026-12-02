@@ -98,7 +98,8 @@ theorem stmtByteFree_of_contractSurfaceClosed :
   | .panicCode .., _ | .panic .., _ | .return .., _ | .stop, _ | .emit .., _
   | .externalCallBind .., _ | .tryExternalCallBind .., _ | .returnValues .., _
   | .returnBytes .., _ | .returnArray .., _ | .returnStorageWords .., _
-  | .returnCodeData .., _ | .revertEmpty, _ | .revertReturndata, _ | .revertMemory .., _
+  | .returnCodeData .., _ | .revertEmpty, _ | .revertReturndata, _ | .returnReturndata, _
+  | .revertMemory .., _
   | .internalCall .., _ | .internalCallAssign .., _ | .rawLog .., _ | .unsafeYul .., _ => rfl
 
 theorem stmtListByteFree_of_contractSurfaceClosed :
@@ -152,7 +153,7 @@ theorem successResult_eq (spec : CompilationModel) (world : Verity.ContractState
     (ret : Option Nat) :
     toSourceResult (Denote.successResult sourceOracle spec world ret) =
       SourceSemantics.successResult spec world ret :=
-  DenoteAgreement.toSourceResult_successResult spec world ret []
+  DenoteAgreement.toSourceResult_successResult spec world ret [] none
 
 theorem withTransactionContext_eq (world : Verity.ContractState) (tx : DenoteTransaction) :
     Denote.withTransactionContext world tx =

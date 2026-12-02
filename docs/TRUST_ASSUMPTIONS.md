@@ -59,6 +59,16 @@ failed evaluations) and the contract result relation (`sourceResultMatchesIRResu
 with the IR-to-native comparison, `sourceResultMatchesNativeOn` compares them end to end.
 Custom errors are outside the proved fragment.
 
+`returnReturndata` is the success twin of `revertReturndata`: it ends the call with
+the same bytes (`rawReturndata`, else the bytes of the `returndata` words) as a
+successful return. The executable EDSL records them in `ContractState.rawReturn`,
+Denote in `DenoteState.observedReturnBytes` (surfaced as `DenoteResult.returnData`),
+and the source semantics in `RuntimeState.observedReturnBytes`; `DenoteAgreement`
+relates the last two exactly. Every proof fragment excludes it as an unsupported
+low-level surface, so that the compiled `returndatacopy(0, 0, returndatasize())` /
+`return(0, returndatasize())` returns these bytes is trusted, not proved;
+`test/ReturndataForwardSmoke.t.sol` checks it for odd and even lengths.
+
 A failed external call reverts the source semantics with `.raw` of the call
 oracle's bytes (`ExternalCallOutcome.revertData`, mirrored by
 `DenoteState.externalCallRevertData`). A failed ECM call does the same for a

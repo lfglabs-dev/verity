@@ -320,6 +320,9 @@ structure DenoteState where
       The proof semantics records the words here and finishes with `.stop`;
       panic payloads are carried separately by `StmtOutcome.revertWithData`. -/
   observedReturnWords : Option (List Nat) := none
+  /-- Exact bytes of a byte-level success return (`Stmt.returnReturndata`: the last call's
+      returndata, any length). The frame finishes with `.stop`; `none` means no such return. -/
+  observedReturnBytes : Option (List UInt8) := none
   /-- The current frame executed `Stmt.stop`, whose EVM response is empty.
       Kept separate from the legacy return-word projection. -/
   observedStop : Bool := false
@@ -2579,6 +2582,11 @@ mutual
     | _, .revertEmpty => .revertWithData []
     | state, .revertReturndata => .revertWithData
         (state.world.rawReturndata.getD (returndataRevertBytes state.world.returndata))
+    | state, .returnReturndata =>
+        .stop { state with
+          observedReturnBytes :=
+            some (state.world.rawReturndata.getD (returndataRevertBytes state.world.returndata))
+          observedStop := false }
     | state, .revertMemory offset size =>
         match evalExpr oracle fields state offset, evalExpr oracle fields state size with
         | some off, some sz =>
@@ -2637,6 +2645,9 @@ structure DenoteResult where
   returnWords : List Nat := []
   /-- Exact bytes from an observed revert; none is not an invented empty payload. -/
   revertData : Option (List UInt8) := none
+  /-- Exact bytes of a byte-level success return (`Stmt.returnReturndata`); `none` when the
+      frame returned ABI words (`returnValue` / `returnWords`) or nothing. -/
+  returnData : Option (List UInt8) := none
   finalStorage : Nat → Nat
   events : List (List Nat)
 
@@ -2654,11 +2665,12 @@ def revertedResult (oracle : DenoteOracle) (spec : CompilationModel)
     events := encodeEvents initialWorld.events }
 
 def successResult (oracle : DenoteOracle) (spec : CompilationModel)
-    (world : Verity.ContractState) (ret : Option Nat) (returnWords : List Nat := []) :
-    DenoteResult :=
+    (world : Verity.ContractState) (ret : Option Nat) (returnWords : List Nat := [])
+    (returnData : Option (List UInt8) := none) : DenoteResult :=
   { success := true
     returnValue := ret
     returnWords := returnWords
+    returnData := returnData
     finalStorage := encodeStorage oracle spec world
     events := encodeEvents world.events }
 
@@ -2787,6 +2799,8 @@ def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
   | .stop final =>
       if final.observedStop then
         .ok (true, commitSelfDelegateWorld callerWorld final.world, [])
+      else if let some bytes := final.observedReturnBytes then
+        .ok (true, commitSelfDelegateWorld callerWorld final.world, bytes)
       else match final.observedReturnWords with
       | none => .error "self-delegatecall child stopped without an explicit return observation"
       | some words =>
@@ -2891,6 +2905,7 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
           -- `denoteFunction_eq` agreement proof close by `simp`.
           successResult oracle spec state.world none
             (returnWords := state.observedReturnWords.getD [])
+            (returnData := state.observedReturnBytes)
       | .return value state => successResult oracle spec state.world (some value)
       | .revert => revertedResult oracle spec worldWithTx
       | .revertWithData bytes =>

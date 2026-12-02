@@ -203,6 +203,44 @@ form is `delegatecall`, the trust report now also isolates it as a dedicated
 proxy / upgradeability boundary; archive `--trust-report` and use
 `--deny-proxy-upgradeability` for proof-strict runs (see issue `#1420`).
 
+### Returndata forwarding
+
+A forwarding entry point (a proxy fallback, a router) ends with the callee's
+result, verbatim: its revert data on failure, its returndata on success.
+
+```verity
+function reentrancy_trusted forward (callee : Address, flag : Uint256)
+  local_obligations [returndata_forwarding := assumed "callee result forwarded verbatim"]
+  : Unit := do
+  mstore 0 flag
+  let ok := call ALL_GAS (addressToWord callee) 0 0 32 0 0
+  if ok == 0 then
+    revertReturndata
+  else
+    returnReturndata
+```
+
+| Statement | Yul | Executable EDSL |
+|---|---|---|
+| `revertReturndata` | `returndatacopy(0, 0, returndatasize())`, `revert(0, returndatasize())` | reverts with the bytes |
+| `returnReturndata` | `returndatacopy(0, 0, returndatasize())`, `return(0, returndatasize())` | succeeds, the bytes in `rawReturn` |
+
+The bytes are the last call's returndata, any length: the exact buffer
+(`rawReturndata`) when the state holds it, else the bytes of its words. The
+executable EDSL, the compiler-free denotation (`observedReturnBytes`,
+`DenoteResult.returnData`) and the source semantics give the same bytes; the
+compiled step is trusted (outside the proved fragment) and checked on chain by
+`test/ReturndataForwardSmoke.t.sol`. Both are low-level mechanics: they need
+`local_obligations` or an `unsafe` block, are listed in trust reports, and
+`--deny-low-level-mechanics` rejects them.
+
+`returnReturndata` ends the whole call, so it is accepted only as the last
+statement of a `Unit` function body (directly or under `if`/`else`, with
+nothing after it on any path). It is rejected after another statement, in
+loops, constructors, modifiers, internal functions and non-`Unit` functions,
+and a function using it cannot be called as an internal helper. A
+`nonreentrant` lock is released before its `return`.
+
 First-class linear-memory forms (`Expr.mload`, `Stmt.mstore`,
 `Stmt.returndataCopy`, `Expr.returndataOptionalBoolAt`)
 also compile today, but they are still only partially modeled by the current

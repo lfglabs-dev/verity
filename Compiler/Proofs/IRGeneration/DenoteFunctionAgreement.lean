@@ -187,8 +187,8 @@ theorem toSourceResult_revertData (r : Denote.DenoteResult) (data : Option (List
 
 @[simp] theorem toSourceResult_successResult
     (spec : CompilationModel) (world : Verity.ContractState) (ret : Option Nat)
-    (returnWords : List Nat) :
-    toSourceResult (Denote.successResult sourceOracle spec world ret returnWords) =
+    (returnWords : List Nat) (returnData : Option (List UInt8)) :
+    toSourceResult (Denote.successResult sourceOracle spec world ret returnWords returnData) =
       SourceSemantics.successResult spec world ret := by
   simp [toSourceResult, Denote.successResult, SourceSemantics.successResult]
 
