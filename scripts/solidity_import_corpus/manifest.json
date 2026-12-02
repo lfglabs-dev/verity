@@ -52,6 +52,16 @@
         "sha256": "9a0fb7e0db2c0641dbae1c5cc645dc686820c83af516226abb1c0a2f76636f25"
       }
     },
+    "0.8.30": {
+      "macosx-amd64": {
+        "path": "solc-macosx-amd64-v0.8.30+commit.73712a01",
+        "sha256": "738dcdc6afddeb505ee4e4ef24f1c1fdba2b8c924e614cbbf5801a5b062dd683"
+      },
+      "linux-amd64": {
+        "path": "solc-linux-amd64-v0.8.30+commit.73712a01",
+        "sha256": "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7"
+      }
+    },
     "0.8.34": {
       "macosx-amd64": {
         "path": "solc-macosx-amd64-v0.8.34+commit.80d5c536",
