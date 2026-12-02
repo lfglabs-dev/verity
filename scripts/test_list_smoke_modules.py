@@ -54,6 +54,16 @@ contract Base {
 """
 
 
+CONSTANT_MODULE = """\
+contract D is YulTestBase {
+    string internal constant MODULE = "Contracts.Smoke.D";
+    function setUp() public {
+        d = deployCompiledVerityModule(MODULE, "D", _smokeYulDir());
+    }
+}
+"""
+
+
 class ListSmokeModulesTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -88,6 +98,22 @@ class ListSmokeModulesTest(unittest.TestCase):
         self.write("yul/Base.sol", IGNORED)
         self.assertEqual(tool.list_smoke_modules(self.root), [])
 
+    def test_module_named_by_a_constant_fails(self) -> None:
+        # CI prebuilds only literal modules: a constant would compile only on demand, which
+        # the Foundry jobs (no Lean toolchain) cannot do.
+        self.write("A.t.sol", SINGLE_LINE)
+        self.write("D.t.sol", CONSTANT_MODULE)
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("D.t.sol:4: the module must be a string literal", err)
+
+    def test_helper_definition_may_forward_its_parameter(self) -> None:
+        self.write("A.t.sol", SINGLE_LINE)
+        self.write("yul/Base.sol", IGNORED)
+        code, _, err = self.run_main()
+        self.assertEqual(code, 0, err)
+
     def test_non_sol_files_ignored(self) -> None:
         self.write("notes.md", SINGLE_LINE)
         self.assertEqual(tool.list_smoke_modules(self.root), [])
@@ -108,12 +134,13 @@ class ListSmokeModulesTest(unittest.TestCase):
         self.assertIn("expected at least 3", err)
 
     def test_repository_has_at_least_the_floor(self) -> None:
-        # The real test tree: the scan must find at least MIN_MODULES distinct modules
-        # (the 26 of the hand-maintained lists it replaced).
+        # The real test tree: every call names a literal module, and the scan finds at
+        # least MIN_MODULES distinct modules (never lowered below 45).
+        self.assertEqual(tool.non_literal_call_sites(tool.ROOT / "test"), [])
         modules = tool.list_smoke_modules(tool.ROOT / "test")
         self.assertEqual(len(modules), len(set(modules)))
         self.assertGreaterEqual(len(modules), tool.MIN_MODULES)
-        self.assertGreaterEqual(tool.MIN_MODULES, 26)
+        self.assertGreaterEqual(tool.MIN_MODULES, 45)
 
 
 if __name__ == "__main__":
