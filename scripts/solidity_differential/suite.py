@@ -549,6 +549,13 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         'solidity_differential.check_linked_library_call', '--negative-control',
         '--transactions', '60', '--seed', str(seed),
         '--output', str(output / 'linked-library-call-negative')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0838', ['--solc', '0.8.38']),
+                          ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'overloaded-roots{suffix}', ['-m',
+            'solidity_differential.check_overloaded_roots', *flags,
+            '--transactions', str(capped('check_overloaded_roots', transactions, 64)),
+            '--seed', str(seed), '--output', str(output / f'overloaded-roots{suffix}')]))
     checks.append(('signature-calldata', ['-m', 'solidity_differential.check_signature_calldata',
         '--transactions', str(max(200, min(transactions, 240))), '--seed', str(seed),
         '--output', str(output / 'signature-calldata')]))

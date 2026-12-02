@@ -26310,6 +26310,212 @@ private def typeMatches (written typeString : String) : Bool :=
   let w := sourceTypeName written
   t == w || t.endsWith ("." ++ w) || w.endsWith ("." ++ t)
 
+private def parseSelectorHex? (text : String) : Option Nat := do
+  let digits ← text.toList.mapM Compiler.Hex.hexCharToNat?
+  guard (digits.length == 8)
+  pure (digits.foldl (fun acc d => acc * 16 + d) 0)
+
+/-- Canonical Solidity ABI parameter type string (`(uint256,address)`, `uint8`, `address`, …)
+derived from a solc AST `typeName` node using bounded recursion. -/
+private def canonicalAbiTypeOfNode (env : Env) : Nat → Json → M String
+  | 0, tyNode =>
+      pure (sourceTypeName (((field? tyNode "typeDescriptions").bind (optStr · "typeString")).getD ""))
+  | fuel + 1, tyNode => do
+      let rawTs := ((field? tyNode "typeDescriptions").bind (optStr · "typeString")).getD ""
+      let ts := sourceTypeName rawTs
+      match optStr tyNode "nodeType" with
+      | some "ArrayTypeName" =>
+          let base ← mField tyNode "baseType"
+          let baseCanon ← canonicalAbiTypeOfNode env fuel base
+          let suffix :=
+            if (field? tyNode "length").all Json.isNull then "[]"
+            else "[" ++ ((ts.splitOn "[").getLast?.getD "]")
+          pure (baseCanon ++ suffix)
+      | some "UserDefinedTypeName" =>
+          if rawTs.startsWith "contract " then
+            pure "address"
+          else if rawTs.startsWith "enum " then
+            pure "uint8"
+          else
+            let refId ← refInt tyNode
+            if refId ≥ 0 then
+              if let some sDecl := env.structs.find? refId.toNat then
+                let members ← mArr (← mField sDecl "members")
+                let mut parts : Array String := #[]
+                for m in members do
+                  parts := parts.push (← canonicalAbiTypeOfNode env fuel (← mField m "typeName"))
+                pure ("(" ++ String.intercalate "," parts.toList ++ ")")
+              else if let some uTy := env.userValueTypeById.find? refId.toNat then
+                if uTy.startsWith "contract " then pure "address"
+                else if uTy.startsWith "enum " then pure "uint8"
+                else pure (sourceTypeName uTy)
+              else
+                pure ts
+            else
+              pure ts
+      | _ =>
+          pure (if ts == "byte" then "bytes1" else ts)
+
+private structure RootCandidate where
+  id : Nat
+  name : String
+  fn : Json
+  tys : Array String
+  canonicalTys : Array String
+  abiParamTys : Array String
+  isExternalOrPublic : Bool
+  implemented : Bool
+  deriving Inhabited
+
+private def candidateFromFunction (env : Env) (id : Nat) (fn : Json) : M RootCandidate := do
+  let name ← mStr (← mField fn "name")
+  let params ← mArr (← mField (← mField fn "parameters") "parameters")
+  let mut tys : Array String := #[]
+  let mut abiParamTys : Array String := #[]
+  for p in params do
+    tys := tys.push (← liftM (typeString p))
+    abiParamTys := abiParamTys.push (← canonicalAbiTypeOfNode env 32 (← mField p "typeName"))
+  let canonicalTys := tys.map sourceTypeName
+  let implementedFlag ← match field? fn "implemented" with
+    | some b => mBool b
+    | none => pure true
+  let hasBody := match field? fn "body" with
+    | some b => !b.isNull
+    | none => false
+  let vis := optStr fn "visibility" |>.getD ""
+  pure {
+    id, name, fn, tys, canonicalTys, abiParamTys,
+    isExternalOrPublic := vis == "external" || vis == "public",
+    implemented := implementedFlag && hasBody
+  }
+
+private def candidateFromPublicVar (env : Env) (id : Nat) (varDecl : Json) : M RootCandidate := do
+  let name ← mStr (← mField varDecl "name")
+  let (paramSpecs, _) ← publicVarGetterParamTypes (← mField varDecl "typeName")
+  let tys := paramSpecs.map Prod.fst
+  let mut abiParamTys : Array String := #[]
+  for (_, pNode) in paramSpecs do
+    let abiTy ←
+      if (← mKind pNode) == "ArrayTypeName" then pure "uint256"
+      else canonicalAbiTypeOfNode env 32 pNode
+    abiParamTys := abiParamTys.push abiTy
+  pure {
+    id, name, fn := varDecl, tys,
+    canonicalTys := tys.map sourceTypeName,
+    abiParamTys,
+    isExternalOrPublic := true,
+    implemented := true
+  }
+
+private def insertEffectiveCandidate (env : Env) (effective : Array RootCandidate)
+    (cand : RootCandidate) : Array RootCandidate :=
+  let matchIdx? := effective.findIdx? fun prev =>
+    prev.name == cand.name &&
+      (sameVirtualFamily env prev.id cand.id ||
+        prev.canonicalTys == cand.canonicalTys ||
+        (prev.isExternalOrPublic && cand.isExternalOrPublic && prev.abiParamTys == cand.abiParamTys))
+  match matchIdx? with
+  | none => effective.push cand
+  | some idx =>
+      if !effective[idx]!.implemented && cand.implemented then
+        effective.set! idx cand
+      else
+        effective
+
+/-- Select one root from `contract`'s C3 inheritance hierarchy, supporting explicit
+Solidity/canonical ABI signatures and rejecting ambiguous bare overloaded names with a
+located diagnostic. -/
+private def selectRootWithAbi (entry contract functionName : String) (written : Array String) :
+    M (Nat × String × Json × Array String × Array String) := do
+  let env ← get
+  let mut effective : Array RootCandidate := #[]
+  for cid in env.linearizedBases do
+    for id in env.contractFuns.find? cid |>.getD #[] do
+      let some fn := env.funs.find? id | continue
+      if optStr fn "kind" == some "constructor" then continue
+      let name ← mStr (← mField fn "name")
+      unless name == functionName do continue
+      let cand ← candidateFromFunction env id fn
+      effective := insertEffectiveCandidate env effective cand
+    for id in env.contractPublicVars.find? cid |>.getD #[] do
+      let some varDecl := env.stateVars.find? id | continue
+      let name ← mStr (← mField varDecl "name")
+      unless name == functionName do continue
+      let cand ← candidateFromPublicVar env id varDecl
+      effective := insertEffectiveCandidate env effective cand
+  let described := effective.map fun cand =>
+    s!"{functionName}({String.intercalate ", " cand.canonicalTys.toList})"
+  if written == #["*"] then
+    if effective.size == 0 then
+      throwError "no function {contract}.{functionName}; candidates: {described}"
+    if effective.size > 1 then
+      let first := effective[0]!
+      let rootFile := env.nodeFile.find? first.id |>.getD entry
+      modify fun e => { e with currentFile := rootFile }
+      failAt first.fn s!"ambiguous function {contract}.{functionName}; qualify the parameter types: {described}"
+    let cand := effective[0]!
+    unless cand.implemented do throwError "function is not implemented"
+    return (cand.id, functionName, cand.fn, cand.tys, cand.abiParamTys)
+  let mut hits : Array RootCandidate := #[]
+  for cand in effective do
+    if cand.tys.size == written.size && ((cand.tys.zip cand.abiParamTys).zip written).all
+        (fun ((t, abiT), w) =>
+          typeMatches w t || w.replace " " "" == abiT ||
+            (match env.userValueTypes.find? t with | some u => typeMatches w u | none => false)) then
+      hits := hits.push cand
+  let sig := s!"{contract}.{functionName}({String.intercalate ", " written.toList})"
+  if hits.size == 0 then
+    throwError "no function {sig}; candidates: {described}"
+  if hits.size > 1 then
+    let first := hits[0]!
+    let rootFile := env.nodeFile.find? first.id |>.getD entry
+    modify fun e => { e with currentFile := rootFile }
+    failAt first.fn s!"ambiguous function {sig}; qualify the parameter types"
+  let cand := hits[0]!
+  unless cand.implemented do throwError "function is not implemented"
+  pure (cand.id, functionName, cand.fn, cand.tys, cand.abiParamTys)
+
+/-- Whole-contract root discovery when `solidity_import` lists no explicit `function` clauses:
+collects every C3-resolved external/public function and `public` state variable getter of
+`contract`, failing closed if a special non-selector entrypoint is present. -/
+private def discoverContractRoots (entry contract : String) :
+    M (Array (Nat × String × Json × Array String × Array String)) := do
+  let env ← get
+  let mut effective : Array RootCandidate := #[]
+  for cid in env.linearizedBases do
+    for node in env.contractNodes.find? cid |>.getD #[] do
+      match ← mKind node with
+      | "FunctionDefinition" =>
+          let id ← mNat (← mField node "id")
+          let k := optStr node "kind" |>.getD ""
+          if k == "constructor" then continue
+          unless k == "function" do
+            let rootFile := env.nodeFile.find? id |>.getD entry
+            modify fun e => { e with currentFile := rootFile }
+            failAt node s!"whole-contract import of {contract} does not support {k} entrypoints; list imported functions explicitly"
+          let vis := optStr node "visibility" |>.getD ""
+          unless vis == "external" || vis == "public" do continue
+          let cand ← candidateFromFunction env id node
+          effective := insertEffectiveCandidate env effective cand
+      | "VariableDeclaration" =>
+          let isState := (field? node "stateVariable").bind (·.getBool?.toOption) == some true
+          let isPublic := optStr node "visibility" == some "public"
+          unless isState && isPublic do continue
+          let id ← mNat (← mField node "id")
+          let cand ← candidateFromPublicVar env id node
+          effective := insertEffectiveCandidate env effective cand
+      | _ => pure ()
+  if effective.isEmpty then
+    throwError "contract {contract} has no external or public functions to import"
+  let mut out : Array (Nat × String × Json × Array String × Array String) := #[]
+  for cand in effective do
+    unless cand.implemented do
+      let rootFile := env.nodeFile.find? cand.id |>.getD entry
+      modify fun e => { e with currentFile := rootFile }
+      failAt cand.fn s!"function {contract}.{cand.name} has no body"
+    out := out.push (cand.id, cand.name, cand.fn, cand.tys, cand.abiParamTys)
+  pure out
+
 private structure CandidateFn where
   id : Nat
   fn : Json
@@ -26508,39 +26714,56 @@ private def importSlice
     let tagged := item.setObjVal! transientLayoutKey (.bool true)
     env := { env with layoutItems := env.layoutItems.insert label tagged }
   let mut specs : Array FunctionSpec := #[]
+  let mut specsByRoot : Array (Nat × FunctionSpec) := #[]
   let mut projections : Array ParamProjection := #[]
   let mut signatures : Array Json := #[]
   let mut rootIds : Array Nat := #[]
-  -- Names of the roots selected so far. Unlike `specs`, this is never rolled
-  -- back by the per-root recovery point, so the name collision check below does
-  -- not depend on whether an earlier root was unsupported (or on root order).
-  -- With `collectUnsupported` off it equals `specs.map (·.name)` here.
-  let mut rootNames : Array String := #[]
-  let mut unsupportedRoots : Array (String × List UnsupportedConstruct) := #[]
+  let mut seenSelectors : Array (Nat × String) := #[]
+  let mut unsupportedRoots : Array (Nat × List UnsupportedConstruct) := #[]
   -- Shortcuts each importable root's model uses (`Env.rootShortcuts` after its lowering).
-  let mut rootShortcuts : Array (String × List ShortcutUse) := #[]
+  let mut rootShortcuts : Array (Nat × List ShortcutUse) := #[]
   -- Linked library calls each importable root's model inlines (`Env.rootLinkedLibraryCalls`).
-  let mut rootLinkedLibraryCalls : Array (String × List LinkedLibraryCall) := #[]
+  let mut rootLinkedLibraryCalls : Array (Nat × List LinkedLibraryCall) := #[]
   if profile.collectUnsupported then
     let pending ← IO.mkRef (none : Option (String × UnsupportedConstruct × Array Nat))
     let recorded ← IO.mkRef (#[] : Array UnsupportedConstruct)
     let skippedDecls ← IO.mkRef (#[] : Array (Nat × String))
     let sink : UnsupportedSink := { pending, recorded, skippedDecls }
     env := { env with unsupportedSink := some sink }
-  for (functionName, written) in roots do
-    let (fn, paramTys) ← (selectFunction contract functionName written).run' env
+  let rawRoots ←
+    if roots.isEmpty then
+      (discoverContractRoots entry contract).run' env
+    else do
+      let mut out : Array (Nat × String × Json × Array String × Array String) := #[]
+      for (functionName, written) in roots do
+        out := out.push (← (selectRootWithAbi entry contract functionName written).run' env)
+      pure out
+  for (rootId, functionName, fn, paramTys, abiParamTys) in rawRoots do
+    let rootFile := env.nodeFile.find? rootId |>.getD entry
+    if rootIds.contains rootId then
+      let sigText := s!"{contract}.{functionName}({String.intercalate ", " (paramTys.map sourceTypeName).toList})"
+      (failAt fn s!"function {sigText} is imported twice").run' { env with currentFile := rootFile }
+    rootIds := rootIds.push rootId
+    if let some selHex := optStr fn "functionSelector" then
+      let some sel := parseSelectorHex? selHex
+        | throwError "invalid solc functionSelector {selHex}"
+      let abiSig := s!"{functionName}({String.intercalate "," abiParamTys.toList})"
+      if let some (_, prevSig) := seenSelectors.find? (·.1 == sel) then
+        (failAt fn s!"selector collision between {contract}.{prevSig} and {contract}.{abiSig}").run'
+          { env with currentFile := rootFile }
+      seenSelectors := seenSelectors.push (sel, abiSig)
+  let isOverloaded (name : String) : Bool := (rawRoots.filter (fun r => r.2.1 == name)).size > 1
+  let resolvedRoots := rawRoots.map fun (rootId, functionName, fn, paramTys, abiParamTys) =>
+    let rootLabel :=
+      if isOverloaded functionName then
+        s!"{functionName}({String.intercalate "," abiParamTys.toList})"
+      else
+        functionName
+    (rootId, functionName, rootLabel, fn, paramTys)
+  for (rootId, functionName, rootLabel, fn, paramTys) in resolvedRoots do
     -- ABI coder v1 cleans scalar words instead of the generic loader's v2 validation.
     let legacyScalarPrelude := !strictAbi && paramTys.any fun ty =>
       (paramType ty).any (fun p => !isFullWordYulScalar p)
-    let rootId ← flexNat (← field fn "id")
-    if rootIds.contains rootId then throwError "function {contract}.{functionName} is imported twice"
-    -- A collision is an error in the root list, not an unsupported construct:
-    -- like `imported twice`, it is rejected in survey mode too.
-    if rootNames.contains functionName then
-      let rootFile := env.nodeFile.find? rootId |>.getD entry
-      (failAt fn s!"root function name collision: {contract}.{functionName}; import overloaded roots in separate slices").run' { env with currentFile := rootFile }
-    rootIds := rootIds.push rootId
-    rootNames := rootNames.push functionName
     signatures := signatures.push (Json.mkObj
       [("function", Json.str functionName), ("parameterTypes", Json.arr (paramTys.map Json.str))])
     let rootFile := env.nodeFile.find? rootId |>.getD entry
@@ -26549,6 +26772,7 @@ private def importSlice
     -- projections), so it contributes nothing to the model or the closure.
     let envBefore := env
     let specsBefore := specs
+    let specsByRootBefore := specsByRoot
     let projectionsBefore := projections
     let rootShortcutsBefore := rootShortcuts
     let rootLinkedLibraryCallsBefore := rootLinkedLibraryCalls
@@ -26828,7 +27052,7 @@ private def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
-      specs := specs.push
+      let spec : FunctionSpec :=
         { name := functionName, params := modelParams.toList, returnType := none,
           returns := returns.toList, isView, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
@@ -26900,9 +27124,20 @@ private def importSlice
                 "same library source, for example by checking the linked account's runtime " ++
                 "code against solc's deployedBytecode of the library. Assumed, not checked."
               proofStatus := .assumed }]) }
-      rootShortcuts := rootShortcuts.push (functionName, env.rootShortcuts.toList)
+      if let some selHex := optStr fn "functionSelector" then
+        let some expectedSel := parseSelectorHex? selHex
+          | throwError "invalid solc functionSelector {selHex}"
+        let actualSel := (KeccakEngine.keccak256_selector (functionSignature spec)).toNat
+        unless actualSel == expectedSel do
+          throwError "internal: model signature {functionSignature spec} has selector {actualSel}, solc expected {expectedSel}"
+      if isOverloaded functionName then
+        unless functionSignature spec == rootLabel do
+          throwError "internal: overloaded root label {rootLabel} differs from model signature {functionSignature spec}"
+      specs := specs.push spec
+      specsByRoot := specsByRoot.push (rootId, spec)
+      rootShortcuts := rootShortcuts.push (rootId, env.rootShortcuts.toList)
       rootLinkedLibraryCalls :=
-        rootLinkedLibraryCalls.push (functionName, env.rootLinkedLibraryCalls.toList)
+        rootLinkedLibraryCalls.push (rootId, env.rootLinkedLibraryCalls.toList)
       for proj in env.projections do
         let ignored :=
           match env.mems.toList.find? (fun pair => pair.2.param == proj.parameter) with
@@ -26911,7 +27146,7 @@ private def importSlice
               then none else some pair.1
           | none => #[]
         projections := projections.push
-          { function := functionName, parameter := proj.parameter, member := proj.member,
+          { function := rootLabel, parameter := proj.parameter, member := proj.member,
             structName := proj.structName, headWord := proj.headWord, modelParam := proj.modelParam,
             ignoredMembers := ignored.toList }
     catch e =>
@@ -26924,6 +27159,7 @@ private def importSlice
       unless found.isEmpty do
         env := envBefore
         specs := specsBefore
+        specsByRoot := specsByRootBefore
         projections := projectionsBefore
         rootShortcuts := rootShortcutsBefore
         rootLinkedLibraryCalls := rootLinkedLibraryCallsBefore
@@ -26932,7 +27168,7 @@ private def importSlice
         let ordered := found.mergeSort fun x y =>
           x.file < y.file || (x.file == y.file &&
             (x.line < y.line || (x.line == y.line && x.column <= y.column)))
-        unsupportedRoots := unsupportedRoots.push (functionName, ordered.eraseDups)
+        unsupportedRoots := unsupportedRoots.push (rootId, ordered.eraseDups)
   let mut fields : Array (Nat × Field) := #[]
   for name in env.referenced do
     let some info := env.fieldsByName.find? name | throwError "missing field {name}"
@@ -27038,18 +27274,18 @@ private def importSlice
   let digest := sha256Hex digestInput.compress.toUTF8
   let report : ImportReport :=
     { importerVersion, solcLongVersion := release.longVersion, solcSha256 := solcSha, settingsJson := settings.compress,
-      sourceDigest := digest, contract, roots := (roots.map (·.1)).toList,
-      functions := roots.toList.filterMap fun (functionName, _) =>
-        match unsupportedRoots.find? (·.1 == functionName) with
+      sourceDigest := digest, contract, roots := (resolvedRoots.map (fun r => r.2.2.1)).toList,
+      functions := resolvedRoots.toList.filterMap fun (rootId, _, rootLabel, _, _) =>
+        match unsupportedRoots.find? (·.1 == rootId) with
         | some (_, constructs) =>
-            some { function := functionName, denoteCovered := false,
+            some { function := rootLabel, denoteCovered := false,
                    compilerProof := .unavailable noCompilerProofReason, unsupported := constructs }
-        | none => (specs.find? (·.name == functionName)).map fun f =>
-            { function := f.name, denoteCovered := executableStmtListCovered f.body,
+        | none => (specsByRoot.find? (·.1 == rootId)).map fun (_, f) =>
+            { function := rootLabel, denoteCovered := executableStmtListCovered f.body,
               compilerProof := .unavailable noCompilerProofReason,
-              shortcuts := (rootShortcuts.find? (·.1 == functionName)).map (·.2) |>.getD [],
+              shortcuts := (rootShortcuts.find? (·.1 == rootId)).map (·.2) |>.getD [],
               linkedLibraryCalls :=
-                (rootLinkedLibraryCalls.find? (·.1 == functionName)).map (·.2) |>.getD [] },
+                (rootLinkedLibraryCalls.find? (·.1 == rootId)).map (·.2) |>.getD [] },
       includedFunctions := (env.included.map FnRec.toImported).toList,
       excludedFunctions := (sortedExcluded.map FnRec.toImported).toList,
       projections := projections.toList, storageFields := env.referenced.toList,
@@ -27069,13 +27305,19 @@ macro_rules
     let fields : Syntax.TSepArray `Lean.Parser.Term.structInstField ", " := fields.getElems
     `(def $id : Compiler.CompilationModel.SolidityImport.Profile := { $fields:structInstField,* })
 
-/-- `function name(T₁, …, Tₙ)`: a function to import, with its Solidity parameter types. -/
-syntax solidityRoot := &"function" ident "(" ident,* ")"
+declare_syntax_cat solidityParamType
+syntax ident : solidityParamType
+syntax "(" solidityParamType,* ")" : solidityParamType
+syntax solidityParamType "[" (num)? "]" : solidityParamType
 
-/-- Import Solidity functions as a `CompilationModel`; see the module docstring. -/
+/-- `function name(T₁, …, Tₙ)` or `function name`: a function to import. -/
+syntax solidityRoot := &"function" ident ("(" solidityParamType,* ")")?
+
+/-- Import Solidity functions as a `CompilationModel`; omitting `function` clauses
+imports all external/public entry points of `contract`. -/
 syntax (name := solidityImportCmd)
   "solidity_import " ident &"from" str &"entry" str " using " term:max
-  &"contract" ident (ppLine solidityRoot)+ : command
+  &"contract" ident (ppLine solidityRoot)* : command
 
 private unsafe def evalProfileUnsafe (stx : Term) : TermElabM Profile := do
   let e ← Term.elabTermEnsuringType stx (mkConst ``Profile)
@@ -27190,6 +27432,12 @@ private def elabStorageAccessors (ns : Name) (model : CompilationModel) (report 
       names := name :: valName :: names
   pure names
 
+private def overloadedAccessorName (fn : FunctionSpec) : String :=
+  let suffix := match fn.params.map (fun p => paramTypeToSolidityString p.ty) with
+    | [] => "0"
+    | parts => String.intercalate "_" parts
+  s!"{fn.name}__{suffix}"
+
 private def elabFunctionCalls (ns : Name) (model : CompilationModel) : CommandElabM (List Name) := do
   let mut names := []
   for fn in model.functions do
@@ -27214,17 +27462,35 @@ private def elabFunctionCalls (ns : Name) (model : CompilationModel) : CommandEl
       | [] => `(())
       | [x] => pure x
       | x :: xs => `(($x, $(xs.toArray),*))
-    let name := ns ++ Name.mkSimple fn.name
-    let doc := docComment s!"Call `{fn.name}` on the imported model in `{world.getId}`; `none` means it reverts. "
+    let isOverloaded := (model.functions.filter (·.name == fn.name)).length > 1
+    let accessorLocalName := if isOverloaded then overloadedAccessorName fn else fn.name
+    let lookupKey := if isOverloaded then functionSignature fn else fn.name
+    let name := ns ++ Name.mkSimple accessorLocalName
+    let doc := docComment s!"Call `{lookupKey}` on the imported model in `{world.getId}`; `none` means it reverts. "
     elabCommand (← `($doc:docComment def $(mkIdent (`_root_ ++ name))
         ($oracle : Compiler.CompilationModel.Denote.DenoteOracle) ($world : Verity.ContractState)
         $binders* : Option $resultTy :=
       match Compiler.CompilationModel.SolidityImport.runFunction $oracle $(mkIdent (`_root_ ++ ns ++ `model))
-          $(quote fn.name) $world [$args,*] with
+          $(quote lookupKey) $world [$args,*] with
       | some [$words,*] => some $result
       | _ => none))
     names := name :: names
   pure names
+
+private def renderSolidityParamType : Nat → Syntax → CommandElabM String
+  | 0, _ => throwUnsupportedSyntax
+  | fuel + 1, stx =>
+      match stx with
+      | `(solidityParamType| $id:ident) =>
+          pure (id.getId.toString (escape := false))
+      | `(solidityParamType| ( $tys,* )) => do
+          let parts ← tys.getElems.mapM (fun elem => renderSolidityParamType fuel elem.raw)
+          pure ("(" ++ String.intercalate "," parts.toList ++ ")")
+      | `(solidityParamType| $base:solidityParamType [ ]) => do
+          pure ((← renderSolidityParamType fuel base.raw) ++ "[]")
+      | `(solidityParamType| $base:solidityParamType [ $n:num ]) => do
+          pure ((← renderSolidityParamType fuel base.raw) ++ "[" ++ toString n.getNat ++ "]")
+      | _ => throwUnsupportedSyntax
 
 @[command_elab solidityImportCmd]
 def elabSolidityImport : CommandElab := fun stx => do
@@ -27238,8 +27504,13 @@ def elabSolidityImport : CommandElab := fun stx => do
     let profile ← liftTermElabM <| evalProfile prof
     discard <| liftTermElabM <| resolveSolcRelease profile
     let roots ← roots.mapM fun root => do
-      let `(solidityRoot| function $fn ( $tys,* )) := root | throwUnsupportedSyntax
-      pure (fn.getId.toString (escape := false), tys.getElems.map (·.getId.toString (escape := false)))
+      match root with
+      | `(solidityRoot| function $fn ( $tys,* )) =>
+          let rendered ← tys.getElems.mapM (fun elem => renderSolidityParamType 32 elem.raw)
+          pure (fn.getId.toString (escape := false), rendered)
+      | `(solidityRoot| function $fn) =>
+          pure (fn.getId.toString (escape := false), #["*"])
+      | _ => throwUnsupportedSyntax
     let pkg ← packageRoot
     let project := if root.getString.startsWith "/" then
       System.FilePath.mk root.getString else pkg / root.getString

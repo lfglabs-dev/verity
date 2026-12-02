@@ -519,6 +519,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-encoding-arg-super-revert-guard",
                    "import-storage-struct-param-slot-top",
                    "import-storage-struct-param-slot-keyed",
+                   "sequence-overloaded-first-candidate",
+                   "import-overloaded-inheritance-override-dedup",
                    "import-storage-pointer-mapping-helper-slot",
                    'import-mapping-layout',
                    'import-mapping-read-one',

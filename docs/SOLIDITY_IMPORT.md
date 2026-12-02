@@ -89,7 +89,13 @@ solidity_import example from "Contracts/SolidityImportSmoke" entry "Slice.sol" u
   up to `"prague"`) and 0.8.26 (up to `"cancun"`) serve sources whose pragma
   pins them. 0.8.10 requires `viaIR := false` and `evmVersion` up to
   `"london"`; the experimental 0.7.6 boundary is described below.
-- Each `function` clause selects one root by name and Solidity parameter types.
+- Each `function` clause selects one root by name and Solidity parameter types
+  (or canonical ABI tuple types such as `(uint256, address)`), and omitting all
+  `function` clauses imports every C3-resolved external/public function and
+  `public` state variable getter of `contract` together, including overloaded
+  entry points with distinct 4-byte selectors. A bare `function name` clause is
+  accepted only when `name` is unambiguous; listing the same overload twice or
+  omitting types on an overloaded name fails closed with a located diagnostic.
   A struct may be qualified (`IMidnight.Market`). Roots are lowered
   independently and share one field list.
 
@@ -101,10 +107,15 @@ It also defines typed accessors for specifications, with Solidity types
 (`UIntN n`, `Uint256`, `Address`, `BytesN 32`, `Bool`):
 
 - Function accessors are generated only when every parameter and return type
-  has a scalar Lean representation. Tuple and array signatures do not receive
-  these accessors; use the full model with the public Denote entry point and
-  matching raw calldata for composite ABI execution. No synthetic
-  `m_maturity` argument is generated.
+  has a scalar Lean representation. Non-overloaded entry points keep their
+  exact Solidity identifier (`example.transfer`), while overloaded entry points
+  imported in the same slice receive deterministic parameter-disambiguated
+  accessor names (`example.credit__address_uint256`,
+  `example.credit__address_uint256_uint256`) while preserving each overload's
+  exact 4-byte Solidity selector in `example.model`. Tuple and array signatures
+  do not receive these accessors; use the full model with the public Denote
+  entry point and matching raw calldata for composite ABI execution. No
+  synthetic `m_maturity` argument is generated.
 - `example.position.credit oracle world id user : UIntN 128` reads
   `position[id][user].credit` with the imported layout (solc's slot, word
   offset and packing); `example.position.credit_val` states that its value is

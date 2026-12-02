@@ -62,6 +62,22 @@ def check : IO Unit := do
       { name := name, params := [], returnType := none, body := [.stop] }] }
     accepts special "transfer" 0xa9059cbb
     rejects special (input name 0) s!"model function must resolve uniquely: {name}"
+  -- Overloaded external entry points share `name` and resolve uniquely by 4-byte selector
+  -- (accepting either the bare Solidity identifier or the canonical signature).
+  let overloaded : CompilationModel :=
+    { model with functions := model.functions ++ [
+        { name := "transfer",
+          params := [{ name := "to", ty := .address }, { name := "amount", ty := .uint256 },
+                     { name := "data", ty := .bytes }],
+          abiDecoding := .explicitPrelude,
+          returnType := none,
+          body := [.stop] }] }
+  accepts overloaded "transfer" 0xa9059cbb
+  accepts overloaded "transfer(address,uint256)" 0xa9059cbb
+  accepts overloaded "transfer" 0xbe45fd62
+  accepts overloaded "transfer(address,uint256,bytes)" 0xbe45fd62
+  rejects overloaded (input "transfer(address,uint256)" 0xbe45fd62)
+    "source calldata selector differs from model function"
   IO.println "selector identity checks passed"
 
 end SolidityImportSmoke.SelectorIdentityChecks

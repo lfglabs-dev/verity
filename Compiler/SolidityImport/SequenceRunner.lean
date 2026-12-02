@@ -253,15 +253,17 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     if ident.isEmpty || ids.contains ident then throw "nonempty unique model transaction ids required"
     ids := ident :: ids
     let name ← transaction.getObjValAs? String "function"
-    let candidates := externalFns.filter (·.name == name)
-    let [fn] := candidates | throw s!"model function must resolve uniquely: {name}"
+    let candidates := externalFns.filter fun fn =>
+      fn.name == name || functionSignature fn == name
+    if candidates.isEmpty then throw s!"model function must resolve uniquely: {name}"
     let args ← (← (← transaction.getObjVal? "args").getArr?).toList.mapM word
     let selector ← getWord transaction "selector"
     unless selector < 2^32 do throw "model selector exceeds four bytes"
     let [selected] := dispatch.filter (fun entry => entry.2 == selector)
       | throw "source calldata selector does not resolve to a model function"
-    unless selected.1.name == name do
+    unless selected.1.name == name || functionSignature selected.1 == name do
       throw "source calldata selector differs from model function"
+    let fn := selected.1
     let sender ← getWord transaction "sender"
     unless sender < 2^160 do throw "model sender exceeds address width"
     let target ← getWord transaction "target"

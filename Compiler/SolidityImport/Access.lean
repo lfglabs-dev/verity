@@ -1,4 +1,5 @@
 import Compiler.SolidityImport.Coverage
+import Compiler.CompilationModel.AbiHelpers
 import Verity.Core.NarrowTypes
 import Verity.Core.Address
 
@@ -38,13 +39,20 @@ instance : Word Bool := ⟨fun b => if b then 1 else 0, fun n => n != 0⟩
 @[simp] theorem ofWord_int256 (n : Nat) : (Word.ofWord n : Int256) = Int256.ofUint256 (Uint256.ofNat n) := rfl
 @[simp] theorem ofWord_uintN (n : Nat) : (Word.ofWord n : UIntN bits) = UIntN.ofNat bits n := rfl
 
-/-- Body of the function `name` in `model`; `[]` if there is none. -/
+/-- Body of the function `name` (or canonical Solidity signature `name(...)` for an
+overloaded entry point) in `model`; `[]` if there is none or if a bare name is
+ambiguous across multiple overloads. -/
 def functionBody (model : CompilationModel) (name : String) : List Stmt :=
-  go model.functions
+  if name.contains '(' then
+    goSig model.functions
+  else
+    match model.functions.filter (·.name == name) with
+    | [fn] => fn.body
+    | _ => []
 where
-  go : List FunctionSpec → List Stmt
+  goSig : List FunctionSpec → List Stmt
     | [] => []
-    | fn :: rest => if fn.name = name then fn.body else go rest
+    | fn :: rest => if functionSignature fn = name then fn.body else goSig rest
 
 /-- Run the function `name` of an imported model in `world` with the given
 argument words; `none` means it reverted. -/

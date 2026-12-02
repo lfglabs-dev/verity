@@ -164,21 +164,18 @@ solidity_import strictModifier from "Contracts/SolidityImportSmoke"
 #guard toString (repr surveyedModifier.model) == toString (repr strictModifier.model)
 #guard surveyedModifier.report == strictModifier.report
 
-/-! Two roots with the same name (the overloads `pick(uint256)`, whose body is
-unsupported, and `pick(address)`) are a root list error. The survey rejects
-them as the flag-off import does, in either order: an unsupported earlier root
-is rolled back, but its name still counts. -/
+/-! Two distinct overloads (`pick(uint256)` with an unsupported `do`-`while`
+body, and `pick(address)` which is importable) survey independently in either
+order under `#3052`, disambiguated by canonical signature. Duplicate roots
+(`pick(uint256)` listed twice) and ambiguous bare `function pick` remain root
+list errors and reject in survey mode as in strict mode. -/
 
 /--
-error: CollectUnsupportedRootBoundary.sol:13:5: FunctionDefinition: [solidity-import:unsupported] root function name collision: CollectUnsupportedRootBoundary.pick; import overloaded roots in separate slices
-closure:
-function pick(address) external view returns (uint256) {
-        return total;
-    }
+warning: collectUnsupported: 1 of 2 roots unsupported; no model, theorem or accessor is emitted, and an unsupported root proves nothing
+status pick(uint256) unsupported constructs 1 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)
+  CollectUnsupportedRootBoundary.sol:9:9 DoWhileStatement: unsupported statement DoWhileStatement (closure CollectUnsupportedRootBoundary.pick)
 -/
--- `lax`: the closure line is empty here (the rolled-back `pick(uint256)` left
--- no call stack), and `#guard_msgs` would otherwise need a trailing space.
-#guard_msgs (whitespace := lax) in
+#guard_msgs in
 solidity_import pickedUnsupportedFirst from "Contracts/SolidityImportSmoke"
   entry "CollectUnsupportedRootBoundary.sol"
   using survey
@@ -186,12 +183,15 @@ solidity_import pickedUnsupportedFirst from "Contracts/SolidityImportSmoke"
   function pick(uint256)
   function pick(address)
 
+#guard pickedUnsupportedFirst.report.roots == ["pick(uint256)", "pick(address)"]
+#guard pickedUnsupportedFirst.report.functions.map (fun f => (f.function, f.denoteCovered)) ==
+  [("pick(uint256)", false), ("pick(address)", true)]
+#guard pickedUnsupportedFirst.report.includedFunctions.map (·.name) == ["pick"]
+
 /--
-error: CollectUnsupportedRootBoundary.sol:8:5: FunctionDefinition: [solidity-import:unsupported] root function name collision: CollectUnsupportedRootBoundary.pick; import overloaded roots in separate slices
-closure: CollectUnsupportedRootBoundary.pick
-function pick(uint256 x) external returns (uint256) {
-        do { x += 1; } while (x < 10);
-        total = x;
+warning: collectUnsupported: 1 of 2 roots unsupported; no model, theorem or accessor is emitted, and an unsupported root proves nothing
+status pick(uint256) unsupported constructs 1 denoteCovered false compilerProof unavailable (the importer builds no SupportedSpec witness; compiled code is only tested by A/B/C)
+  CollectUnsupportedRootBoundary.sol:9:9 DoWhileStatement: unsupported statement DoWhileStatement (closure CollectUnsupportedRootBoundary.pick)
 -/
 #guard_msgs in
 solidity_import pickedSupportedFirst from "Contracts/SolidityImportSmoke"
@@ -201,12 +201,13 @@ solidity_import pickedSupportedFirst from "Contracts/SolidityImportSmoke"
   function pick(address)
   function pick(uint256)
 
+#guard pickedSupportedFirst.report.functions.map (fun f => (f.function, f.denoteCovered)) ==
+  [("pick(address)", true), ("pick(uint256)", false)]
+
 /--
-error: CollectUnsupportedRootBoundary.sol:8:5: FunctionDefinition: [solidity-import:unsupported] root function name collision: CollectUnsupportedRootBoundary.pick; import overloaded roots in separate slices
+error: CollectUnsupportedRootBoundary.sol:9:9: DoWhileStatement: [solidity-import:unsupported] unsupported statement DoWhileStatement
 closure: CollectUnsupportedRootBoundary.pick
-function pick(uint256 x) external returns (uint256) {
-        do { x += 1; } while (x < 10);
-        total = x;
+do { x += 1; } while (x < 10);
 -/
 #guard_msgs in
 solidity_import pickedStrict from "Contracts/SolidityImportSmoke"
@@ -215,6 +216,35 @@ solidity_import pickedStrict from "Contracts/SolidityImportSmoke"
   contract CollectUnsupportedRootBoundary
   function pick(address)
   function pick(uint256)
+
+/--
+error: CollectUnsupportedRootBoundary.sol:8:5: FunctionDefinition: [solidity-import:unsupported] function CollectUnsupportedRootBoundary.pick(uint256) is imported twice
+closure:
+function pick(uint256 x) external returns (uint256) {
+        do { x += 1; } while (x < 10);
+        total = x;
+-/
+#guard_msgs (whitespace := lax) in
+solidity_import pickedDuplicateSurvey from "Contracts/SolidityImportSmoke"
+  entry "CollectUnsupportedRootBoundary.sol"
+  using survey
+  contract CollectUnsupportedRootBoundary
+  function pick(uint256)
+  function pick(uint256)
+
+/--
+error: CollectUnsupportedRootBoundary.sol:8:5: FunctionDefinition: [solidity-import:unsupported] ambiguous function CollectUnsupportedRootBoundary.pick; qualify the parameter types: #[pick(uint256), pick(address)]
+closure:
+function pick(uint256 x) external returns (uint256) {
+        do { x += 1; } while (x < 10);
+        total = x;
+-/
+#guard_msgs (whitespace := lax) in
+solidity_import pickedAmbiguousBareSurvey from "Contracts/SolidityImportSmoke"
+  entry "CollectUnsupportedRootBoundary.sol"
+  using survey
+  contract CollectUnsupportedRootBoundary
+  function pick
 
 /-! A failure at the root boundary (an unsupported parameter or return type)
 gives exactly one entry for the root: its body, which also has an unsupported
