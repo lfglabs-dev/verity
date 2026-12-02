@@ -26,6 +26,7 @@ verity_contract InterfaceBytesCallSmoke where
     interface ISafe where
       function execTransactionFromModuleReturnData(Address, Uint256, Bytes, Uint8) returns (Tuple [Bool, Bytes])
       function notify(Bytes)
+      function notifyView(Bytes) view
     end
 
   -- A forwarded `Bytes` parameter, on a view method with one static return.
@@ -92,6 +93,10 @@ verity_contract InterfaceBytesCallSmoke where
   -- A method without returns.
   function reentrancy_trusted notifyVia (safe : ISafe, data : Bytes) : Unit := do
     safe.notify data
+
+  -- A `view` method without returns (`staticcall` with pre-call `extcodesize > 0`, #3015).
+  function view notifyViewVia (safe : ISafe, data : Bytes) : Unit := do
+    safe.notifyView data
 
 /-! ### `abiCallBytes` is Solidity's encoding
 
@@ -263,5 +268,31 @@ private def innerFailureReason : List Nat := (List.range 33).map fun i => (0xd1 
         [abiCallBytes 0x5229073f [.word 0xbb, .word 0,
           .bytes (byteArrayOfValues (hexBytes pairSwapCalldataHex)), .word 0]]
   | .revert _ _ => false
+
+-- Void ABI-frame calls (`notifyVia`, `notifyViewVia`) revert with empty data when the target
+-- has no code (`codeSize = 0`) without journaling a call, and succeed when code is present (#3015).
+private def codedSafeState : ContractState :=
+  { Verity.defaultState with codeSize := fun a => if a = 0x5afe then 1 else 0 }
+
+#guard
+  match InterfaceBytesCallSmoke.notifyVia ExecutableCallContext.stub
+      (Verity.wordToAddress 0x5afe) (byteArrayOfValues [1, 2]) Verity.defaultState,
+    InterfaceBytesCallSmoke.notifyViewVia ExecutableCallContext.stub
+      (Verity.wordToAddress 0x5afe) (byteArrayOfValues [1, 2]) Verity.defaultState with
+  | .revert p1 s1, .revert p2 s2 =>
+      p1.encode == [] && p2.encode == [] && s1.calls.isEmpty && s2.calls.isEmpty
+  | _, _ => false
+
+#guard
+  match InterfaceBytesCallSmoke.notifyVia ExecutableCallContext.stub
+      (Verity.wordToAddress 0x5afe) (byteArrayOfValues [1, 2]) codedSafeState,
+    InterfaceBytesCallSmoke.notifyViewVia ExecutableCallContext.stub
+      (Verity.wordToAddress 0x5afe) (byteArrayOfValues [1, 2]) codedSafeState with
+  | .success () s1, .success () s2 =>
+      s1.calls.map (·.kind) == [.call] &&
+        s2.calls.map (·.kind) == [.staticcall] &&
+        s1.calls.map (·.calldata) == [abiCallBytes 0xf353c3bc [.bytes (byteArrayOfValues [1, 2])]] &&
+        s2.calls.map (·.calldata) == [abiCallBytes 0x279e684a [.bytes (byteArrayOfValues [1, 2])]]
+  | _, _ => false
 
 end Contracts.Smoke

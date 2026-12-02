@@ -1257,23 +1257,82 @@ def externalStaticCallEffectWordsResolved (name : String) (args : List Uint256)
 
 def externalCallEffectWordsTo (name : String) (target : Address)
     (args : List Uint256) (adv : AdversaryModel := .stub) (siteId : Nat := 0) :
-    Contract Unit :=
-  Verity.bind (commonExternalCall adv
-      (linkedCallSite name args 0 .call target.toNat 0 [] siteId)) fun result =>
-    match result with
-    | .success _ => pure ()
-    | .failure data | .revert data => fun state =>
-        ContractResult.revert (failedCallPayload state data) state
+    Contract Unit := fun state =>
+  if state.codeSize target.toNat = 0 then
+    ContractResult.revert .empty state
+  else
+    match (commonExternalCall adv
+        (linkedCallSite name args 0 .call target.toNat 0 [] siteId)).run state with
+    | .success (.success _) post => ContractResult.success () post
+    | .success (.failure data) post | .success (.revert data) post =>
+        ContractResult.revert (failedCallPayload post data) state
+    | .revert message _ => ContractResult.revert message state
 
 def externalStaticCallEffectWordsTo (name : String) (target : Address)
     (args : List Uint256) (adv : AdversaryModel := .stub) (siteId : Nat := 0) :
-    Contract Unit :=
-  Verity.bind (commonExternalCall adv
-      (linkedCallSite name args 0 .staticcall target.toNat 0 [] siteId)) fun result =>
-    match result with
-    | .success _ => pure ()
-    | .failure data | .revert data => fun state =>
-        ContractResult.revert (failedCallPayload state data) state
+    Contract Unit := fun state =>
+  if state.codeSize target.toNat = 0 then
+    ContractResult.revert .empty state
+  else
+    match (commonExternalCall adv
+        (linkedCallSite name args 0 .staticcall target.toNat 0 [] siteId)).run state with
+    | .success (.success _) post => ContractResult.success () post
+    | .success (.failure data) post | .success (.revert data) post =>
+        ContractResult.revert (failedCallPayload post data) state
+    | .revert message _ => ContractResult.revert message state
+
+@[simp] theorem externalCallEffectWordsTo_no_code_reverts (name : String) (target : Address)
+    (args : List Uint256) (adv : AdversaryModel) (siteId : Nat) (s : ContractState)
+    (hcode : s.codeSize target.toNat = 0) :
+    externalCallEffectWordsTo name target args adv siteId s = .revert .empty s := by
+  simp [externalCallEffectWordsTo, hcode]
+
+@[simp] theorem externalStaticCallEffectWordsTo_no_code_reverts (name : String) (target : Address)
+    (args : List Uint256) (adv : AdversaryModel) (siteId : Nat) (s : ContractState)
+    (hcode : s.codeSize target.toNat = 0) :
+    externalStaticCallEffectWordsTo name target args adv siteId s = .revert .empty s := by
+  simp [externalStaticCallEffectWordsTo, hcode]
+
+theorem externalCallEffectWordsTo_code_of_success (name : String) (target : Address)
+    (args : List Uint256) (adv : AdversaryModel) (siteId : Nat) (s s' : ContractState)
+    (h : externalCallEffectWordsTo name target args adv siteId s = .success () s') :
+    s.codeSize target.toNat ≠ 0 := by
+  intro hzero
+  rw [externalCallEffectWordsTo_no_code_reverts name target args adv siteId s hzero] at h
+  cases h
+
+theorem externalStaticCallEffectWordsTo_code_of_success (name : String) (target : Address)
+    (args : List Uint256) (adv : AdversaryModel) (siteId : Nat) (s s' : ContractState)
+    (h : externalStaticCallEffectWordsTo name target args adv siteId s = .success () s') :
+    s.codeSize target.toNat ≠ 0 := by
+  intro hzero
+  rw [externalStaticCallEffectWordsTo_no_code_reverts name target args adv siteId s hzero] at h
+  cases h
+
+theorem statePreserving_externalStaticCallEffectWordsTo (name : String) (target : Address)
+    (args : List Uint256) (adv : AdversaryModel) (siteId : Nat) :
+    Verity.Specs.StatePreserving (externalStaticCallEffectWordsTo name target args adv siteId) := by
+  intro s _ s' h
+  unfold externalStaticCallEffectWordsTo at h
+  by_cases hcode : s.codeSize target.toNat = 0
+  · simp [hcode] at h
+  · simp only [hcode, if_false, Contract.run, commonExternalCall_apply,
+      Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
+      Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
+      (show (linkedCallSite name args 0 .staticcall target.toNat 0 [] siteId).kind = .staticcall
+        from rfl)] at h
+    cases hres : adv.result (linkedCallSite name args 0 .staticcall target.toNat 0 [] siteId) s with
+    | failure _ => simp only [hres] at h; cases h
+    | «revert» _ => simp only [hres] at h; cases h
+    | success _ =>
+        simp only [hres] at h
+        injection h with _ hs'
+        subst hs'
+        exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
+
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_externalStaticCallEffectWordsTo _ _ _ _ _)
 
 /-! ### ABI-frame typed-interface calls (`Bytes` arguments, `(Bool, Bytes)` returns)
 
@@ -1384,21 +1443,26 @@ def abiCallSite (name : String) (target : Address) (selector : Nat)
     stubPrefix := [], gas := 0 }
 
 /-- ABI-frame typed call with static word returns (`arity` words, decoded as
-`α`); `arity = 0` is a call without return. A failed call reverts. -/
+`α`); `arity = 0` is a call without return, which reverts with empty data
+before the call when `state.codeSize target.toNat = 0` (#3015). A failed call
+reverts. -/
 def externalCallAbiTo {α : Type} [ExternalResult α]
     (name : String) (target : Address) (selector : Nat) (args : List AbiCallArg)
     (ctx : ExecutableCallContext) (isStatic : Bool := false) (arity : Nat := 1)
     (siteId : Nat := 0) : Contract α := fun state =>
-  match (commonExternalCall ctx.adversary
-      (abiCallSite name target selector args isStatic arity siteId)).run state with
-  | .success (.success returndata) post =>
-      if arity ≤ returndata.length then
-        .success (ExternalResult.fromWords
-          ((returndata.take arity).map Core.Uint256.ofNat)) post
-      else .revert "external call returned malformed data" state
-  | .success (.failure _) _ | .success (.revert _) _ =>
-      .revert "external call failed" state
-  | .revert message _ => .revert message state
+  if arity = 0 ∧ state.codeSize target.toNat = 0 then
+    .revert .empty state
+  else
+    match (commonExternalCall ctx.adversary
+        (abiCallSite name target selector args isStatic arity siteId)).run state with
+    | .success (.success returndata) post =>
+        if arity ≤ returndata.length then
+          .success (ExternalResult.fromWords
+            ((returndata.take arity).map Core.Uint256.ofNat)) post
+        else .revert "external call returned malformed data" state
+    | .success (.failure _) _ | .success (.revert _) _ =>
+        .revert "external call failed" state
+    | .revert message _ => .revert message state
 
 /-- ABI-frame typed call returning Solidity `(bool, bytes)`: the adversary's
 returndata is decoded by `decodeBoolBytes?`; malformed returndata or a failed
@@ -1460,6 +1524,55 @@ theorem externalCallAbiBoolBytesTo_journal
     · cases h
   · cases h
 
+@[simp] theorem externalCallAbiTo_void_no_code_reverts {α : Type} [ExternalResult α]
+    (name : String) (target : Address) (selector : Nat) (args : List AbiCallArg)
+    (ctx : ExecutableCallContext) (isStatic : Bool) (siteId : Nat) (s : ContractState)
+    (hcode : s.codeSize target.toNat = 0) :
+    externalCallAbiTo (α := α) name target selector args ctx isStatic 0 siteId s =
+      .revert .empty s := by
+  simp [externalCallAbiTo, hcode]
+
+theorem externalCallAbiTo_code_of_void_success {α : Type} [ExternalResult α]
+    (name : String) (target : Address) (selector : Nat) (args : List AbiCallArg)
+    (ctx : ExecutableCallContext) (isStatic : Bool) (siteId : Nat)
+    (s s' : ContractState) (v : α)
+    (h : externalCallAbiTo name target selector args ctx isStatic 0 siteId s = .success v s') :
+    s.codeSize target.toNat ≠ 0 := by
+  intro hzero
+  rw [externalCallAbiTo_void_no_code_reverts name target selector args ctx isStatic siteId s hzero]
+    at h
+  cases h
+
+theorem statePreserving_externalCallAbiTo_static {α : Type} [ExternalResult α]
+    (name : String) (target : Address) (selector : Nat) (args : List AbiCallArg)
+    (ctx : ExecutableCallContext) (arity siteId : Nat) :
+    Verity.Specs.StatePreserving
+      (externalCallAbiTo (α := α) name target selector args ctx true arity siteId) := by
+  intro s _ s' h
+  unfold externalCallAbiTo at h
+  by_cases hguard : arity = 0 ∧ s.codeSize target.toNat = 0
+  · simp [hguard] at h
+  · simp only [hguard, if_false, Contract.run, commonExternalCall_apply,
+      Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
+      Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
+      (show (abiCallSite name target selector args true arity siteId).kind = .staticcall
+        from rfl)] at h
+    cases hres : ctx.adversary.result (abiCallSite name target selector args true arity siteId) s with
+    | failure _ => simp only [hres] at h; cases h
+    | «revert» _ => simp only [hres] at h; cases h
+    | success data =>
+        simp only [hres] at h
+        by_cases harity : arity ≤ data.length
+        · simp only [harity, if_true, ContractResult.success.injEq] at h
+          obtain ⟨_, rfl⟩ := h
+          exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
+        · simp only [harity, if_false] at h
+          cases h
+
+macro_rules
+  | `(tactic| state_preserving_step) =>
+    `(tactic| with_reducible exact Contracts.statePreserving_externalCallAbiTo_static _ _ _ _ _ _ _)
+
 /-- A successful `externalCallAbiTo` leaves exactly one new journal entry,
 carrying the ABI bytes of the call and its target. -/
 theorem externalCallAbiTo_journal {α : Type} [ExternalResult α]
@@ -1471,23 +1584,26 @@ theorem externalCallAbiTo_journal {α : Type} [ExternalResult α]
     ∃ entry, s'.calls = s.calls ++ [entry] ∧
       entry.calldata = abiCallBytes selector args ∧ entry.target = target.toNat := by
   unfold externalCallAbiTo at h
-  have hj := abiCallSite_journal ctx.adversary name target selector args isStatic arity siteId s
-  dsimp only at hj
-  revert h
-  generalize hrun : (commonExternalCall ctx.adversary
-    (abiCallSite name target selector args isStatic arity siteId)).run s = r
-  rw [hrun] at hj
-  intro h
-  rcases r with ⟨res, post⟩ | ⟨_, _⟩
-  · rcases res with data | _ | _
-    · by_cases harity : arity ≤ data.length
-      · simp only [harity, if_true, ContractResult.success.injEq] at h
-        obtain ⟨_, rfl⟩ := h
-        exact ⟨_, hj.1, hj.2, rfl⟩
-      · simp [harity] at h
+  by_cases hguard : arity = 0 ∧ s.codeSize target.toNat = 0
+  · simp [hguard] at h
+  · simp only [hguard, if_false] at h
+    have hj := abiCallSite_journal ctx.adversary name target selector args isStatic arity siteId s
+    dsimp only at hj
+    revert h
+    generalize hrun : (commonExternalCall ctx.adversary
+      (abiCallSite name target selector args isStatic arity siteId)).run s = r
+    rw [hrun] at hj
+    intro h
+    rcases r with ⟨res, post⟩ | ⟨_, _⟩
+    · rcases res with data | _ | _
+      · by_cases harity : arity ≤ data.length
+        · simp only [harity, if_true, ContractResult.success.injEq] at h
+          obtain ⟨_, rfl⟩ := h
+          exact ⟨_, hj.1, hj.2, rfl⟩
+        · simp [harity] at h
+      · cases h
+      · cases h
     · cases h
-    · cases h
-  · cases h
 
 /-! ### Faithful responders for `deferred` linked contracts (G15)
 
@@ -1821,14 +1937,15 @@ theorem externalCallContractWordsTo_withLinks_revert {α : Type} [ExternalResult
   rfl
 
 /-- Fidelity of `withLinks` for a state-changing typed call without results
-(`t.mint to amount`): a successful linked hop commits its post state `s'`
-with one journal entry appended. -/
+(`t.mint to amount`) when the target holds deployed code (`s.codeSize target.toNat ≠ 0`):
+a successful linked hop commits its post state `s'` with one journal entry appended. -/
 theorem externalCallEffectWordsTo_withLinks
     (base : AdversaryModel)
     (links : String → Address → Option (List Uint256 → Contract (List Uint256)))
     (name : String) (target : Address) (args : List Uint256) (siteId : Nat)
     (s : ContractState) (body : List Uint256 → Contract (List Uint256))
     (words : List Uint256) (s' : ContractState)
+    (hcode : s.codeSize target.toNat ≠ 0)
     (hlink : links name target = some body)
     (hhop : Contract.hopCall target (body args) s = ContractResult.success words s') :
     (externalCallEffectWordsTo name target args (base.withLinks links) siteId).run s =
@@ -1843,21 +1960,23 @@ theorem externalCallEffectWordsTo_withLinks
           rawReturndata := none } := by
   obtain ⟨hres, htr⟩ := withLinks_call_result base links name target args 0 siteId s body hlink
   simp only [hhop] at hres htr
-  simp only [externalCallEffectWordsTo, Contract.run, Verity.bind, commonExternalCall_apply, hres,
-    Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
+  simp only [externalCallEffectWordsTo, hcode, if_false, Contract.run, commonExternalCall_apply,
+    hres, Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCall, (linkedCallSite_proj ..).1, htr,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
     Compiler.CompilationModel.DenoteExternalCalls.ExternalCallResult.succeeded]
   rfl
 
-/-- A reverting linked mutable effect body makes the typed call revert with
-the caller state restored, re-raising the linked body's payload bytes exactly. -/
+/-- A reverting linked mutable effect body on a deployed target (`s.codeSize target.toNat ≠ 0`)
+makes the typed call revert with the caller state restored, re-raising the linked body's
+payload bytes exactly. -/
 theorem externalCallEffectWordsTo_withLinks_revert
     (base : AdversaryModel)
     (links : String → Address → Option (List Uint256 → Contract (List Uint256)))
     (name : String) (target : Address) (args : List Uint256) (siteId : Nat)
     (s : ContractState) (body : List Uint256 → Contract (List Uint256))
     (msg : Verity.Core.RevertPayload) (s' : ContractState)
+    (hcode : s.codeSize target.toNat ≠ 0)
     (hlink : links name target = some body)
     (hhop : Contract.hopCall target (body args) s = ContractResult.revert msg s') :
     (externalCallEffectWordsTo name target args (base.withLinks links) siteId).run s =
@@ -1865,8 +1984,8 @@ theorem externalCallEffectWordsTo_withLinks_revert
   obtain ⟨hres, _⟩ := withLinks_call_result base links name target args 0 siteId s body hlink
   have hraw := withLinks_call_revertBytes base links name target args 0 siteId s body hlink
   simp only [hhop] at hres hraw
-  simp only [externalCallEffectWordsTo, Contract.run, Verity.bind, commonExternalCall_apply, hres,
-    failedCallPayload,
+  simp only [externalCallEffectWordsTo, hcode, if_false, Contract.run, commonExternalCall_apply,
+    hres, failedCallPayload,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
     Compiler.CompilationModel.DenoteExternalCalls.ExternalCallResult.succeeded, hraw]
   rfl

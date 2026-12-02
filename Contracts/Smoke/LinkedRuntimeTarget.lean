@@ -110,11 +110,17 @@ example :
 def vaultAddr : Address := (60 : Address)
 def aaAddr : Address := (61 : Address)
 def bbAddr : Address := (62 : Address)
+def noCodeAddr : Address := (63 : Address)
 def holder : Address := (7 : Address)
 
-/-- Vault at `vaultAddr` (own slot 0 = 9); AA's namespaced supply = 100, BB's = 5. -/
+/-- Vault at `vaultAddr` (own slot 0 = 9); deployed tranche code at `aaAddr` and `bbAddr`;
+AA's namespaced supply = 100, BB's = 5. -/
 def trancheState : ContractState :=
-  (({ defaultState with thisAddress := vaultAddr, sender := (1 : Address) }.writeSlot 0 9
+  (({ defaultState with
+      thisAddress := vaultAddr
+      sender := (1 : Address)
+      codeSize := fun raw => if raw = aaAddr.toNat ∨ raw = bbAddr.toNat then 1 else 0
+    }.writeSlot 0 9
     ).writeContractSlot aaAddr.toNat 0 100).writeContractSlot bbAddr.toNat 0 5
 
 /-- Minting on AA is real: the supply read back after the mint is 100 + 7. -/
@@ -357,9 +363,20 @@ theorem deferred_withLinks_revert :
       bbAddr.toNat 0 = 5 := by
   decide
 
+/-- Calling a void deferred method on a code-less target reverts with empty data
+before invoking the adversary/link (#3015). -/
+theorem deferred_no_code_reverts :
+    revertMessage? (DefVault.mintAndSupply ExecutableCallContext.stub noCodeAddr holder 7 trancheState) =
+      some .empty ∧
+    revertMessage? (DefVault.mintAndSupply linkedCtx noCodeAddr holder 7 trancheState) =
+      some .empty ∧
+    (DefVault.mintAndSupply linkedCtx noCodeAddr holder 7 trancheState).getState.calls = [] := by
+  decide
+
 /-- Fidelity lemma instantiation for the `ITrancheD.mint` site. -/
 theorem mint_site_faithful (s : ContractState) (recipient : Address) (amount : Uint256)
     (words : List Uint256) (s' : ContractState)
+    (hcode : s.codeSize aaAddr.toNat ≠ 0)
     (hhop : Contract.hopCall aaAddr (lateMint (ExternalArg.toWords recipient ++ [amount])) s =
       ContractResult.success words s') :
     (externalCallEffectWordsTo "ITrancheD.mint" aaAddr (ExternalArg.toWords recipient ++ [amount])
@@ -373,6 +390,6 @@ theorem mint_site_faithful (s : ContractState) (recipient : Address) (amount : U
             Compiler.CompilationModel.Denote.wordNormalize
           rawReturndata := none } :=
   externalCallEffectWordsTo_withLinks _ trancheLinks "ITrancheD.mint" aaAddr _ 0 s lateMint
-    words s' (by simp [trancheLinks]) hhop
+    words s' hcode (by simp [trancheLinks]) hhop
 
 end Contracts.Smoke.LinkedRuntimeTarget

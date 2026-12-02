@@ -119,7 +119,7 @@ behave as under `withViewLinks`. Adapters:
 decode the calldata words, e.g.
 `| [to, amt] => linkUnit (Token.mint (wordToAddress to) amt) []`. Fidelity
 lemmas (namespace `Contracts`): `externalCallContractWordsTo_withLinks`,
-`externalCallEffectWordsTo_withLinks`,
+`externalCallEffectWordsTo_withLinks` (requiring `s.codeSize target.toNat ≠ 0`),
 `externalStaticCallContractWordsTo_withLinks`, each with a `_revert`
 variant. A contract literally named `deferred` must be bound by a qualified
 name.

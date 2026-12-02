@@ -125,6 +125,150 @@ private def selfDelegateMulticallBytesViewRejectedSpec : CompilationModel := {
   ]
 }
 
+private def dropAfterChars : List Char → List Char → Option (List Char)
+  | hs, [] => some hs
+  | [], _ :: _ => none
+  | c :: cs, n =>
+      if (c :: cs).take n.length == n then some ((c :: cs).drop n.length)
+      else dropAfterChars cs n
+
+private def appearsInOrderChars : List Char → List String → Bool
+  | _, [] => true
+  | hs, a :: rest =>
+      match dropAfterChars hs a.toList with
+      | some tail => appearsInOrderChars tail rest
+      | none => false
+
+private def appearsInOrder (haystack : String) (needles : List String) : Bool :=
+  appearsInOrderChars haystack.toList needles
+
+private def voidCallCodeCheckSmokeSpec : CompilationModel := {
+  name := "VoidCallCodeCheckSmoke"
+  fields := [{ name := "settled", ty := FieldType.uint256 }]
+  «constructor» := none
+  functions := [
+    { name := "helperArg"
+      isInternal := true
+      isPure := true
+      params := [{ name := "x", ty := ParamType.uint256 }]
+      returnType := some FieldType.uint256
+      body := [Stmt.return (Expr.add (Expr.param "x") (Expr.literal 1))]
+    },
+    { name := "bumpSettled"
+      isInternal := true
+      params := [{ name := "x", ty := ParamType.uint256 }]
+      returnType := some FieldType.uint256
+      body := [
+        Stmt.setStorage "settled" (Expr.add (Expr.storage "settled") (Expr.param "x")),
+        Stmt.return (Expr.storage "settled")
+      ]
+    },
+    { name := "callVoid"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "x", ty := ParamType.uint256 }
+      ]
+      returnType := none
+      reentrancyTrusted := true
+      allowPostInteractionWrites := true
+      body := [
+        Compiler.Modules.Calls.noReturn
+          (Expr.param "target") 0x98d078b4 [Expr.param "x"] false,
+        Stmt.setStorage "settled" (Expr.literal 1),
+        Stmt.stop
+      ]
+    },
+    { name := "callVoidStatic"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "x", ty := ParamType.uint256 }
+      ]
+      returnType := none
+      isView := true
+      body := [
+        Compiler.Modules.Calls.noReturn
+          (Expr.param "target") 0x2c1c7731 [Expr.param "x"] true,
+        Stmt.stop
+      ]
+    },
+    { name := "callVoidWithHelperArg"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "x", ty := ParamType.uint256 }
+      ]
+      returnType := none
+      reentrancyTrusted := true
+      body := [
+        Compiler.Modules.Calls.noReturn
+          (Expr.param "target") 0x98d078b4
+          [Expr.internalCall "helperArg" [Expr.param "x"]] false,
+        Stmt.stop
+      ]
+    },
+    { name := "callVoidStateReadBeforeMutatingHelper"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "x", ty := ParamType.uint256 }
+      ]
+      returnType := none
+      reentrancyTrusted := true
+      body := [
+        Compiler.Modules.Calls.noReturn
+          (Expr.param "target") 0x11223344
+          [Expr.storage "settled",
+           Expr.internalCall "bumpSettled" [Expr.param "x"],
+           Expr.storage "settled"] false,
+        Stmt.stop
+      ]
+    },
+    { name := "abiVoid"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "payload", ty := ParamType.bytes }
+      ]
+      returnType := none
+      reentrancyTrusted := true
+      body := [
+        Stmt.ecm
+          (Compiler.Modules.Calls.abiCallModule
+            0x629c55af [.bytesParam "payload"] (.words []) false)
+          [Expr.param "target"],
+        Stmt.stop
+      ]
+    },
+    { name := "abiVoidStatic"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "payload", ty := ParamType.bytes }
+      ]
+      returnType := none
+      isView := true
+      body := [
+        Stmt.ecm
+          (Compiler.Modules.Calls.abiCallModule
+            0x629c55af [.bytesParam "payload"] (.words []) true)
+          [Expr.param "target"],
+        Stmt.stop
+      ]
+    },
+    { name := "abiWordReturn"
+      params := [
+        { name := "target", ty := ParamType.address },
+        { name := "payload", ty := ParamType.bytes }
+      ]
+      returnType := some FieldType.uint256
+      isView := true
+      body := [
+        Stmt.ecm
+          (Compiler.Modules.Calls.abiCallModule
+            0x12345678 [.bytesParam "payload"] (.words ["ret"]) true)
+          [Expr.param "target"],
+        Stmt.return (Expr.localVar "ret")
+      ]
+    }
+  ]
+}
+
 unsafe def runTests : IO Unit := do
   let yul ←
     expectCompileToYul "self-delegate multicall bytes smoke spec" selfDelegateMulticallBytesSmokeSpec
@@ -181,6 +325,66 @@ unsafe def runTests : IO Unit := do
       contains assumptionReport "\"name\":\"msgSender_ne_zero\"" &&
       contains assumptionReport "\"assumption\":\"EVM facts assumed\"" &&
       contains assumptionReport "\"boundaryClass\":\"compilerIntrinsic\"")
+  let voidYul ←
+    expectCompileToYul "void call extcodesize check smoke spec (#3015)" voidCallCodeCheckSmokeSpec
+  expectTrue "noReturnModule non-static checks extcodesize before encoding and calling (#3015)"
+    (appearsInOrder voidYul [
+      "let __ecnr_target := target",
+      "if iszero(extcodesize(__ecnr_target)) {",
+      "revert(0, 0)",
+      "let __ecnr_ptr := mload(64)",
+      "mstore(__ecnr_ptr, shl(224, 0x98d078b4))",
+      "let __ecnr_success := call(gas(), __ecnr_target, 0, __ecnr_ptr, 36, 0, 0)"
+    ])
+  expectTrue "noReturnModule static checks extcodesize before encoding and staticcalling (#3015)"
+    (appearsInOrder voidYul [
+      "mstore(__ecnr_ptr, shl(224, 0x2c1c7731))",
+      "let __ecnr_success := staticcall(gas(), __ecnr_target, __ecnr_ptr, 36, 0, 0)"
+    ])
+  expectTrue "noReturnModule hoists helper-call arguments before extcodesize check (#3015)"
+    (appearsInOrder voidYul [
+      "let __ecnr_arg0 := internal_helperArg(x)",
+      "if iszero(extcodesize(__ecnr_target)) {",
+      "mstore(add(__ecnr_ptr, 4), __ecnr_arg0)"
+    ])
+  expectTrue "noReturnModule hoists earlier state reads before mutating helper calls (#3015)"
+    (appearsInOrder voidYul [
+      "let __ecnr_arg0 := sload(0)",
+      "let __ecnr_arg1 := internal_bumpSettled(x)",
+      "if iszero(extcodesize(__ecnr_target)) {",
+      "mstore(__ecnr_ptr, shl(224, 0x11223344))",
+      "mstore(add(__ecnr_ptr, 4), __ecnr_arg0)",
+      "mstore(add(__ecnr_ptr, 36), __ecnr_arg1)",
+      "mstore(add(__ecnr_ptr, 68), sload(0))"
+    ])
+  let memGasYul ← match (Compiler.Modules.Calls.noReturnModule 0xaabbccdd 3 false).compile
+      {}
+      [Compiler.Yul.YulExpr.ident "target",
+       Compiler.Yul.YulExpr.call "mload" [Compiler.Yul.YulExpr.call "mload" [Compiler.Yul.YulExpr.lit 64]],
+       Compiler.Yul.YulExpr.call "keccak256" [Compiler.Yul.YulExpr.lit 0, Compiler.Yul.YulExpr.lit 32],
+       Compiler.Yul.YulExpr.call "gas" []] with
+    | .ok stmts => pure ("\n".intercalate (Compiler.Yul.ppStmts 0 stmts))
+    | .error err => throw (IO.userError s!"noReturnModule mem/gas compile failed: {err}")
+  expectTrue "noReturnModule hoists mload, keccak256, and gas before extcodesize (#3015)"
+    (appearsInOrder memGasYul [
+      "let __ecnr_target := target",
+      "let __ecnr_arg0 := mload(mload(64))",
+      "let __ecnr_arg1 := keccak256(0, 32)",
+      "let __ecnr_arg2 := gas()",
+      "if iszero(extcodesize(__ecnr_target)) {",
+      "let __ecnr_ptr := mload(64)"
+    ])
+  expectTrue "abiCallModule empty-return checks extcodesize before encoding (call + staticcall, #3015)"
+    (appearsInOrder voidYul [
+      "let __abi_target := target",
+      "if iszero(extcodesize(__abi_target)) {",
+      "let __abi_ptr := mload(64)",
+      "if iszero(call(gas(), __abi_target, 0, __abi_ptr, add(4, __abi_tail), 0, 0)) {",
+      "if iszero(staticcall(gas(), __abi_target, __abi_ptr, add(4, __abi_tail), 0, 0)) {"
+    ])
+  expectTrue "abiCallModule non-empty return keeps returndatasize check without extcodesize"
+    (contains voidYul "if lt(returndatasize(), 32) {" &&
+      !(contains voidYul "if iszero(staticcall(gas(), __abi_target, __abi_ptr, add(4, __abi_tail), 0, 0)) {\n                returndatacopy(0, 0, returndatasize())\n                revert(0, returndatasize())\n            }\n        }\n        let ret := 0"))
 
 #eval! runTests
 

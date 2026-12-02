@@ -541,7 +541,9 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
   typed call reverts with the caller state restored, re-raising the linked
   body's payload bytes exactly).
   Fidelity: `Contracts.externalCallContractWordsTo_withLinks`,
-  `Contracts.externalCallEffectWordsTo_withLinks`,
+  `Contracts.externalCallEffectWordsTo_withLinks` (requiring
+  `s.codeSize target.toNat ≠ 0` so the target holds deployed code, matching the
+  compiled pre-call `extcodesize` guard),
   `Contracts.externalStaticCallContractWordsTo_withLinks` (each with
   `_revert`). The hop installs `msgValue := 0` (typed interface calls carry
   no value). Unlinked mutable sites are still answered by the base
@@ -563,9 +565,24 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
   `returndatasize >= 32 * n`, binds word `i` to result `i`; trust surface
   `abiBoundary`, assumption `external_call_abi_interface`). View tuple calls
   keep the static oracle-summary ECM.
+- **Void typed-interface code-existence guard (#3015)**: statement-position
+  void typed-interface calls (`Compiler.Modules.Calls.noReturnModule`, both
+  `call` and `view` `staticcall`, and `Compiler.Modules.Calls.abiCallModule`
+  with `AbiCallReturnShape.words []`) check `iszero(extcodesize(target))` and
+  revert with empty data (`revert(0, 0)`) before allocating/encoding memory or
+  executing `call` / `staticcall`, matching `solc` 0.8 high-level void calls
+  and `solidity_import`'s void-call lowering (#2842). In the executable plane,
+  `Contracts.externalCallEffectWordsTo`,
+  `Contracts.externalStaticCallEffectWordsTo`, and
+  `Contracts.externalCallAbiTo` (when `arity = 0`) likewise revert with
+  `RevertPayload.empty` without invoking the adversary when
+  `state.codeSize target.toNat = 0`. Whether a non-empty code account actually
+  implements the declared ABI method remains covered by
+  `external_call_abi_interface`.
 - **ABI-frame typed-interface calls (#1982 progress)**: a method taking
   `Bytes` or returning `(Bool, Bytes)` lowers to
-  `Compiler.Modules.Calls.abiCallModule` (Solidity head/tail calldata, exact
+  `Compiler.Modules.Calls.abiCallModule` (Solidity head/tail calldata, pre-call
+  `extcodesize(target) > 0` check when the return shape is empty, exact
   revert bubbling, solc's `(bool, bytes)` returndata checks; trust surface
   `abiBoundary`, assumption `external_call_abi_interface`), `view` methods
   included (`staticcall`, no oracle summary). The executable plane journals

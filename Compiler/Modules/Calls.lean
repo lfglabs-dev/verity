@@ -6,6 +6,12 @@
     validate return data, bind result variable
   - `withReturnsModule`: same, binding several static return words (typed
     interface tuple calls on non-view methods)
+  - `noReturnModule`: void call/staticcall with selector + args, reverting with
+    empty data when `iszero(extcodesize(target))` before the call and bubbling
+    revert data on failure
+  - `abiCallModule`: Solidity head/tail ABI-encoded call/staticcall (`bytes`
+    arguments, static word or `(bool, bytes)` returns, and `extcodesize > 0`
+    pre-call check on empty returns)
   - `callWithValue`: generic ETH-aware call over an already prepared calldata
     slice, revert-forward on failure
   - `callWithValueBytes`: generic ETH-aware call over a bytes parameter,
@@ -290,19 +296,97 @@ def withReturn (resultVar : String) (target : Expr) (selector : Nat)
     (args : List Expr) (isStatic : Bool := false) : Stmt :=
   .ecm (withReturnModule resultVar selector args.length isStatic) ([target] ++ args)
 
+private def isStateIndependentYulBuiltin : String → Bool
+  | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "addmod" | "mulmod"
+  | "exp" | "signextend" | "lt" | "gt" | "slt" | "sgt" | "eq" | "iszero"
+  | "and" | "or" | "xor" | "not" | "byte" | "shl" | "shr" | "sar" | "clz"
+  | "address" | "origin" | "caller" | "callvalue" | "calldataload" | "calldatasize"
+  | "codesize" | "gasprice" | "blockhash" | "coinbase" | "timestamp" | "number"
+  | "prevrandao" | "difficulty" | "gaslimit" | "chainid" | "basefee" | "blobhash"
+  | "blobbasefee" => true
+  | _ => false
+
+private def isStateReadYulBuiltin : String → Bool
+  | "sload" | "tload" | "balance" | "selfbalance" | "extcodesize" | "extcodehash"
+  | "returndatasize" => true
+  | _ => false
+
+mutual
+  /-- True when a `YulExpr` depends only on immutable call-frame/block/tx inputs and
+      local Yul bindings (unaffected by state mutations, memory stores, or gas use). -/
+  private def isStateIndependentYulExpr : YulExpr → Bool
+    | .lit _ | .hex _ | .str _ | .ident _ => true
+    | .call fn args => isStateIndependentYulBuiltin fn && areStateIndependentYulExprs args
+
+  private def areStateIndependentYulExprs : List YulExpr → Bool
+    | [] => true
+    | e :: es => isStateIndependentYulExpr e && areStateIndependentYulExprs es
+end
+
+mutual
+  /-- True when a `YulExpr` uses only non-reverting, memory-independent Yul builtins
+      (excludes helper calls, `mload`, `keccak256`, and `gas`). -/
+  private def isNoRevertReadOnlyYulExpr : YulExpr → Bool
+    | .lit _ | .hex _ | .str _ | .ident _ => true
+    | .call fn args =>
+        (isStateIndependentYulBuiltin fn || isStateReadYulBuiltin fn) &&
+          areNoRevertReadOnlyYulExprs args
+
+  private def areNoRevertReadOnlyYulExprs : List YulExpr → Bool
+    | [] => true
+    | e :: es => isNoRevertReadOnlyYulExpr e && areNoRevertReadOnlyYulExprs es
+end
+
+/-- Hoist non-trivial argument expressions (helper calls, memory reads/hashes, `gas()`,
+    plus any earlier world/storage read preceding one) so they run in left-to-right
+    source order before `extcodesize(target)` and ABI frame writes, while keeping
+    zero extra stack locals when all arguments are state/read-only expressions. -/
+private def hoistImpureCallArgs (prefixBase : String) (occupied : List String)
+    (exprs : List YulExpr) : List YulStmt × List YulExpr × List String :=
+  let lastImpureIdx? : Option Nat :=
+    exprs.zipIdx.foldl
+      (fun acc (expr, idx) => if !isNoRevertReadOnlyYulExpr expr then some idx else acc)
+      none
+  exprs.zipIdx.foldl
+    (fun (lets, out, occ) (expr, idx) =>
+      let shouldHoist :=
+        match lastImpureIdx? with
+        | none => false
+        | some lastIdx =>
+            !isNoRevertReadOnlyYulExpr expr ||
+              (idx < lastIdx && !isStateIndependentYulExpr expr)
+      if !shouldHoist then
+        (lets, out ++ [expr], occ)
+      else
+        let tmp := SolidityStaticCall.scratchName s!"{prefixBase}_arg{idx}" occ
+        (lets ++ [YulStmt.let_ tmp expr], out ++ [YulExpr.ident tmp], tmp :: occ))
+    ([], [], occupied)
+
+/-- `if iszero(extcodesize(target)) { revert(0, 0) }`, matching `solc` 0.8
+    high-level external calls whose return data is not decoded. -/
+private def requireTargetHasCode (target : YulExpr) : YulStmt :=
+  YulStmt.if_ (YulExpr.call "iszero" [YulExpr.call "extcodesize" [target]]) [
+    YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+  ]
+
 /-- Generic external call to a void (no-return) function.
 
-    Identical ABI-encoding and revert-forward-on-failure behaviour to
-    `withReturnModule`, but binds no result and performs no `returndatasize`
-    check or return decode. This is the ECM behind statement-position typed
-    interface calls whose method declares no return type (e.g. Aave V3
-    `supply`/`borrow`, which are `void`): such callees leave returndata empty,
-    so the strict 32-byte check in `withReturnModule` would revert *after* the
-    callee already ran and committed state.
+    ABI-encodes `selector(args...)`, checks `extcodesize(target) > 0` before the
+    call (reverting with empty data when `iszero(extcodesize(target))`, matching
+    `solc` 0.8 high-level void calls), calls/staticcalls `target`, and bubbles
+    revert returndata on failure. On success, binds no result and performs no
+    `returndatasize` check or return decode. This is the ECM behind
+    statement-position typed interface calls whose method declares no return
+    type (e.g. Aave V3 `supply`/`borrow`, which are `void`): such callees leave
+    returndata empty, so the strict 32-byte check in `withReturnModule` would
+    revert *after* the callee already ran and committed state, while omitting
+    the pre-call `extcodesize` check would let calls to EOAs or undeployed
+    addresses silently succeed (#3015).
 
     The module is parameterized by:
     - `selector`: the 4-byte function selector
     - `numArgs`: number of ABI-encoded arguments (not counting target)
+    - `isStatic`: true for `staticcall`, false for `call`
 
     Arguments passed to compile: [target] ++ argExprs -/
 def noReturnModule (selector : Nat) (numArgs : Nat) (isStatic : Bool := false)
@@ -318,11 +402,21 @@ def noReturnModule (selector : Nat) (numArgs : Nat) (isStatic : Bool := false)
       | some t => pure t
       | none => throw "externalCallNoReturn expects at least 1 argument (target)"
     let argExprs := args.drop 1
+    unless argExprs.length == numArgs do
+      throw s!"externalCallNoReturn expects {1 + numArgs} arguments, got {args.length}"
+    let baseOccupied := "__ecnr_ptr" :: "__ecnr_success" :: "__ecnr_rds" ::
+      args.flatMap SolidityStaticCall.argumentNames
+    let targetName := SolidityStaticCall.scratchName "__ecnr_target" baseOccupied
+    let targetIdent := YulExpr.ident targetName
+    let letTarget := YulStmt.let_ targetName targetExpr
+    let (hoistedArgLets, evalArgExprs, _) :=
+      hoistImpureCallArgs "__ecnr" (targetName :: baseOccupied) argExprs
+    let codeCheck := requireTargetHasCode targetIdent
     let selectorExpr := YulExpr.call "shl" [YulExpr.lit 224, YulExpr.hex selector]
     let ptrName := "__ecnr_ptr"
     let ptrExpr := YulExpr.ident ptrName
     let storeSelector := YulStmt.exprStmt (YulExpr.call "mstore" [ptrExpr, selectorExpr])
-    let storeArgs := argExprs.zipIdx.map fun (argExpr, i) =>
+    let storeArgs := evalArgExprs.zipIdx.map fun (argExpr, i) =>
       YulStmt.exprStmt (YulExpr.call "mstore" [
         YulExpr.call "add" [ptrExpr, YulExpr.lit (4 + i * 32)],
         argExpr
@@ -339,26 +433,30 @@ def noReturnModule (selector : Nat) (numArgs : Nat) (isStatic : Bool := false)
     let callArgs :=
       if isStatic then
         [ YulExpr.call "gas" []
-        , targetExpr
+        , targetIdent
         , ptrExpr, YulExpr.lit calldataSize
         , YulExpr.lit 0, YulExpr.lit 0 ]
       else
         [ YulExpr.call "gas" []
-        , targetExpr
+        , targetIdent
         , YulExpr.lit 0
         , ptrExpr, YulExpr.lit calldataSize
         , YulExpr.lit 0, YulExpr.lit 0 ]
     let callExpr :=
       YulExpr.call opcode callArgs
     let letSuccess := YulStmt.let_ "__ecnr_success" callExpr
-    -- bubble failure returndata exactly, like withReturnModule; but on success
+    -- bubble failure returndata exactly, like withReturnModule; on success
     -- do NOT check returndatasize or decode a return value
     let revertBlock := YulStmt.if_ (YulExpr.call "iszero" [YulExpr.ident "__ecnr_success"]) [
       YulStmt.let_ "__ecnr_rds" (YulExpr.call "returndatasize" []),
-      YulStmt.exprStmt (YulExpr.call "returndatacopy" [YulExpr.lit 0, YulExpr.lit 0, YulExpr.ident "__ecnr_rds"]),
+      YulStmt.exprStmt (YulExpr.call "returndatacopy" [
+        YulExpr.lit 0, YulExpr.lit 0, YulExpr.ident "__ecnr_rds"
+      ]),
       YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.ident "__ecnr_rds"])
     ]
-    pure [YulStmt.block ([loadPtr, storeSelector] ++ storeArgs ++ [advancePtr, letSuccess, revertBlock])]
+    pure [YulStmt.block (
+      [letTarget] ++ hoistedArgLets ++ [codeCheck, loadPtr, storeSelector] ++
+        storeArgs ++ [advancePtr, letSuccess, revertBlock])]
 
 /-- Convenience: create a `Stmt.ecm` for a void external call (no return). -/
 def noReturn (target : Expr) (selector : Nat) (args : List Expr) (isStatic : Bool := false) : Stmt :=
@@ -395,7 +493,8 @@ inductive AbiCallArgShape where
   deriving Repr, BEq, DecidableEq
 
 /-- What an ABI-frame call decodes: `words vars` binds the first
-`vars.length` return words (no check when empty, as `noReturnModule`);
+`vars.length` return words (when empty, checks `extcodesize(target) > 0` before
+the call and skips `returndatasize` decoding, as `noReturnModule`);
 `boolBytes ok b` decodes a Solidity `(bool, bytes)` return into `ok` and a
 memory copy of the bytes, bound as the word array `{b}_words`:
 `{b}_words_data_offset` points at the length word, followed by the data, and
@@ -476,6 +575,13 @@ private def abiEncodeItemsAt (ctx : CompilationContext) (base : YulExpr) (tailVa
         stmts := stmts ++ [abiStore head (abiId tailVar)] ++ abiEmptyBytesTail base tailVar
   pure stmts
 
+private def abiShapeParamNames : AbiCallArgShape → List String
+  | .word | .emptyBytes => []
+  | .bytesParam name => [s!"{name}_data_offset", s!"{name}_length"]
+  | .encodedCall _ items => items.flatMap fun
+      | .word | .emptyBytes => []
+      | .bytesParam name => [s!"{name}_data_offset", s!"{name}_length"]
+
 /-- Yul of `abiCallModule` over its compiled arguments `[target] ++ words`. -/
 def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCallArgShape)
     (ret : AbiCallReturnShape) (isStatic : Bool) (args : List YulExpr) :
@@ -487,14 +593,28 @@ def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCa
     | [] => throw "externalCallAbi expects at least 1 argument (target)"
   unless wordExprs.length == (shapes.map AbiCallArgShape.wordCount).sum do
     throw "externalCallAbi: argument words differ from the argument shapes"
+  let isVoid := match ret with | .words [] => true | _ => false
+  let baseOccupied := "__abi_ptr" :: "__abi_tail" :: "__abi_itail" :: "__abi_out" ::
+    "__abi_offset" :: ret.vars ++ shapes.flatMap abiShapeParamNames ++
+    args.flatMap SolidityStaticCall.argumentNames
+  let targetName := SolidityStaticCall.scratchName "__abi_target" baseOccupied
+  let (preamble, callTargetExpr, evalWordExprs) :=
+    if isVoid then
+      let targetIdent := abiId targetName
+      let (hoistedWordLets, hoistedWords, _) :=
+        hoistImpureCallArgs "__abi" (targetName :: baseOccupied) wordExprs
+      ([YulStmt.let_ targetName targetExpr] ++ hoistedWordLets ++
+        [requireTargetHasCode targetIdent], targetIdent, hoistedWords)
+    else
+      ([], targetExpr, wordExprs)
   let ptr := abiId "__abi_ptr"
   let base := abiCall "add" [ptr, abiLit 4]
   let tailVar := "__abi_tail"
-  let mut encode : List YulStmt := [
+  let mut encode : List YulStmt := preamble ++ [
     YulStmt.let_ "__abi_ptr" (abiCall "mload" [abiLit freeMemoryPointer]),
     abiStore ptr (abiCall "shl" [abiLit 224, YulExpr.hex selector]),
     YulStmt.let_ tailVar (abiLit (32 * shapes.length))]
-  let mut rest := wordExprs
+  let mut rest := evalWordExprs
   for (shape, i) in shapes.zipIdx do
     let head := abiCall "add" [base, abiLit (32 * i)]
     match shape with
@@ -535,9 +655,9 @@ def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCa
     (abiCall "add" [ptr, abiPad32 (abiCall "add" [size, abiLit 32])])]
   let callExpr :=
     if isStatic then
-      abiCall "staticcall" [abiCall "gas" [], targetExpr, ptr, size, abiLit 0, abiLit 0]
+      abiCall "staticcall" [abiCall "gas" [], callTargetExpr, ptr, size, abiLit 0, abiLit 0]
     else
-      abiCall "call" [abiCall "gas" [], targetExpr, abiLit 0, ptr, size, abiLit 0, abiLit 0]
+      abiCall "call" [abiCall "gas" [], callTargetExpr, abiLit 0, ptr, size, abiLit 0, abiLit 0]
   let bubble := YulStmt.if_ (abiCall "iszero" [callExpr]) [
     YulStmt.exprStmt (abiCall "returndatacopy" [abiLit 0, abiLit 0, abiCall "returndatasize" []]),
     YulStmt.exprStmt (abiCall "revert" [abiLit 0, abiCall "returndatasize" []])]
@@ -599,6 +719,153 @@ def abiCallModule (selector : Nat) (shapes : List AbiCallArgShape)
   axioms := ["external_call_abi_interface"]
   summarySelector := some selector
   compile := fun ctx args => abiCallBody ctx selector shapes ret isStatic args
+
+/-- `noReturnModule` binds the target once, reverts with empty data on
+`iszero(extcodesize(target))` before allocating/encoding memory, and then runs
+`call` or `staticcall` (#3015). -/
+theorem noReturnModule_compile_one_arg (ctx : CompilationContext) (selector : Nat)
+    (isStatic : Bool) :
+    (noReturnModule selector 1 isStatic).compile ctx
+        [YulExpr.ident "target", YulExpr.ident "x"] =
+      Except.ok [YulStmt.block [
+        YulStmt.let_ "__ecnr_target" (YulExpr.ident "target"),
+        YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "extcodesize" [YulExpr.ident "__ecnr_target"]]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])],
+        YulStmt.let_ "__ecnr_ptr" (YulExpr.call "mload" [YulExpr.lit freeMemoryPointer]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.ident "__ecnr_ptr",
+          YulExpr.call "shl" [YulExpr.lit 224, YulExpr.hex selector]]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 4],
+          YulExpr.ident "x"]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.lit freeMemoryPointer,
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 64]]),
+        YulStmt.let_ "__ecnr_success"
+          (if isStatic then
+            YulExpr.call "staticcall" [
+              YulExpr.call "gas" [], YulExpr.ident "__ecnr_target",
+              YulExpr.ident "__ecnr_ptr", YulExpr.lit 36, YulExpr.lit 0, YulExpr.lit 0]
+          else
+            YulExpr.call "call" [
+              YulExpr.call "gas" [], YulExpr.ident "__ecnr_target", YulExpr.lit 0,
+              YulExpr.ident "__ecnr_ptr", YulExpr.lit 36, YulExpr.lit 0, YulExpr.lit 0]),
+        YulStmt.if_ (YulExpr.call "iszero" [YulExpr.ident "__ecnr_success"]) [
+          YulStmt.let_ "__ecnr_rds" (YulExpr.call "returndatasize" []),
+          YulStmt.exprStmt (YulExpr.call "returndatacopy" [
+            YulExpr.lit 0, YulExpr.lit 0, YulExpr.ident "__ecnr_rds"]),
+          YulStmt.exprStmt (YulExpr.call "revert" [
+            YulExpr.lit 0, YulExpr.ident "__ecnr_rds"])]]] := by
+  cases isStatic <;> (
+    simp [noReturnModule, requireTargetHasCode, hoistImpureCallArgs,
+      isNoRevertReadOnlyYulExpr, SolidityStaticCall.scratchName,
+      SolidityStaticCall.argumentNames, freeMemoryPointer]
+    rfl)
+
+/-- When a state-reading argument (`sload`) precedes an impure helper call,
+`noReturnModule` hoists both in left-to-right source order before `extcodesize`,
+while leaving a trailing state read after the helper inline (#3015). -/
+theorem noReturnModule_hoists_state_read_before_helper (ctx : CompilationContext)
+    (selector : Nat) :
+    (noReturnModule selector 3 false).compile ctx
+        [YulExpr.ident "target",
+         YulExpr.call "sload" [YulExpr.lit 0],
+         YulExpr.call "internal_bump" [YulExpr.ident "x"],
+         YulExpr.call "sload" [YulExpr.lit 0]] =
+      Except.ok [YulStmt.block [
+        YulStmt.let_ "__ecnr_target" (YulExpr.ident "target"),
+        YulStmt.let_ "__ecnr_arg0" (YulExpr.call "sload" [YulExpr.lit 0]),
+        YulStmt.let_ "__ecnr_arg1" (YulExpr.call "internal_bump" [YulExpr.ident "x"]),
+        YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "extcodesize" [YulExpr.ident "__ecnr_target"]]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])],
+        YulStmt.let_ "__ecnr_ptr" (YulExpr.call "mload" [YulExpr.lit freeMemoryPointer]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.ident "__ecnr_ptr",
+          YulExpr.call "shl" [YulExpr.lit 224, YulExpr.hex selector]]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 4],
+          YulExpr.ident "__ecnr_arg0"]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 36],
+          YulExpr.ident "__ecnr_arg1"]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 68],
+          YulExpr.call "sload" [YulExpr.lit 0]]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.lit freeMemoryPointer,
+          YulExpr.call "add" [YulExpr.ident "__ecnr_ptr", YulExpr.lit 128]]),
+        YulStmt.let_ "__ecnr_success"
+          (YulExpr.call "call" [
+            YulExpr.call "gas" [], YulExpr.ident "__ecnr_target", YulExpr.lit 0,
+            YulExpr.ident "__ecnr_ptr", YulExpr.lit 100, YulExpr.lit 0, YulExpr.lit 0]),
+        YulStmt.if_ (YulExpr.call "iszero" [YulExpr.ident "__ecnr_success"]) [
+          YulStmt.let_ "__ecnr_rds" (YulExpr.call "returndatasize" []),
+          YulStmt.exprStmt (YulExpr.call "returndatacopy" [
+            YulExpr.lit 0, YulExpr.lit 0, YulExpr.ident "__ecnr_rds"]),
+          YulStmt.exprStmt (YulExpr.call "revert" [
+            YulExpr.lit 0, YulExpr.ident "__ecnr_rds"])]]] := by
+  simp [noReturnModule, requireTargetHasCode, hoistImpureCallArgs,
+    isNoRevertReadOnlyYulExpr, areNoRevertReadOnlyYulExprs,
+    isStateIndependentYulExpr, areStateIndependentYulExprs,
+    isStateIndependentYulBuiltin, isStateReadYulBuiltin,
+    SolidityStaticCall.scratchName, SolidityStaticCall.argumentNames, freeMemoryPointer]
+  rfl
+
+/-- Void `abiCallModule` (`ret = .words []`) binds the target once and checks
+`iszero(extcodesize(target))` before allocating/encoding memory (#3015). -/
+theorem abiCallModule_compile_void_code_check (ctx : CompilationContext) (isStatic : Bool) :
+    (abiCallModule 0x629c55af [.emptyBytes] (.words []) isStatic).compile ctx
+        [YulExpr.ident "target"] =
+      Except.ok [YulStmt.block [
+        YulStmt.let_ "__abi_target" (YulExpr.ident "target"),
+        YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "extcodesize" [YulExpr.ident "__abi_target"]]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])],
+        YulStmt.let_ "__abi_ptr" (YulExpr.call "mload" [YulExpr.lit freeMemoryPointer]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.ident "__abi_ptr",
+          YulExpr.call "shl" [YulExpr.lit 224, YulExpr.hex 0x629c55af]]),
+        YulStmt.let_ "__abi_tail" (YulExpr.lit 32),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.call "add" [YulExpr.ident "__abi_ptr", YulExpr.lit 4],
+            YulExpr.lit 0],
+          YulExpr.ident "__abi_tail"]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.call "add" [YulExpr.call "add" [YulExpr.ident "__abi_ptr", YulExpr.lit 4],
+            YulExpr.ident "__abi_tail"],
+          YulExpr.lit 0]),
+        YulStmt.assign "__abi_tail" (YulExpr.call "add" [YulExpr.ident "__abi_tail", YulExpr.lit 32]),
+        YulStmt.exprStmt (YulExpr.call "mstore" [
+          YulExpr.lit freeMemoryPointer,
+          YulExpr.call "add" [YulExpr.ident "__abi_ptr",
+            abiPad32 (YulExpr.call "add" [
+              YulExpr.call "add" [YulExpr.lit 4, YulExpr.ident "__abi_tail"],
+              YulExpr.lit 32])]]),
+        YulStmt.if_ (YulExpr.call "iszero" [
+          if isStatic then
+            YulExpr.call "staticcall" [
+              YulExpr.call "gas" [], YulExpr.ident "__abi_target",
+              YulExpr.ident "__abi_ptr",
+              YulExpr.call "add" [YulExpr.lit 4, YulExpr.ident "__abi_tail"],
+              YulExpr.lit 0, YulExpr.lit 0]
+          else
+            YulExpr.call "call" [
+              YulExpr.call "gas" [], YulExpr.ident "__abi_target", YulExpr.lit 0,
+              YulExpr.ident "__abi_ptr",
+              YulExpr.call "add" [YulExpr.lit 4, YulExpr.ident "__abi_tail"],
+              YulExpr.lit 0, YulExpr.lit 0]]) [
+          YulStmt.exprStmt (YulExpr.call "returndatacopy" [
+            YulExpr.lit 0, YulExpr.lit 0, YulExpr.call "returndatasize" []]),
+          YulStmt.exprStmt (YulExpr.call "revert" [
+            YulExpr.lit 0, YulExpr.call "returndatasize" []])]]] := by
+  cases isStatic <;> (
+    simp [abiCallModule, abiCallBody, abiShapeParamNames, AbiCallArgShape.wordCount,
+      AbiCallReturnShape.vars, requireTargetHasCode, hoistImpureCallArgs,
+      abiEmptyBytesTail, abiStore, abiCall, abiId, abiLit, abiPad32,
+      SolidityStaticCall.scratchName, SolidityStaticCall.argumentNames, freeMemoryPointer]
+    rfl)
 
 /-- `revert(data, length)` of a memory byte range: `revertBytes ret` for the
 `bytes` return of an ABI-frame call. -/

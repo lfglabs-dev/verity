@@ -64,3 +64,4 @@ import Contracts.Smoke.ViewFrameMemorySmoke
 import Contracts.Smoke.BytesNConstantSmoke
 import Contracts.Smoke.ReturnMemoryArraySmoke
 import Contracts.Smoke.AllocArrayZeroSmoke
+import Contracts.Smoke.VoidCallCodeCheckSmoke
