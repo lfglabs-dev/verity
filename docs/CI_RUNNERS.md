@@ -19,8 +19,7 @@ GitHub Actions for lfglabs-dev/verity
   |-- lean.ci ephemeral runners
   |     role: Lean proof builds, compiler binaries, profiling, turbo-lean
   |           cache checks; overflow pool for the routed jobs below
-  |     runs-on: lean-4vcpu-ubuntu-2604, lean-8vcpu-ubuntu-2604,
-  |              lean-16vcpu-ubuntu-2604
+  |     runs-on: lean-8vcpu-ubuntu-2604, lean-16vcpu-ubuntu-2604
   |
   |-- build-medium self-hosted runners (3 hosts)
   |     role: routed jobs (audits, importer differential, import mutations,
@@ -41,7 +40,6 @@ The workflows route by capability, not by hostname:
 
 ```yaml
 runs-on: ubuntu-latest
-runs-on: lean-4vcpu-ubuntu-2604
 runs-on: lean-8vcpu-ubuntu-2604
 runs-on: lean-16vcpu-ubuntu-2604
 runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
@@ -132,8 +130,8 @@ them only for temporary debugging or deliberate host pinning via
   serialize behind a single self-hosted host.
 - Route Lean proof, compiler-binary, profiling, corpus coverage, and
   `turbo-lean` jobs onto ephemeral `lean.ci` runners (`lean-8vcpu-ubuntu-2604`
-  for the build jobs, `lean-16vcpu-ubuntu-2604` for `solidity-import-coverage`,
-  `lean-4vcpu-ubuntu-2604` for the turbo-lean cache check) so concurrent PRs
+  for the build jobs and the turbo-lean cache check, `lean-16vcpu-ubuntu-2604`
+  for `solidity-import-coverage`) so concurrent PRs
   do not serialize behind fixed self-hosted build pools. The audit,
   `importer-differential`, mutation and Foundry jobs go through `route-build` /
   `route-compiler`: build-medium while it has free runners,
