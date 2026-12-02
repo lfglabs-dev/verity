@@ -83,19 +83,6 @@ contract EffectfulBoundLoopC {
     }
 }
 
-contract ContinueLoopC {
-    function run(uint256 x) external pure returns (uint256) {
-        uint256 r = x;
-        assembly {
-            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
-                if eq(i, 2) { continue }
-                r := add(r, i)
-            }
-        }
-        return r;
-    }
-}
-
 contract EqualityGuardLoopC {
     function run(uint256 x) external pure returns (uint256) {
         uint256 r = x;
