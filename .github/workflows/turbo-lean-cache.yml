@@ -57,14 +57,14 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: b596ddaf181eedd27990558785e9e148d43a8055 # main 2026-12-02 (#586 build_missing fix)
+  TURBO_LEAN_COMMIT: 99e9b9d3ce3c33c31d8271334e237052a410c890 # main 2026-12-02 (#586, #589)
 
 jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
     # Current turbo-lean re-checks nearly every Lake target; 4 vCPU runs out of memory.
     runs-on: lean-8vcpu-ubuntu-2604
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
@@ -112,7 +112,7 @@ jobs:
         run: python3 scripts/generate_print_axioms.py
 
       - name: Run turbo-lean CAS Import, Shard Check & GDSF GC
-        uses: Th0rgal/turbo-lean@b596ddaf181eedd27990558785e9e148d43a8055 # main 2026-12-02 (#586 build_missing fix)
+        uses: Th0rgal/turbo-lean@99e9b9d3ce3c33c31d8271334e237052a410c890 # main 2026-12-02 (#586, #589)
         with:
           project-dir: "."
           command: "check"
