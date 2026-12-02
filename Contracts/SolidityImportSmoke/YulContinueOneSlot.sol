@@ -176,32 +176,4 @@ contract YulContinueOneSlot {
             }
         }
     }
-
-    /// `continue` on the second of two fixed iterations: the post block adds `10` on both of them,
-    /// the tail statement adds `100` on the one that falls through, so every input word gets the
-    /// same `120`. The trip count does not depend on the argument, which is why the imported model
-    /// can be evaluated for every `x` (see `fixedTripContinue_spec`).
-    function fixedTripContinue(uint256 x) external pure returns (uint256 r) {
-        assembly {
-            for { let i := 0 } lt(i, 2) { i := add(i, 1) r := add(r, 10) } {
-                if eq(i, 1) { continue }
-                r := add(r, 100)
-            }
-        }
-    }
-
-    /// A `continue` in the inner loop leaves the outer loop alone: the outer loop runs both of its
-    /// iterations and adds `100` after each, and the inner loop adds one per non-continuing
-    /// iteration of its own two.
-    function fixedTripNested(uint256 x) external pure returns (uint256 r) {
-        assembly {
-            for { let i := 0 } lt(i, 2) { i := add(i, 1) } {
-                for { let j := 0 } lt(j, 2) { j := add(j, 1) } {
-                    if eq(j, 1) { continue }
-                    r := add(r, 1)
-                }
-                r := add(r, 100)
-            }
-        }
-    }
 }
