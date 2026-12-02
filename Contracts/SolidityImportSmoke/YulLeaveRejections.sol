@@ -37,20 +37,12 @@ contract ZeroSlotLeaveC {
     }
 }
 
-// A Yul function cannot even read the free-memory pointer (`mload(0x40)` is admitted only where it
-// restores a save the enclosing block made), so a `leave` inside a function cannot skip a restore:
-// the pointer read is refused first, and that is the diagnostic this case pins.
+// The free-memory pointer is saved and dirtied before the conditional exit and restored only after
+// it, so the `leave` path returns with the pointer still dirty: refused. `cleanPtrBeforeLeave` in
+// `YulLeaveOneSlot.sol` is the same function with the restore moved before the exit.
 contract FreePointerLeaveC {
     function run(uint256 x) external returns (uint256 r) {
-        assembly {
-            function f(v) -> out {
-                let p := mload(0x40)
-                if eq(v, 0) { leave }
-                mstore(0x40, add(p, 0x20))
-                out := v
-            }
-            r := f(x)
-        }
+        assembly { function f(v)->o { let p := mload(0x40) mstore(0x40,0x80) if iszero(v) { leave } mstore(0x40,p) } r := f(x) }
     }
 }
 
