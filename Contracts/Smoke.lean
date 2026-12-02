@@ -68,3 +68,4 @@ import Contracts.Smoke.VoidCallCodeCheckSmoke
 import Contracts.Smoke.IntrinsicWrapperCallSmoke
 import Contracts.Smoke.IteRevertingBranchSmoke
 import Contracts.Smoke.MulDiv512BranchSmoke
+import Contracts.Smoke.ReturndataForwardSmoke

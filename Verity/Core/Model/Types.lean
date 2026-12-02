@@ -785,6 +785,7 @@ inductive LowLevelMechanic where
   | returndataSize
   | returndataCopy
   | revertReturndata
+  | returnReturndata
   | rawRevert
   | returndataOptionalBoolAt
   | blobbasefee
@@ -818,6 +819,7 @@ def toReportString : LowLevelMechanic → String
   | .returndataSize => "returndataSize"
   | .returndataCopy => "returndataCopy"
   | .revertReturndata => "revertReturndata"
+  | .returnReturndata => "returnReturndata"
   | .rawRevert => "rawRevert"
   | .returndataOptionalBoolAt => "returndataOptionalBoolAt"
   | .blobbasefee => "blobbasefee"
@@ -1344,6 +1346,9 @@ inductive Stmt
   | revertEmpty
   /-- Forward current returndata as revert payload (`returndatacopy` + `revert`). -/
   | revertReturndata
+  /-- Forward current returndata as success payload (`returndatacopy` + `return`): ends the
+      call like `return`, with the last call's returndata verbatim, whatever its length. -/
+  | returnReturndata
   /-- Revert with `size` bytes of the frame's memory starting at `offset` as the payload
       (EVM `revert(offset, size)`). -/
   | revertMemory (offset size : Expr)
@@ -1486,6 +1491,9 @@ def directMetadata : Stmt → StmtMetadata
       { termination := .alwaysTerminates, controlFlow := .reverts }
   | .revertReturndata =>
       { termination := .alwaysTerminates, controlFlow := .reverts, lowLevelMechanics := [.revertReturndata] }
+  | .returnReturndata =>
+      { termination := .alwaysTerminates, controlFlow := .returns,
+        lowLevelMechanics := [.returnReturndata] }
   | .revertMemory offset size =>
       { subexpressions := [offset, size], termination := .alwaysTerminates, controlFlow := .reverts }
   | .stop =>
@@ -1633,7 +1641,8 @@ def controlFlow : Stmt → ControlFlowSummary
       (Stmt.requireError condition name args).directMetadata.controlFlow
   | .revertError _ _ | .panicCode _ | .panic _ | .revertEmpty | .revertReturndata | .revertMemory _ _ =>
       .reverts
-  | .return _ | .returnValues _ | .returnArray _ | .returnBytes _ | .returnStorageWords _ | .returnCodeData _ =>
+  | .return _ | .returnValues _ | .returnArray _ | .returnBytes _ | .returnStorageWords _ | .returnCodeData _
+  | .returnReturndata =>
       .returns
   | .stop =>
       .stops

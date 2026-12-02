@@ -842,6 +842,7 @@ INTERPRETER_FEATURE_BOUNDARY_CATALOG = CategoryNoteEntry(
         (("blockNumber", "contractAddress", "chainid"), "partial", "runtime introspection"),
         (("mload", "mstore", "returndataOptionalBoolAt"), "partial", "single-word linear memory"),
         (("returndataCopy",), "partial", "no-call returndata"),
+        (("returnReturndata",), "partial", "byte-level returndata success"),
         (
             (
                 "keccak256",
@@ -870,6 +871,14 @@ INTERPRETER_FEATURE_BOUNDARY_CATALOG = CategoryNoteEntry(
         "is still the constant-zero EDSL stub; wider copies remain downstream work because only the "
         "zero-extent shape is admitted to the generic proof fragment, not because the EVM rejects "
         "them.",
+        "`returnReturndata`, the success twin of `revertReturndata` (`returndatacopy(0, 0, "
+        "returndatasize())` then `return(0, returndatasize())`), is partially modeled: the "
+        "source semantics, the compiler-free denotation and the executable EDSL all end the "
+        "call successfully with the same bytes (`rawReturndata`, else "
+        "`Denote.returndataRevertBytes` of the words; `observedReturnBytes`, "
+        "`ContractState.rawReturn`), whatever their length, while every proof fragment still "
+        "excludes it as an unsupported low-level surface, so the compiled step is trusted and "
+        "checked by `test/ReturndataForwardSmoke.t.sol`.",
         "Fully not-modeled features currently include `keccak256`, low-level call plumbing "
         "(`call`, `staticcall`, `delegatecall`), event emission (`rawLog`), and external call modules "
         "(`externalCallBind`, `ecm`).",

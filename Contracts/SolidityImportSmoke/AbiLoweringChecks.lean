@@ -66,10 +66,17 @@ theorem memory_backwards_array_exec :
       (entryState [64, 1, 31337, 2, 3, 2^256-32, 999, 500, 4, 5, 1, 6, 77, 88, 9])
       memoryArrayBody = .revertWithData [] := by rfl
 
+private theorem emptyRevert_of_observation (result : StmtOutcome)
+    (h : (match result with | .revertWithData data => some data | _ => none) =
+      some ([] : List UInt8)) : result = .revertWithData [] := by
+  cases result <;> simp_all
+
 theorem memory_truncated_array_exec :
     execStmtList oracle []
       (entryState [64, 1, 31337, 2, 3, 256, 999, 500, 4, 5, 1, 6, 77, 88])
-      memoryArrayBody = .revertWithData [] := by rfl
+      memoryArrayBody = .revertWithData [] := by
+  apply emptyRevert_of_observation
+  decide +kernel
 
 theorem memory_allocation_before_truncation_exec :
     execStmtList oracle []
@@ -91,11 +98,6 @@ theorem materialized_struct_array_exec :
       materializedArrayBody with
       | .stop state => state.observedReturnWords
       | _ => none) = some [576, 1, 448, 6, 77, 88, 9] := by decide +kernel
-
-private theorem emptyRevert_of_observation (result : StmtOutcome)
-    (h : (match result with | .revertWithData data => some data | _ => none) =
-      some ([] : List UInt8)) : result = .revertWithData [] := by
-  cases result <;> simp_all
 
 theorem materialized_unused_oracle_rejected :
     execStmtList oracle []

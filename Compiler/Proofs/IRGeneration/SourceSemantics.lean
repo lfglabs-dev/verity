@@ -869,6 +869,9 @@ structure RuntimeState where
       Mirrors `DenoteState.observedReturnWords`. A panic's bytes are not
       words: they are the payload of its `StmtResult.revert`. -/
   observedReturnWords : Option (List Nat) := none
+  /-- Exact bytes of a byte-level success return (`Stmt.returnReturndata`).
+      Mirrors `DenoteState.observedReturnBytes`. -/
+  observedReturnBytes : Option (List UInt8) := none
   /-- Custom errors in scope, mirroring `DenoteState.errors`; a custom-error
       revert's bytes depend on them. -/
   errors : List ErrorDef := []
@@ -2021,6 +2024,10 @@ mutual
     | state, .revertReturndata =>
         .revert (.raw (state.world.rawReturndata.getD
           (Denote.returndataRevertBytes state.world.returndata)))
+    | state, .returnReturndata =>
+        .stop { state with
+          observedReturnBytes := some (state.world.rawReturndata.getD
+            (Denote.returndataRevertBytes state.world.returndata)) }
     | state, .revertMemory offset size =>
         match evalExpr fields state offset, evalExpr fields state size with
         | some off, some sz =>
@@ -2427,6 +2434,10 @@ mutual
     | state, .revertReturndata =>
         .revert (.raw (state.world.rawReturndata.getD
           (Denote.returndataRevertBytes state.world.returndata)))
+    | state, .returnReturndata =>
+        .stop { state with
+          observedReturnBytes := some (state.world.rawReturndata.getD
+            (Denote.returndataRevertBytes state.world.returndata)) }
     | state, .revertMemory offset size =>
         match evalExpr fields state offset, evalExpr fields state size with
         | some off, some sz =>
@@ -4151,6 +4162,10 @@ mutual
     | .revertReturndata =>
         .revert (.raw (state.world.rawReturndata.getD
           (Denote.returndataRevertBytes state.world.returndata)))
+    | .returnReturndata =>
+        .stop { state with
+          observedReturnBytes := some (state.world.rawReturndata.getD
+            (Denote.returndataRevertBytes state.world.returndata)) }
     | .revertMemory offset size =>
         match evalExpr fields state offset, evalExpr fields state size with
         | some off, some sz =>

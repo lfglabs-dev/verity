@@ -268,15 +268,28 @@ def supportsInternalHelperParamType (ty : ValueType) : Bool :=
   | .tuple _ => true
   | _ => !hasDynamicInternalHelperType ty
 
+/-- Does `stx` mention `returnReturndata`? A function body that does ends the whole call, so it
+has no internal-helper form (an EVM `return` inside a helper would skip its caller). -/
+partial def syntaxMentionsReturnReturndata (stx : Syntax) : Bool :=
+  match stx with
+  | .ident _ _ name _ => name == `returnReturndata
+  | .node _ _ args => args.any syntaxMentionsReturnReturndata
+  | _ => false
+
 def supportsInternalHelperSpec (fn : FunctionDecl) : Bool :=
   fn.name != "fallback" &&
     fn.name != "receive" &&
     fn.params.all (fun param => supportsInternalHelperParamType param.ty) &&
-    !hasDynamicInternalHelperType fn.returnTy
+    !hasDynamicInternalHelperType fn.returnTy &&
+    !syntaxMentionsReturnReturndata fn.body.raw
 
 def ensureSupportsInternalHelperSpec
     (stx : Syntax)
     (fn : FunctionDecl) : CommandElabM Unit := do
+  if syntaxMentionsReturnReturndata fn.body.raw then
+    throwErrorAt stx
+      (s!"helper call '{fn.name}' uses `returnReturndata`, which ends the whole call: " ++
+        "it has no internal-helper form")
   unless supportsInternalHelperSpec fn do
     throwErrorAt stx
       s!"helper call '{fn.name}' uses a parameter or return type that direct macro helper lowering does not support yet; only static non-fallback/non-receive helpers can be lowered to internal specs"

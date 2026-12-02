@@ -329,6 +329,8 @@ def stmtEffectSummary (helperEffects : String → MacroEffectSummary) :
         (exprEffectSummary helperEffects code)
   | .revertEmpty | .panic _ | .revertReturndata =>
       { mayRevert := true }
+  | .returnReturndata =>
+      { touchesMemory := true }
   | .revertMemory offset size =>
       MacroEffectSummary.join
         { mayRevert := true, touchesMemory := true }

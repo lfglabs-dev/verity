@@ -126,6 +126,7 @@ def stmtLowLevelMechanicsStructural : Stmt → List String
       "returndataCopy" :: (exprLowLevelMechanicsStructural d ++
         exprLowLevelMechanicsStructural s ++ exprLowLevelMechanicsStructural sz)
   | .revertReturndata => ["revertReturndata"]
+  | .returnReturndata => ["returnReturndata"]
   | .revertMemory o sz => exprLowLevelMechanicsStructural o ++ exprLowLevelMechanicsStructural sz
   | .unsafeYul frag => frag.mechanics.map LowLevelMechanic.toReportString
   | .letVar _ v | .assignVar _ v | .setStorage _ v | .setStorageAddr _ v
