@@ -3742,7 +3742,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
   -- own lexical scope — the assembly block's entry names plus its own parameters, return variables
   -- and `let`s, never the caller's Yul locals. Direct and mutual recursion are refused, because
   -- inlining them would not terminate.
-  let rec inlineUserCall (node : Json) (expected : Nat) : M (Option Val) := do
+  let rec inlineCallRaw (node : Json) (expected : Nat) :
+      M (Option (Array Stmt × Array String)) := do
     let fname ← mStr (← mField (← mField node "functionName") "name")
     let some fdef := lookupYulFun? (← get).yulFnsGet.funScopes fname | return none
     unless expected == fdef.returns.size do
@@ -3766,17 +3767,22 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     let leaveFlag? : Option String ←
       if bodyStmts.any yulStmtHasLeave then pure (some (← fresh)) else pure none
     let mut pre : Array Stmt := #[]
-    let nestedHook : Option YulUserCallHook := some (fun n e => inlineUserCall n e)
-    -- Right to left, in the caller's environment: a later argument's effects precede an earlier
-    -- argument's reads, which is the order solc compiles.
-    let mut argVals : List Expr := []
+    -- The caller's own expressions, lowered with this same inliner.
+    let callHook : YulUserCallHook := fun n e => do
+      match ← inlineCallRaw n e with
+      | some (pre, rets) =>
+          pure (some { pre, expr := match rets[0]? with
+            | some binding => Expr.localVar binding
+            | none => .literal 0 })
+      | none => pure none
+    -- Right to left, in the caller's environment, as solc compiles the arguments. Each parameter is
+    -- bound as soon as its own argument's effects have run, so a later (left-hand) argument's writes
+    -- cannot change what an earlier (right-hand) argument already read: `pick(change(),
+    -- sload(0))` passes the word slot 0 held before `change()` wrote it.
     for k in (List.range args.size).reverse do
-      let v ← lowerYul args[k]! nestedHook
+      let v ← lowerYul args[k]! (some callHook)
       pre := pre ++ v.pre
-      argVals := v.expr :: argVals
-    let argExprs := argVals.toArray
-    for k in List.range fdef.params.size do
-      pre := pre.push (.letVar paramBindings[k]! (argExprs.getD k (.literal 0)))
+      pre := pre.push (.letVar paramBindings[k]! v.expr)
     for r in retBindings do
       pre := pre.push (.letVar r (.literal 0))
     if let some flag := leaveFlag? then
@@ -3811,18 +3817,24 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
       calleeLocals := calleeLocals.insert fdef.params[k]! paramBindings[k]!
     for k in List.range fdef.returns.size do
       calleeLocals := calleeLocals.insert fdef.returns[k]! retBindings[k]!
+    -- The body registers the functions its own block declares, so a nested or forward-declared
+    -- `function inner` inside the body is visible to the statements around it.
     let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
-      calleeLocals #[] (isContinuation := false) (allowFunDefs := false)
+      calleeLocals #[] (isContinuation := false)
     -- Back to the caller's scope. The whole-root facts the body recorded (raw storage, memory
     -- encoding, copy/create2/code-read sites, the fresh-name counters) describe this root, not the
     -- path taken, so they stay.
     modify fun e => { restoreYulBlockScope callerEnv e with yulFns := callerEnv.yulFns }
-    let expr := match retBindings[0]? with
-      | some binding => Expr.localVar binding
-      | none => .literal 0
-    pure (some { pre := pre ++ bodyOut, expr })
-  -- Every expression this block lowers can call a user-defined Yul function visible here.
-  let hook : Option YulUserCallHook := some (fun node expected => inlineUserCall node expected)
+    pure (some (pre ++ bodyOut, retBindings))
+  -- Every expression this block lowers can call a user-defined Yul function visible here; a call
+  -- used as a value is the function's single result.
+  let hook : Option YulUserCallHook := some fun node expected => do
+    match ← inlineCallRaw node expected with
+    | some (pre, rets) =>
+        pure (some { pre, expr := match rets[0]? with
+          | some binding => Expr.localVar binding
+          | none => .literal 0 })
+    | none => pure none
   -- A Yul block's functions are hoisted over the whole block: a statement may call a function
   -- declared later, and sibling functions may call each other in any order. The frame is pushed
   -- once per block, and not for the continuation slice after a jump, which re-lowers the tail of a
@@ -3881,6 +3893,38 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     match ← mKind stmt with
     | "YulVariableDeclaration" =>
         let vars ← mArr (← mField stmt "variables")
+        if vars.size > 1 then
+          -- A multi-result call: `let a, b := pair(x)`. Only a call to a user-defined Yul function
+          -- with that many results is supported, and every target is a fresh binding that keeps the
+          -- value its result held when the call returned (a `leave` inside the body included).
+          let some valueNode := (field? stmt "value").filter (!·.isNull)
+            | failAt stmt "a multi-variable Yul declaration needs a call value"
+          let mut targets : Array String := #[]
+          for v in vars do
+            unless optStr v "type" == some "" do
+              failAt v "typed Yul variables are unsupported"
+            let name ← mStr (← mField v "name")
+            unless name.all (fun c => c.isAlphanum || c == '_') && name != "" do
+              failAt v s!"unsupported Yul variable name {name}"
+            if targets.contains name then
+              failAt v s!"duplicate Yul variable declaration {name}"
+            if yulLocals.contains name || (← get).yulDeclaredNames.contains name then
+              failAt v s!"duplicate Yul variable declaration {name}"
+            targets := targets.push name
+          let some call ← inlineCallRaw valueNode vars.size
+            | failAt valueNode ("a multi-variable Yul declaration is supported only for a call to a "
+                ++ "user-defined Yul function with that many results")
+          let (pre, rets) := call
+          out := out ++ pre
+          for k in List.range vars.size do
+            let vname := targets[k]!
+            let binding ← freshFor vname
+            modify fun e =>
+              { e with yulNames := e.yulNames.insert vname (.localVar binding),
+                       yulDeclaredNames := e.yulDeclaredNames.push vname }
+            yulLocals := yulLocals.insert vname binding
+            out := out.push (.letVar binding (.localVar rets[k]!))
+          continue
         unless vars.size == 1 do failAt stmt "Yul variable declaration must have one variable"
         let varNode := vars[0]!
         unless optStr varNode "type" == some "" do
@@ -3963,6 +4007,23 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         out := out ++ v.pre |>.push (.letVar binding v.expr)
     | "YulAssignment" =>
         let vars ← mArr (← mField stmt "variableNames")
+        if vars.size > 1 then
+          -- A multi-result call assignment: `a, b := pair(x)`. Every target is a Yul variable of
+          -- this block or of the enclosing Yul function.
+          let mut targets : Array String := #[]
+          for v in vars do
+            let vname ← mStr (← mField v "name")
+            let some binding := yulLocals.find? vname
+              | failAt v s!"a multi-target Yul assignment target {vname} must be a Yul variable"
+            targets := targets.push binding
+          let some call ← inlineCallRaw (← mField stmt "value") vars.size
+            | failAt stmt ("a multi-target Yul assignment is supported only for a call to a "
+                ++ "user-defined Yul function with that many results")
+          let (pre, rets) := call
+          out := out ++ pre
+          for k in List.range vars.size do
+            out := out.push (.assignVar targets[k]! (.localVar rets[k]!))
+          continue
         unless vars.size == 1 do failAt stmt "Yul assignment must have one target"
         let varNode := vars[0]!
         let vname ← mStr (← mField varNode "name")
@@ -4434,14 +4495,22 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- cleared, so a bare jump there fails closed while an inner loop it opens installs its own.
         modify fun e => { e with yulLoopExit := none }
         let preStmts ← mArr (← mField preNode "statements")
-        -- The loop's `pre` block runs once, before the condition is first tested, and the loop's
-        -- own exit flag does not exist yet: a `leave` there would have to fence the loop itself,
-        -- which this lowering does not model, so it fails closed at its own node instead of
-        -- running the loop after a `leave` that should have exited the function.
-        if preStmts.any yulStmtHasLeave then
-          failAt preNode "Yul leave in a for loop initialization block is unsupported"
-        let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preStmts refs retName
-          atRootAbiExit yulLocals freePointerSaves
+        -- A `leave` in `init` exits the function before the loop runs: from that statement on, the
+        -- rest of `init`, the first condition read, the body, the `post` block and every statement
+        -- after the loop run only while the function's leave flag is still clear. The prefix (the
+        -- statements up to and including the one that may `leave`) always runs, so the `let`s it
+        -- declares stay in scope for the guarded part.
+        let preLeaveAt? := (List.range preStmts.size).find? fun i => yulStmtHasLeave preStmts[i]!
+        let prePrefixOut ← match preLeaveAt? with
+          | some k =>
+              pure (← lowerYulStmtSliceWithLocals j (preStmts.extract 0 (k + 1)) refs retName
+                atRootAbiExit yulLocals freePointerSaves (isContinuation := true)).1
+          | none => pure #[]
+        let preRest := match preLeaveAt? with
+          | some k => preStmts.extract (k + 1) preStmts.size
+          | none => preStmts
+        let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preRest refs retName
+          atRootAbiExit yulLocals freePointerSaves (isContinuation := preLeaveAt?.isSome)
         let afterPre ← get
         let condVal ← lowerYul condNode hook
         if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
@@ -4502,12 +4571,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    arenaState := { e.arenaState with
                      yulFreePointerDirty := afterPre.arenaState.yulFreePointerDirty,
                      yulScratchBase := restoreYulScratchBase afterPre.arenaState.yulScratchBase e.arenaState.yulScratchBase } }
-        out := out ++ preOut
+        let mut loopOut : Array Stmt := #[]
         match loopFlag? with
         | none =>
             -- A loop that cannot `break` or `continue` keeps the plain condition and post block:
             -- the guard is the source condition and the body is `body` followed by `post`.
-            out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
+            loopOut := loopOut.push (.forEachWhile loopIdx boundExpr condVal.expr
               (bodyOut.toList ++ postOut.toList))
         | some loopFlag =>
             -- `continue` (`1`) has not left the loop, so `post` and the re-test still run; a
@@ -4540,8 +4609,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               -- the enclosing block carry out.
               -- The guard is `loopFlag + leaveFlag == 0`: both flags are `0`, `1` or `2`, so the
               -- sum is zero exactly when neither has been set, and it is pure local reads only.
-              out := out.push (.letVar loopFlag testCond)
-              out := out.push (.forEachWhile loopIdx boundExpr
+              loopOut := loopOut.push (.letVar loopFlag testCond)
+              loopOut := loopOut.push (.forEachWhile loopIdx boundExpr
                 (.eq (.add (.localVar loopFlag) (.localVar leaveFlag)) (.literal 0))
                 (bodyOut.toList ++ [.ite postFence postThenRetest []]))
             else
@@ -4552,7 +4621,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 -- final `post` — and `post` runs after every body that did not `break` out. The
                 -- flag starts at `0` inside each iteration and `continue` sets it to `1`, which
                 -- fences off the rest of that body only.
-                out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
+                loopOut := loopOut.push (.forEachWhile loopIdx boundExpr condVal.expr
                   (.letVar loopFlag (.literal 0) :: bodyOut.toList ++ postOut.toList))
               | true =>
                 -- `break`, with or without `continue`: the flag caches the condition's truth value,
@@ -4569,9 +4638,20 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 let postFence : Expr := if hasContinue then continueFence else stopFence
                 let afterBody : List Stmt :=
                   [.ite postFence (postOut.toList ++ [retest]) []]
-                out := out.push (.letVar loopFlag testCond)
-                out := out.push (.forEachWhile loopIdx boundExpr
+                loopOut := loopOut.push (.letVar loopFlag testCond)
+                loopOut := loopOut.push (.forEachWhile loopIdx boundExpr
                   (.eq (.localVar loopFlag) (.literal 0)) (bodyOut.toList ++ afterBody))
+        -- `init`'s `leave` gates the whole loop: nothing of it — not even the first condition read —
+        -- runs once the flag is set, and the statements after the loop are already fenced by the
+        -- enclosing block.
+        if preLeaveAt?.isSome then
+          let some leaveFlag := (← get).yulFnsGet.leaveFlag
+            | failAt preNode "Yul leave outside a Yul function"
+          out := out ++ prePrefixOut
+          out := out.push (.ite (.eq (.localVar leaveFlag) (.literal 0))
+            (preOut.toList ++ loopOut.toList) [])
+        else
+          out := out ++ prePrefixOut ++ preOut ++ loopOut
     | "YulBreak" =>
         -- `break` leaves the innermost Yul `for` loop: it skips the rest of that iteration, the
         -- loop's `post` block, the condition test that would follow it and every later iteration,
