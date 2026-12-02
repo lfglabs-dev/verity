@@ -9,6 +9,7 @@ contract MutableNestedMemoryStructsExample {
     }
 
     error GuardHalted(uint256 code);
+    error SpanDelta(uint256 before, uint256 after_);
 
     struct PairCfg {
         uint256 alpha;
@@ -338,6 +339,9 @@ contract MutableNestedMemoryStructsExample {
 
         SpanBounds memory span = SpanBounds(s + 10, int256(s) - 7);
         (uint256 preHelper, uint256 postHelper) = _readAndBumpSpan(span, 5);
+        if (markBias == 9999) {
+            revert SpanDelta(span.originA, _bumpSpanAndRead(span, 5));
+        }
 
         DeepFrame memory deep = DeepFrame(SingleOuter(PairCfg(1, 2)), 7);
         _rebindSingleSub(deep.mid, (s % 50) + 4);
@@ -350,6 +354,11 @@ contract MutableNestedMemoryStructsExample {
         storedFlags = (markBias & 0xffff) + deep.mark;
         stepCount += 1;
         return (span.originA, _bumpSpanAndRead(span, 3));
+    }
+
+    function readInlineSpanPair(uint256 x) external pure returns (uint256[2] memory) {
+        SpanBounds memory span = SpanBounds(x % 10_000, 0);
+        return [span.originA, _bumpSpanAndRead(span, 3)];
     }
 
     function readSummary() external view returns (uint256, int256, uint256, uint256) {

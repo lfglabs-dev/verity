@@ -85,6 +85,14 @@ CASES = (
      'rejectReturnedMemParamAlias(PairCfg)',
      'Fixture.sol:43:16: Identifier: [solidity-import:unsupported] '
      'returning a memory struct parameter (an alias) is outside this slice'),
+    ('rej-void-helper-substruct-rewrap', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectVoidHelperSubstructRewrap(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-expr-stmt-substruct-rewrap', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectExprStmtSubstructRewrap(uint256)',
+     'Fixture.sol:227:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
 )
 
 

@@ -6127,6 +6127,43 @@ private def structContainsOrEqGo : Nat → RBMap Nat Json compare → Nat → Na
                 | none => true
               else false
 
+private def astIdentRefCountGo : Nat → Json → Nat → Nat
+  | 0, _, _ => 2
+  | fuel + 1, node, targetId =>
+      match node with
+      | .arr xs => xs.foldl (fun acc x => acc + astIdentRefCountGo fuel x targetId) 0
+      | j@(.obj o) =>
+          let own :=
+            if optStr j "nodeType" == some "Identifier" &&
+                (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then 1
+            else 0
+          o.foldl (fun acc _ v => acc + astIdentRefCountGo fuel v targetId) own
+      | _ => 0
+
+private def astSafeOtherMemberAccessCountGo : Nat → Json → Nat → String → Nat
+  | 0, _, _, _ => 0
+  | fuel + 1, node, targetId, forbiddenMember =>
+      match node with
+      | .arr xs =>
+          xs.foldl
+            (fun acc x => acc + astSafeOtherMemberAccessCountGo fuel x targetId forbiddenMember) 0
+      | j@(.obj o) =>
+          let own :=
+            if optStr j "nodeType" == some "MemberAccess" then
+              let exprRaw := (field? j "expression").getD Json.null
+              let base := stripParensOut exprRaw
+              let m := optStr j "memberName" |>.getD ""
+              if optStr base "nodeType" == some "Identifier" &&
+                  (field? base "referencedDeclaration").bind (·.getNat?.toOption) == some targetId &&
+                  astIdentRefCountGo 16 exprRaw targetId == 1 &&
+                  m != "" && m != forbiddenMember then 1
+              else 0
+            else 0
+          o.foldl
+            (fun acc _ v => acc + astSafeOtherMemberAccessCountGo fuel v targetId forbiddenMember)
+            own
+      | _ => 0
+
 private def astCountOuterSubmemberWritesGo :
     Nat → Env → Json → Nat → String → Bool → Nat
   | 0, _, _, _, _, _ => 2
@@ -6153,7 +6190,8 @@ private def astCountOuterSubmemberWritesGo :
             if kind == some "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
               let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
               let wrapsOuter := callArgs.any fun a =>
-                (nodeMemStructSid? a).any (structContainsOrEqGo 16 env.structs · outerSid)
+                (nodeMemStructSid? a).any (structContainsOrEqGo 16 env.structs · outerSid) ||
+                  (lhsOuterStructSubpathGo 16 a outerSid).any (structMemberPathOverlaps · subMember)
               if wrapsOuter then 2 else 0
             else if kind == some "FunctionCall" && optStr j "kind" == some "functionCall" then
               let callArgs := (field? j "arguments").bind (·.getArr?.toOption) |>.getD #[]
@@ -6174,19 +6212,29 @@ private def astCountOuterSubmemberWritesGo :
                 if !anyRelevant then 0
                 else match resolveInternalCallTargetOut? env j with
                   | some (fnId, actuals) =>
-                      match (env.funs.find? fnId).bind (field? · "parameters")
-                            |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption) with
-                      | some params =>
-                          let hit := (params.zip actuals).any fun (p, a) =>
-                            match lhsOuterStructSubpathGo 16 a outerSid,
-                                  (field? p "id").bind (·.getNat?.toOption) with
-                            | some subPfx, some pid =>
-                                structMemberPathOverlaps subPfx subMember &&
-                                  helperMayWriteStructMember env fnId pid
-                                    (stripSubstructQueryPrefix subPfx subMember)
-                            | some _, none => true
-                            | none, _ => false
-                          if hit then 2 else 0
+                      match env.funs.find? fnId with
+                      | some fn =>
+                          let hasMods :=
+                            ((field? fn "modifiers").bind (·.getArr?.toOption)).any (!·.isEmpty)
+                          let fnBody := (field? fn "body").getD Json.null
+                          let params? := (field? fn "parameters")
+                            |>.bind (field? · "parameters") |>.bind (·.getArr?.toOption)
+                          match params? with
+                          | some params =>
+                              if hasMods || fnBody.isNull then 2
+                              else
+                                let hit := (params.zip actuals).any fun (p, a) =>
+                                  match lhsOuterStructSubpathGo 16 a outerSid,
+                                        (field? p "id").bind (·.getNat?.toOption) with
+                                  | some subPfx, some pid =>
+                                      structMemberPathOverlaps subPfx subMember &&
+                                        (subPfx != "" ||
+                                          astIdentRefCountGo 256 fnBody pid !=
+                                            astSafeOtherMemberAccessCountGo 256 fnBody pid subMember)
+                                  | some _, none => true
+                                  | none, _ => false
+                                if hit then 2 else 0
+                          | none => 2
                       | none => 2
                   | none => 2
             else 0
@@ -6194,19 +6242,6 @@ private def astCountOuterSubmemberWritesGo :
             (fun acc _ v =>
               acc + astCountOuterSubmemberWritesGo fuel env v outerSid subMember strictOnly)
             (directHits + callHits)
-      | _ => 0
-
-private def astIdentRefCountGo : Nat → Json → Nat → Nat
-  | 0, _, _ => 2
-  | fuel + 1, node, targetId =>
-      match node with
-      | .arr xs => xs.foldl (fun acc x => acc + astIdentRefCountGo fuel x targetId) 0
-      | j@(.obj o) =>
-          let own :=
-            if optStr j "nodeType" == some "Identifier" &&
-                (field? j "referencedDeclaration").bind (·.getNat?.toOption) == some targetId then 1
-            else 0
-          o.foldl (fun acc _ v => acc + astIdentRefCountGo fuel v targetId) own
       | _ => 0
 
 private def astIdentInLoopGo : Nat → Bool → Json → Nat → Bool
@@ -6287,7 +6322,7 @@ private def topLevelDirectCallId? (st : Json) : Option Nat :=
   match optStr st "nodeType" with
   | some "VariableDeclarationStatement" =>
       astCallTargetId? (stripParensOut ((field? st "initialValue").getD Json.null))
-  | some "ExpressionStatement" | some "Return" =>
+  | some "Return" =>
       astCallTargetId? (stripParensOut ((field? st "expression").getD Json.null))
   | _ => none
 
@@ -13969,7 +14004,7 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     failAt success "low-level call success must be bound to a bool local"
   let base ← mField member "expression"
   for operand in #[base, valueNode, dataNode] do
-    if statefulCallIn operand (← get) || assignmentIn operand then
+    if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then
       failAt operand "low-level call operands require explicit evaluation-order support"
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
@@ -14032,7 +14067,7 @@ private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json
       failAt later "low-level call results are read only by the returndata forwarding and validation"
   let base ← mField member "expression"
   for operand in #[base] ++ components do
-    if statefulCallIn operand (← get) || assignmentIn operand then
+    if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then
       failAt operand "low-level call operands require explicit evaluation-order support"
   -- solc evaluates the receiver, then the encoded arguments in source order.
   let rawTarget ← lowerExpr base
@@ -14201,6 +14236,11 @@ private partial def lowerCall (j : Json) : M Val := do
           failAt callee s!"{bname} must resolve to the global uint256 builtin"
         let args ← mArr (← mField j "arguments")
         unless args.size == 3 do failAt j s!"{bname} requires three uint256 arguments"
+        let modEnv ← get
+        if (List.range args.size).any fun a =>
+            (List.range args.size).any fun b =>
+              a < b && memoryWriteOrderHazard args[a]! args[b]! modEnv then
+          failAt j s!"memory-writing {bname} arguments require explicit evaluation-order support"
         let mut pre : Array Stmt := #[]
         let mut argExprs : Array Expr := #[]
         for modArg in args do
@@ -20478,7 +20518,7 @@ private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array St
     for i in [:args.size] do
       let arg := args[i]!
       let mName ← if names.isEmpty then pure (members[i]!.1) else mStr names[i]!
-      if (!names.isEmpty || args.size > 1) && (statefulCallIn arg (← get) || (!names.isEmpty && assignmentIn arg)) then
+      if (!names.isEmpty || args.size > 1) && (statefulCallIn arg (← get) || (!names.isEmpty && (assignmentIn arg || memoryWriteIn arg (← get)))) then
         failAt j "named struct constructor with stateful or assignment argument is outside this slice"
       if words.any (·.1 == mName) then
         failAt j s!"duplicate named struct constructor argument {mName}"
@@ -20674,6 +20714,8 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
         let arg := args[i]!
         if statefulCallIn arg (← get) || assignmentIn arg then
           failAt j "named struct constructor with stateful or assignment argument is outside this slice"
+        if memoryWriteIn arg (← get) then
+          failAt j "named struct constructor with memory-writing argument is outside this slice"
         if evaluatedByName.any (fun (n, _, _) => n == argName) then
           failAt j s!"duplicate named struct constructor argument {argName}"
         let mut matchedMember? : Option Json := none
@@ -23585,6 +23627,7 @@ private partial def lowerErrorArgumentsForDecl (callee declaration : Json) (argu
   let mut pre : Array Stmt := #[]
   let errEnv ← get
   let errMutates := arguments.any fun arg => assignmentIn arg || statefulCallIn arg errEnv
+  let errMemWrites := arguments.any (memoryWriteIn · errEnv)
   for index in [:parameters.size] do
     let parameter := parameters[index]!
     let ty ← mType parameter
@@ -23608,7 +23651,7 @@ private partial def lowerErrorArgumentsForDecl (callee declaration : Json) (argu
       unless Denote.errorScalarValueValid modelType n do
         failAt argument "custom-error arguments currently require literals or scalar bindings"
     let bound ← atom cleaned
-    let value ← if errMutates && !(bound.expr matches .literal _) then
+    let value ← if (errMutates || errMemWrites) && !(bound.expr matches .literal _) then
         let snapshot ← fresh
         pure { pre := bound.pre.push (.letVar snapshot bound.expr), expr := .localVar snapshot }
       else
@@ -25876,14 +25919,26 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
                 failAt expr s!"inline return array length {cs.size} does not match return type length {length}"
               let mut pres : Array Stmt := #[]
               let mut exprs : Array Expr := #[]
-              for c in cs do
+              for idx in [:cs.size] do
+                let c := cs[idx]!
                 if c.isNull then failAt expr "empty return component"
                 if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
                   failAt c "stateful or assignment expression in inline return array requires explicit evaluation-order support"
                 let raw ← lowerConverted elemTy c
                 let v ← atom { raw with expr := cleanHelperResultExpr elemTy raw }
                 pres := pres ++ v.pre
-                if env.rootPost.isEmpty then
+                let needSnap ← if !env.rootPost.isEmpty then pure true
+                  else if idx + 1 < cs.size then
+                    match v.expr with
+                    | .localVar name => do
+                        let envNow ← get
+                        let rem := cs.extract (idx + 1) cs.size
+                        pure (isMutableLocalBinding envNow name &&
+                          rem.any (fun r => !r.isNull &&
+                            (memoryWriteIn r envNow || statefulCallIn r envNow || assignmentIn r)))
+                    | _ => pure false
+                  else pure false
+                if !needSnap then
                   exprs := exprs.push v.expr
                 else
                   let captured ← fresh
