@@ -97,27 +97,43 @@ nothing about agreement with Denote or solc (that is what `run` samples). -/
 def compileRoot (model : CompilationModel) (fn : FunctionSpec) :=
   Compiler.CompilationModel.compile { model with functions := [fn] } [0x12345678] .osaka
 
+private def rootReportName (model : CompilationModel) (fn : FunctionSpec) : String :=
+  if (model.functions.filter (·.name == fn.name)).length > 1 then
+    functionSignature fn
+  else
+    fn.name
+
 /-- The four statuses of every root, one block per root. `importable` holds for
 every listed root; `denoteCovered` and `compilerProofCovered` come from the
 import report; `compilable` is this compile attempt. -/
 def statusText (model : CompilationModel) (report : ImportReport) : String := Id.run do
   let mut lines := #[]
   for fn in model.functions do
-    let some st := report.functions.find? (·.function == fn.name)
-      | lines := lines.push s!"function {fn.name}\n  missing from the import report"
+    let label := rootReportName model fn
+    let some st := report.functions.find? (·.function == label)
+      | lines := lines.push s!"function {label}\n  missing from the import report"
     let compilable := match compileRoot model fn with
       | .ok _ => "true"
       | .error reason => s!"false ({reason.replace "\n" " "})"
     lines := lines.push (String.intercalate "\n"
-      ([s!"function {fn.name}", "  importable true", s!"  denoteCovered {st.denoteCovered}",
+      ([s!"function {label}", "  importable true", s!"  denoteCovered {st.denoteCovered}",
        s!"  compilable {compilable}", s!"  compilerProofCovered {st.compilerProof.toText}"] ++
        st.shortcuts.map ShortcutUse.toText ++ st.linkedLibraryCalls.map LinkedLibraryCall.toText))
   return String.intercalate "\n" lines.toList ++ "\n"
 
 private def selectRoot (model : CompilationModel) (name : String) : IO FunctionSpec := do
-  let some fn := model.functions.find? (·.name == name)
-    | throw (IO.userError s!"no imported root {name}; roots: {model.functions.map (·.name)}")
-  return fn
+  let candidates :=
+    if name.contains '(' then
+      model.functions.filter (fun fn => functionSignature fn == name)
+    else
+      model.functions.filter (·.name == name)
+  match candidates with
+  | [fn] => return fn
+  | [] =>
+      throw (IO.userError s!"no imported root {name}; roots: {model.functions.map (rootReportName model)}")
+  | _ =>
+      throw (IO.userError
+        s!"ambiguous overloaded root {name}; qualify signature: {candidates.map functionSignature}")
 
 /-- The driver imports the model, then invokes this shared entrypoint.
 `describe` also attempts the ordinary Verity compiler; a failure is explicit. -/
@@ -127,20 +143,21 @@ def run (model : CompilationModel) (report : ImportReport) (args : List String) 
   | ["status", output] => IO.FS.writeFile output (statusText model report)
   | ["describe", name, output, yulPath] =>
     let fn ← selectRoot model name
+    let label := rootReportName model fn
     let (compilable, reason) ← match compileRoot model fn with
       | .ok ir =>
         IO.FS.writeFile yulPath (Compiler.Yul.render (Compiler.emitYulSpilled ir))
         pure (true, "")
       | .error reason => pure (false, reason)
-    let projections := (report.projections.filter (·.function == name)).map fun p => Json.mkObj
+    let projections := (report.projections.filter (·.function == label)).map fun p => Json.mkObj
       [("parameter", toJson p.parameter), ("member", toJson p.member), ("modelParam", toJson p.modelParam)]
-    let st := report.functions.find? (·.function == name)
+    let st := report.functions.find? (·.function == label)
     let denoteCovered := st.map (·.denoteCovered) |>.getD false
     let compilerProof := st.map (·.compilerProof.toText) |>.getD s!"unavailable ({noCompilerProofReason})"
     let statusLine :=
-      s!"status {name} importable denoteCovered {denoteCovered} compilerProof {compilerProof}"
+      s!"status {label} importable denoteCovered {denoteCovered} compilerProof {compilerProof}"
     IO.FS.writeFile output (Json.compress (Json.mkObj
-      [("function", toJson name), ("params", toJson (fn.params.map (·.name))),
+      [("function", toJson label), ("params", toJson (fn.params.map (·.name))),
        ("projections", toJson projections),
        ("digest", toJson report.sourceDigest), ("settings", toJson report.settingsJson),
        ("importable", toJson st.isSome), ("denoteCovered", toJson denoteCovered),

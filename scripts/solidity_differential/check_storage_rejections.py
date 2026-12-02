@@ -1374,11 +1374,21 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
-        ('overload-root-collision-rejected',
+        ('overload-roots-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256) { return x; }\n  function checked(uint256 x, uint256 y) external pure returns (uint256) { return x + y; }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'FunctionDefinition: [solidity-import:unsupported] root function name collision: C.checked; import overloaded roots in separate slices'),
+         None),
+        ('overload-duplicate-root-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256) { return x; }\n  function checked(uint256 x, uint256 y) external pure returns (uint256) { return x + y; }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionDefinition: [solidity-import:unsupported] function C.checked(uint256) is imported twice'),
+        ('overload-ambiguous-bare-root-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256) { return x; }\n  function checked(uint256 x, uint256 y) external pure returns (uint256) { return x + y; }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionDefinition: [solidity-import:unsupported] ambiguous function C.checked; qualify the parameter types'),
         ('custom-error-nonconst-cast-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  error Failure(address who);\n  function checked(uint256 x) external pure returns (uint256) {\n    if (x > 0) revert Failure(address(uint160(x)));\n    return 0;\n  }\n}\n",
          None,
@@ -3241,7 +3251,9 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
             ROOT_PARAM_SIGNATURES[name] if name in ROOT_PARAM_SIGNATURES
             else 'checked(bytes)' if name.startswith('bytes-param-') or name.startswith('bytes-struct-') or name.startswith('bytes-named-') or name in {'abi-decode-dynamic-struct-rejected', 'abi-decode-nested-array-rejected', 'named-bytes-return-slice-struct-positive', 'bytes-struct-shared-memory-member-rejected', 'bytes-struct-root-return-rejected'}
             else 'checked(bytes2)' if name == 'access-manager-target-role-bytes2-root-param-imports'
-            else 'checked(uint256)\n  function checked(uint256, uint256)' if name == 'overload-root-collision-rejected'
+            else 'checked(uint256)\n  function checked(uint256, uint256)' if name == 'overload-roots-accepted'
+            else 'checked(uint256)\n  function checked(uint256)' if name == 'overload-duplicate-root-rejected'
+            else 'checked' if name == 'overload-ambiguous-bare-root-rejected'
             else 'echoMsgData()\n  function checked(Mode,uint256)' if name == 'msg-data-and-enum-positive'
             else 'checked(Mode,uint256)' if name == 'enum-flat-struct-abicoder-v1-param-rejected'
             else 'checked(Pack,uint256)' if name == 'while-clz-and-struct-loc-positive'

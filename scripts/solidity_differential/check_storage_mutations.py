@@ -94,6 +94,16 @@ MUTANTS.update({
     'observe-event-narrow': ('pure (value % 2^bits)', 'pure 0'),
     'observe-event-address': ('| .address => pure (value % 2^160)', '| .address => pure 0'),
     'observe-event-bool': ('| .bool => pure (if value == 0 then 0 else 1)', '| .bool => pure (if value == 0 then 1 else 0)'),
+    # Dispatches every overload call to the first FunctionSpec sharing `name` instead of the
+    # 4-byte selector match: diverges on `credit(address,uint256,uint256)` (#3052).
+    'sequence-overloaded-first-candidate': (
+        '    let fn := selected.1\n',
+        '    let fn := candidates.headD selected.1\n'),
+    # Allows a base contract's virtual implementation to overwrite a derived contract's
+    # override during C3 candidate collection: diverges on overridden `compute(uint256)` (#3052).
+    'import-overloaded-inheritance-override-dedup': (
+        '      if !effective[idx]!.implemented && cand.implemented then\n        effective.set! idx cand\n',
+        '      if cand.implemented then\n        effective.set! idx cand\n'),
 })
 
 
@@ -1860,6 +1870,10 @@ def run(directory, output, name):
         # `digestAll`).
         # Shrinking a longer sequence exceeds MUTANT_BUILD_TIMEOUT.
         argv[argv.index('--transactions') + 1] = '200'
+    if name in ('sequence-overloaded-first-candidate', 'import-overloaded-inheritance-override-dedup'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_overloaded_roots',
+                '--transactions', '36', '--seed', '2449', '--shrink-attempts', '60',
+                '--output', str(output)]
     environment = dict(os.environ)
     environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
     # Compiles the model against the (possibly mutated) importer, then replays up
@@ -2725,7 +2739,7 @@ solidity_import tested from "{target}" entry "Fixture.sol"
 
 
 def mutation_source(directory, name):
-    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith('observe-event-')
+    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-'))
                                   else 'Compiler/SolidityImport/Quote.lean' if name == 'import-modulo-quote'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-empty-array-bytes-calldata-tail-bound'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith('import-narrow-copy-clean-')

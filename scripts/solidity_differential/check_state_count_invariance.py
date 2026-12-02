@@ -1137,6 +1137,15 @@ contract C {
     }
 }
 ''', ['run(uint256)'], expect='same-rejection'),
+    fixture('fixture-overloaded-roots',
+            'Contracts/SolidityImportSmoke/OverloadedRootsOneSlot.sol',
+            'OverloadedRootsOneSlot',
+            ['ledger(address)', 'ledger()', 'credit(address, uint256)',
+             'credit(address, uint256, uint256)',
+             'safeTransferFrom(address, address, uint256, bytes)',
+             'safeTransferFrom(address, address, uint256)',
+             'applyRecord((uint256, address))', 'applyRecord(Record, uint256)',
+             'applyRecord(uint256)', 'compute(uint256)', 'compute(uint256, uint256)']),
 ]
 
 # Importer behaviour on main that still depends on the state-variable count. Each entry
