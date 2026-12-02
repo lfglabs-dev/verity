@@ -286,4 +286,50 @@ contract MutableNestedMemoryStructsRejections {
         aliasCfg.alpha = 99;
         return rootCfg.alpha;
     }
+
+    using RejectFrameLib for FrameContext;
+
+    mapping(uint256 => mapping(uint256 => uint256)) private twoKeyMap;
+
+    function _trampolineSmash(FrameContext memory p) private pure {
+        p.smashCfg();
+    }
+
+    function rejectUsingForTrampolineSubstructEscape(uint256 x) external pure returns (uint256) {
+        PairCfg memory c = PairCfg(x, 8);
+        FrameContext memory f1 = _openFrame(c);
+        _trampolineSmash(f1);
+        return c.alpha;
+    }
+
+    function _dupCalldataConverted(PairCfg calldata cdCfg)
+        private
+        pure
+        returns (PairCfg memory, PairCfg memory)
+    {
+        PairCfg memory memCfg = cdCfg;
+        PairCfg memory aliasCfg = memCfg;
+        return (aliasCfg, memCfg);
+    }
+
+    function rejectMemSubstructLocalCoAlias(PairCfg calldata cdCfg)
+        external
+        pure
+        returns (uint256)
+    {
+        (PairCfg memory a, PairCfg memory b) = _dupCalldataConverted(cdCfg);
+        a.alpha = 99;
+        return b.alpha;
+    }
+
+    function rejectNestedMapMemWriteInnerKey(uint256 x) external view returns (uint256) {
+        PairCfg memory s = PairCfg(x, 0);
+        return twoKeyMap[s.alpha][_bumpCfgAndRead(s, 5)];
+    }
+}
+
+library RejectFrameLib {
+    function smashCfg(MutableNestedMemoryStructsRejections.FrameContext memory ctx) internal pure {
+        ctx.cfg.alpha = 99;
+    }
 }

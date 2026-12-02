@@ -153,7 +153,7 @@ def transactions_for(count, seed, contract, identifiers):
     add('applyTupleAndAliasCorners', [1, 2, 7], ('ok_words', [26, 29]))
     add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [19, 22]))
     add('applyTupleAndAliasCorners', [1, 9999, 7], ('span_delta_22_27',))
-    add('readInlineSpanPair', [10], ('ok_words', [10, 13]))
+    add('readInlineSpanPair', [10], ('ok_words', [22, 25]))
     add('readSummary', [], ('ok',))
 
     while len(calls) < count:

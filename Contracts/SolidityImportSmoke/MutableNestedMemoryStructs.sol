@@ -359,7 +359,14 @@ contract MutableNestedMemoryStructsExample {
     }
 
     function readInlineSpanPair(uint256 x) external pure returns (uint256[2] memory) {
-        SpanBounds memory span = SpanBounds(x % 10_000, 0);
+        uint256 base = x % 10_000;
+        SpanBounds memory sArr = SpanBounds(base, 0);
+        uint256[8] memory scratch;
+        scratch[_bumpSpanAndRead(sArr, 2) % 4] = sArr.originA;
+        scratch[_bumpSpanAndRead(sArr, 1) % 4] += sArr.originA;
+        uint256 idxA = (base + 2) % 4;
+        uint256 idxB = (base + 3) % 4;
+        SpanBounds memory span = SpanBounds(scratch[idxA] + scratch[idxB], 0);
         return [span.originA, _bumpSpanAndRead(span, 3)];
     }
 

@@ -105,6 +105,18 @@ CASES = (
      'rejectLocalMemParamAliasReturn(PairCfg)',
      'Fixture.sol:280:16: Identifier: [solidity-import:unsupported] '
      'returning a memory struct parameter (an alias) is outside this slice'),
+    ('rej-using-for-trampoline-substruct-escape', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectUsingForTrampolineSubstructEscape(uint256)',
+     'Fixture.sol:54:19: Identifier: [solidity-import:unsupported] '
+     'memory struct local aliasing is outside this slice'),
+    ('rej-mem-substruct-local-co-alias', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectMemSubstructLocalCoAlias(PairCfg)',
+     'Fixture.sol:312:27: Identifier: [solidity-import:unsupported] '
+     'returning one memory struct in two tuple components (an alias) is outside this slice'),
+    ('rej-nested-map-mem-write-inner-key', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectNestedMapMemWriteInnerKey(uint256)',
+     'Fixture.sol:327:35: FunctionCall: [solidity-import:unsupported] '
+     'effectful inner mapping key requires outer key capture'),
 )
 
 
