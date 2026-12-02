@@ -15,6 +15,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "RootMutable
   contract RootMutableSlice
   function rootWrite(P)
   function rootRead(P)
+  function rootWriteB(P)
   function read()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

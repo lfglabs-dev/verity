@@ -24,6 +24,14 @@ contract RootMutableSlice {
         return total;
     }
 
+    /// The mutable path reads a member it did not overwrite: `p.a + r + p.b`, so a
+    /// misinitialized `b` on that path shows up here (`(19, 4) -> 16`, `(19, 9) -> 21`).
+    function rootWriteB(P memory p) external returns (uint256) {
+        uint256 r = setA(p);
+        total = p.a + r + p.b;
+        return total;
+    }
+
     /// Read-only control: no reachable function writes the parameter.
     function rootRead(P memory p) external pure returns (uint256) {
         return p.a + p.b;
