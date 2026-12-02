@@ -4510,6 +4510,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             out := out.push (.forEachWhile loopIdx boundExpr condVal.expr
               (bodyOut.toList ++ postOut.toList))
         | some loopFlag =>
+            -- `continue` (`1`) has not left the loop, so `post` and the re-test still run; a
+            -- `break` (`2`) has, so the fence drops both. Both fences below and the `break` case
+            -- share these two expressions.
+            let continueFence : Expr := .lt (.localVar loopFlag) (.literal 2)
+            let stopFence : Expr := .eq (.localVar loopFlag) (.literal 0)
             if hasLeave then
               -- A loop whose body or `post` may `leave` caches the condition's truth value in the
               -- flag, so the guard reads one word while the source condition is still evaluated
@@ -4521,14 +4526,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               let retest : Stmt := .assignVar loopFlag testCond
               -- `bitAnd` of two `0`/`1` comparisons is their conjunction, and the loop flags are
               -- pure local reads, so the fence reads no storage or memory Yul does not read.
+              let leaveOpen : Expr := .eq (.localVar leaveFlag) (.literal 0)
               let postFence : Expr :=
-                if hasBreak && hasContinue then
-                  .bitAnd (.lt (.localVar loopFlag) (.literal 2))
-                    (.eq (.localVar leaveFlag) (.literal 0))
-                else if hasBreak then
-                  .bitAnd (.eq (.localVar loopFlag) (.literal 0))
-                    (.eq (.localVar leaveFlag) (.literal 0))
-                else .eq (.localVar leaveFlag) (.literal 0)
+                if hasBreak && hasContinue then .bitAnd continueFence leaveOpen
+                else if hasBreak then .bitAnd stopFence leaveOpen
+                else leaveOpen
               let postThenRetest : List Stmt :=
                 if postStmts.any yulStmtHasLeave then
                   postOut.toList ++ [.ite (.eq (.localVar leaveFlag) (.literal 0)) [retest] []]
@@ -4564,9 +4566,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 let retest : Stmt := .assignVar loopFlag testCond
                 -- `continue` (`1`) has not left the loop, so `post` and the re-test still run;
                 -- `break` (`2`) has, so the fence drops both.
-                let postFence : Expr :=
-                  if hasContinue then .lt (.localVar loopFlag) (.literal 2)
-                  else .eq (.localVar loopFlag) (.literal 0)
+                let postFence : Expr := if hasContinue then continueFence else stopFence
                 let afterBody : List Stmt :=
                   [.ite postFence (postOut.toList ++ [retest]) []]
                 out := out.push (.letVar loopFlag testCond)

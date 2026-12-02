@@ -632,8 +632,8 @@ MUTANTS.update({
     # block and the condition re-test still run after a `leave`, so the accumulator the post block
     # moves grows on the leaving iteration too.
     'import-yul-leave-run-post': (
-        '                else .eq (.localVar leaveFlag) (.literal 0)\n',
-        '                else .eq (.localVar leaveFlag) (.localVar leaveFlag)\n'),
+        '              let leaveOpen : Expr := .eq (.localVar leaveFlag) (.literal 0)\n',
+        '              let leaveOpen : Expr := .eq (.localVar leaveFlag) (.localVar leaveFlag)\n'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
