@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.34;
+
+// A Yul `leave` exits the innermost user-defined Yul function immediately: the return variables
+// keep the values they already hold, and every remaining statement of that function is skipped —
+// the rest of any enclosing block, `if` body or `switch` arm, and the remaining body, `post` block
+// and condition re-tests of every enclosing `for` loop. These functions pin the parts a naive
+// lowering gets wrong: `leave` becoming a `break` (which only leaves one loop), a no-op, a return
+// that loses the values assigned before it, or a function exit that also drops the caller's
+// statements after the call. `stored` and `last` are the only state variables.
+contract YulLeaveOneSlot {
+    uint256 internal stored;
+    uint256 internal last;
+
+    /// `leave` keeps the return value assigned before it and skips the assignment after it; the
+    /// caller's `add(f(x), 10000)` still runs after the call.
+    function leaveBasic(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                out := add(v, 1)
+                if eq(v, 0) { leave }
+                out := add(out, 1000)
+            }
+            r := add(f(x), 10000)
+        }
+    }
+
+    /// `leave` before any assignment returns the default `0` return value, not the one the skipped
+    /// statements would have written.
+    function leaveDefaultReturn(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                if eq(v, 0) { leave }
+                out := 5
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` inside a standalone `{ ... }` block skips the rest of that block and the statements
+    /// after it in the function.
+    function leaveInNestedBlock(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                out := 7
+                {
+                    if eq(v, 0) { leave }
+                    out := add(out, 1)
+                }
+                out := add(out, 100)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` under two `if`s skips every enclosing tail in the function.
+    function leaveInNestedIf(uint256 x, uint256 y) external pure returns (uint256 r) {
+        assembly {
+            function f(v, w) -> out {
+                out := 1
+                if eq(v, 0) {
+                    if eq(w, 0) { leave }
+                    out := add(out, 10)
+                }
+                out := add(out, 100)
+            }
+            r := f(x, y)
+        }
+    }
+
+    /// `leave` inside a `switch` arm skips the statements after the switch.
+    function leaveInSwitch(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                out := 2
+                switch v
+                case 0 { leave }
+                case 1 { out := add(out, 10) }
+                default { out := add(out, 100) }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` inside a `for` loop body after the accumulator moved: the rest of the body, the
+    /// loop's `post` block (`+10`), every later iteration and the statement after the loop
+    /// (`+1000`) are all skipped.
+    function leaveFromLoop(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { let i := 0 } lt(i, 3) { i := add(i, 1) out := add(out, 10) } {
+                    if eq(i, v) { leave }
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` inside an inner loop exits the outer loop too: the inner tail, both `post` blocks,
+    /// the outer tail and the statement after the loops are skipped.
+    function leaveFromNestedLoop(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { let i := 0 } lt(i, 2) { i := add(i, 1) out := add(out, 100) } {
+                    for { let j := 0 } lt(j, 2) { j := add(j, 1) out := add(out, 10) } {
+                        if eq(add(i, j), v) { leave }
+                        out := add(out, 1)
+                    }
+                    out := add(out, 5)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` in the loop's `post` block skips the rest of that `post` block, the condition
+    /// re-test and every later iteration, and exits the function.
+    function leaveFromForPost(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { let i := 0 } lt(i, 3) { i := add(i, 1) out := add(out, 10) if eq(i, v) { leave } } {
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` next to `break` in one loop: `leave` exits the function where `break` would only
+    /// have left the loop (and then added `1000`).
+    function leaveWithBreak(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { let i := 0 } lt(i, 4) { i := add(i, 1) out := add(out, 10) } {
+                    if eq(i, v) { leave }
+                    if eq(i, 2) { break }
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` next to `continue` in one loop: a continuing iteration still runs `post`, a leaving
+    /// one does not.
+    function leaveWithContinue(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { let i := 0 } lt(i, 3) { i := add(i, 1) out := add(out, 10) } {
+                    if eq(i, 1) { continue }
+                    if eq(i, v) { leave }
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// `leave` in a loop that also writes storage: the update before it holds, the one after it and
+    /// the post-loop update are skipped.
+    function leaveFromLoopAfterStore(uint256 x) external returns (uint256) {
+        assembly {
+            function f(v) {
+                for { let i := 0 } lt(i, 3) { i := add(i, 1) } {
+                    sstore(0, add(sload(0), 1))
+                    if eq(i, v) { leave }
+                    sstore(0, add(sload(0), 100))
+                }
+                sstore(0, add(sload(0), 1000))
+            }
+            f(x)
+        }
+        return stored;
+    }
+
+    /// A `0`-return Yul function called as a statement: `leave` skips its second `sstore` while the
+    /// caller's next call still runs.
+    function leaveVoidFunction(uint256 x) external returns (uint256) {
+        assembly {
+            function f(v) {
+                sstore(0, add(sload(0), 1))
+                if eq(v, 0) { leave }
+                sstore(0, add(sload(0), 10))
+            }
+            f(x)
+            f(1)
+        }
+        return stored;
+    }
+
+    /// `leave` in an inner function exits only that function: the caller continues after its call.
+    function leaveInCalledFunction(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function inner(v) -> out {
+                out := add(v, 1)
+                if eq(v, 0) { leave }
+                out := add(out, 100)
+            }
+            function outer(v) -> out {
+                out := inner(v)
+                out := add(out, 1000)
+            }
+            r := outer(x)
+        }
+    }
+
+    /// A Yul function body sees its own `let`s and the assembly block's entry names, never the
+    /// caller's Yul locals: the inner `i` is the function's own `9`, the caller's `i` stays `100`.
+    function leaveScopeIsolation(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                let i := 9
+                out := add(v, i)
+                if eq(v, 0) { leave }
+                out := add(out, 1)
+            }
+            r := f(x)
+            let i := 100
+            r := add(r, i)
+        }
+    }
+
+    /// Yul evaluates call arguments right to left: the second `bump()` runs first, so `pick`
+    /// receives `a = 2` and `b = 1` and returns `201` (left to right would give `102`).
+    function leaveRightToLeftArgs() external returns (uint256 r) {
+        assembly {
+            function bump() -> out {
+                sstore(0, add(sload(0), 1))
+                out := sload(0)
+            }
+            function pick(a, b) -> out {
+                out := add(mul(a, 100), b)
+            }
+            r := pick(bump(), bump())
+            sstore(1, r)
+        }
+    }
+
+    /// The last value `leaveRightToLeftArgs` stored.
+    function lastResult() external view returns (uint256) {
+        return last;
+    }
+
+    /// The scratch word the block wrote is cleared again before the `leave`, so every path out of
+    /// the block is clean: the positive control for the dirty-slot refusals in
+    /// `YulLeaveRejections.sol`.
+    function cleanBeforeLeave(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                mstore(0, 0xdeadbeef)
+                mstore(0, 0)
+                if eq(v, 0) { leave }
+                out := add(v, 10)
+            }
+            r := f(x)
+        }
+    }
+}
