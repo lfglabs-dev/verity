@@ -28338,6 +28338,42 @@ private partial def lowerAssignmentExpr (j : Json) : M Val := do
     failAt j "compound assignment expressions are outside this slice"
   let target ← mField j "leftHandSide"
   let right ← mField j "rightHandSide"
+  if (← mKind target) == "MemberAccess" then
+    -- `(s.m = v)` in expression position, including the inner half of a chained assignment:
+    -- evaluate the right-hand side once, convert and clean to the member type (checked
+    -- arithmetic panics before the write), snapshot the result, store it, and return the
+    -- snapshot so a later write to `s.m` in the same expression cannot change the value.
+    let member ← mStr (← mField target "memberName")
+    match ← lowerRef (← mField target "expression") with
+    | .flatStruct structLocalId =>
+        rejectByRefStructWrite structLocalId target
+        let some flat := (← get).flatStructs.find? structLocalId
+          | failAt target "unknown flat struct local"
+        let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)
+          | failAt target s!"unknown flat struct member {member}"
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := value.pre.push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | .mem id pre =>
+        let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
+        unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        let some bindings := mem.mutableBindings
+          | failAt target "assignment to a read-only memory struct member is outside this slice"
+        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+          | failAt target s!"unknown struct member {member}"
+        let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+        let mTy := mem.members[mIdx]!.2
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | _ =>
+        failAt target "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"
   unless (← mKind target) == "Identifier" do
     failAt target "assignment expressions currently require a scalar local or storage identifier"
   let id ← refInt target
