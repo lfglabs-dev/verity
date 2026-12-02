@@ -123,6 +123,24 @@ private def solcReleases : Array SolcRelease := #[
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := true },
+  { longVersion := "0.8.30+commit.73712a01",
+    binaryName := "solc-0.8.30",
+    sha256s := #[
+      "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7",
+      "738dcdc6afddeb505ee4e4ef24f1c1fdba2b8c924e614cbbf5801a5b062dd683"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.30+commit.73712a01.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.30+commit.73712a01.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    -- solc 0.8.30 marks `osaka` experimental in `--help`; the pin admits
+    -- non-experimental targets up to `prague` (its default EVM target).
+    supportedEvmVersions := #[
+      "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
   { longVersion := "0.8.28+commit.7893614a",
     binaryName := "solc-0.8.28",
     sha256s := #[
