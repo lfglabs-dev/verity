@@ -48,10 +48,15 @@ contract SequenceFixture {
         uint256 d;
         assembly ("memory-safe") {
             function pre(v) -> out {
-                for { if eq(v, 0) { leave } let i := 0 } lt(i, 2) { i := add(i, 1) out := add(out, 10) } {
+                let j := 0
+                for { if eq(v, 0) { leave } if eq(v, 1) { leave } let i := 0 } lt(i, 2) {
+                    i := add(i, 1)
+                    j := add(j, 1)
+                    out := add(out, 10)
+                } {
                     out := add(out, 1)
                 }
-                out := add(out, 1000)
+                out := add(out, add(1000, j))
             }
             d := pre(n)
         }
