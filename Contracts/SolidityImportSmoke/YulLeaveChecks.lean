@@ -39,7 +39,14 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulLeaveOn
   function leaveInCalledFunction(uint256)
   function leaveScopeIsolation(uint256)
   function leaveRightToLeftArgs()
+  function leaveRightToLeftRead()
+  function leaveInForwardNestedFunction(uint256)
+  function leaveMultiReturn(uint256)
+  function leaveMultiReturnAssign(uint256)
+  function leaveFromForPre(uint256)
+  function leaveFromForPreStore(uint256)
   function cleanBeforeLeave(uint256)
+  function cleanZeroSlotBeforeLeave(uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulLeaveOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -59,7 +66,14 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulLeaveOneSlo
   function leaveInCalledFunction(uint256)
   function leaveScopeIsolation(uint256)
   function leaveRightToLeftArgs()
+  function leaveRightToLeftRead()
+  function leaveInForwardNestedFunction(uint256)
+  function leaveMultiReturn(uint256)
+  function leaveMultiReturnAssign(uint256)
+  function leaveFromForPre(uint256)
+  function leaveFromForPreStore(uint256)
   function cleanBeforeLeave(uint256)
+  function cleanZeroSlotBeforeLeave(uint256)
 
 solidity_import fixedLegacy from "Contracts/SolidityImportSmoke" entry "YulLeaveFixedTrip.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -180,10 +194,47 @@ private def leaveScopeIsolationOk (m : CompilationModel) : Bool :=
 private def leaveRightToLeftArgsOk (m : CompilationModel) : Bool :=
   returns m "leaveRightToLeftArgs" [] 201
 
+/-- Each argument is bound as its own effects finish: `pick(change(), sload(0))` passes the `7` slot
+0 held before `change()` wrote `9`. -/
+private def leaveRightToLeftReadOk (m : CompilationModel) : Bool :=
+  returns m "leaveRightToLeftRead" [] 7
+
+/-- A function declared after its call inside another body is visible there. -/
+private def leaveInForwardNestedFunctionOk (m : CompilationModel) : Bool :=
+  returns m "leaveInForwardNestedFunction" [0] 12 &&
+  returns m "leaveInForwardNestedFunction" [1] 11 &&
+  returns m "leaveInForwardNestedFunction" [3] 13
+
+/-- A two-result function keeps the assigned word and the default zero the `leave` skipped. -/
+private def leaveMultiReturnOk (m : CompilationModel) : Bool :=
+  returns m "leaveMultiReturn" [0] 1 && returns m "leaveMultiReturn" [1] 3002 &&
+  returns m "leaveMultiReturn" [5] 7006
+
+/-- The same two-result call assigned to two existing Yul variables. -/
+private def leaveMultiReturnAssignOk (m : CompilationModel) : Bool :=
+  returns m "leaveMultiReturnAssign" [0] 1 && returns m "leaveMultiReturnAssign" [1] 3002 &&
+  returns m "leaveMultiReturnAssign" [5] 7006
+
+/-- `leave` in a `for` loop's `init`: the loop is skipped whole — no body, no `post`, no post-loop
+statement — and the `let i := 0` declared after the exit is only used on the fallthrough. -/
+private def leaveFromForPreOk (m : CompilationModel) : Bool :=
+  returns m "leaveFromForPre" [0] 0 && returns m "leaveFromForPre" [1] 1022 &&
+  returns m "leaveFromForPre" [2] 1022 && returns m "leaveFromForPre" [9] 1022
+
+/-- The same loop with an observable `post` block and post-loop statement in storage. -/
+private def leaveFromForPreStoreOk (m : CompilationModel) : Bool :=
+  returns m "leaveFromForPreStore" [0] 0 && returns m "leaveFromForPreStore" [1] 1022 &&
+  returns m "leaveFromForPreStore" [2] 1022 && returns m "leaveFromForPreStore" [9] 1022
+
 /-- The zero slot restored before the `leave` leaves every path clean: the positive control for the
 dirty-slot refusal in `YulLeaveRejections.sol`. -/
 private def cleanBeforeLeaveOk (m : CompilationModel) : Bool :=
   returns m "cleanBeforeLeave" [0] 0 && returns m "cleanBeforeLeave" [1] 11
+
+/-- `0x60` is written and cleared again before the conditional exit, so the block imports. -/
+private def cleanZeroSlotBeforeLeaveOk (m : CompilationModel) : Bool :=
+  returns m "cleanZeroSlotBeforeLeave" [0] 0 && returns m "cleanZeroSlotBeforeLeave" [1] 11 &&
+  returns m "cleanZeroSlotBeforeLeave" [5] 15
 
 /-- The argument is the leaving index of a nested block: `10` when it leaves (`x = 0`) and `111`
 otherwise. Both cases are theorems over the import below, so the result is known for every word;
@@ -233,6 +284,21 @@ private def leaveLoopShape (m : CompilationModel) (name : String) : Bool :=
       | _ => false
   | _ => false
 
+/-- A `leave` in a `for` loop's `init` gates the whole loop: the function body carries one `ite`
+whose guard is the function's leave flag and whose branch holds the loop, so neither the condition
+nor the body runs once the flag is set. -/
+private def preLeaveGateShape (m : CompilationModel) (name : String) : Bool :=
+  let rec containsLoop : List Stmt → Bool
+    | [] => false
+    | .forEachWhile _ _ _ _ :: _ => true
+    | .ite _ yes no :: rest => containsLoop yes || containsLoop no || containsLoop rest
+    | _ :: rest => containsLoop rest
+  let rec find : List Stmt → Bool
+    | [] => false
+    | .ite (.eq (.localVar _) (.literal 0)) yes _ :: _ => containsLoop yes
+    | _ :: rest => find rest
+  ((m.functions.find? (·.name == name)).map fun f => find f.body).getD false
+
 #guard everywhere leaveBasicOk
 #guard everywhere leaveDefaultReturnOk
 #guard everywhere leaveInNestedBlockOk
@@ -249,6 +315,15 @@ private def leaveLoopShape (m : CompilationModel) (name : String) : Bool :=
 #guard everywhere leaveScopeIsolationOk
 #guard everywhere leaveRightToLeftArgsOk
 #guard everywhere cleanBeforeLeaveOk
+#guard everywhere leaveRightToLeftReadOk
+#guard everywhere leaveInForwardNestedFunctionOk
+#guard everywhere leaveMultiReturnOk
+#guard everywhere leaveMultiReturnAssignOk
+#guard everywhere leaveFromForPreOk
+#guard everywhere leaveFromForPreStoreOk
+#guard everywhere cleanZeroSlotBeforeLeaveOk
+#guard everywhere (preLeaveGateShape · "leaveFromForPre")
+#guard everywhere (preLeaveGateShape · "leaveFromForPreStore")
 #guard bothFixed fixedTripLeaveOk
 #guard bothLoop loopTripLeaveOk
 #guard everywhere (leaveLoopShape · "leaveFromLoop")
@@ -356,5 +431,109 @@ theorem loopTripLeave_fallthrough (oracle : Denote.DenoteOracle) (world : Verity
     Denote.execForEachWhileLoop, Denote.successResult, Denote.lookupValue, Denote.bindValue,
     Denote.boolWord, Denote.wordNormalize, Verity.Core.Uint256.modulus,
     Verity.Core.UINT256_MODULUS, Option.bind, Option.map, List.map, hmod, e0, e1] <;> decide
+
+--
+-- Rejections. Each refused construct is reported at its own node, so nothing this importer cannot
+-- lower becomes an approximation: direct and mutual recursion (inlining them would not terminate),
+-- a `leave` that skips a zero-slot restore (`cleanZeroSlotBeforeLeave` above is the positive
+-- control), a free-memory pointer read inside a Yul function (a function cannot obtain the pointer,
+-- so a skipped restore cannot arise), an unbounded loop containing a `leave`, dead unsupported code
+-- after a `leave`, a user call in a `for` condition, and a stateful sibling argument.
+
+/--
+error: YulLeaveRejections.sol:17:39: YulFunctionCall: [solidity-import:unsupported] recursive Yul function call f
+closure: DirectRecursionC.run
+f(add(v, 1))
+-/
+#guard_msgs in
+solidity_import leaveRejectDirectRecursionC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract DirectRecursionC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:28:43: YulFunctionCall: [solidity-import:unsupported] recursive Yul function call a
+closure: MutualRecursionC.run
+a(v)
+-/
+#guard_msgs in
+solidity_import leaveRejectMutualRecursionC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract MutualRecursionC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:36:9: InlineAssembly: [solidity-import:unsupported] inline assembly must restore the zero slot at 0x60 to zero before it ends
+closure: ZeroSlotLeaveC.run
+assembly { function f(v) -> out { mstore(0x60, 1) if eq(v, 0) { leave } mstore(0x60, 0) out := v } r := f(x) }
+-/
+#guard_msgs in
+solidity_import leaveRejectZeroSlotLeaveC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract ZeroSlotLeaveC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:47:26: YulFunctionCall: [solidity-import:unsupported] Yul reads of the free-memory pointer may only restore it or place a bubbled revert
+closure: FreePointerLeaveC.run
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import leaveRejectFreePointerLeaveC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FreePointerLeaveC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:59:43: YulForLoop: [solidity-import:unsupported] a Yul for loop must have a counter this importer can prove reaches the condition's exit value: a `post` (or body) step `v := shr(k, v)`, `shl(k, v)`, `div(v, d)`, `and(v, sub(v, 1))`, `add(v, k)` or `sub(v, k)` toward a matching condition, written nowhere else in the loop
+closure: UnboundedLeaveLoopC.run
+for { let i := 0 } 1 { i := add(i, 1) } { if eq(i, a) { leave } }
+-/
+#guard_msgs in
+solidity_import leaveRejectUnboundedLeaveLoopC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract UnboundedLeaveLoopC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:68:17: YulExpressionStatement: [solidity-import:unsupported] unsupported Yul expression statement invalid (unsupported statement InlineAssembly)
+closure: DeadUnsupportedAfterLeaveC.run
+invalid()
+-/
+#guard_msgs in
+solidity_import leaveRejectDeadUnsupportedAfterLeaveC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract DeadUnsupportedAfterLeaveC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:79:32: YulFunctionCall: [solidity-import:unsupported] a Yul for loop condition must be a call-free expression: it is evaluated before every iteration
+closure: FnCallInForCondC.run
+lt(i, step(x))
+-/
+#guard_msgs in
+solidity_import leaveRejectFnCallInForCondC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FnCallInForCondC
+  function run(uint256)
+
+/--
+error: YulLeaveRejections.sol:91:18: YulFunctionCall: [solidity-import:unsupported] Yul operands left of an external call must not need hoisting; assign the call to a variable first
+closure: StatefulSiblingBuiltinC.run
+add(bump(), bump())
+-/
+#guard_msgs in
+solidity_import leaveRejectStatefulSiblingBuiltinC from "Contracts/SolidityImportSmoke"
+  entry "YulLeaveRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract StatefulSiblingBuiltinC
+  function run(uint256)
 
 end SolidityImportSmoke.YulLeaveChecks

@@ -248,6 +248,117 @@ contract YulLeaveOneSlot {
         return last;
     }
 
+    /// The parameters are bound as each argument's own effects finish, right to left: the second
+    /// argument (`sload(0)`) is captured before the first (`change()`) writes slot 0, so `pick` sees
+    /// `b = 7` and leaves with it — a lowering that evaluated the value after the other argument's
+    /// prelude returns `9`.
+    function leaveRightToLeftRead() external returns (uint256 r) {
+        assembly {
+            function change() -> v {
+                sstore(0, 9)
+                v := 1
+            }
+            function pick(a, b) -> v {
+                v := b
+                if a { leave }
+                v := 100
+            }
+            sstore(0, 7)
+            r := pick(change(), sload(0))
+        }
+    }
+
+    /// A function declared *after* its call inside another function's body: the body registers the
+    /// functions of its own block, so the forward declaration is visible (`inner(3)` is `3`, then
+    /// `+ 10`).
+    function leaveInForwardNestedFunction(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function outer(a) -> v {
+                v := inner(a)
+                function inner(i) -> o {
+                    o := i
+                    if i { leave }
+                    o := 2
+                }
+                v := add(v, 10)
+            }
+            r := outer(x)
+        }
+    }
+
+    /// A two-result function: `let u, v := pair(x)` keeps both words, the assigned one and the
+    /// default zero the `leave` skipped.
+    function leaveMultiReturn(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function pair(a) -> u, v {
+                u := add(a, 1)
+                if eq(a, 0) { leave }
+                v := add(a, 2)
+            }
+            let u, v := pair(x)
+            r := add(u, mul(v, 1000))
+        }
+    }
+
+    /// The same call assigned to two existing Yul variables.
+    function leaveMultiReturnAssign(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function pair(a) -> u, v {
+                u := add(a, 1)
+                if eq(a, 0) { leave }
+                v := add(a, 2)
+            }
+            let u := 0
+            let v := 0
+            u, v := pair(x)
+            r := add(u, mul(v, 1000))
+        }
+    }
+
+    /// `leave` in a `for` loop's initialization block: the whole loop — including the first
+    /// condition read, which reads the `let i := 0` declared *after* the exit — is skipped, and the
+    /// post-loop statement is fenced with it.
+    function leaveFromForPre(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                for { if eq(v, 0) { leave } let i := 0 } lt(i, 2) { i := add(i, 1) out := add(out, 10) } {
+                    out := add(out, 1)
+                }
+                out := add(out, 1000)
+            }
+            r := f(x)
+        }
+    }
+
+    /// The same loop with an observable `post` block: `stored` counts the iterations that ran, so a
+    /// pre-block `leave` leaves it at zero.
+    function leaveFromForPreStore(uint256 x) external returns (uint256) {
+        assembly {
+            function f(v) {
+                for { if eq(v, 0) { leave } let i := 0 } lt(i, 2) { i := add(i, 1) sstore(0, add(sload(0), 10)) } {
+                    sstore(0, add(sload(0), 1))
+                }
+                sstore(0, add(sload(0), 1000))
+            }
+            f(x)
+        }
+        return stored;
+    }
+
+    /// The zero slot at `0x60` is cleared again before the `leave`, so every path out of the block
+    /// is clean: the positive control for the zero-slot refusal in `YulLeaveRejections.sol`.
+    function cleanZeroSlotBeforeLeave(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> out {
+                mstore(0x60, 1)
+                mstore(0x60, 0)
+                if eq(v, 0) { leave }
+                out := add(v, 10)
+            }
+            r := f(x)
+        }
+    }
+
     /// The scratch word the block wrote is cleared again before the `leave`, so every path out of
     /// the block is clean: the positive control for the dirty-slot refusals in
     /// `YulLeaveRejections.sol`.
