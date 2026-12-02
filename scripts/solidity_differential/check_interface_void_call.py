@@ -22,7 +22,6 @@ shrunk to a deletion-minimal sequence.
 """
 import argparse
 import hashlib
-import shutil
 from pathlib import Path
 import random
 import sys
@@ -454,9 +453,17 @@ def main():
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='interface-void-call-', dir='.lake')).resolve())
     if args.part == 'flag':
-        # The flag campaign owns its directory: both pipeline runs write fixed subpaths, so a
-        # stale run must not be mistaken for this one.
-        shutil.rmtree(output, ignore_errors=True)
+        # Validate the fixed plan before touching the filesystem, and never reuse or delete a
+        # caller-supplied directory: both pipeline runs write fixed subpaths, so a stale tree
+        # would be indistinguishable from this run's.
+        try:
+            flag_transactions(args.transactions, args.seed, '0x' + '00' * 20,
+                              ['0x' + '11' * 20, '0x' + '22' * 20, '0x' + '33' * 20],
+                              ['0x' + '44' * 20, '0x' + '55' * 20])
+        except HarnessError as error:
+            parser.error(str(error))
+        if args.output is not None and output.exists():
+            parser.error(f'refusing to reuse the existing output directory: {output}')
     output.mkdir(parents=True, exist_ok=args.output is None)
     if args.part == 'flag':
         minimum = (len(FLAG_ORACLES) + 2) * FLAG_SINKS + 4
