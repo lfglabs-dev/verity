@@ -328,8 +328,13 @@ contract MutableNestedMemoryStructsExample {
         uint256 s = seed % 1000;
         BytesBox memory box = BytesBox(initAlpha % 1000, hex"01");
         (box.alpha, box.alpha) = (s + 7, s + 88);
-        uint256 selfDupAlpha = box.alpha;
+        uint256 boxAcc = box.alpha;
         _aliasBytesBoxTuple(box, box, s + 11, s + 99);
+        boxAcc += box.alpha;
+        (box, box.alpha) = (BytesBox(s + 3, hex"02"), 99);
+        boxAcc += box.alpha;
+        (box.alpha, box) = (88, BytesBox(s + 5, hex"03"));
+        boxAcc += box.alpha;
 
         SpanBounds memory span = SpanBounds(s + 10, int256(s) - 7);
         (uint256 preHelper, uint256 postHelper) = _readAndBumpSpan(span, 5);
@@ -340,7 +345,7 @@ contract MutableNestedMemoryStructsExample {
         SpanBounds memory loopSpan = SpanBounds((s % 4) + 1, 0);
         uint256 loopSum = _sumBelowOrigin(loopSpan);
 
-        storedTotal = selfDupAlpha + box.alpha + preHelper + postHelper +
+        storedTotal = boxAcc + preHelper + postHelper +
             deep.mid.sub.alpha + uint256(deep.mid.sub.beta) + loopSum;
         storedFlags = (markBias & 0xffff) + deep.mark;
         stepCount += 1;

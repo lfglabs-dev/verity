@@ -323,6 +323,50 @@ solidity_import rejAliasedWhileBound from "Contracts/SolidityImportSmoke" entry 
   contract MutableNestedMemoryStructsRejections
   function rejectAliasedWhileBound(uint256)
 
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectNamedReturnSubstructAlias -> MutableNestedMemoryStructsRejections._helperNamedRet -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejNamedReturnSubstructAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectNamedReturnSubstructAlias(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:200:52: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectDeepAncestorHelperWrite -> MutableNestedMemoryStructsRejections._makeDeepViaHelper
+c
+-/
+#guard_msgs in
+solidity_import rejDeepAncestorHelperWrite from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectDeepAncestorHelperWrite(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:54:19: Identifier: [solidity-import:unsupported] memory struct local aliasing is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectArrayElemIntoSubstruct -> MutableNestedMemoryStructsRejections._openFrame
+cfg
+-/
+#guard_msgs in
+solidity_import rejArrayElemIntoSubstruct from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectArrayElemIntoSubstruct(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:43:16: Identifier: [solidity-import:unsupported] returning a memory struct parameter (an alias) is outside this slice
+closure: MutableNestedMemoryStructsRejections.rejectReturnedMemParamAlias -> MutableNestedMemoryStructsRejections._returnParamAlias
+cfg
+-/
+#guard_msgs in
+solidity_import rejReturnedMemParamAlias from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectReturnedMemParamAlias(PairCfg)
+
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=
   (model.functions.find? (·.name == name)).getD
