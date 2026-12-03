@@ -1247,9 +1247,10 @@ def run(directory, output, name):
             raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
         return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-mutable-nested-memory-structs-'):
+        from solidity_differential.check_mutable_nested_memory_structs import MINIMUM_TRANSACTIONS
         argv = [sys.executable, '-m', 'solidity_differential.check_mutable_nested_memory_structs',
-                '--transactions', '40', '--seed', '2449', '--shrink-attempts', '60',
-                '--output', str(output)]
+                '--transactions', str(max(48, MINIMUM_TRANSACTIONS)), '--seed', '2449',
+                '--shrink-attempts', '60', '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
         result = subprocess.run(argv, cwd=directory, env=environment,
