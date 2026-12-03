@@ -7779,6 +7779,28 @@ private partial def lowerRef (j : Json) : M Ref := do
         if canonical then pure convKey else pure { convKey with expr := cleanHelperResultExpr src convKey }
       else pure { convKey with expr := cleanHelperResultExpr (← mType indexExpression) convKey }
       let key ← atom convKey
+      let captureOuterSPath (p : SPath) : M (Array Stmt × SPath) := do
+        if !(memoryWriteIn indexExpression (← get) || assignmentIn indexExpression ||
+            statefulCallIn indexExpression (← get)) then
+          return (#[], p)
+        let capExpr (e : Expr) : M (Array Stmt × Expr) := do
+          match e with
+          | .literal _ => pure (#[], e)
+          | _ => do
+              let v ← fresh
+              pure (#[.letVar v e], .localVar v)
+        match p with
+        | .one rawName k1 => do
+            let (p1, ck1) ← capExpr k1
+            pure (p1, .one rawName ck1)
+        | .two rawName k1 k2 => do
+            let (p1, ck1) ← capExpr k1
+            let (p2, ck2) ← capExpr k2
+            pure (p1 ++ p2, .two rawName ck1 ck2)
+        | .rawSlot sid baseSlot => do
+            let (ps, cs) ← capExpr baseSlot
+            pure (ps, .rawSlot sid cs)
+        | _ => pure (#[], p)
       match base with
       | .state name pre =>
           let info ← resolveField name j
@@ -7823,6 +7845,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           let ty ← mType indexExpression
           unless ty.startsWith "uint" || ty.startsWith "int_const" do
             failAt j "fixed storage array index must be unsigned"
+          let (outerCap, path) ← captureOuterSPath path
+          let pre := pre ++ outerCap
           let captured ← fresh
           pure (.fixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path (.localVar captured))
@@ -7838,6 +7862,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           let ty ← mType indexExpression
           unless ty.startsWith "uint" || ty.startsWith "int_const" do
             failAt j "fixed storage array index must be unsigned"
+          let (outerCap, path) ← captureOuterSPath path
+          let pre := pre ++ outerCap
           let captured ← fresh
           pure (.structFixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path arrInfo (.localVar captured))
@@ -7916,6 +7942,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structMappingElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path mapInfo (.localVar captured))
       | .structDynamicArray pre path dynInfo =>
+          let (outerCap, path) ← captureOuterSPath path
+          let pre := pre ++ outerCap
           match path with
           | .rawSlot _ _ => pure ()
           | .bytesSlot _ _ => failAt j "struct dynamic array element on StorageSlot.BytesSlot is outside this slice"
@@ -21962,6 +21990,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         return (value.pre.push (.letVar snap stored) ++ ptr.pre).push
           (.mstore (.add ptr.expr (.literal (32 * i))) (.localVar snap))
     | .path pre path =>
+        if !deleting then
+          if memoryWriteOrderHazard target (← mField expression "rightHandSide") (← get) then
+            failAt target "memory-writing helper right-hand side with a memory-reading member key is unsupported"
         if let .rawSlot structId baseSlot := path then
           let rawInfo ← resolveRawStructInfo structId target
           if rawInfo.mappings.any (·.member == member) then

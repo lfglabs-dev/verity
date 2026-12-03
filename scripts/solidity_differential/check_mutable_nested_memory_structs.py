@@ -57,6 +57,8 @@ FUNCTIONS = (
     ('applyTupleAndAliasCorners', 'applyTupleAndAliasCorners(uint256,uint256,uint256)',
      'applyTupleAndAliasCorners(uint256,uint256,uint256)'),
     ('readInlineSpanPair', 'readInlineSpanPair(uint256)', 'readInlineSpanPair(uint256)'),
+    ('applyMappedArrayOuterKeyCorners', 'applyMappedArrayOuterKeyCorners(uint256)',
+     'applyMappedArrayOuterKeyCorners(uint256)'),
     ('readSummary', 'readSummary()', 'readSummary()'),
 )
 ABI_SIG_BY_NAME = {name: abi_sig for name, _, abi_sig in FUNCTIONS}
@@ -154,10 +156,11 @@ def transactions_for(count, seed, contract, identifiers):
     add('applyTupleAndAliasCorners', [0, 0, 0], ('ok_words', [19, 22]))
     add('applyTupleAndAliasCorners', [1, 9999, 7], ('span_delta_22_27',))
     add('readInlineSpanPair', [10], ('ok_words', [22, 25]))
+    add('applyMappedArrayOuterKeyCorners', [0], ('ok_words', [111, 222, 333]))
     add('readSummary', [], ('ok',))
 
     while len(calls) < count:
-        choice = rng.randrange(12)
+        choice = rng.randrange(13)
         if choice in (0, 1):
             add('applySpanAndFrame', [rng.randrange(0, 1 << 32), rng.randrange(0, 1 << 20)])
         elif choice in (2, 3):
@@ -186,6 +189,8 @@ def transactions_for(count, seed, contract, identifiers):
             ])
         elif choice == 10:
             add('readInlineSpanPair', [rng.randrange(0, 50_000)])
+        elif choice == 11:
+            add('applyMappedArrayOuterKeyCorners', [rng.randrange(0, 20)])
         else:
             add('readSummary', [])
     return calls, checks

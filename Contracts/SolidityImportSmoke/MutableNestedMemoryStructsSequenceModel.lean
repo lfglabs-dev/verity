@@ -17,6 +17,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "MutableNest
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readInlineSpanPair(uint256)
+  function applyMappedArrayOuterKeyCorners(uint256)
   function readSummary()
 
 def model : CompilationModel := imported.model
