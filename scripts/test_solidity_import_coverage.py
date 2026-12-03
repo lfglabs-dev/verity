@@ -20,7 +20,11 @@ REPO = Path(__file__).resolve().parents[1]
 V76 = '0.7.6+commit.7338295f'
 V38 = '0.8.38+commit.1835d247'
 V35 = '0.8.35+commit.47b9dedd'
+V33 = '0.8.33+commit.64118f21'
 V30 = '0.8.30+commit.73712a01'
+V24 = '0.8.24+commit.e11b9ed9'
+V20 = '0.8.20+commit.a1b79de6'
+V19 = '0.8.19+commit.7dd6d404'
 V34, V28, V26, V10 = ('0.8.34+commit.80d5c536', '0.8.28+commit.7893614a', '0.8.26+commit.8a97fa7a',
                       '0.8.10+commit.fc410830')
 
@@ -448,7 +452,7 @@ class CompilerMatrixTests(unittest.TestCase):
         text = markdown(report)
         self.assertIn(f'| p:C | 0.5.16 | {V34} (importer default) | {V10} |', text)
         self.assertIn('| p:D | unavailable | unavailable | unavailable |', text)
-        self.assertIn(f'Importer-pinned solc releases: {V76}, {V38}, {V35}, {V34}, {V30}, {V28}, {V26}, {V10}.', text)
+        self.assertIn(f'Importer-pinned solc releases: {V76}, {V38}, {V35}, {V34}, {V33}, {V30}, {V28}, {V26}, {V24}, {V20}, {V19}, {V10}.', text)
 
     def test_submodule_checkout_rejects_unpinned_or_unsafe_paths(self):
         with tempfile.TemporaryDirectory() as tmp:

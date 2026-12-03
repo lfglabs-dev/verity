@@ -6,7 +6,7 @@ lowering, and it never changes what the importer accepts.
 
 ## Pinned releases
 
-The importer pins eight solc releases (`solcReleases` in
+The importer pins twelve solc releases (`solcReleases` in
 `Compiler/SolidityImport/Import.lean`). `Profile.solc` defaults to
 `0.8.34+commit.80d5c536`:
 
@@ -15,19 +15,25 @@ The importer pins eight solc releases (`solcReleases` in
 | `0.8.38+commit.1835d247` | `65c3180a…8f3243` | `b18ac1d1…e0a2a9` |
 | `0.8.35+commit.47b9dedd` | `fa8ac9a3…a617f4` | `6e432580…b19159` |
 | `0.8.34+commit.80d5c536` | `d40adc6f…726b39` | `0a282929…fa7746` |
+| `0.8.33+commit.64118f21` | `1274e5c4…215468` | `83242805…70801a` |
 | `0.8.30+commit.73712a01` | `f3e987dc…c428f7` | `738dcdc6…2dd683` |
 | `0.8.28+commit.7893614a` | `9a0fb7e0…636f25` | `81515b0e…76d9ea` |
 | `0.8.26+commit.8a97fa7a` | `d5f23436…f149ef` | `0ff016ae…c30ab9` |
+| `0.8.24+commit.e11b9ed9` | `fb03a29a…c30d5f` | `cc2d44c7…644f3f` |
+| `0.8.20+commit.a1b79de6` | `0479d44f…fda782` | `fc329945…0519aa` |
+| `0.8.19+commit.7dd6d404` | `7a5c1d3d…d9eb48` | `38c8523a…b2622d` |
 | `0.8.10+commit.fc410830` | `c7effacf…dd06d89` | `a79fff23…dd2a4cc` |
 | `0.7.6+commit.7338295f` | `bd69ea85…58a6bb` | `a6a8f9f9…5bd1ab` |
 
 `0.8.35` accepts the importer's `amsterdam` EVM target and passes solc its
-`@future` spelling; `0.8.34` accepts targets up to `osaka`.
+`@future` spelling; `0.8.34` and `0.8.33` accept targets up to `osaka`.
 `0.8.38` also accepts `homestead` through `osaka`: it names `amsterdam` (and
 `@future`) only behind solc's `settings.experimental` flag, which the importer
 does not set for a named target, so the pin rejects `amsterdam` on `0.8.38`.
 `0.8.30` marks `osaka` experimental in `--help`, so the pin accepts `homestead`
-through `prague` (as does `0.8.28`).
+through `prague` (as does `0.8.28`). `0.8.26` and `0.8.24` accept targets up to
+`cancun`; `0.8.20` up to `shanghai`; `0.8.19` up to `paris`; and `0.8.10` up to
+`london` (`viaIR := false`).
 
 `IMPORTER_SOLC` and `IMPORTER_DEFAULT_SOLC` in the script mirror these values.
 `scripts/test_solidity_import_coverage.py` fails if they drift from the Lean
