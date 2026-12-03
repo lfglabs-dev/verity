@@ -393,6 +393,44 @@ def elabVerityContract : CommandElab := fun stx =>
 def elabVerityMixin : CommandElab := fun stx =>
   elabVerityContractOrMixin stx
 
+/-- The generated wrapper of the `verity_intrinsic` named `intrinsicName`: the only
+declaration of that name, or, when several namespaces declare it, the one in scope. -/
+def intrinsicWrapperNamed? (intrinsicName : String) : Term.TermElabM (Option Name) := do
+  let candidates := (registeredIntrinsicEntries (← getEnv)).filter
+    (·.decl.name == intrinsicName)
+  match candidates.toList with
+  | [] => pure none
+  | [entry] => pure (some entry.wrapper)
+  | _ =>
+      let resolved ← try
+          some <$> realizeGlobalConstNoOverload (mkIdent intrinsicName.toName)
+        catch _ => pure none
+      match resolved.bind fun r => candidates.find? (·.wrapper == r) with
+      | some entry => pure (some entry.wrapper)
+      | none =>
+          throwError s!"intrinsic '{intrinsicName}' is declared in several namespaces; \
+            open the one that declares the intended `verity_intrinsic`"
+
+/-- EDSL meaning of `intrinsic[_<fork>] name lowering [args]`: the declared
+`semantics :=` (the generated wrapper) applied to `args`. An undeclared name has
+no model, so it elaborates to `panic!` (a consumer `macro_rules` may override it). -/
+@[term_elab intrinsicSemanticsTerm]
+def elabIntrinsicSemantics : Term.TermElab := fun stx expectedType? => do
+  let name : Term := ⟨stx[1]⟩
+  let args : Term := ⟨stx[2]⟩
+  let intrinsicName? : Option String :=
+    match name with
+    | `(term| $id:ident) => some (toString id.getId)
+    | other => other.raw.isStrLit?
+  let wrapper? ← match intrinsicName? with
+    | some intrinsicName => intrinsicWrapperNamed? intrinsicName
+    | none => pure none
+  if let some wrapper := wrapper? then
+    if let `(term| [ $[$xs],* ]) := args then
+      return ← Term.elabTerm (← `($(mkCIdent wrapper) $xs*)) expectedType?
+  Term.elabTerm (← `(panic! "verity intrinsic has no declared semantics; declare it with \
+    `verity_intrinsic` or add a consumer macro_rules override")) expectedType?
+
 @[command_elab verityIntrinsicCmd]
 def elabVerityIntrinsic : CommandElab := fun stx => do
   match stx with
@@ -478,7 +516,6 @@ def elabVerityIntrinsic : CommandElab := fun stx => do
         obligations := parsedObligations.toList,
         sourceHint := some "elabVerityIntrinsic"
       }
-      liftIO <| Verity.Macro.registerIntrinsic decl
       -- Emit `def name : T1 -> T2 -> ... -> Tn -> retTy := semantics`.
       -- Curried right-associative arrow chain matches Lean's standard
       -- function shape; the `semantics` term must therefore be a
@@ -488,6 +525,10 @@ def elabVerityIntrinsic : CommandElab := fun stx => do
         retTy
       let wrapperCmd ← `(command| def $name:ident : $arrowType := $semantics)
       elabCommand wrapperCmd
+      -- Key the registry by the wrapper constant, so that a wrapper call in a
+      -- contract body lowers to this intrinsic instead of inlining `semantics`.
+      let wrapperName ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo name
+      Verity.Macro.registerIntrinsic wrapperName decl
       let obligationSummaryName : Ident :=
         ⟨mkIdent (name.getId.appendAfter "_intrinsic_obligations")⟩
       let obligationSummary := String.intercalate "\n" <|

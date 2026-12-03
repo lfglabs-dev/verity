@@ -141,6 +141,11 @@ syntax "intrinsic_cancun " term:max ppSpace term:max ppSpace term:max : term
 syntax "intrinsic_prague " term:max ppSpace term:max ppSpace term:max : term
 syntax "intrinsic_fusaka " term:max ppSpace term:max ppSpace term:max : term
 syntax "intrinsic_osaka " term:max ppSpace term:max ppSpace term:max : term
+/-- EDSL meaning of an explicit intrinsic use `intrinsic[_<fork>] name lowering args`:
+the `semantics :=` of the `verity_intrinsic` declaration named `name`, applied to
+`args`. Elaborated in `Verity.Macro.Elaborate`. -/
+syntax (name := intrinsicSemanticsTerm)
+  "verity_intrinsic_semantics% " term:max ppSpace term:max : term
 syntax "fork_if_at_least " ident ppSpace "then " term:max ppSpace "else " term:max : term
 syntax "adt " str : term
 syntax "adt " str " [" sepBy(term, ",") "]" : term
@@ -190,16 +195,17 @@ macro_rules
   | `(returnDataSize()) => `(0)
   | `(memoryStore($_offset, $_value)) => `(by exact default)
   | `(returnDataCopy($_destOffset, $_sourceOffset, $_size)) => `(by exact default)
-  | `(intrinsic $_name:term $_lowering:term $_args:term) =>
-      `(panic! "verity intrinsic has no default EDSL semantics; add a consumer macro_rules override")
-  | `(intrinsic_cancun $_name:term $_lowering:term $_args:term) =>
-      `(panic! "verity intrinsic has no default EDSL semantics; add a consumer macro_rules override")
-  | `(intrinsic_prague $_name:term $_lowering:term $_args:term) =>
-      `(panic! "verity intrinsic has no default EDSL semantics; add a consumer macro_rules override")
-  | `(intrinsic_fusaka $_name:term $_lowering:term $_args:term) =>
-      `(panic! "verity intrinsic has no default EDSL semantics; add a consumer macro_rules override")
-  | `(intrinsic_osaka $_name:term $_lowering:term $_args:term) =>
-      `(panic! "verity intrinsic has no default EDSL semantics; add a consumer macro_rules override")
+  -- A consumer `macro_rules` for these forms, declared later, takes precedence.
+  | `(intrinsic $name:term $_lowering:term $args:term) =>
+      `(verity_intrinsic_semantics% $name $args)
+  | `(intrinsic_cancun $name:term $_lowering:term $args:term) =>
+      `(verity_intrinsic_semantics% $name $args)
+  | `(intrinsic_prague $name:term $_lowering:term $args:term) =>
+      `(verity_intrinsic_semantics% $name $args)
+  | `(intrinsic_fusaka $name:term $_lowering:term $args:term) =>
+      `(verity_intrinsic_semantics% $name $args)
+  | `(intrinsic_osaka $name:term $_lowering:term $args:term) =>
+      `(verity_intrinsic_semantics% $name $args)
   | `(fork_if_at_least $_fork:ident then $thenExpr:term else $_elseExpr:term) =>
       `($thenExpr)
   | `(adt $_variant:str) => `(0)

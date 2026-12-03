@@ -671,7 +671,9 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
   selected chain fork. The declaration records the obligation in the consumer
   namespace next to the generated semantic wrapper, and the consumer must
   document it in its repository rather than treating it as a Verity project-level
-  axiom.
+  axiom. In a contract body, a call to the generated wrapper and the explicit
+  `intrinsic_<fork>` form both compile to the declared lowering and both take
+  `semantics` as their EDSL meaning; the compiled code never embeds `semantics`.
 - **Status**: This change introduces a generic intrinsic lowering path and
   keeps Verity's own `AXIOMS.md` at zero project-level axioms.
   `min_fork` checks are enforced against the compiler target fork, defaulting
