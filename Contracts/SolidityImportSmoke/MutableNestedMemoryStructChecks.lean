@@ -147,6 +147,7 @@ private def spanDeltaBytes (before after_ : Nat) : List UInt8 :=
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 9999, 7] (false, some (spanDeltaBytes 22 27), [])
 #guard allAgreeOn "readInlineSpanPair" [10] (true, none, [22, 25])
 #guard allAgreeOn "applyMappedArrayOuterKeyCorners" [0] (true, none, [111, 222, 333])
+#guard allAgreeOn "applyMappedArrayOuterKeyCorners" [9999] (false, some (guardHaltedBytes 60), [])
 
 -- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
 -- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
@@ -472,6 +473,17 @@ solidity_import rejNestedMapMemWriteInnerKey from "Contracts/SolidityImportSmoke
   using viaIr0834
   contract MutableNestedMemoryStructsRejections
   function rejectNestedMapMemWriteInnerKey(uint256)
+
+/--
+error: MutableNestedMemoryStructsRejections.sol:340:16: BinaryOperation: [solidity-import:unsupported] a while loop condition must test v != 0 or v > 0
+closure: MutableNestedMemoryStructsRejections.rejectWhileCondMutatesBound
+i < b.alpha && _growBoundOnce(b)
+-/
+#guard_msgs in
+solidity_import rejWhileCondMutatesBound from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
+  using viaIr0834
+  contract MutableNestedMemoryStructsRejections
+  function rejectWhileCondMutatesBound(uint256)
 
 -- Symbolic theorem over the imported `runNestedGuard` function.
 private def fnOf (model : CompilationModel) (name : String) : FunctionSpec :=

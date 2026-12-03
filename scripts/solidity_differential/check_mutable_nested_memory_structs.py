@@ -63,7 +63,7 @@ FUNCTIONS = (
 )
 ABI_SIG_BY_NAME = {name: abi_sig for name, _, abi_sig in FUNCTIONS}
 
-MINIMUM_TRANSACTIONS = 40
+MINIMUM_TRANSACTIONS = 41
 
 
 def solc_binary(name):
@@ -157,6 +157,7 @@ def transactions_for(count, seed, contract, identifiers):
     add('applyTupleAndAliasCorners', [1, 9999, 7], ('span_delta_22_27',))
     add('readInlineSpanPair', [10], ('ok_words', [22, 25]))
     add('applyMappedArrayOuterKeyCorners', [0], ('ok_words', [111, 222, 333]))
+    add('applyMappedArrayOuterKeyCorners', [9999], ('guard_halted_60',))
     add('readSummary', [], ('ok',))
 
     while len(calls) < count:
@@ -190,7 +191,7 @@ def transactions_for(count, seed, contract, identifiers):
         elif choice == 10:
             add('readInlineSpanPair', [rng.randrange(0, 50_000)])
         elif choice == 11:
-            add('applyMappedArrayOuterKeyCorners', [rng.randrange(0, 20)])
+            add('applyMappedArrayOuterKeyCorners', [rng.choice([rng.randrange(0, 20), 9999])])
         else:
             add('readSummary', [])
     return calls, checks
