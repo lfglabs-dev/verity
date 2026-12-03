@@ -133,7 +133,10 @@ executable `emit` use one encoder, `Compiler.CompilationModel.abiLitEncode`,
 and the executable event records each literal's encoded words, so a theorem can
 state the payload (`Contracts.Smoke.cutOne_logs_abi_encoding`). Arrays whose
 length is only known at run time, and indexed composite parameters, still
-need a direct parameter reference.
+need a direct parameter reference. A direct calldata `Array` parameter, indexed
+or not and in any position, logs what solc logs for the same event
+(`test/EventArrayParamSmoke.t.sol`), also when the body is outlined into an
+internal helper.
 
 For raw, multi-topic logs, `rawLog` lowers to `Stmt.rawLog` and supports 0–4
 topics (`log0`–`log4`):
