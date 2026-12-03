@@ -91,6 +91,38 @@ def bytesStructResultMarker : String := "struct memory#bytes"
 def isPointerResultMarker (ty : String) : Bool :=
   ty == namedBytesResultMarker || ty == bytesStructResultMarker
 
+/-- Kind of inline-assembly scratch-arena operation recorded for whole-root verification. -/
+inductive YulArenaSiteKind where
+  | freePointerRead (resultBinding : String)
+  | freePointerWrite (operand : Expr)
+  | computedMload (operand : Expr)
+  | computedMstore (operand : Expr)
+  | zeroFillCalldatacopy (dstOperand : Expr) (srcOperand : Expr) (lenOperand : Expr) (srcNode : Json)
+
+/-- Recorded inline-assembly scratch-arena site awaiting whole-root provenance and isolation checks. -/
+structure YulArenaSite where
+  kind : YulArenaSiteKind
+  node : Json
+  file : String
+  stack : List Nat
+
+/-- Root-sticky state for inline-assembly scratch-arena checks, stored on `BytesStructEnv` so
+`Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
+structure YulArenaRootState where
+  sites : Array YulArenaSite := #[]
+  /-- Per-root scalarized `Struct memory` allocations `(startBinding, memberBindings)`,
+      never cleared on block or helper scope exit. -/
+  flatStructAllocs : Array (String × Array String) := #[]
+  /-- Additional `Struct memory` member bindings (such as inlined helper `Struct memory` parameters)
+      that copy or alias a caller's `Struct memory` value without bumping `0x40`. -/
+  flatStructMemberVars : Array String := #[]
+  /-- True if any block or helper in the current root bound a high-level `memory` buffer/array/struct
+      whose scope entry was later restored. -/
+  usedScopedHighLevelMemory : Bool := false
+  /-- Block-scoped flag tracking whether a literal `mstore` in the current Yul block has dirtied
+      `[0x40, 0x60)` without restoring `0x40`. -/
+  yulFreePointerDirty : Bool := false
+
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted
       only while `helperResult` carries `bytesStructResultMarker`. -/
@@ -120,6 +152,8 @@ structure BytesStructEnv where
   /-- Data-pointer bindings of `bytes memory` buffers decoded from linked library returns
       (empty returns point at `0x60` in `solc`, so raw Yul payload word loads fail closed). -/
   linkedReturnByteDataBindings : Array String := #[]
+  /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
+  arenaState : YulArenaRootState := {}
 
 /-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
 so that what it records survives the `StateT` rollback of a failed statement. -/
@@ -150,38 +184,6 @@ structure CodeReadSite where
   message : String
   file : String
   stack : List Nat
-
-/-- Kind of inline-assembly scratch-arena operation recorded for whole-root verification. -/
-inductive YulArenaSiteKind where
-  | freePointerRead (resultBinding : String)
-  | freePointerWrite (operand : Expr)
-  | computedMload (operand : Expr)
-  | computedMstore (operand : Expr)
-  | zeroFillCalldatacopy (dstOperand : Expr) (srcOperand : Expr) (lenOperand : Expr) (srcNode : Json)
-
-/-- Recorded inline-assembly scratch-arena site awaiting whole-root provenance and isolation checks. -/
-structure YulArenaSite where
-  kind : YulArenaSiteKind
-  node : Json
-  file : String
-  stack : List Nat
-
-/-- Root-sticky state for inline-assembly scratch-arena checks, bundled into one sub-record so
-`Env` stays below Lean 4.31's small-constructor allocator limit. -/
-structure YulArenaRootState where
-  sites : Array YulArenaSite := #[]
-  /-- Per-root scalarized `Struct memory` allocations `(startBinding, memberBindings)`,
-      never cleared on block or helper scope exit. -/
-  flatStructAllocs : Array (String × Array String) := #[]
-  /-- Additional `Struct memory` member bindings (such as inlined helper `Struct memory` parameters)
-      that copy or alias a caller's `Struct memory` value without bumping `0x40`. -/
-  flatStructMemberVars : Array String := #[]
-  /-- True if any block or helper in the current root bound a high-level `memory` buffer/array/struct
-      whose scope entry was later restored. -/
-  usedScopedHighLevelMemory : Bool := false
-  /-- Block-scoped flag tracking whether a literal `mstore` in the current Yul block has dirtied
-      `[0x40, 0x60)` without restoring `0x40`. -/
-  yulFreePointerDirty : Bool := false
 
 structure Env extends BytesStructEnv where
   /-- Selected solc pipeline: eager operand order and raw narrow stack words can differ. -/
@@ -361,8 +363,6 @@ structure Env extends BytesStructEnv where
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/
   yulFreePointerBindings : Array String := #[]
-  /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
-  arenaState : YulArenaRootState := {}
   /-- Fresh local bindings initialized directly from a `bytes calldata` parameter's
       `lengthBinding`, mapping `localBinding ↦ (declId, cbLengthBinding)`. Used to
       verify `uint256 length = signature.length` before an un-advanced free-pointer

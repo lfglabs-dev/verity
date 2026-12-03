@@ -18,6 +18,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke"
   function unalignedOverlapProbe(uint256, uint256, uint256)
   function executeArenaBatch(uint256, uint256, uint256, uint256)
   function calldataSizeAndZeroBlockProbe(uint256)
+  function arenaLoopBreakProbe(uint256, uint256)
   function committedDigest()
   function committedCount()
   function storedRecords(uint256)

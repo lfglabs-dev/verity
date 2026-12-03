@@ -23,6 +23,7 @@ solidity_import arenaIr from "Contracts/SolidityImportSmoke"
   function unalignedOverlapProbe(uint256, uint256, uint256)
   function executeArenaBatch(uint256, uint256, uint256, uint256)
   function calldataSizeAndZeroBlockProbe(uint256)
+  function arenaLoopBreakProbe(uint256, uint256)
   function committedDigest()
   function committedCount()
   function storedRecords(uint256)
@@ -37,6 +38,7 @@ solidity_import arenaLegacy from "Contracts/SolidityImportSmoke"
   function unalignedOverlapProbe(uint256, uint256, uint256)
   function executeArenaBatch(uint256, uint256, uint256, uint256)
   function calldataSizeAndZeroBlockProbe(uint256)
+  function arenaLoopBreakProbe(uint256, uint256)
   function committedDigest()
   function committedCount()
   function storedRecords(uint256)
@@ -176,6 +178,21 @@ private def expectedBatch : Nat := Nat.xor (1000 + 25 + 40 * 3) (Nat.xor 25 0x55
   some (true, Denote.wordBytes (36 * 256))
 #guard runWords arenaLegacy.model "calldataSizeAndZeroBlockProbe" [3] ==
   some (true, Denote.wordBytes (36 * 256))
+
+-- 6b. Bounded Yul `for` loop with taken (`stopAt = 0`, `1`) and untaken (`stopAt = 9`) `break`
+--     inside a scratch-arena block with `0x40` restored after the loop (`fpDelta = 0`).
+#guard runWords arenaIr.model "arenaLoopBreakProbe" [0, 0x101] ==
+  some (true, Denote.wordBytes 0 ++ Denote.wordBytes 0 ++ Denote.wordBytes 0)
+#guard runWords arenaLegacy.model "arenaLoopBreakProbe" [0, 0x101] ==
+  some (true, Denote.wordBytes 0 ++ Denote.wordBytes 0 ++ Denote.wordBytes 0)
+#guard runWords arenaIr.model "arenaLoopBreakProbe" [1, 0x101] ==
+  some (true, Denote.wordBytes 0x101 ++ Denote.wordBytes 0x100 ++ Denote.wordBytes 0)
+#guard runWords arenaLegacy.model "arenaLoopBreakProbe" [1, 0x101] ==
+  some (true, Denote.wordBytes 0x101 ++ Denote.wordBytes 0x100 ++ Denote.wordBytes 0)
+#guard runWords arenaIr.model "arenaLoopBreakProbe" [9, 0x101] ==
+  some (true, Denote.wordBytes 4 ++ Denote.wordBytes 0x400 ++ Denote.wordBytes 0x104)
+#guard runWords arenaLegacy.model "arenaLoopBreakProbe" [9, 0x101] ==
+  some (true, Denote.wordBytes 4 ++ Denote.wordBytes 0x400 ++ Denote.wordBytes 0x104)
 
 -- 7. Located fail-closed `#guard_msgs` rejection controls (`YulMemoryArenaRejections.sol`).
 
@@ -411,7 +428,7 @@ solidity_import rejUnboundedZeroFill from "Contracts/SolidityImportSmoke"
   function unboundedArenaZeroFill(uint256)
 
 /--
-error: YulMemoryArenaRejections.sol:233:16: FunctionCall: [solidity-import:unsupported] memory-writing helper call arguments require explicit evaluation-order support
+error: YulMemoryArenaRejections.sol:233:16: FunctionCall: [solidity-import:unsupported] computed receiver with memory-writing argument requires explicit evaluation-order support
 closure: YulMemoryArenaRejections.legacyUsingReceiverArenaHazard
 _readDirect(p).combineWords(_writeAndReturn(p, x))
 -/
@@ -471,7 +488,7 @@ solidity_import rejDeleteStructEpochDelta from "Contracts/SolidityImportSmoke"
   function deleteStructEpochPointerDelta()
 
 /--
-error: YulMemoryArenaRejections.sol:288:16: FunctionCall: [solidity-import:unsupported] memory-writing helper call arguments require explicit evaluation-order support
+error: YulMemoryArenaRejections.sol:288:16: FunctionCall: [solidity-import:unsupported] computed receiver with memory-writing argument requires explicit evaluation-order support
 closure: YulMemoryArenaRejections.siblingWriteAfterWriteHazard
 _writeAndReturn(p, x).combineWords(_writeAndReturn(p, x + 1))
 -/
@@ -565,6 +582,59 @@ solidity_import rejStructCtorArgRewind from "Contracts/SolidityImportSmoke"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract YulMemoryArenaRejections
   function structCtorArgArenaRewind(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:364:9: InlineAssembly: [solidity-import:unsupported] inline assembly must restore the free-memory pointer at 0x40 before it ends
+closure: YulMemoryArenaRejections.breakSkipsDirtyFreePtrRestoreInBody
+assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+-/
+#guard_msgs in
+solidity_import rejBreakSkipsDirtyFreePtrBody from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function breakSkipsDirtyFreePtrRestoreInBody(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:377:9: InlineAssembly: [solidity-import:unsupported] inline assembly must restore the free-memory pointer at 0x40 before it ends
+closure: YulMemoryArenaRejections.breakSkipsDirtyFreePtrRestoreInPost
+assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) {
+                mstore(0x40, fp)
+-/
+#guard_msgs in
+solidity_import rejBreakSkipsDirtyFreePtrPost from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function breakSkipsDirtyFreePtrRestoreInPost(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:401:20: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload
+closure: YulMemoryArenaRejections.breakLeavesArenaPtrUninitialized
+mload(ptr)
+-/
+#guard_msgs in
+solidity_import rejBreakArenaPtrUninitialized from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function breakLeavesArenaPtrUninitialized(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:410:23: YulFunctionCall: [solidity-import:unsupported] inline-assembly scratch memory arena cannot be combined with high-level memory buffers or ABI allocations in the same root
+closure: YulMemoryArenaRejections.breakModeledBumpLeakedToHighLevelMemory
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejBreakModeledBumpHighLevelMem from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function breakModeledBumpLeakedToHighLevelMemory(uint256)
 
 -- 8. Universal provenance theorems over `exprIsArenaPtr`, `isArenaAlignMask`, and `computeArenaBindings`.
 
