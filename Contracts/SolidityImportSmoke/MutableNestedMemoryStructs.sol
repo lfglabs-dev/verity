@@ -55,10 +55,17 @@ contract MutableNestedMemoryStructsExample {
         bytes tag;
     }
 
+    struct ArrayEntry {
+        uint256[2] fixedArr;
+        uint256[] dynArr;
+    }
+
     uint256 public storedTotal;
     int256 public storedSigned;
     uint256 public storedFlags;
     uint256 public stepCount;
+    mapping(uint256 => ArrayEntry) private entryMap;
+    mapping(uint256 => uint256[2]) private fixedMatrix;
 
     function _panicCode(uint256 code) internal pure {
         assembly ("memory-safe") {
@@ -368,6 +375,42 @@ contract MutableNestedMemoryStructsExample {
         uint256 idxB = (base + 3) % 4;
         SpanBounds memory span = SpanBounds(scratch[idxA] + scratch[idxB], 0);
         return [span.originA, _bumpSpanAndRead(span, 3)];
+    }
+
+    function _bumpSpanZeroIdx(SpanBounds memory b) private pure returns (uint256) {
+        b.originA += 1;
+        return 0;
+    }
+
+    function applyMappedArrayOuterKeyCorners(uint256 k)
+        external
+        returns (uint256, uint256, uint256)
+    {
+        uint256 base = k % 1000;
+        entryMap[base].fixedArr[0] = 111 + base;
+        entryMap[base + 1].fixedArr[0] = 999 + base;
+        if (entryMap[base].dynArr.length == 0) {
+            entryMap[base].dynArr.push(222 + base);
+        } else {
+            entryMap[base].dynArr[0] = 222 + base;
+        }
+        if (entryMap[base + 1].dynArr.length == 0) {
+            entryMap[base + 1].dynArr.push(888 + base);
+        } else {
+            entryMap[base + 1].dynArr[0] = 888 + base;
+        }
+        fixedMatrix[base][0] = 333 + base;
+        fixedMatrix[base + 1][0] = 777 + base;
+
+        SpanBounds memory b0 = SpanBounds(base, 0);
+        uint256 x = entryMap[b0.originA].fixedArr[_bumpSpanZeroIdx(b0)];
+        SpanBounds memory b1 = SpanBounds(base, 0);
+        uint256 y = entryMap[b1.originA].dynArr[_bumpSpanZeroIdx(b1)];
+        SpanBounds memory b2 = SpanBounds(base, 0);
+        uint256 z = fixedMatrix[b2.originA][_bumpSpanZeroIdx(b2)];
+        storedTotal = x + y + z + b0.originA + b1.originA + b2.originA;
+        stepCount += 1;
+        return (x, y, z);
     }
 
     function readSummary() external view returns (uint256, int256, uint256, uint256) {

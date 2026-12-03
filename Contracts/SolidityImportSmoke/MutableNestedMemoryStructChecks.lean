@@ -56,6 +56,7 @@ solidity_import mainViaIr0834 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readInlineSpanPair(uint256)
+  function applyMappedArrayOuterKeyCorners(uint256)
   function readSummary()
 
 solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -67,6 +68,7 @@ solidity_import mainLegacy0834 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readInlineSpanPair(uint256)
+  function applyMappedArrayOuterKeyCorners(uint256)
   function readSummary()
 
 solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -78,6 +80,7 @@ solidity_import mainViaIr0838 from "Contracts/SolidityImportSmoke" entry "Mutabl
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readInlineSpanPair(uint256)
+  function applyMappedArrayOuterKeyCorners(uint256)
   function readSummary()
 
 solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructs.sol"
@@ -89,6 +92,7 @@ solidity_import mainLegacy0838 from "Contracts/SolidityImportSmoke" entry "Mutab
   function applyGuardedUpdate(uint256,uint256,uint256)
   function applyTupleAndAliasCorners(uint256,uint256,uint256)
   function readInlineSpanPair(uint256)
+  function applyMappedArrayOuterKeyCorners(uint256)
   function readSummary()
 
 private def allProfiles : List CompilationModel :=
@@ -142,6 +146,7 @@ private def spanDeltaBytes (before after_ : Nat) : List UInt8 :=
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 2, 7] (true, none, [26, 29])
 #guard allAgreeOn "applyTupleAndAliasCorners" [1, 9999, 7] (false, some (spanDeltaBytes 22 27), [])
 #guard allAgreeOn "readInlineSpanPair" [10] (true, none, [22, 25])
+#guard allAgreeOn "applyMappedArrayOuterKeyCorners" [0] (true, none, [111, 222, 333])
 
 -- Part 4: nested reverting guards in `unchecked` / `if` / `{ ... }` fall through on non-reverting arm,
 -- wrap inside `unchecked`, and revert with exact `Panic(0x11)` or `GuardHalted` when triggered.
