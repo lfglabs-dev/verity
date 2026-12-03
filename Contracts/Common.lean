@@ -600,6 +600,9 @@ instance : ArrayLength String where
 instance {α : Type} : ArrayLength (Array α) where
   size := Array.size
 def arrayLength {α : Type} [ArrayLength α] (values : α) : Uint256 := ArrayLength.size values
+/-- Total pure read, `default` out of range. A `verity_contract` body never runs it: the macro
+rewrites every `arrayElement xs i` there to `arrayElementChecked xs i`, which reverts out of
+range like the compiled checked read. -/
 def arrayElement {α : Type} [Inhabited α] (values : Array α) (index : Uint256) : α :=
   values.getD (index : Nat) (Inhabited.default : α)
 def abiHeadWord {α : Type} [Inhabited α] (_value : α) (_wordOffset : Uint256) : Uint256 := 0
