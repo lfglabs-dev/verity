@@ -128,7 +128,11 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           if [ -n "${PR_BASE_SHA:-}" ]; then
-            BASE_REF="$PR_BASE_SHA"
+            if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+              BASE_REF="$(git rev-parse HEAD^1)"
+            else
+              BASE_REF="$PR_BASE_SHA"
+            fi
           elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
             BASE_REF="$PUSH_BEFORE_SHA"
           else
