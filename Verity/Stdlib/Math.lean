@@ -106,21 +106,23 @@ def mulDiv512Up? (a b c : Uint256) : Option Uint256 :=
     let q := (((a : Nat) * (b : Nat)) + ((c : Nat) - 1)) / (c : Nat)
     if q > MAX_UINT256 then none else some (Core.Uint256.ofNat q)
 
-/-- `mulDiv512Down(a, b, c)` = full-precision `floor((a * b) / c)`,
-    matching the IR's revert-on-overflow Yul helper. The Lean def
-    short-circuits on the failure boundary by returning `0`; the
-    proof surface `mulDiv512Down?` (`Option Uint256`) is the
-    correctness witness when the quotient fits. (verity#1761) -/
+/-- `mulDiv512Down(a, b, c)` = full-precision `floor((a * b) / c)` when
+    `mulDiv512Down? a b c` is `some`, and `0` otherwise (zero divisor, or a
+    quotient above `MAX_UINT256`): a total math helper. Contract code does not
+    run it: in a `verity_contract` body, `mulDiv512Down a b c` runs as
+    `Contracts.mulDiv512DownChecked`, which reverts on `none` like the compiled
+    Yul helper. (verity#1761) -/
 def mulDiv512Down (a b c : Uint256) : Uint256 :=
   match mulDiv512Down? a b c with
   | some r => r
   | none => 0
 
-/-- `mulDiv512Up(a, b, c)` = full-precision `ceil((a * b) / c)`,
-    matching the IR's revert-on-overflow Yul helper.  Defined
-    analogously to `mulDiv512Down` via `mulDiv512Up?`: the Lean def returns
-    `0` on the failure boundary (zero divisor, or a rounded-up quotient of
-    `2^256` or more), where the compiled helper reverts. (verity#1761) -/
+/-- `mulDiv512Up(a, b, c)` = full-precision `ceil((a * b) / c)` when
+    `mulDiv512Up? a b c` is `some`, and `0` otherwise (zero divisor, or a
+    rounded-up quotient of `2^256` or more): a total math helper. In a
+    `verity_contract` body, `mulDiv512Up a b c` runs as
+    `Contracts.mulDiv512UpChecked`, which reverts on `none` like the compiled
+    Yul helper. (verity#1761) -/
 def mulDiv512Up (a b c : Uint256) : Uint256 :=
   match mulDiv512Up? a b c with
   | some r => r

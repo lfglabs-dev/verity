@@ -3017,37 +3017,50 @@ private def rewriteForEachExecutableBody (fields : Array StorageFieldDecl) (exte
   | _ => pure body
 
 mutual
-/-- Executable array reads revert out of range, like the compiled checked read: every
-`arrayElement v i` becomes `(← arrayElementChecked v i)`. An `if`-expression whose branch
-holds such a read becomes a monadic `if` whose branches are their own `do` blocks, so the
-read is lifted inside the taken branch only, not ahead of the whole `if`. Returns the
-rewritten syntax and whether it contains a checked read. -/
-private partial def checkExecutableArrayReads (stx : Syntax) : CommandElabM (Syntax × Bool) := do
-  let checked := mkIdentFrom stx `_root_.Contracts.arrayElementChecked
+/-- Executable reads that revert like their compiled form: every `arrayElement v i` becomes
+`(← arrayElementChecked v i)` (out of range), and every `mulDiv512Down a b c` /
+`mulDiv512Up a b c` becomes `(← mulDiv512DownChecked a b c)` / `(← mulDiv512UpChecked a b c)`
+(zero divisor or quotient overflow). An `if`-expression whose branch holds such a read becomes
+a monadic `if` whose branches are their own `do` blocks, so the read is lifted inside the
+taken branch only, not ahead of the whole `if`. Returns the rewritten syntax and whether it
+contains a checked read. -/
+private partial def checkExecutableRevertingReads (stx : Syntax) :
+    CommandElabM (Syntax × Bool) := do
+  let checked (name : Name) := mkIdentFrom stx name
+  let mulDiv (fn : Name) (a b c : Syntax) : CommandElabM (Syntax × Bool) := do
+    let (a, _) ← checkExecutableRevertingReads a
+    let (b, _) ← checkExecutableRevertingReads b
+    let (c, _) ← checkExecutableRevertingReads c
+    pure ((← `(term| (← $(checked fn):ident $(⟨a⟩) $(⟨b⟩) $(⟨c⟩)))), true)
   match stx with
   | `(term| arrayElement $values:term $index:term) =>
-      let (values, _) ← checkExecutableArrayReads values
-      let (index, _) ← checkExecutableArrayReads index
-      pure ((← `(term| (← $checked:ident $(⟨values⟩) $(⟨index⟩)))), true)
+      let (values, _) ← checkExecutableRevertingReads values
+      let (index, _) ← checkExecutableRevertingReads index
+      let fn := checked `_root_.Contracts.arrayElementChecked
+      pure ((← `(term| (← $fn:ident $(⟨values⟩) $(⟨index⟩)))), true)
+  | `(term| mulDiv512Down $a:term $b:term $c:term) =>
+      mulDiv `_root_.Contracts.mulDiv512DownChecked a b c
+  | `(term| mulDiv512Up $a:term $b:term $c:term) =>
+      mulDiv `_root_.Contracts.mulDiv512UpChecked a b c
   | `(term| if $c:term then $a:term else $b:term) | `(term| ite $c:term $a:term $b:term) =>
-      let (a', aChecked) ← checkExecutableArrayReads a
-      let (b', bChecked) ← checkExecutableArrayReads b
+      let (a', aChecked) ← checkExecutableRevertingReads a
+      let (b', bChecked) ← checkExecutableRevertingReads b
       if aChecked || bChecked then
-        let (c', _) ← checkExecutableArrayReads c
+        let (c', _) ← checkExecutableRevertingReads c
         pure ((← `(term| (← if $(⟨c'⟩) then (do pure $(⟨a'⟩)) else (do pure $(⟨b'⟩))))), true)
       else
-        checkExecutableArrayReadsChildren stx
-  | _ => checkExecutableArrayReadsChildren stx
+        checkExecutableRevertingReadsChildren stx
+  | _ => checkExecutableRevertingReadsChildren stx
 
-/-- `checkExecutableArrayReads` on each child of `stx`. -/
-private partial def checkExecutableArrayReadsChildren (stx : Syntax) :
+/-- `checkExecutableRevertingReads` on each child of `stx`. -/
+private partial def checkExecutableRevertingReadsChildren (stx : Syntax) :
     CommandElabM (Syntax × Bool) := do
   match stx with
   | .node info kind args =>
       let mut out := #[]
       let mut anyChecked := false
       for arg in args do
-        let (arg, argChecked) ← checkExecutableArrayReads arg
+        let (arg, argChecked) ← checkExecutableRevertingReads arg
         out := out.push arg
         anyChecked := anyChecked || argChecked
       pure (.node info kind out, anyChecked)
@@ -3055,7 +3068,7 @@ private partial def checkExecutableArrayReadsChildren (stx : Syntax) :
 end
 
 private def mkContractFnValue (params : Array ParamDecl) (body : Term) : CommandElabM Term := do
-  let mut value ← injectTupleParamAliases params ⟨(← checkExecutableArrayReads body).1⟩
+  let mut value ← injectTupleParamAliases params ⟨(← checkExecutableRevertingReads body).1⟩
   for param in params.reverse do
     let pid := param.ident
     value ← `(fun ($pid : $(← contractValueTypeTerm param.ty)) => $value)
