@@ -24329,12 +24329,9 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
     rejectUnsupportedBytesStructMember sMembers false
     for mNode in sMembers do
       discard (validateEnumTypeIfNeeded mNode (← mType mNode))
-    let mut startMarkPrefix : Array Stmt := #[]
-    let mut startMarkName? : Option String := none
-    if !(← get).arenaState.sites.isEmpty then
-      let sm ← fresh
-      startMarkPrefix := #[.letVar sm (.literal 0)]
-      startMarkName? := some sm
+    let sm ← fresh
+    let startMarkPrefix : Array Stmt := #[.letVar sm (.literal 0)]
+    let startMarkName? : Option String := some sm
     if names.isEmpty then
       let mut pre : Array Stmt := #[]
       let mut memberVals : Array (String × String × Expr) := #[]
@@ -24975,7 +24972,23 @@ private partial def lowerEffect (statement : Json) : M (Array Stmt) := do
     else some expression
   recoverAt statement #[] <| withAdmittedInterfaceCall admitted do
     checkInterfaceCallAssignmentOrder statement
-    lowerEffectCore statement
+    let out ← lowerEffectCore statement
+    if let some expression := field? statement "expression" then
+      if optStr expression "nodeType" == some "UnaryOperation" &&
+          optStr expression "operator" == some "delete" then
+        if let some subExpr := field? expression "subExpression" then
+          if optStr subExpr "nodeType" == some "MemberAccess" then
+            let subTy := (field? subExpr "typeDescriptions").bind (optStr · "typeString") |>.getD ""
+            if subTy.startsWith "struct " && !subTy.contains "[" && subTy.endsWith " memory" then
+              let delMembers := out.foldl (fun acc s =>
+                match s with
+                | .assignVar b _ => if acc.contains b then acc else acc.push b
+                | _ => acc) #[]
+              if !delMembers.isEmpty then
+                let delMark ← fresh
+                noteFlatStructAlloc delMark delMembers
+                return #[.letVar delMark (.literal 0)] ++ out
+    return out
 
 private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
   let assignedHere := bodyAssignedIds statement

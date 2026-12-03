@@ -314,6 +314,50 @@ contract YulMemoryArenaRejections {
         LocalBox memory box = LocalBox({ a: x, b: x + 1 });
         return _resetAndReadStructParam(saved, box);
     }
+
+    struct OuterBox {
+        LocalBox inner;
+        uint256 tag;
+    }
+
+    // 25. Unbounded scalar addend wrapping `(q + guess) mod 2^256` to probe raw `0x40` value.
+    function unboundedAddendPointerWrapLeak(uint256 guess) external pure returns (uint256) {
+        LocalBox memory box = LocalBox({ a: 1, b: 2 });
+        uint256 q = _scratchStart();
+        unchecked {
+            return ((q + guess) == 0 ? 1 : 0) + box.a;
+        }
+    }
+
+    // 26. Pointer subtraction across `delete outer.inner` on a nested `Struct memory` member.
+    function nestedStructDeleteEpochDelta() external pure returns (uint256) {
+        OuterBox memory outer = OuterBox({ inner: LocalBox({ a: 1, b: 2 }), tag: 3 });
+        uint256 p1 = _scratchStart();
+        delete outer.inner;
+        uint256 p2 = _scratchStart();
+        return (p2 - p1) + outer.inner.a;
+    }
+
+    // 27. Reading `outer.inner` after `delete outer.inner` and resetting `0x40` across that allocation.
+    function nestedStructDeleteReadAfterRewind() external pure returns (uint256) {
+        OuterBox memory outer = OuterBox({ inner: LocalBox({ a: 1, b: 2 }), tag: 3 });
+        uint256 saved = _scratchStart();
+        delete outer.inner;
+        _resetScratch(saved);
+        uint256 p = _alloc(2);
+        _writeDirect(p, 0xdeadbeef);
+        return outer.inner.a;
+    }
+
+    // 28. Arena read inside `Struct(...)` constructor argument followed by rewind (`via-IR` allocates post-args).
+    function structCtorArgArenaRewind(uint256 x) external pure returns (uint256) {
+        uint256 s;
+        LocalBox memory box = LocalBox(x, s = _scratchStart());
+        _resetScratch(s);
+        uint256 p = _alloc(2);
+        _writeDirect(p, 0xdeadbeef);
+        return box.a;
+    }
 }
 
 library ArenaReceiverOps {
