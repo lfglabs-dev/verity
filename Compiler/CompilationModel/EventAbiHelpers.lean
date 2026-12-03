@@ -85,9 +85,18 @@ mutual
   decreasing_by all_goals simp_wf; all_goals omega
 end
 
-def indexedDynamicBaseOffsetExpr (dynamicSource : DynamicDataSource) (paramName : String) : YulExpr :=
+/-- Where the ABI encoding of dynamic parameter `paramName` of type `ty` starts: its length word
+for `T[]`/`bytes`/`string`, its first head word otherwise. For calldata it is derived from
+`{paramName}_data_offset`, which outlined `internal_*` copies of the body receive too
+(`{paramName}_offset` is bound only in the dispatcher). -/
+def dynamicParamEncodingBaseExpr
+    (dynamicSource : DynamicDataSource) (ty : ParamType) (paramName : String) : YulExpr :=
   match dynamicSource with
-  | .calldata => YulExpr.call "add" [YulExpr.lit 4, YulExpr.ident s!"{paramName}_offset"]
+  | .calldata =>
+      if isLengthPrefixedDynamicShape ty then
+        YulExpr.call "sub" [YulExpr.ident s!"{paramName}_data_offset", YulExpr.lit 32]
+      else
+        YulExpr.ident s!"{paramName}_data_offset"
   | .memory => YulExpr.ident s!"{paramName}_offset"
 
 mutual
