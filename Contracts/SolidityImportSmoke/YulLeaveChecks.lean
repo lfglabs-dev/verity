@@ -49,6 +49,10 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulLeaveOn
   function leaveFromForPreTwice(uint256)
   function leaveFromForPrefixLocal(uint256)
   function leaveFromForLateLocal(uint256)
+  function siblingLoopLocals(uint256)
+  function siblingLoopRenamed(uint256)
+  function siblingBlockLocal(uint256)
+  function siblingLoopAfterLeave(uint256)
   function leaveConditionReads(uint256)
   function cleanPtrBeforeLeave(uint256)
   function cleanBeforeLeave(uint256)
@@ -81,6 +85,10 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulLeaveOneSlo
   function leaveFromForPreTwice(uint256)
   function leaveFromForPrefixLocal(uint256)
   function leaveFromForLateLocal(uint256)
+  function siblingLoopLocals(uint256)
+  function siblingLoopRenamed(uint256)
+  function siblingBlockLocal(uint256)
+  function siblingLoopAfterLeave(uint256)
   function leaveConditionReads(uint256)
   function cleanPtrBeforeLeave(uint256)
   function cleanBeforeLeave(uint256)
@@ -248,6 +256,26 @@ private def leaveFromForPreTwiceOk (m : CompilationModel) : Bool :=
   returns m "leaveFromForPreTwice" [0] 7 && returns m "leaveFromForPreTwice" [1] 7 &&
   returns m "leaveFromForPreTwice" [2] 109 && returns m "leaveFromForPreTwice" [3] 109
 
+/-- Two sequential loops that both declare `i` in `init`: each is scoped to its own loop. -/
+private def siblingLoopLocalsOk (m : CompilationModel) : Bool :=
+  returns m "siblingLoopLocals" [0] 22 && returns m "siblingLoopLocals" [1] 12 &&
+  returns m "siblingLoopLocals" [2] 2 && returns m "siblingLoopLocals" [3] 2
+
+/-- The renamed control for `siblingLoopLocals`. -/
+private def siblingLoopRenamedOk (m : CompilationModel) : Bool :=
+  returns m "siblingLoopRenamed" [0] 22 && returns m "siblingLoopRenamed" [1] 12 &&
+  returns m "siblingLoopRenamed" [2] 2 && returns m "siblingLoopRenamed" [3] 2
+
+/-- A `let` in a sibling `if` after a loop that declared the same name. -/
+private def siblingBlockLocalOk (m : CompilationModel) : Bool :=
+  returns m "siblingBlockLocal" [0] 2 && returns m "siblingBlockLocal" [1] 12 &&
+  returns m "siblingBlockLocal" [2] 12 && returns m "siblingBlockLocal" [3] 12
+
+/-- The same reuse after a loop with a conditional `leave`: the exit skips both loops. -/
+private def siblingLoopAfterLeaveOk (m : CompilationModel) : Bool :=
+  returns m "siblingLoopAfterLeave" [0] 22 && returns m "siblingLoopAfterLeave" [1] 12 &&
+  returns m "siblingLoopAfterLeave" [2] 2 && returns m "siblingLoopAfterLeave" [3] 0
+
 /-- A `let` declared after both conditional exits is still in scope for the guarded loop. -/
 private def leaveFromForLateLocalOk (m : CompilationModel) : Bool :=
   returns m "leaveFromForLateLocal" [0] 0 && returns m "leaveFromForLateLocal" [1] 0 &&
@@ -382,6 +410,10 @@ private def preLeaveGateShape (m : CompilationModel) (name : String) : Bool :=
 #guard everywhere leaveFromForPreTwiceOk
 #guard everywhere leaveFromForPrefixLocalOk
 #guard everywhere leaveFromForLateLocalOk
+#guard everywhere siblingLoopLocalsOk
+#guard everywhere siblingLoopRenamedOk
+#guard everywhere siblingBlockLocalOk
+#guard everywhere siblingLoopAfterLeaveOk
 #guard everywhere leaveConditionReadsOk
 #guard everywhere cleanPtrBeforeLeaveOk
 #guard everywhere (preLeaveGateShape · "leaveFromForPre")

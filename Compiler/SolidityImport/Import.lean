@@ -4421,16 +4421,20 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- fence that keeps the statements after a `leave` from running leaves its binding inside a
         -- branch the loop is not part of. A declaration with a literal (or no) initialiser is
         -- hoisted in front of the fence instead, which is where it takes effect anyway.
+        -- Yul scopes `init` — and the hoisted bindings — to the loop statement, so they go into a
+        -- copy of the enclosing block's writable locals: `for { let i := 0 } ...` followed by a
+        -- later `let i` in a sibling scope declares a different variable.
+        let mut loopLocals : RBMap String String compare := yulLocals
         let mut preHoisted : Array Stmt := #[]
         let mut preKept : Array Json := #[]
         for stmtPre in preStmts do
           match ← yulForInitHoist? stmtPre with
           | some (hoisted, hoistName, hoistBinding) =>
               preHoisted := preHoisted ++ hoisted
-              yulLocals := yulLocals.insert hoistName hoistBinding
+              loopLocals := loopLocals.insert hoistName hoistBinding
           | none => preKept := preKept.push stmtPre
         let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preKept refs retName
-          atRootAbiExit yulLocals freePointerSaves
+          atRootAbiExit loopLocals freePointerSaves
         let afterPre ← get
         let condVal ← lowerYul condNode hook
         if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
