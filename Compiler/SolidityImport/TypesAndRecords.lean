@@ -297,6 +297,7 @@ structure FieldInfo where
   structFixedArrays : Array StructFixedArrayInfo := #[]
   structMappings : Array StructMappingInfo := #[]
   structDynamicArrays : Array StructDynamicArrayInfo := #[]
+  structBytesMembers : Array RawStructBytesMemberInfo := #[]
   subStructs : Array (String × Nat) := #[]
   structMembers : Array StructMember := #[]
   booleanScalar : Bool := false

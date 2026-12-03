@@ -437,7 +437,7 @@ def structMappingScalarLeaf? (types : Json) (valKey : String) : M (Option (Nat �
   return some (width, leafLabel == "bool")
 
 partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat) (types structTy : Json) :
-    M (Array StructMember × Array String × Array String × Array String × Array StructFixedArrayInfo × Array StructMappingInfo × Array StructDynamicArrayInfo × Array (String × Nat) × Array (String × Nat)) := do
+    M (Array StructMember × Array String × Array String × Array String × Array StructFixedArrayInfo × Array StructMappingInfo × Array StructDynamicArrayInfo × Array RawStructBytesMemberInfo × Array (String × Nat) × Array (String × Nat)) := do
   let members ← mArr (← mField structTy "members")
   let mut members' : Array StructMember := #[]
   let mut names : Array String := #[]
@@ -446,6 +446,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
   let mut structFixedArrays : Array StructFixedArrayInfo := #[]
   let mut structMappings : Array StructMappingInfo := #[]
   let mut structDynamicArrays : Array StructDynamicArrayInfo := #[]
+  let mut structBytesMembers : Array RawStructBytesMemberInfo := #[]
   let mut subStructs : Array (String × Nat) := #[]
   let mut signedMembers : Array (String × Nat) := #[]
   for m in members do
@@ -462,7 +463,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
       if byteOff == 0 && (← mStr (← mField subTy "encoding")) == "inplace" && (field? subTy "members").isSome then
         if let some sid := resolveStructIdFromSolcType? (← get) rawSolcType then
           subStructs := subStructs.push (qualLabel, sid)
-          let (subMembers, subNames, subSkipped, subBools, subFixed, subMaps, subDyns, subSubs, subSigned) ←
+          let (subMembers, subNames, subSkipped, subBools, subFixed, subMaps, subDyns, subBytes, subSubs, subSigned) ←
             decodeStructLayoutMembers name qualLabel word types subTy
           members' := members' ++ subMembers
           names := names ++ subNames
@@ -471,6 +472,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
           structFixedArrays := structFixedArrays ++ subFixed
           structMappings := structMappings ++ subMaps
           structDynamicArrays := structDynamicArrays ++ subDyns
+          structBytesMembers := structBytesMembers ++ subBytes
           subStructs := subStructs ++ subSubs
           signedMembers := signedMembers ++ subSigned
         else
@@ -652,9 +654,9 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
       | none => skipped := skipped.push qualLabel
     else if solcType == "t_string_storage" || solcType == "t_bytes_storage" then
       -- A `string` / `bytes` member owns one whole slot (length or short-string word); its
-      -- contents live at keccak256 of that slot. The member stays opaque: reading, writing or
-      -- deleting it, and whole-struct operations, fail closed; sibling members keep solc's
-      -- slot and offset from the layout.
+      -- contents live at keccak256 of that slot. Direct member access remains rejected in this
+      -- slice while whole-struct storage copy and `delete` lower the member using its exact slot
+      -- offset; sibling members keep solc's slot and offset from the layout.
       let some bytesTy := field? types rawSolcType
         | throwError "missing storage layout type {rawSolcType}"
       unless byteOff == 0 && (← mStr (← mField bytesTy "encoding")) == "bytes" &&
@@ -662,7 +664,11 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
         throwError "unsupported layout member {qualLabel} : {rawSolcType}"
       let item : OpaqRec := ⟨name, qualLabel, rawSolcType, word, byteOff⟩
       modify fun e => { e with opaqueMembers := e.opaqueMembers.push item }
-      skipped := skipped.push qualLabel
+      structBytesMembers := structBytesMembers.push {
+        member := qualLabel
+        wordOffset := word
+        isString := solcType == "t_string_storage"
+      }
     else if solcType == "t_bool" || solcType == "t_address" || solcType == "t_address_payable" ||
         solcType.startsWith "t_contract(" || solcType == "t_bytes32" || solcType == "t_int256" ||
         solcType.startsWith "t_uint" || solcType.startsWith "t_int" || solcType.startsWith "t_enum(" then
@@ -693,8 +699,8 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
         signedMembers := signedMembers.push (qualLabel, bits)
     else
       throwError "unsupported layout member {qualLabel} : {rawSolcType}"
-  pure (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays, subStructs,
-    signedMembers)
+  pure (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
+    structBytesMembers, subStructs, signedMembers)
 
 def rawStructMemberSlot (baseSlot : Expr) (wordOffset : Nat) : Expr :=
   if wordOffset == 0 then baseSlot else .add baseSlot (.literal wordOffset)
@@ -734,6 +740,112 @@ def computeSPathBaseSlot (path : SPath) (info : FieldInfo) (wordOffset : Nat) (a
     if wordOffset == 0 then Expr.localVar baseSlot
     else .add (.localVar baseSlot) (.literal wordOffset)
   return (baseStmts, slotExpr)
+
+/-- Storage-to-storage `string`/`bytes` copy matching solc's
+`copy_byte_array_to_storage_from_storage`: runtime self-copy guard (`dst == src`),
+storage-length validation (`Panic(0x22)` / `Panic(0x41)`), stale tail-slot cleanup,
+and short/long copy. -/
+def lowerStorageBytesCopyFromStorage (dstSlot srcSlot : Expr) : M (Array Stmt) := do
+  modify fun e => { e with usedRawStorage := true, encodingMemory := true }
+  let dstS ← fresh
+  let srcS ← fresh
+  let srcRaw ← fresh
+  let srcOutOfPlace ← fresh
+  let newLen ← fresh
+  let oldRaw ← fresh
+  let oldOutOfPlace ← fresh
+  let oldLen ← fresh
+  let cleanupDataSlot ← fresh
+  let oldSlotCount ← fresh
+  let newSlotCount ← fresh
+  let clearCount ← fresh
+  let clearIdx ← fresh
+  let srcDataSlot ← fresh
+  let dstDataSlot ← fresh
+  let fullWords ← fresh
+  let copyIdx ← fresh
+  let remBytes ← fresh
+  let lastWord ← fresh
+  let shortWord ← fresh
+  let maskDynamic (data bytes : Expr) : Expr :=
+    .bitAnd data (.bitNot (.shr (.mul (.literal 8) bytes) (.bitNot (.literal 0))))
+  let extractLen (rawVar outVar lenVar : String) : List Stmt := [
+    .letVar outVar (.bitAnd (.localVar rawVar) (.literal 1)),
+    .letVar lenVar (.div (.localVar rawVar) (.literal 2)),
+    .ite (.eq (.localVar outVar) (.literal 0))
+      [.assignVar lenVar (.bitAnd (.localVar lenVar) (.literal 0x7f))]
+      [],
+    .ite (.eq (.localVar outVar) (.lt (.localVar lenVar) (.literal 32)))
+      [.panicCode (.literal 0x22)]
+      []
+  ]
+  let cleanupStmts : List Stmt := [
+    .ite (.gt (.localVar oldLen) (.literal 31))
+      [ .ite (.gt (.localVar oldLen) (.localVar newLen))
+          [ .mstore (.literal 0) (.localVar dstS),
+            .letVar cleanupDataSlot (.keccak256 (.literal 0) (.literal 32)),
+            .letVar oldSlotCount (.div (.add (.localVar oldLen) (.literal 31)) (.literal 32)),
+            .letVar newSlotCount (.div (.add (.localVar newLen) (.literal 31)) (.literal 32)),
+            .ite (.lt (.localVar newLen) (.literal 32))
+              [.assignVar newSlotCount (.literal 0)]
+              [],
+            .letVar clearCount (.sub (.localVar oldSlotCount) (.localVar newSlotCount)),
+            .forEach clearIdx (.localVar clearCount) [
+              .setStorageArrayElement rawStorageFieldName
+                (.add (.add (.localVar cleanupDataSlot) (.localVar newSlotCount)) (.localVar clearIdx))
+                (.literal 0)
+            ] ]
+          [] ]
+      []
+  ]
+  let writeLongStmts : List Stmt := [
+    .mstore (.literal 0) (.localVar srcS),
+    .letVar srcDataSlot (.keccak256 (.literal 0) (.literal 32)),
+    .mstore (.literal 0) (.localVar dstS),
+    .letVar dstDataSlot (.keccak256 (.literal 0) (.literal 32)),
+    .letVar fullWords (.div (.localVar newLen) (.literal 32)),
+    .forEach copyIdx (.localVar fullWords) [
+      .setStorageArrayElement rawStorageFieldName
+        (.add (.localVar dstDataSlot) (.localVar copyIdx))
+        (.storageArrayElement rawStorageFieldName (.add (.localVar srcDataSlot) (.localVar copyIdx)))
+    ],
+    .letVar remBytes (.bitAnd (.localVar newLen) (.literal 0x1f)),
+    .ite (.gt (.localVar remBytes) (.literal 0))
+      [ .letVar lastWord (.storageArrayElement rawStorageFieldName (.add (.localVar srcDataSlot) (.localVar fullWords))),
+        .setStorageArrayElement rawStorageFieldName
+          (.add (.localVar dstDataSlot) (.localVar fullWords))
+          (maskDynamic (.localVar lastWord) (.localVar remBytes)) ]
+      [],
+    .setStorageArrayElement rawStorageFieldName (.localVar dstS)
+      (.add (.mul (.localVar newLen) (.literal 2)) (.literal 1))
+  ]
+  let writeShortStmts : List Stmt := [
+    .letVar shortWord (.literal 0),
+    .ite (.gt (.localVar newLen) (.literal 0))
+      [ .assignVar shortWord (maskDynamic (.localVar srcRaw) (.localVar newLen)) ]
+      [],
+    .setStorageArrayElement rawStorageFieldName (.localVar dstS)
+      (.bitOr (.localVar shortWord) (.mul (.localVar newLen) (.literal 2)))
+  ]
+  let copyBody : List Stmt :=
+    [.letVar srcRaw (.storageArrayElement rawStorageFieldName (.localVar srcS))] ++
+    extractLen srcRaw srcOutOfPlace newLen ++
+    [ .ite (.gt (.localVar newLen) (.literal 0xffffffffffffffff))
+        [.panicCode (.literal 0x41)]
+        [],
+      .letVar oldRaw (.storageArrayElement rawStorageFieldName (.localVar dstS)) ] ++
+    extractLen oldRaw oldOutOfPlace oldLen ++
+    cleanupStmts ++
+    [ .ite (.gt (.localVar newLen) (.literal 31))
+        writeLongStmts
+        writeShortStmts ]
+  return #[
+    .letVar dstS dstSlot,
+    .letVar srcS srcSlot,
+    .ite (.eq (.localVar dstS) (.localVar srcS))
+      []
+      copyBody
+  ]
 
 def readStorageDynamicArrayLength (pre : Array Stmt) (fieldName : String) (slotExpr : Expr) : M Val := do
   let raw := if fieldName != "" then Expr.storage fieldName else Expr.storageArrayElement rawStorageFieldName slotExpr

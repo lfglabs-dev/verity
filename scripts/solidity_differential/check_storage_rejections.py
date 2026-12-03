@@ -239,7 +239,9 @@ def main():
         ('member-string-return', STRING_MEMBER_BOX, 'uint8 id = uint8(x); return boxes[id].label;', 'string memory', 'hash input must be a supported ABI encoding'),
         ('member-bytes-push', 'struct Box { uint8 flag; bytes data; } mapping(uint256 => Box) private boxes;', 'boxes[1].data.push(0x01); return x;', 'uint256', 'member data is opaque'),
         ('member-bytes-top-write', 'struct Box { bytes data; uint64 tail; } Box private box;', 'box.data = hex"01"; return x;', 'uint256', 'member data is opaque'),
-        ('member-string-whole-delete', STRING_MEMBER_BOX, 'delete boxes[1]; return x;', 'uint256', 'cannot delete mapping struct with opaque members'),
+        # Whole-struct `delete` and storage-to-storage copy with `string`/`bytes` members import since #3028.
+        ('member-string-whole-delete', STRING_MEMBER_BOX, 'delete boxes[1]; return x;', 'uint256', None),
+        ('member-string-whole-copy', STRING_MEMBER_BOX, 'boxes[2] = boxes[1]; return x;', 'uint256', None),
         ('member-string-whole-assign', STRING_MEMBER_BOX, 'boxes[1] = Box(1, "a", 2); return x;', 'uint256', 'requires a scalar-member struct layout'),
         ('member-string-memory-copy', STRING_MEMBER_BOX, 'Box memory b = boxes[1]; return b.tail;', 'uint256', 'scalar-member struct layout'),
         ('helper-for', 'function helper(uint256 n) internal pure returns (uint256) { uint256 total; for (uint256 i = 0; i < n; i++) { total = total + i; } return total; }', 'return helper(x);', 'uint256', None),
@@ -2647,11 +2649,14 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
-        ('erc7201-raw-slot-opaque-member-delete-rejected',
+        # Deleting a namespaced struct value with a `string` member clears its scalar words and
+        # the string's header and long-string data slots (#3028); truly opaque members stay rejected
+        # (see `raw-fixed-array-whole-struct-delete-rejected`).
+        ('erc7201-raw-slot-string-member-delete-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  bytes32 private constant SLOT = 0x79b4402849e9301de01c1662e83cb9dc5a09a5206b5ed4de7429ce4e16d79900;\n  struct Inner { uint256 a; string label; }\n  struct S { mapping(uint256 => Inner) m; uint256 b; }\n  function _get() private pure returns (S storage $) {\n    assembly (\"memory-safe\") { $.slot := SLOT }\n  }\n  function checked(uint256 x) external returns (uint256) {\n    S storage $ = _get();\n    $.m[x].a = x;\n    delete $.m[x];\n    return $.b;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'cannot delete struct with members outside this slice'),
+         None),
         ('short-string-alloc-non32-capacity-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  function _bad(bytes32 sstr, uint256 len) internal pure returns (string memory) {\n    string memory str = new string(len);\n    assembly (\"memory-safe\") {\n      mstore(str, len)\n      mstore(add(str, 0x20), sstr)\n    }\n    return str;\n  }\n  function checked(uint256 x) external pure returns (uint256) {\n    return bytes(_bad(bytes32(x), 4)).length;\n  }\n}\n",
          None,

@@ -1124,6 +1124,20 @@ MUTANTS.update({
         '      [.ite condNextClean [.assignVar keepGoing (.literal 1)] []]',
         '    let recheckStmts : List Stmt :=\n'
         '      [.assignVar keepGoing (.literal 0)] ++ condNext.pre.toList'),
+    'import-struct-string-copy-tail-cleanup': (
+        '    cleanupStmts ++\n'
+        '    [ .ite (.gt (.localVar newLen) (.literal 31))\n'
+        '        writeLongStmts\n'
+        '        writeShortStmts ]',
+        '    [ .ite (.gt (.localVar newLen) (.literal 31))\n'
+        '        writeLongStmts\n'
+        '        writeShortStmts ]'),
+    'import-struct-string-delete-skip-bytes': (
+        '    if let some baseSlot := bytesBase? then\n'
+        '      for bInfo in info.structBytesMembers do\n'
+        '        out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot baseSlot bInfo.wordOffset))',
+        '    if let some _baseSlot := bytesBase? then\n'
+        '      pure ()'),
 })
 
 
@@ -1246,6 +1260,19 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 
 
 def run(directory, output, name):
+    if name.startswith('import-struct-string-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
+                '--transactions', '50', '--seed', '3028', '--shrink-attempts', '60',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-general-while-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_general_while_and_helper_continue',
                 '--transactions', '45', '--seed', '2449', '--shrink-attempts', '60',
@@ -2796,7 +2823,8 @@ def mutation_source(directory, name):
                                   else 'Verity/Core/Model/Denote.lean' if name.startswith('denote-')
                                   else 'Compiler/SolidityImport/StorageLayout.lean' if name in ('import-namespaced-opaque-slot',
                                                                                                 'import-raw-fixed-array-words',
-                                                                                                'import-synthetic-gap-footprint')
+                                                                                                'import-synthetic-gap-footprint',
+                                                                                                'import-struct-string-copy-tail-cleanup')
                                   else 'Compiler/SolidityImport/ExprHelpers.lean' if name in ('import-encoding-arg-super-revert-guard',
                                                                                               'import-yul-block-mulmod-tstore-narrow-local-guard')
                                   else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
