@@ -326,6 +326,22 @@ contract MutableNestedMemoryStructsRejections {
         PairCfg memory s = PairCfg(x, 0);
         return twoKeyMap[s.alpha][_bumpCfgAndRead(s, 5)];
     }
+
+    function _growBoundOnce(PairCfg memory b) private pure returns (bool) {
+        if (b.alpha < 5) {
+            b.alpha += 2;
+        }
+        return true;
+    }
+
+    function rejectWhileCondMutatesBound(uint256 x) external pure returns (uint256) {
+        PairCfg memory b = PairCfg((x % 2) + 1, 0);
+        uint256 i = 0;
+        while (i < b.alpha && _growBoundOnce(b)) {
+            i += 1;
+        }
+        return i;
+    }
 }
 
 library RejectFrameLib {

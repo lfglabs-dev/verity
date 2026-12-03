@@ -382,10 +382,21 @@ contract MutableNestedMemoryStructsExample {
         return 0;
     }
 
+    function _flipReadyAndCode(SignedVec memory v, bool nextReady) private pure returns (uint256) {
+        v.ready = nextReady;
+        return v.mag;
+    }
+
     function applyMappedArrayOuterKeyCorners(uint256 k)
         external
         returns (uint256, uint256, uint256)
     {
+        SignedVec memory reqPass = SignedVec(60, 0, 0, true, Phase.Idle);
+        require(reqPass.ready, GuardHalted(_flipReadyAndCode(reqPass, false)));
+        if (k == 9999) {
+            SignedVec memory reqFail = SignedVec(60, 0, 0, false, Phase.Idle);
+            require(reqFail.ready, GuardHalted(_flipReadyAndCode(reqFail, true)));
+        }
         uint256 base = k % 1000;
         entryMap[base].fixedArr[0] = 111 + base;
         entryMap[base + 1].fixedArr[0] = 999 + base;

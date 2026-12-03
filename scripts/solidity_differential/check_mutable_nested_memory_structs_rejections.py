@@ -117,6 +117,10 @@ CASES = (
      'rejectNestedMapMemWriteInnerKey(uint256)',
      'Fixture.sol:327:35: FunctionCall: [solidity-import:unsupported] '
      'effectful inner mapping key requires outer key capture'),
+    ('rej-while-cond-mutates-bound', FIXTURE, 'MutableNestedMemoryStructsRejections',
+     'rejectWhileCondMutatesBound(uint256)',
+     'Fixture.sol:340:16: BinaryOperation: [solidity-import:unsupported] '
+     'a while loop condition must test v != 0 or v > 0'),
 )
 
 

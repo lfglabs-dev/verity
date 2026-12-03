@@ -5842,7 +5842,7 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
   let call := stripParensOut call
   let ty := ((field? call "typeDescriptions").bind (optStr · "typeString")).getD ""
   guard (ty == "bool")
-  guard (!statefulCallIn call env && !assignmentIn call)
+  guard (!statefulCallIn call env && !assignmentIn call && !memoryWriteIn call env)
   let (fnId, actuals) ← resolveInternalCallTargetOut? env call
   let fn ← env.funs.find? fnId
   let body ← field? fn "body"
@@ -7790,6 +7790,9 @@ private partial def lowerRef (j : Json) : M Ref := do
               let v ← fresh
               pure (#[.letVar v e], .localVar v)
         match p with
+        | .outer rawName k1 => do
+            let (p1, ck1) ← capExpr k1
+            pure (p1, .outer rawName ck1)
         | .one rawName k1 => do
             let (p1, ck1) ← capExpr k1
             pure (p1, .one rawName ck1)
@@ -7824,6 +7827,11 @@ private partial def lowerRef (j : Json) : M Ref := do
           else
             pure (.path (pre ++ key.pre) (.one name key.expr))
       | .path pre (.outer field k1) =>
+          let (outerCap, cappedOuter) ← captureOuterSPath (.outer field k1)
+          let k1 := match cappedOuter with
+            | .outer _ ck1 => ck1
+            | _ => k1
+          let pre := pre ++ outerCap
           let info ← resolveField field j
           if let some mapInfo := info.thirdKeyMapping then
             pure (.structMapping (pre ++ key.pre) (.two field k1 key.expr) mapInfo)
@@ -7868,22 +7876,7 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structFixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path arrInfo (.localVar captured))
       | .structMapping pre path mapInfo =>
-          let (outerCapture, path) ← if statefulCallIn indexExpression (← get) ||
-              memoryWriteIn indexExpression (← get) then
-            match path with
-            | .one rawName k1 => do
-                let ok1 ← fresh
-                pure (#[Stmt.letVar ok1 k1], SPath.one rawName (.localVar ok1))
-            | .two rawName k1 k2 => do
-                let ok1 ← fresh
-                let ok2 ← fresh
-                pure (#[Stmt.letVar ok1 k1, Stmt.letVar ok2 k2],
-                  SPath.two rawName (.localVar ok1) (.localVar ok2))
-            | .rawSlot sid baseSlot => do
-                let obs ← fresh
-                pure (#[Stmt.letVar obs baseSlot], SPath.rawSlot sid (.localVar obs))
-            | _ => pure (#[], path)
-          else pure (#[], path)
+          let (outerCapture, path) ← captureOuterSPath path
           let pre := pre ++ outerCapture
           match path with
           | .rawSlot _ _ => pure ()
@@ -17914,7 +17907,8 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
     if isTailWindowStart || (← mType startRaw) == "int_const 0" then pure none
     else
       let env ← get
-      if statefulCallIn startRaw env || assignmentIn startRaw then pure none
+      if statefulCallIn startRaw env || assignmentIn startRaw || memoryWriteIn startRaw env then
+        pure none
       else pure (some startRaw)
   if let some start := (field? init "initialValue").filter (!·.isNull) then
     unless (← mType start) == "int_const 0" || isTailWindowStart || plainStart.isSome do
@@ -17995,7 +17989,8 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
     | _ => pure false
   let exprInvariant ← do
     let curEnv ← get
-    if statefulCallIn boundNode curEnv || assignmentIn boundNode then pure false
+    if statefulCallIn boundNode curEnv || assignmentIn boundNode || memoryWriteIn boundNode curEnv then
+      pure false
     else exprIsLoopInvariant boundNode (if existingCounter.isSome then counter :: writes else writes)
   -- `i < arr.length` over a dynamic storage array named by an identifier/member chain
   -- (no index the body could move): `forEach` reads the length once, which equals
@@ -18817,7 +18812,7 @@ private partial def lowerGeneralBoolWhile? (s cond : Json) (lowerBody : Json →
   let condKind ← mKind cond
   unless condKind == "FunctionCall" || condKind == "BinaryOperation" do return none
   let env ← get
-  if statefulCallIn cond env || assignmentIn cond then return none
+  if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
   let body ← mField s "body"
   let bodyStmts ← unwrapLoopBodyStmts body
   let bodyWrites := bodyAssignedIds body
@@ -18914,7 +18909,7 @@ private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (A
   let condKind ← mKind cond
   unless condKind == "FunctionCall" || condKind == "BinaryOperation" do return none
   let env ← get
-  if statefulCallIn cond env || assignmentIn cond then return none
+  if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
   let body ← mField s "body"
   let bodyStmts ← unwrapLoopBodyStmts body
   let bodyWrites := bodyAssignedIds body
@@ -19154,7 +19149,7 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
             unless midTy == lhsTy && !(bodyAssignedIds body).contains midId do
               failAt midDecl "binary-search midpoint must be an unassigned local of the bound type"
             let ifCond ← mField ifStmt "condition"
-            if statefulCallIn ifCond env || assignmentIn ifCond then
+            if statefulCallIn ifCond env || assignmentIn ifCond || memoryWriteIn ifCond env then
               failAt ifCond "stateful or assignment binary-search condition is unsupported"
             let tBody ← mField ifStmt "trueBody"
             let fBody := field? ifStmt "falseBody" |>.getD Json.null
@@ -23352,8 +23347,15 @@ private partial def lowerRequireWith (statement : Json) (lowerCondition : Json �
     return condition.pre.push (.ite condition.expr [] [.revertEmpty])
   unless args.size == 2 do failAt call "require currently needs a literal string message"
   let message := args[1]!
+  let snapRequireCond (cond : Val) : M Val := do
+    let envNow ← get
+    if !(cond.expr matches .literal _) &&
+        (memoryWriteIn message envNow || assignmentIn message || statefulCallIn message envNow) then
+      captureAssignedValue cond
+    else
+      pure cond
   if signature == "function (bool,error) pure" then
-    let condition ← atom (← lowerCondition args[0]!)
+    let condition ← snapRequireCond (← atom (← lowerCondition args[0]!))
     if let some stmts ← lowerDynamicErrorRevert? message (inRequire := true) then
       return condition.pre.push (.ite condition.expr [] stmts.toList)
     let (pre, name, values) ← lowerErrorArguments message
@@ -23361,7 +23363,7 @@ private partial def lowerRequireWith (statement : Json) (lowerCondition : Json �
   unless ← isStaticStringMessage message do
     -- solc evaluates the condition, then the message, both unconditionally;
     -- only the `Error(string)` encoding is on the failing path.
-    let condition ← atom (← lowerCondition args[0]!)
+    let condition ← snapRequireCond (← atom (← lowerCondition args[0]!))
     let buffer ← lowerRevertMessageBuffer message
     let revertStmts ← revertErrorStringBuffer buffer
     return condition.pre ++ buffer.pre |>.push (.ite condition.expr [] revertStmts.toList)
