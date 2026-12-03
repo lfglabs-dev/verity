@@ -114,8 +114,14 @@ let first := arrayElement recipients 0
 returnArray amounts
 ```
 
-`arrayElement` is bounds-checked (the compiled path reverts on out-of-range; the
-executable fallback mirrors). It supports scalar arrays and ABI-decodable
+`arrayElement` is bounds-checked: an out-of-range index reverts, both in the
+compiled code and in the executable EDSL, where every `arrayElement xs i` runs as
+`arrayElementChecked xs i` (`Array.getD`'s default never reaches a contract). In
+`let x := if c then arrayElement xs i else y` (or `let mut`, or `x := ...`) only
+the taken branch reads: such a conditional lowers to `Stmt.ite` assigning `x`
+instead of the branch-free select, which evaluates both branches. A conditional
+with a reverting branch (`arrayElement`, `mulDiv512Down`/`Up`) anywhere else in
+an expression is rejected at elaboration. It supports scalar arrays and ABI-decodable
 static / nested struct arrays. Dynamic-element arrays (`Array Bytes`,
 `Array String`) support `arrayLength` only; indexed reads and `returnArray` are
 rejected for those until offset-aware lowering lands.

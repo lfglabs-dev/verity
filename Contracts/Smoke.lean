@@ -66,3 +66,4 @@ import Contracts.Smoke.ReturnMemoryArraySmoke
 import Contracts.Smoke.AllocArrayZeroSmoke
 import Contracts.Smoke.VoidCallCodeCheckSmoke
 import Contracts.Smoke.IntrinsicWrapperCallSmoke
+import Contracts.Smoke.IteRevertingBranchSmoke

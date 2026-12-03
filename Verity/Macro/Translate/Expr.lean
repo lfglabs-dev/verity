@@ -1916,6 +1916,34 @@ def dottedReceiverIdent (head : Syntax) (targetName : String) : Term :=
         mkIdent (Name.mkSimple targetName)
   | _ => mkIdent (Name.mkSimple targetName)
 
+/-- Does `stx` mention an expression form whose compiled lowering can revert: a checked array
+read (`arrayElement`, its struct-member and length projections) or `mulDiv512Down`/`Up`?
+An `if`-expression over such operands must not use the branch-free select, which evaluates
+both branches: `revertingIteParts?` routes it to statement control flow instead. -/
+partial def syntaxContainsRevertingRead (stx : Syntax) : Bool :=
+  match stx with
+  | .ident _ _ name _ =>
+      [`arrayElement, `arrayElementChecked, `mulDiv512Down, `mulDiv512Up].contains
+        name.eraseMacroScopes
+  | .node _ _ args => args.any syntaxContainsRevertingRead
+  | _ => false
+
+/-- `(cond, thenVal, elseVal)` of an `if`/`ite` expression with a branch that can revert
+(`syntaxContainsRevertingRead`); `none` for any other term. -/
+def revertingIteParts? (stx : Term) : Option (Term × Term × Term) :=
+  match SSADesugar.desugarTernaryTerm? stx with
+  | some (cond, thenVal, elseVal) =>
+      if syntaxContainsRevertingRead thenVal || syntaxContainsRevertingRead elseVal then
+        some (cond, thenVal, elseVal)
+      else none
+  | none => none
+
+/-- Rejection of a reverting `if`-expression nested inside a larger expression. -/
+def revertingIteNestedError : String :=
+  "a conditional whose branches can revert (arrayElement, mulDiv512Down/Up) must be the " ++
+  "whole right-hand side of `let x := if ...`, `let mut x := if ...` or `x := if ...`, " ++
+  "which lowers to statement control flow; expression lowering evaluates both branches"
+
 mutual
 partial def leanExprAppFnArgs (expr : Expr) : Expr × Array Expr :=
   let rec go (fn : Expr) (argsRev : Array Expr) : Expr × Array Expr :=
@@ -3541,6 +3569,8 @@ partial def translatePureExprWithTypes
     (visitingConstants : List String := [])
     (linkedExternalLowerer? : Option LinkedExternalLowerer := none) : CommandElabM Term := do
   let stx := stripParens stx
+  if (revertingIteParts? stx).isSome then
+    throwErrorAt stx (revertingIteNestedError : String)
   let localNames := typedLocalNames locals
   let inferExprType (expr : Term) : CommandElabM ValueType :=
     match linkedExternalLowerer? with

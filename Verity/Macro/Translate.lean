@@ -1355,6 +1355,47 @@ private def translateEffectStmt
       | none =>
           throwErrorAt stx "unsupported statement in do block"
 
+/-- `let x := if c then a else b`, `let mut x := ...` and `x := ...` whose branches can revert
+(`revertingIteParts?`) lower to `Stmt.ite` assigning `x`, so only the taken branch runs, as
+in the EDSL. The branch-free `Expr.ite` select would evaluate (and revert in) both. -/
+private def translateRevertingIteDoElem?
+    (fields : Array StorageFieldDecl) (constDecls : Array ConstantDecl)
+    (immutableDecls : Array ImmutableDecl) (externalDecls : Array ExternalDecl)
+    (params : Array ParamDecl) (locals : Array TypedLocal) (mutableLocals : Array String)
+    (elem : TSyntax `doElem) :
+    CommandElabM (Option (Array Term × Array TypedLocal × Array String)) := do
+  let (name, rhs, binder?) ← match elem with
+    | `(doElem| let mut $name:ident := $rhs:term) => pure (name, rhs, some true)
+    | `(doElem| let $name:ident := $rhs:term) => pure (name, rhs, some false)
+    | `(doElem| $name:ident := $rhs:term) => pure (name, rhs, none)
+    | _ => return none
+  let some (cond, thenVal, elseVal) := revertingIteParts? rhs | return none
+  let varName := toString name.getId
+  let translate (term : Term) : CommandElabM Term :=
+    translateDeclaredPureExpr fields constDecls immutableDecls externalDecls params locals term
+  let ty ← match binder?, locals.find? (·.name == varName) with
+    | some _, some _ => throwErrorAt name s!"duplicate local variable '{varName}'"
+    | some _, none =>
+        inferPureExprType fields constDecls immutableDecls externalDecls params locals rhs
+    | none, some localInfo => do
+        unless mutableLocals.contains varName do
+          throwErrorAt name
+            s!"cannot assign immutable variable '{varName}'; declare it with 'let mut'"
+        pure localInfo.ty
+    | none, none => throwErrorAt name s!"cannot assign unknown variable '{varName}'"
+  let assign (branch : Term) : CommandElabM Term := do
+    let value ← normalizeTranslatedExprForType ty branch (← translate branch)
+    `(Compiler.CompilationModel.Stmt.assignVar $(strTerm varName) $value)
+  let select ← `(Compiler.CompilationModel.Stmt.ite $(← translate cond)
+    [$(← assign thenVal)] [$(← assign elseVal)])
+  match binder? with
+  | none => pure (some (#[select], locals, mutableLocals))
+  | some isMut =>
+      let decl ← `(Compiler.CompilationModel.Stmt.letVar $(strTerm varName)
+        (Compiler.CompilationModel.Expr.literal 0))
+      let mutableLocals := if isMut then mutableLocals.push varName else mutableLocals
+      pure (some (#[decl, select], locals.push (mkTypedLocal varName ty none), mutableLocals))
+
 mutual
 private partial def translateDoElems
     (fields : Array StorageFieldDecl)
@@ -1564,6 +1605,9 @@ private partial def translateDoElem
         translateDoElem fields constDecls immutableDecls externalDecls errorDecls functions returnTy params locals mutableLocals desugared
       else if let some desugared ← SSADesugar.desugarOneArmedIfDoElem? elem then
         translateDoElem fields constDecls immutableDecls externalDecls errorDecls functions returnTy params locals mutableLocals desugared
+      else if let some lowered ← translateRevertingIteDoElem? fields constDecls immutableDecls
+          externalDecls params locals mutableLocals elem then
+        pure lowered
       else match elem with
       | `(doElem| let mut $name:ident := $rhs:term) =>
           let varName := toString name.getId
@@ -2972,8 +3016,46 @@ private def rewriteForEachExecutableBody (fields : Array StorageFieldDecl) (exte
       `(do $[$elems:doElem]*)
   | _ => pure body
 
+mutual
+/-- Executable array reads revert out of range, like the compiled checked read: every
+`arrayElement v i` becomes `(← arrayElementChecked v i)`. An `if`-expression whose branch
+holds such a read becomes a monadic `if` whose branches are their own `do` blocks, so the
+read is lifted inside the taken branch only, not ahead of the whole `if`. Returns the
+rewritten syntax and whether it contains a checked read. -/
+private partial def checkExecutableArrayReads (stx : Syntax) : CommandElabM (Syntax × Bool) := do
+  let checked := mkIdentFrom stx `_root_.Contracts.arrayElementChecked
+  match stx with
+  | `(term| arrayElement $values:term $index:term) =>
+      let (values, _) ← checkExecutableArrayReads values
+      let (index, _) ← checkExecutableArrayReads index
+      pure ((← `(term| (← $checked:ident $(⟨values⟩) $(⟨index⟩)))), true)
+  | `(term| if $c:term then $a:term else $b:term) | `(term| ite $c:term $a:term $b:term) =>
+      let (a', aChecked) ← checkExecutableArrayReads a
+      let (b', bChecked) ← checkExecutableArrayReads b
+      if aChecked || bChecked then
+        let (c', _) ← checkExecutableArrayReads c
+        pure ((← `(term| (← if $(⟨c'⟩) then (do pure $(⟨a'⟩)) else (do pure $(⟨b'⟩))))), true)
+      else
+        checkExecutableArrayReadsChildren stx
+  | _ => checkExecutableArrayReadsChildren stx
+
+/-- `checkExecutableArrayReads` on each child of `stx`. -/
+private partial def checkExecutableArrayReadsChildren (stx : Syntax) :
+    CommandElabM (Syntax × Bool) := do
+  match stx with
+  | .node info kind args =>
+      let mut out := #[]
+      let mut anyChecked := false
+      for arg in args do
+        let (arg, argChecked) ← checkExecutableArrayReads arg
+        out := out.push arg
+        anyChecked := anyChecked || argChecked
+      pure (.node info kind out, anyChecked)
+  | _ => pure (stx, false)
+end
+
 private def mkContractFnValue (params : Array ParamDecl) (body : Term) : CommandElabM Term := do
-  let mut value ← injectTupleParamAliases params body
+  let mut value ← injectTupleParamAliases params ⟨(← checkExecutableArrayReads body).1⟩
   for param in params.reverse do
     let pid := param.ident
     value ← `(fun ($pid : $(← contractValueTypeTerm param.ty)) => $value)
