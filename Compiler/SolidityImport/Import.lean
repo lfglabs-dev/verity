@@ -5750,6 +5750,65 @@ private def resolveInternalCallTargetOut? (env : Env) (call : Json) : Option (Na
   guard (actuals.size == params.size)
   pure (fnId, actuals)
 
+private def mkUintWideningCastOut (env : Env) (jTy : String) (repl : Json) : Option Json := do
+  guard (jTy.startsWith "uint")
+  let jBits ← bitsOf jTy
+  guard (jBits > 0 && jBits ≤ 256)
+  let replTy := ((field? repl "typeDescriptions").bind (optStr · "typeString")).getD ""
+  let okWidening :=
+    if replTy.startsWith "uint" then
+      (bitsOf replTy).any fun rBits => rBits > 0 && rBits < jBits
+    else if replTy.startsWith "int_const " && !replTy.startsWith "int_const -" then
+      (parseNatConstOut env repl).any (· < 2 ^ jBits)
+    else false
+  guard okWidening
+  some (Json.mkObj [
+    ("nodeType", .str "FunctionCall"),
+    ("kind", .str "typeConversion"),
+    ("names", .arr #[]),
+    ("typeDescriptions", Json.mkObj [("typeString", .str jTy)]),
+    ("expression", Json.mkObj [
+      ("nodeType", .str "ElementaryTypeNameExpression"),
+      ("typeName", Json.mkObj [("nodeType", .str "ElementaryTypeName"), ("name", .str jTy)]),
+      ("typeDescriptions", Json.mkObj [("typeString", .str s!"type({jTy})")])
+    ]),
+    ("arguments", .arr #[repl]),
+    ("src", (field? repl "src").getD .null)
+  ])
+
+private def substAstIdentsTypedGo : Nat → Env → Std.HashMap Nat Json → Json → Option Json
+  | 0, _, _, _ => none
+  | fuel + 1, env, subst, j@(.obj kvs) =>
+      if optStr j "nodeType" == some "Identifier" then
+        match (field? j "referencedDeclaration").bind (·.getNat?.toOption) with
+        | some id =>
+            match subst.get? id with
+            | some repl =>
+                let jTy := ((field? j "typeDescriptions").bind (optStr · "typeString")).getD ""
+                let replTy := ((field? repl "typeDescriptions").bind (optStr · "typeString")).getD ""
+                if !jTy.isEmpty &&
+                    (jTy == replTy ||
+                      (jTy.endsWith " storage pointer" &&
+                        replTy == (jTy.dropEnd 8).toString ++ " ref")) then
+                  some repl
+                else
+                  mkUintWideningCastOut env jTy repl
+            | none => some j
+        | none => some j
+      else do
+        let mut out : List (String × Json) := []
+        for (k, v) in kvs.toList do
+          let v' ← substAstIdentsTypedGo fuel env subst v
+          out := (k, v') :: out
+        pure (Json.mkObj out.reverse)
+  | fuel + 1, env, subst, .arr xs => do
+      let mut out : Array Json := #[]
+      for x in xs do
+        let x' ← substAstIdentsTypedGo fuel env subst x
+        out := out.push x'
+      pure (.arr out)
+  | _, _, _, other => some other
+
 /-- The returned expression of a pure boolean helper call, its parameters (and single-assignment
 locals) substituted by the actual arguments. The body may only declare initialized locals,
 `if (...) return false;` early exits, and a final `return`. -/
@@ -5777,7 +5836,8 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
         let initVal := (field? st "initialValue").getD Json.null
         if decls.size == 1 && !decls[0]!.isNull && !initVal.isNull then
           let did ← (field? decls[0]! "id").bind (·.getNat?.toOption)
-          subst := subst.insert did (substAstIdents subst initVal)
+          let initSub ← substAstIdentsTypedGo 64 env subst initVal
+          subst := subst.insert did initSub
         else none
     | some "IfStatement" =>
         let tStmts := unwrapBlockOut ((field? st "trueBody").getD Json.null)
@@ -5791,7 +5851,10 @@ private partial def resolveBoolHelperReturnExpr? (env : Env) (call : Json) : Opt
         guard isFalseRet
     | some "Return" =>
         let e ← (field? st "expression").filter (!·.isNull)
-        retExpr? := some (substAstIdents subst e)
+        let eSub ← substAstIdentsTypedGo 64 env subst e
+        let eTy := ((field? eSub "typeDescriptions").bind (optStr · "typeString")).getD ""
+        guard (eTy == "bool")
+        retExpr? := some eSub
     | _ => none
   retExpr?
 
@@ -5822,7 +5885,8 @@ private def resolveBoolHelperForNegationOut? (env : Env) (call : Json) : Option 
         let initVal := (field? st "initialValue").getD Json.null
         if decls.size == 1 && !decls[0]!.isNull && !initVal.isNull then
           let did ← (field? decls[0]! "id").bind (·.getNat?.toOption)
-          subst := subst.insert did (substAstIdents subst initVal)
+          let initSub ← substAstIdentsTypedGo 64 env subst initVal
+          subst := subst.insert did initSub
         else none
     | some "IfStatement" =>
         let tStmts := unwrapBlockOut ((field? st "trueBody").getD Json.null)
@@ -5836,7 +5900,10 @@ private def resolveBoolHelperForNegationOut? (env : Env) (call : Json) : Option 
         guard isTrueRet
     | some "Return" =>
         let e ← (field? st "expression").filter (!·.isNull)
-        retExpr? := some (substAstIdents subst e)
+        let eSub ← substAstIdentsTypedGo 64 env subst e
+        let eTy := ((field? eSub "typeDescriptions").bind (optStr · "typeString")).getD ""
+        guard (eTy == "bool")
+        retExpr? := some eSub
     | _ => none
   retExpr?
 
@@ -6758,6 +6825,8 @@ private def resolvePureScalarGetterOut (env : Env) (raw : Json) : Json :=
       stripParensOut args[0]!
     else
       let resolved? : Option Json := do
+        let callTy := ((field? j "typeDescriptions").bind (optStr · "typeString")).getD ""
+        guard (!callTy.isEmpty)
         let (fnId, actuals) ← resolveInternalCallTargetOut? env j
         let fn ← env.funs.find? fnId
         let mutability := optStr fn "stateMutability" |>.getD ""
@@ -6779,11 +6848,14 @@ private def resolvePureScalarGetterOut (env : Env) (raw : Json) : Json :=
               let initVal := (field? st "initialValue").getD Json.null
               if decls.size == 1 && !decls[0]!.isNull && !initVal.isNull then
                 let did ← (field? decls[0]! "id").bind (·.getNat?.toOption)
-                subst := subst.insert did (substAstIdents subst initVal)
+                let initSub ← substAstIdentsTypedGo 64 env subst initVal
+                subst := subst.insert did initSub
               else none
           | some "Return" =>
               let e ← (field? st "expression").filter (!·.isNull)
-              retExpr? := some (substAstIdents subst e)
+              let eSub ← substAstIdentsTypedGo 64 env subst e
+              let eTy := ((field? eSub "typeDescriptions").bind (optStr · "typeString")).getD ""
+              retExpr? ← (if eTy == callTy then some eSub else mkUintWideningCastOut env callTy eSub)
           | _ => none
         retExpr?
       resolved?.map stripParensOut |>.getD j
@@ -6795,7 +6867,9 @@ private def astExprEqGo : Nat → Json → Json → Bool
       let a := stripParensOut aRaw
       let b := stripParensOut bRaw
       let ka := optStr a "nodeType"
-      if ka != optStr b "nodeType" then false
+      let tyA := ((field? a "typeDescriptions").bind (optStr · "typeString")).getD ""
+      let tyB := ((field? b "typeDescriptions").bind (optStr · "typeString")).getD ""
+      if ka != optStr b "nodeType" || tyA != tyB then false
       else match ka with
       | some "Identifier" =>
           let ra := (field? a "referencedDeclaration").bind (·.getInt?.toOption)
@@ -6808,7 +6882,10 @@ private def astExprEqGo : Nat → Json → Json → Bool
           optStr a "memberName" == optStr b "memberName" &&
             astExprEqGo fuel ((field? a "expression").getD .null) ((field? b "expression").getD .null)
       | some "BinaryOperation" =>
+          let commonA := (field? a "commonType").bind (optStr · "typeString")
+          let commonB := (field? b "commonType").bind (optStr · "typeString")
           optStr a "operator" == optStr b "operator" &&
+            commonA == commonB &&
             field? a "function" == field? b "function" &&
             astExprEqGo fuel ((field? a "leftExpression").getD .null) ((field? b "leftExpression").getD .null) &&
             astExprEqGo fuel ((field? a "rightExpression").getD .null) ((field? b "rightExpression").getD .null)
@@ -6817,10 +6894,7 @@ private def astExprEqGo : Nat → Json → Json → Bool
             field? a "function" == field? b "function" &&
             astExprEqGo fuel ((field? a "subExpression").getD .null) ((field? b "subExpression").getD .null)
       | some "FunctionCall" =>
-          let tyA := ((field? a "typeDescriptions").bind (optStr · "typeString")).getD ""
-          let tyB := ((field? b "typeDescriptions").bind (optStr · "typeString")).getD ""
           optStr a "kind" == some "typeConversion" && optStr b "kind" == some "typeConversion" &&
-            tyA == tyB &&
             match (field? a "arguments").bind (·.getArr?.toOption),
                   (field? b "arguments").bind (·.getArr?.toOption) with
             | some #[xa], some #[xb] => astExprEqGo fuel xa xb
@@ -7801,21 +7875,22 @@ private def classifyLeafTargetStepOut (env : Env) (facts : DominatingLoopFacts)
 Returns `(ok, continueSkipsProgress, sawContinue, continueSummary?, fallthroughSummary?)`. -/
 private def verifyPathsGo :
     Nat → Env → DominatingLoopFacts → Json → List Nat →
-    (Json → Bool) → Option Nat → Nat → Bool → Bool → Bool → Bool → Bool →
+    (Json → Bool) → Option Nat → Nat → Bool → Bool → Bool → Bool → Bool → Bool →
     Bool → Option PathState → List Json →
     (Bool × Bool × Bool × Option PathState × Option PathState)
-  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ => (false, false, false, none, none)
-  | _, _, _, _, _, _, _, _, _, _, _, _, _, _, cur, [] => (true, false, false, none, cur)
+  | 0, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ => (false, false, false, none, none)
+  | _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, cur, [] => (true, false, false, none, cur)
   | fuel + 1, env, facts, body, bodyWrites, isTarget, varId?, bits,
       increasing, logMode, allowVarStride, requireUnitContinue, requireAtMostOne,
-      inUnchk, cur, st :: rest =>
+      allowUnsteppedContinue, inUnchk, cur, st :: rest =>
       let failRes := (false, false, false, none, none)
       match cur with
       | none =>
           -- Unreachable tail in the same block after `break`/`continue`/`return`/`revert`:
           -- still ensure no invalid write if we just check remaining statements don't corrupt.
           verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-            increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+            increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+            allowUnsteppedContinue inUnchk none rest
       | some ps =>
           let addStep (k : Nat) (u : Bool) (vs? : Option Json) : Option PathState :=
             if requireAtMostOne && ps.maxSteps ≥ 1 then none
@@ -7835,32 +7910,40 @@ private def verifyPathsGo :
               let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
               let (ok1, skip1, saw1, cSum1, cur1) :=
                 verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur inner
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                  allowUnsteppedContinue inUnchk cur inner
               if !ok1 then (false, skip1, saw1, none, none)
               else
                 let (ok2, skip2, saw2, cSum2, cur2) :=
                   verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur1 rest
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                    allowUnsteppedContinue inUnchk cur1 rest
                 (ok2, skip1 || skip2, saw1 || saw2, joinOptPathStatesOut env cSum1 cSum2, cur2)
           | some "UncheckedBlock" =>
               let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
               let (ok1, skip1, saw1, cSum1, cur1) :=
                 verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne true cur inner
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                  allowUnsteppedContinue true cur inner
               if !ok1 then (false, skip1, saw1, none, none)
               else
                 let (ok2, skip2, saw2, cSum2, cur2) :=
                   verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur1 rest
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                    allowUnsteppedContinue inUnchk cur1 rest
                 (ok2, skip1 || skip2, saw1 || saw2, joinOptPathStatesOut env cSum1 cSum2, cur2)
           | some "Continue" =>
-              if ps.minSteps == 0 || ps.minStride == 0 then (false, true, true, none, none)
-              else if requireUnitContinue && !isUnitConstPathState ps then (false, false, true, none, none)
-              else if requireAtMostOne && ps.maxSteps > 1 then (false, false, true, none, none)
+              if !allowUnsteppedContinue && (ps.minSteps == 0 || ps.minStride == 0) then
+                (false, true, true, none, none)
+              else if !allowUnsteppedContinue && requireUnitContinue && !isUnitConstPathState ps then
+                (false, false, true, none, none)
+              else if requireAtMostOne && ps.maxSteps > 1 then
+                (false, false, true, none, none)
               else
                 let (ok2, skip2, _, cSum2, cur2) :=
                   verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                    allowUnsteppedContinue inUnchk none rest
                 (ok2, skip2, true, joinOptPathStatesOut env (some ps) cSum2, cur2)
           | some "Break" | some "Return" | some "RevertStatement" =>
               -- An exiting statement may itself contain a clean pre/post inc/dec or no write;
@@ -7868,7 +7951,8 @@ private def verifyPathsGo :
               if countTargetWritesInNodeGo 64 isTarget varId? st > 1 then failRes
               else
                 verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+                  increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                  allowUnsteppedContinue inUnchk none rest
           | some "IfStatement" =>
               let condExpr := (field? st "condition").getD .null
               let synthCondStmt := Json.mkObj [("nodeType", .str "ExpressionStatement"), ("expression", condExpr)]
@@ -7893,19 +7977,22 @@ private def verifyPathsGo :
                         else [fBody]
                       let (okT, skipT, sawT, cSumT, curT) :=
                         verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some cCond) tList
+                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                          allowUnsteppedContinue inUnchk (some cCond) tList
                       if !okT then (false, skipT, sawT, none, none)
                       else
                         let (okF, skipF, sawF, cSumF, curF) :=
                           verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                            increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some cCond) fList
+                            increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                            allowUnsteppedContinue inUnchk (some cCond) fList
                         if !okF then (false, skipF, sawT || sawF, none, none)
                         else
                           let joinedCur := joinOptPathStatesOut env curT curF
                           let joinedContTF := joinOptPathStatesOut env cSumT cSumF
                           let (okR, skipR, sawR, cSumR, curR) :=
                             verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                              increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk joinedCur rest
+                              increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                              allowUnsteppedContinue inUnchk joinedCur rest
                           (okR, skipT || skipF || skipR, sawT || sawF || sawR,
                             joinOptPathStatesOut env joinedContTF cSumR, curR)
           | _ =>
@@ -7917,53 +8004,78 @@ private def verifyPathsGo :
                 if countTargetWritesInNodeGo 64 isTarget varId? st > 1 then failRes
                 else
                   verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk none rest
+                    increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                    allowUnsteppedContinue inUnchk none rest
               else
                 match classifyLeafTargetStepOut env facts body bodyWrites st
                     isTarget varId? bits increasing logMode allowVarStride inUnchk with
                 | none => failRes
                 | some none =>
                     verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                      increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk cur rest
+                      increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                      allowUnsteppedContinue inUnchk cur rest
                 | some (some (k, u, vs?)) =>
                     match addStep k u vs? with
                     | none => failRes
                     | some nextCur =>
                         verifyPathsGo fuel env facts body bodyWrites isTarget varId? bits
-                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne inUnchk (some nextCur) rest
+                          increasing logMode allowVarStride requireUnitContinue requireAtMostOne
+                          allowUnsteppedContinue inUnchk (some nextCur) rest
 
 private def verifyTargetProgressOut (env : Env) (facts : DominatingLoopFacts)
     (body : Json) (bodyWrites : List Nat) (bodyUnchecked : Bool)
     (isTarget : Json → Bool) (varId? : Option Nat) (bits : Nat)
     (increasing logMode allowVarStride requireUnitStep requireAtMostOne : Bool)
-    (stepBody? : Option (Json × Bool) := none) :
+    (stepBody? : Option (Json × Bool) := none)
+    (forPostStep? : Option Json := none) :
     PathProgressSummary :=
   let (walkBody, walkUnchk) := stepBody?.getD (body, bodyUnchecked)
   let initUnchk := env.unchecked || walkUnchk
   let topStmts := (unwrapBlockOut walkBody).toList
   let (ok, contSkip, sawCont, contState?, fallState?) :=
     verifyPathsGo 128 env facts body bodyWrites isTarget varId? bits
-      increasing logMode allowVarStride requireUnitStep requireAtMostOne initUnchk
-      (some {}) topStmts
+      increasing logMode allowVarStride requireUnitStep requireAtMostOne
+      forPostStep?.isSome initUnchk (some {}) topStmts
   if !ok then
     { valid := false, continueSkipsProgress := contSkip, sawContinue := sawCont }
   else
-    match joinOptPathStatesOut env contState? fallState? with
-    | none =>
-        -- Neither fallthrough nor reachable `continue` exists: every path exits on iteration 1.
-        { valid := false, continueSkipsProgress := false, sawContinue := sawCont,
-          allPathsExit := !sawCont }
-    | some ps =>
-        if ps.minSteps == 0 || ps.minStride == 0 then
-          { valid := false, continueSkipsProgress := false, sawContinue := sawCont }
-        else if requireUnitStep && !isUnitConstPathState ps then
-          { valid := false, sawContinue := sawCont }
-        else if requireAtMostOne && ps.maxSteps > 1 then
-          { valid := false, sawContinue := sawCont }
-        else
-          { valid := true, sawContinue := sawCont, minStride := ps.minStride,
-            maxConstStride? := ps.maxConstStride?, maxStepsPerPath := ps.maxSteps,
-            hasUncheckedStep := ps.hasUnchecked, varStrideNode? := ps.varStrideNode? }
+    let (okPost, postContSkip, contFinal?, fallFinal?) :
+        (Bool × Bool × Option PathState × Option PathState) :=
+      match forPostStep? with
+      | none => (true, false, contState?, fallState?)
+      | some le =>
+          let runPost (st? : Option PathState) : (Bool × Option PathState) :=
+            match st? with
+            | none => (true, none)
+            | some s0 =>
+                let (okL, _, _, _, outL?) :=
+                  verifyPathsGo 128 env facts body bodyWrites isTarget varId? bits
+                    increasing logMode allowVarStride requireUnitStep requireAtMostOne
+                    false env.unchecked (some s0) [le]
+                (okL, outL?)
+          let (okC, cAfter?) := runPost contState?
+          let (okF, fAfter?) := runPost fallState?
+          let cSkips := okC && cAfter?.any (fun p => p.minSteps == 0 || p.minStride == 0)
+          (okC && okF && !cSkips, cSkips, cAfter?, fAfter?)
+    if !okPost then
+      { valid := false, continueSkipsProgress := contSkip || postContSkip, sawContinue := sawCont }
+    else
+      match joinOptPathStatesOut env contFinal? fallFinal? with
+      | none =>
+          -- Neither fallthrough nor reachable `continue` exists: every path exits on iteration 1.
+          { valid := false, continueSkipsProgress := false, sawContinue := sawCont,
+            allPathsExit := !sawCont }
+      | some ps =>
+          if ps.minSteps == 0 || ps.minStride == 0 then
+            { valid := false, continueSkipsProgress := false, sawContinue := sawCont }
+          else if requireUnitStep && !isUnitConstPathState ps then
+            { valid := false, sawContinue := sawCont }
+          else if requireAtMostOne && ps.maxSteps > 1 then
+            { valid := false, sawContinue := sawCont }
+          else
+            { valid := true, sawContinue := sawCont, minStride := ps.minStride,
+              maxConstStride? := ps.maxConstStride?, maxStepsPerPath := ps.maxSteps,
+              hasUncheckedStep := ps.hasUnchecked, varStrideNode? := ps.varStrideNode? }
 
 /-- Whether expression `e` unconditionally evaluates `arrId[idxId]` (not inside short-circuit
 `&&`/`||` RHS or ternary arms; fuel-bounded). -/
@@ -8041,32 +8153,48 @@ private def exprUnconditionallyPostIncIndexesArrayGo : Nat → Nat → Nat → J
           comps.any fun c => !c.isNull && exprUnconditionallyPostIncIndexesArrayGo fuel arrId idxId c
       | _ => false
 
+private def joinArrIdxStates (a? b? : Option (Bool × Bool)) : (Bool × Option (Bool × Bool)) :=
+  match a?, b? with
+  | some (i1, s1), some (i2, s2) =>
+      if s1 != s2 then (false, none) else (true, some (i1 && i2, s1))
+  | some c1, none => (true, some c1)
+  | none, some c2 => (true, some c2)
+  | none, none => (true, none)
+
 /-- Verify that on every non-exiting path through `stmts`, `arrId[idxId]` is evaluated before
-`idxId` is incremented (`(indexedBeforeStep, stepped)`). -/
+`idxId` is incremented (`(indexedBeforeStep, stepped)`), returning `(ok, contState?, fallState?)`. -/
 private def verifyArrayIndexedBeforeStepGo :
-    Nat → Env → Nat → Nat → Option (Bool × Bool) → List Json → (Bool × Option (Bool × Bool))
-  | 0, _, _, _, _, _ => (false, none)
-  | _, _, _, _, cur, [] => (true, cur)
-  | fuel + 1, env, arrId, idxId, cur, st :: rest =>
+    Nat → Env → Nat → Nat → Bool → Option (Bool × Bool) → List Json →
+    (Bool × Option (Bool × Bool) × Option (Bool × Bool))
+  | 0, _, _, _, _, _, _ => (false, none, none)
+  | _, _, _, _, _, cur, [] => (true, none, cur)
+  | fuel + 1, env, arrId, idxId, allowUnsteppedCont, cur, st :: rest =>
       match cur with
-      | none => verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+      | none => verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont none rest
       | some (indexed, stepped) =>
           let isIdx (x : Json) : Bool := isIdentRefOut x idxId
           let writes := countTargetWritesInNodeGo 64 isIdx (some idxId) st
           match optStr st "nodeType" with
           | some "Block" | some "UncheckedBlock" =>
               let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
-              let (ok1, cur1) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId cur inner
-              if !ok1 then (false, none) else verifyArrayIndexedBeforeStepGo fuel env arrId idxId cur1 rest
+              let (ok1, c1, cur1) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont cur inner
+              if !ok1 then (false, none, none)
+              else
+                let (ok2, c2, cur2) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont cur1 rest
+                let (jOk, cJ) := joinArrIdxStates c1 c2
+                if !ok2 || !jOk then (false, none, none) else (true, cJ, cur2)
           | some "Continue" =>
-              if indexed && stepped then verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
-              else (false, none)
+              if !allowUnsteppedCont && !(indexed && stepped) then (false, none, none)
+              else
+                let (ok2, c2, cur2) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont none rest
+                let (jOk, cJ) := joinArrIdxStates (some (indexed, stepped)) c2
+                if !ok2 || !jOk then (false, none, none) else (true, cJ, cur2)
           | some "Break" | some "Return" | some "RevertStatement" =>
-              if writes > 1 then (false, none)
-              else verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+              if writes > 1 then (false, none, none)
+              else verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont none rest
           | some "IfStatement" =>
               let cond := (field? st "condition").getD .null
-              if countTargetWritesInNodeGo 64 isIdx (some idxId) cond > 0 then (false, none)
+              if countTargetWritesInNodeGo 64 isIdx (some idxId) cond > 0 then (false, none, none)
               else
                 let condIdx := indexed || (!stepped && exprUnconditionallyIndexesArrayAtGo 64 arrId idxId cond)
                 let tBody := (field? st "trueBody").getD .null
@@ -8078,26 +8206,23 @@ private def verifyArrayIndexedBeforeStepGo :
                   else if optStr fBody "nodeType" == some "Block" then
                     ((field? fBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
                   else [fBody]
-                let (okT, curT) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (condIdx, stepped)) tList
-                if !okT then (false, none)
+                let (okT, cT, curT) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont (some (condIdx, stepped)) tList
+                if !okT then (false, none, none)
                 else
-                  let (okF, curF) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (condIdx, stepped)) fList
-                  if !okF then (false, none)
+                  let (okF, cF, curF) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont (some (condIdx, stepped)) fList
+                  let (jCurOk, joinedCur) := joinArrIdxStates curT curF
+                  let (jContOk, joinedContTF) := joinArrIdxStates cT cF
+                  if !okF || !jCurOk || !jContOk then (false, none, none)
                   else
-                    let joined := match curT, curF with
-                      | some (i1, s1), some (i2, s2) =>
-                          if s1 != s2 then none else some (i1 && i2, s1)
-                      | some c1, none => some c1
-                      | none, some c2 => some c2
-                      | none, none => none
-                    if curT.isSome && curF.isSome && joined.isNone then (false, none)
-                    else verifyArrayIndexedBeforeStepGo fuel env arrId idxId joined rest
+                    let (okR, cR, curR) := verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont joinedCur rest
+                    let (jROk, cAll) := joinArrIdxStates joinedContTF cR
+                    if !okR || !jROk then (false, none, none) else (true, cAll, curR)
           | _ =>
               if stmtContainsJumpGo 64 "Continue" st || stmtContainsJumpGo 64 "Break" st then
-                (false, none)
+                (false, none, none)
               else if stmtAlwaysExitsLoopGo 16 env st then
-                if writes > 1 then (false, none)
-                else verifyArrayIndexedBeforeStepGo fuel env arrId idxId none rest
+                if writes > 1 then (false, none, none)
+                else verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont none rest
               else
                 let stExpr? : Option Json := match optStr st "nodeType" with
                   | some "VariableDeclarationStatement" => (field? st "initialValue").filter (!·.isNull)
@@ -8106,7 +8231,7 @@ private def verifyArrayIndexedBeforeStepGo :
                 let hitsArr := stExpr?.any (exprUnconditionallyIndexesArrayAtGo 64 arrId idxId)
                 if writes == 0 then
                   let nextIdx := indexed || (!stepped && hitsArr)
-                  verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (nextIdx, stepped)) rest
+                  verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont (some (nextIdx, stepped)) rest
                 else if writes == 1 && !stepped then
                   -- Either `arr[idx++]` (postfix `idx++` directly inside `arr[...]` indexes old
                   -- `idx` before incrementing) or `arr[idx]` already ran in an earlier statement.
@@ -8115,16 +8240,19 @@ private def verifyArrayIndexedBeforeStepGo :
                     stExpr?.any (fun e => (countUnconditionalUnaryStepsGo 64 isIdx "++" e).1 == 1)
                   let nextIdx := indexed || isPostIncInArr
                   if isUnitInc && nextIdx then
-                    verifyArrayIndexedBeforeStepGo fuel env arrId idxId (some (true, true)) rest
-                  else (false, none)
-                else (false, none)
+                    verifyArrayIndexedBeforeStepGo fuel env arrId idxId allowUnsteppedCont (some (true, true)) rest
+                  else (false, none, none)
+                else (false, none, none)
 
 /-- Find an unassigned memory/calldata array `arr` (`scalarArrays` or `fixedMemArrays`) and a
 writable `uint256` local `idx` such that every non-exiting path through `body` bounds-checks
 `arr[idx]` (`Panic(0x32)`) before incrementing `idx` by `1` (#2709). -/
-private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites : List Nat) :
+private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites : List Nat)
+    (forIterPost? : Option (Json × Bool × Json) := none) :
     Option (String × Expr) := Id.run do
-  let topStmts := (unwrapBlockOut body).toList
+  let iterBody := (forIterPost?.map (·.1)).getD body
+  let postLe? := forIterPost?.map (·.2.2)
+  let topStmts := (unwrapBlockOut iterBody).toList
   let asmIds := inlineAssemblyExtRefIdsGo 64 body
   let anyYulMemWrite := bodyHasYulMemWriteGo 16 env body
   let mut arrCandidates : Array (Nat × Expr) := #[]
@@ -8138,12 +8266,19 @@ private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites
   for (arrId, arrLenExpr) in arrCandidates do
     for (idxId, idxBinding) in env.writableLocals.toList do
       if env.scalarTy.find? idxId == some .uint256 then
-        let (ok, finalCur) :=
-          verifyArrayIndexedBeforeStepGo 128 env arrId idxId (some (false, false)) topStmts
-        if ok then
-          match finalCur with
-          | some (true, true) => return some (idxBinding, arrLenExpr)
-          | _ => ()
+        let (ok1, cont1?, fall1?) :=
+          verifyArrayIndexedBeforeStepGo 128 env arrId idxId postLe?.isSome (some (false, false)) topStmts
+        let (jOk, prePost?) := joinArrIdxStates cont1? fall1?
+        if ok1 && jOk then
+          let finalCur? : Option (Bool × Bool) := match postLe?, prePost? with
+            | none, st? => st?
+            | some _, none => none
+            | some le, some s0 =>
+                let (ok2, _, fall2?) :=
+                  verifyArrayIndexedBeforeStepGo 128 env arrId idxId false (some s0) [le]
+                if ok2 then fall2? else none
+          if finalCur? == some (true, true) then
+            return some (idxBinding, arrLenExpr)
   return none
 
 /--Proven bound plans for general `while (cond)` loops (`#2709`, `#3045`). -/
@@ -8163,13 +8298,21 @@ the full loop (`forBody` + `le`) for all invariance/aliasing checks while progre
 `leIds` is verified against `postBody`. -/
 private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
     (bodyWrites : List Nat) (bodyUnchecked : Bool)
-    (postStepBody? : Option (List Nat × Json) := none) : Option ProvenWhilePlan := Id.run do
+    (postStepBody? : Option (List Nat × Json) := none)
+    (forIterPost? : Option (Json × Bool × Json) := none) : Option ProvenWhilePlan := Id.run do
   if statefulCallIn cond env || assignmentIn cond || memoryWriteIn cond env then return none
   let facts := collectDominatingLoopFacts env loopNode
-  let stepBodyFor (vid? : Option Nat) : Option (Json × Bool) :=
+  let stepSpecFor (vid? : Option Nat) : (Option (Json × Bool) × Option Json) :=
     match postStepBody?, vid? with
-    | some (leIds, pb), some vid => if leIds.contains vid then some (pb, false) else none
-    | _, _ => none
+    | some (leIds, pb), some vid =>
+        if leIds.contains vid then (some (pb, false), none)
+        else match forIterPost? with
+          | some (fb, fbu, le) => (some (fb, fbu), some le)
+          | none => (none, none)
+    | _, _ =>
+        match forIterPost? with
+        | some (fb, fbu, le) => (some (fb, fbu), some le)
+        | none => (none, none)
   let matchTarget? (rawNode : Json) : Option (Json × Option Nat × (Json → Bool)) :=
     let node := resolvePureScalarGetterOut env rawNode
     match optStr node "nodeType" with
@@ -8214,19 +8357,19 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
           (sTy.startsWith "int_const" && !sTy.startsWith "int_const -")
         if !sUnsigned || !exprIsLoopInvariantCleanOut env sRaw body bodyWrites then continue
         let some (vNode, varId?, isTarget) := matchTarget? vRaw | continue
-        let sb? := stepBodyFor varId?
+        let (sb?, fp?) := stepSpecFor varId?
         let sIsZero := isZeroNodeOut env sRaw
         -- Log step when `v != 0`
         if sIsZero && bits == 256 then
           let logSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-            isTarget varId? bits false true false false false sb?
+            isTarget varId? bits false true false false false sb? fp?
           if logSum.valid then
             return some (.logBits bits)
           if logSum.continueSkipsProgress && pendingRejection?.isNone then
             pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
         -- Decreasing step on `v != s`
         let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-          isTarget varId? bits false false false (!sIsZero) true sb?
+          isTarget varId? bits false false false (!sIsZero) true sb? fp?
         if decSum.valid then
           if sIsZero then
             if !decSum.hasUncheckedStep ||
@@ -8245,7 +8388,7 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
         -- Increasing step `+1` on `v != s` (only for non-zero `s`, preserving `while (v != 0) { v += 1; }` rejection)
         if !sIsZero then
           let incSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-            isTarget varId? bits true false false true true sb?
+            isTarget varId? bits true false false true true sb? fp?
           if incSum.valid && incSum.minStride == 1 && incSum.maxConstStride? == some 1 && incSum.maxStepsPerPath == 1 then
             let sConst? := parseNatConstOut env sRaw
             let sFitsBits := ((bitsOf sTy).any (· ≤ bits) && sTy.startsWith "uint") ||
@@ -8279,17 +8422,17 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
           (bTy.startsWith "int_const" && !bTy.startsWith "int_const -")
         if !bUnsigned || !exprIsLoopInvariantCleanOut env bRaw body bodyWrites then continue
         let some (vNode, varId?, isTarget) := matchTarget? vRaw | continue
-        let sb? := stepBodyFor varId?
+        let (sb?, fp?) := stepSpecFor varId?
         -- Logarithmic step when decreasing against `> B` or `>= C` (`C >= 1`)
         if !increasing && bits == 256 && (!inclusive || (parseNatConstOut env bRaw).any (· ≥ 1)) then
           let logSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-            isTarget varId? bits false true false false false sb?
+            isTarget varId? bits false true false false false sb? fp?
           if logSum.valid then
             return some (.logBits bits)
           if logSum.continueSkipsProgress && pendingRejection?.isNone then
             pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
         let linSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-          isTarget varId? bits increasing false true false false sb?
+          isTarget varId? bits increasing false true false false sb? fp?
         if linSum.valid then
           let k := linSum.minStride
           let bConst? := parseNatConstOut env bRaw
@@ -8319,7 +8462,7 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
           optStr (stripParensOut ((field? cond "subExpression").getD .null)) "nodeType" == some "FunctionCall"
     | _ => false
   if isSafeCondForWitness then
-    if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites then
+    if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites forIterPost? then
       return some (.arrayIndex idxBinding arrLenExpr)
     -- Checked-decrement witness on any writable unsigned local (`!unchecked`)
     if !env.unchecked && !bodyUnchecked then
@@ -8330,8 +8473,9 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
           | _ => none
         if let some (varTy, varBits) := varTy? then
           let isTarget (x : Json) : Bool := isIdentRefOut x varId
+          let (sb?, fp?) := stepSpecFor (some varId)
           let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-            isTarget (some varId) varBits false false false false false (stepBodyFor (some varId))
+            isTarget (some varId) varBits false false false false false sb? fp?
           if decSum.valid && !decSum.hasUncheckedStep then
             return some (.checkedDec varBinding varTy decSum.minStride)
           if decSum.continueSkipsProgress && pendingRejection?.isNone then
@@ -8672,17 +8816,20 @@ private def rewrapUncheckedPairOut (p : Json × Bool) : Json :=
 
 /-- Search for a `ProvenWhileTruePlan` on `while (true) { body }`. -/
 private def findProvenWhileTruePlanOut? (env : Env) (loopNode body : Json)
-    (bodyWrites : List Nat) (bodyUnchecked : Bool) : Option ProvenWhileTruePlan := Id.run do
+    (bodyWrites : List Nat) (bodyUnchecked : Bool)
+    (forIterPost? : Option (Json × Bool × Json) := none) : Option ProvenWhileTruePlan := Id.run do
   let facts := collectDominatingLoopFacts env loopNode
   let topStmts := unwrapBlockOut body
   let initUnchk := env.unchecked || bodyUnchecked
+  let sb? := forIterPost?.map (fun (fb, fbu, _) => (fb, fbu))
+  let fp? := forIterPost?.map (·.2.2)
   -- 0. Check if every path unconditionally exits without `continue` (`count = 1`)
   let dummySum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-    (fun _ => false) none 256 false false false false false
+    (fun _ => false) none 256 false false false false false sb? fp?
   if dummySum.allPathsExit then
     return some .singleIter
   -- 1. Array-index witness (`arr[idx]` before `idx++`)
-  if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites then
+  if let some (idxBinding, arrLenExpr) := findArrayIndexWhileWitnessOut? env body bodyWrites forIterPost? then
     return some (.arrayIndex idxBinding arrLenExpr 1)
   -- 2. Checked-decrement witness on any writable unsigned local (`#3045 (2b)`)
   let mut pendingContSkip := false
@@ -8695,10 +8842,14 @@ private def findProvenWhileTruePlanOut? (env : Env) (loopNode body : Json)
       if let some (varTy, varBits) := varTy? then
         let isTarget (x : Json) : Bool := isIdentRefOut x varId
         let decSum := verifyTargetProgressOut env facts body bodyWrites bodyUnchecked
-          isTarget (some varId) varBits false false false false false
+          isTarget (some varId) varBits false false false false false sb? fp?
         if decSum.valid && !decSum.hasUncheckedStep then
           return some (.checkedDec varBinding varTy decSum.minStride 1)
         if decSum.continueSkipsProgress then pendingContSkip := true
+  if forIterPost?.any (fun (fb, _, _) => stmtContainsJumpGo 64 "Continue" fb) then
+    if pendingContSkip then
+      return some (.rejectAt loopNode "continue inside a while loop must progress the loop bound on every path")
+    return none
   -- 3. Direct guarded linear or bidirectional `while (true)` (`#3045 (2a-2)`)
   if let some plan := findSeqWhileTruePlanOut? env facts body bodyWrites initUnchk topStmts none 0 then
     return some plan
@@ -19921,6 +20072,9 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
           pure (bodyOut ++ guardedPost)
     let condNode := (field? synthWhile "condition").getD .null
     let isCondTrue := optStr condNode "nodeType" == some "Literal" && optStr condNode "value" == some "true"
+    let fbUnchk ← loopBodyUsesUnchecked forBody
+    let forIterPost? := loopExpr?.map (fun le => (forBody, fbUnchk, le))
+    let synthBodyUnchk := loopExpr?.isNone && fbUnchk
     if !isCondTrue then
       if let some cursorStmts ← lowerCursorWhile? synthWhile condNode (fun _ => lowerCursorForBody forBody)
           (earlyExitGuard := earlyExitGuard) (isCursorFor := loopExpr?.isSome)
@@ -19943,7 +20097,8 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
               some (leIds, Json.mkObj [("nodeType", Json.str "Block"), ("statements", Json.arr #[le])])
             else none
         | none => none
-      if let some plan := findProvenWhilePlanOut? curEnv s condNode synthBody synthWrites false postStepBody? then
+      if let some plan := findProvenWhilePlanOut? curEnv s condNode synthBody synthWrites
+          synthBodyUnchk postStepBody? forIterPost? then
         if let some whileStmts ← lowerProvenWhilePlan plan condNode forBody synthWrites
             earlyExitGuard lowerExpr lowerCursorForBody then
           restoreForBodyScope savedOuterAfterInit (initWrites ++ synthWrites)
@@ -19951,7 +20106,8 @@ private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
     else
       let curEnv ← get
       let synthWrites := bodyAssignedIds synthBody
-      if let some plan := findProvenWhileTruePlanOut? curEnv s synthBody synthWrites false then
+      if let some plan := findProvenWhileTruePlanOut? curEnv s synthBody synthWrites
+          synthBodyUnchk forIterPost? then
         if let some whileStmts ← lowerProvenWhileTruePlan plan forBody synthWrites
             earlyExitGuard lowerExpr lowerCursorForBody then
           restoreForBodyScope savedOuterAfterInit (initWrites ++ synthWrites)
