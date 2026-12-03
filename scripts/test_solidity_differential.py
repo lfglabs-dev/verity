@@ -269,6 +269,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-memory-arena-solc0838",
     "yul-memory-value-call",
     "yul-narrow-result",
+    "yul-scratch-keccak",
 )
 
 
