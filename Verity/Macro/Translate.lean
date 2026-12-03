@@ -1905,11 +1905,9 @@ private partial def translateDoElem
                                 let (shapes, words) ← translateAbiFrameCallArgs fields constDecls immutableDecls
                                   externalDecls params locals ext.params argTerms
                                 let leafTerms := leaves.toArray.map (fun (leaf, _) => strTerm leaf)
+                                let checkTerms ← leaves.toArray.mapM (fun (_, leafTy) => returnWordCheckTerm leafTy)
                                 let ret ← `(Compiler.Modules.Calls.AbiCallReturnShape.words [ $[$leafTerms],* ])
-                                let mut stmts := #[← abiFrameCallStmt ext selector targetExpr shapes words ret]
-                                for (leaf, leafTy) in leaves do
-                                  if let some normalization ← normalizeBoundValueStmt? leafTy rhs leaf then
-                                    stmts := stmts.push normalization
+                                let stmts := #[← abiFrameCallStmt ext selector targetExpr shapes words ret checkTerms]
                                 if leaves.length > 1 then
                                   let leafLocals := leaves.toArray.map (fun (leaf, leafTy) => mkTypedLocal leaf leafTy)
                                   return (stmts,
@@ -1928,22 +1926,21 @@ private partial def translateDoElem
                                 unless some leaves.length == staticAbiWordCount? retTy do
                                   throwErrorAt rhs s!"typed interface call '{ext.name}' returns {renderValueType retTy}, which has no static ABI word layout"
                                 let leafTerms := leaves.toArray.map (fun (leaf, _) => strTerm leaf)
+                                let checkTerms ← leaves.toArray.mapM (fun (_, leafTy) => returnWordCheckTerm leafTy)
                                 let stmt ← `(Compiler.CompilationModel.Stmt.ecm
                                     (Compiler.Modules.Calls.withReturnsModule
                                       [ $[$leafTerms],* ]
                                       $(natTerm selector)
                                       $(natTerm argExprs.size)
-                                      false)
+                                      false
+                                      [ $[$checkTerms],* ])
                                     [ $targetExpr, $[$argExprs],* ])
-                                let mut stmts := #[stmt]
-                                for (leaf, leafTy) in leaves do
-                                  if let some normalization ← normalizeBoundValueStmt? leafTy rhs leaf then
-                                    stmts := stmts.push normalization
                                 let leafLocals := leaves.toArray.map (fun (leaf, leafTy) => mkTypedLocal leaf leafTy)
-                                return (stmts,
+                                return (#[stmt],
                                   (locals ++ leafLocals).push
                                     { name := varName, ty := retTy, source := .compositeLeaves },
                                   mutableLocals)
+                              let checkTerm ← returnWordCheckTerm retTy
                               let stmt ←
                                 if ext.isView then
                                   match staticAbiWordCount? retTy with
@@ -1953,7 +1950,8 @@ private partial def translateDoElem
                                             $(strTerm varName)
                                             $(strTerm ext.name)
                                             $(natTerm selector)
-                                            $(natTerm argExprs.size))
+                                            $(natTerm argExprs.size)
+                                            $checkTerm)
                                           [ $targetExpr, $[$argExprs],* ])
                                   | some n =>
                                       throwErrorAt rhs
@@ -1967,12 +1965,11 @@ private partial def translateDoElem
                                         $(strTerm varName)
                                         $(natTerm selector)
                                         $(natTerm argExprs.size)
-                                        false)
+                                        false
+                                        $checkTerm)
                                       [ $targetExpr, $[$argExprs],* ])
-                              let normalization? ← normalizeBoundValueStmt? retTy rhs varName
-                              let stmts := match normalization? with | some normalization => #[stmt, normalization] | none => #[stmt]
                               pure
-                                (stmts,
+                                (#[stmt],
                                   locals.push (mkTypedLocal varName retTy),
                                   mutableLocals)
                           | some (_, _, _, none, _) =>
@@ -3500,6 +3497,78 @@ private partial def executableExternalResultDecoder (ty : ValueType) : CommandEl
   | .newtype _ baseTy => executableExternalResultDecoder baseTy
   | _ => `(term| fun words : List Uint256 => ExternalResult.fromWords words)
 
+private def executableExternalResultValidator (ty : ValueType) : CommandElabM Term := do
+  match ty with
+  | .bool =>
+      `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < 2))
+  | .address =>
+      `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < 2 ^ 160))
+  | .uint8 =>
+      `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < 256))
+  | .uint16 =>
+      `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < 65536))
+  | .uintN bits =>
+      if bits < 256 then
+        `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < 2 ^ $(natTerm bits)))
+      else
+        `(term| fun _ : List Uint256 => true)
+  | .intN bits =>
+      if bits > 0 && bits < 256 then
+        `(term| fun words : List Uint256 =>
+          let w := words.head?.getD 0
+          (Verity.Core.IntN.ofUint256 $(natTerm bits) w).toUint256 == w)
+      else
+        `(term| fun _ : List Uint256 => true)
+  | .bytesN bytes =>
+      if bytes < 32 then
+        `(term| fun words : List Uint256 =>
+          let w := words.head?.getD 0
+          (Verity.Core.BytesN.ofUint256 $(natTerm bytes) w).toUint256 == w)
+      else
+        `(term| fun _ : List Uint256 => true)
+  | .enum _ memberCount =>
+      `(term| fun words : List Uint256 => decide ((words.head?.getD 0).val < $(natTerm memberCount)))
+  | .fixedArray elemTy size =>
+      let elemValidator ← executableExternalResultValidator elemTy
+      let width := (staticAbiWordCount? elemTy).getD 1
+      `(term| fun words : List Uint256 =>
+        (List.range $(natTerm size)).all fun i =>
+          $elemValidator ((words.drop (i * $(natTerm width))).take $(natTerm width)))
+  | .tuple tys =>
+      let mut checks : Array Term := #[]
+      let mut offset := 0
+      for elemTy in tys do
+        let validator ← executableExternalResultValidator elemTy
+        let width := (staticAbiWordCount? elemTy).getD 1
+        checks := checks.push (← `(term|
+          $validator ((words.drop $(natTerm offset)).take $(natTerm width))))
+        offset := offset + width
+      let combined ← checks.foldrM (fun c acc => `(term| $c && $acc)) (← `(term| true))
+      `(term| fun words : List Uint256 => $combined)
+  | .struct _ fields =>
+      let mut checks : Array Term := #[]
+      let mut offset := 0
+      for field in fields do
+        let validator ← executableExternalResultValidator field.2
+        let width := (staticAbiWordCount? field.2).getD 1
+        checks := checks.push (← `(term|
+          $validator ((words.drop $(natTerm offset)).take $(natTerm width))))
+        offset := offset + width
+      let combined ← checks.foldrM (fun c acc => `(term| $c && $acc)) (← `(term| true))
+      `(term| fun words : List Uint256 => $combined)
+  | .newtype _ baseTy => executableExternalResultValidator baseTy
+  | _ => `(term| fun _ : List Uint256 => true)
+termination_by sizeOf ty
+decreasing_by
+  all_goals simp_wf
+  all_goals
+    first
+    | omega
+    | (have hmem := List.sizeOf_lt_of_mem ‹_›; omega)
+    | (have hmem := List.sizeOf_lt_of_mem ‹_›
+       have hsnd : sizeOf field.2 < sizeOf field := by cases field; simp; omega
+       omega)
+
 private def withDeclaredExternalResultDecoder
     (ext : ExternalDecl) (resultTy body : Term) : CommandElabM Term := do
   let sourceTy := match ext.returnTys.toList with
@@ -3507,11 +3576,13 @@ private def withDeclaredExternalResultDecoder
     | [ty] => ty
     | tys => .tuple tys
   let decoder ← executableExternalResultDecoder sourceTy
+  let validator ← executableExternalResultValidator sourceTy
   let width ← flattenedExternalArity ext
   `(term| letI : ExternalResult $resultTy :=
       { wordCount := $(natTerm width)
         fromWord := fun value => $decoder [value]
-        fromWords := $decoder }
+        fromWords := $decoder
+        validWords := $validator }
     $body)
 
 private def externalReturnTypeTerm (ext : ExternalDecl) : CommandElabM Term := do

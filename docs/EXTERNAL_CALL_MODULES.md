@@ -128,7 +128,18 @@ Tuple
 destructuring binds (`let (a, b) ← s.m x`) over static single-word returns use
 `Compiler.Modules.Oracle.typedReadWordsSummaryModule` for `view` methods and
 `Compiler.Modules.Calls.withReturnsModule` (ABI `call`, several return words)
-for state-changing methods. Interface parameter lists are type-only.
+for state-changing methods. For every static single-word return leaf (including
+discarded `_` tuple slots), `withReturnModule`, `withReturnsModule`,
+`abiCallModule` (`.words`), `typedReadWordSummaryModule`, and
+`typedReadWordsSummaryModule` enforce canonical `solc` 0.8 ABI-v2 validation
+(`Compiler.Modules.Calls.ReturnWordCheck`) and revert with empty data
+(`revert(0, 0)`) when a narrow return word (`Bool`, `Address`, `uint8`/`uint16`/`uintN`,
+`intN`, `bytesN`, `enum`, or a narrow `newtype`) is malformed (#3016).
+Full-width `uint256`, `int256`, and `bytes32` return words remain unchecked.
+An `enum` return word must be below the enum's member count (`lt(word, n)`, as
+`solc`'s `validator_revert_t_enum`), which is why enum-valued typed-interface
+returns are now admitted.
+Interface parameter lists are type-only.
 
 Typed-interface parameters are static ABI values (single words such as
 `Uint256`, `Int256`, `Uint8`, `Uint16`, `Address`, `Bytes32`, `Bool`, newtypes
@@ -226,12 +237,12 @@ Standard modules ship in `Compiler/Modules/`:
 | `Precompiles.bn256ScalarMul` | Precompile 0x07 (EIP-196) | BN254 scalar multiplication; binds two output coordinate words and reverts on precompile failure | `evm_bn256_scalar_mul_precompile` |
 | `Precompiles.bn256Pairing` | Precompile 0x08 (EIP-197) | BN254 optimal-Ate pairing check over a caller-supplied input region; binds the single 32-byte boolean word | `evm_bn256_pairing_precompile` |
 | `Callbacks.callback` | Parameterized | ABI-encode selector + static args + bytes, call target | `callback_target_interface` |
-| `Calls.withReturn` | Parameterized | Generic call/staticcall with single uint256 return | `external_call_abi_interface` |
-| `Calls.withReturnsModule` | Parameterized | Generic call/staticcall binding several static ABI return words (`returndatasize >= 32 * n`) | `external_call_abi_interface` |
+| `Calls.withReturn` | Parameterized | Generic call/staticcall with single static ABI-word return (`returndatasize >= 32`) and optional canonical narrow-type `ReturnWordCheck` (`revert(0, 0)` on malformed word) | `external_call_abi_interface` |
+| `Calls.withReturnsModule` | Parameterized | Generic call/staticcall binding several static ABI return words (`returndatasize >= 32 * n`) with per-word canonical narrow-type `ReturnWordCheck` (`revert(0, 0)` on malformed word) | `external_call_abi_interface` |
 | `Calls.noReturn` / `Calls.noReturnModule` | Parameterized | Void typed-interface call/staticcall: checks `extcodesize(target) > 0` (empty revert when zero), ABI-encodes selector + static args, bubbles revert returndata on failure, ignores successful returndata | `external_call_abi_interface` |
-| `Calls.abiCallModule` | Typed-interface ABI-frame call | Head/tail ABI encoding with `bytes` arguments (forwarded parameters or `abi.encodeWithSelector` payloads), pre-call `extcodesize(target) > 0` check on empty returns, call/staticcall, exact revert bubbling, static word returns or a validated `(bool, bytes)` return | `external_call_abi_interface` |
+| `Calls.abiCallModule` | Typed-interface ABI-frame call | Head/tail ABI encoding with `bytes` arguments (forwarded parameters or `abi.encodeWithSelector` payloads), pre-call `extcodesize(target) > 0` check on empty returns, call/staticcall, exact revert bubbling, validated static word returns (`ReturnWordCheck`) or a validated `(bool, bytes)` return | `external_call_abi_interface` |
 | `Calls.revertMemoryBytesModule` | `revertBytes` | `revert(offset, length)` of the bytes of an ABI-frame `(bool, bytes)` return | none |
-| `Oracle.typedReadWordSummary` | Typed-interface `view` read | ABI-encode selector + static args, `staticcall` target, bind one static ABI-word return, and surface the source-shaped summary name and selector | `oracle_summary:<Interface.method>` (`oracle_summary:{summaryName}` in the module template) |
+| `Oracle.typedReadWordSummary` | Typed-interface `view` read | ABI-encode selector + static args, `staticcall` target, bind one static ABI-word return with optional canonical narrow-type `ReturnWordCheck`, and surface the source-shaped summary name and selector | `oracle_summary:<Interface.method>` (`oracle_summary:{summaryName}` in the module template) |
 | `Oracle.oracleReadUint256` | Legacy generic oracle read | ABI-encode selector + static args, `staticcall` target, bind one uint256 return | `oracle_read_uint256_interface` |
 | `Calls.callWithValue` | Parameterized | Generic `call{value:v}` over an already prepared calldata slice, with revert bubbling | `generic_call_with_value_interface` |
 | `Calls.callWithValueBytes` | Parameterized | Generic `call{value:v}` over a `bytes` parameter, with revert bubbling | `generic_call_with_value_interface` |

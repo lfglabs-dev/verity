@@ -385,6 +385,94 @@ unsafe def runTests : IO Unit := do
   expectTrue "abiCallModule non-empty return keeps returndatasize check without extcodesize"
     (contains voidYul "if lt(returndatasize(), 32) {" &&
       !(contains voidYul "if iszero(staticcall(gas(), __abi_target, __abi_ptr, add(4, __abi_tail), 0, 0)) {\n                returndatacopy(0, 0, returndatasize())\n                revert(0, returndatasize())\n            }\n        }\n        let ret := 0"))
+  -- #3016: ReturnWordCheck compilation across withReturnModule, withReturnsModule, abiCallModule
+  let renderModule (label : String) (m : Compiler.ECM.ExternalCallModule) (args : List Compiler.Yul.YulExpr) : IO String :=
+    match m.compile {} args with
+    | .ok stmts => pure ("\n".intercalate (Compiler.Yul.ppStmts 0 stmts))
+    | .error err => throw (IO.userError s!"{label} compile failed: {err}")
+  let boolRetYul ← renderModule "withReturnModule bool"
+    (Compiler.Modules.Calls.withReturnModule "ok" 0x11111111 0 false .bool)
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .bool reverts with empty data on gt(ok, 1) (#3016)"
+    (appearsInOrder boolRetYul [
+      "ok := mload(__ecwr_ptr)",
+      "if gt(ok, 1) {",
+      "revert(0, 0)"
+    ])
+  let addrRetYul ← renderModule "withReturnModule address"
+    (Compiler.Modules.Calls.withReturnModule "a" 0x22222222 0 false (.uintBits 160))
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .uintBits 160 checks upper 96 bits zero (#3016)"
+    (appearsInOrder addrRetYul [
+      "a := mload(__ecwr_ptr)",
+      "if iszero(eq(a, and(a, 0xffffffffffffffffffffffffffffffffffffffff))) {",
+      "revert(0, 0)"
+    ])
+  let int8RetYul ← renderModule "withReturnModule int8"
+    (Compiler.Modules.Calls.withReturnModule "v" 0x33333333 0 false (.intBits 8))
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .intBits 8 checks signextend(0, v) == v (#3016)"
+    (appearsInOrder int8RetYul [
+      "v := mload(__ecwr_ptr)",
+      "if iszero(eq(v, signextend(0, v))) {",
+      "revert(0, 0)"
+    ])
+  let bytes4RetYul ← renderModule "withReturnModule bytes4"
+    (Compiler.Modules.Calls.withReturnModule "b" 0x44444444 0 false (.bytesLen 4))
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .bytesLen 4 checks trailing 28 bytes zero (#3016)"
+    (appearsInOrder bytes4RetYul [
+      "b := mload(__ecwr_ptr)",
+      "if iszero(eq(b, and(b, 0xffffffff00000000000000000000000000000000000000000000000000000000))) {",
+      "revert(0, 0)"
+    ])
+  let enumRetYul ← renderModule "withReturnModule enum"
+    (Compiler.Modules.Calls.withReturnModule "st" 0x55555555 0 false (.enumMembers 3))
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .enumMembers 3 checks lt(st, 3) (#3016)"
+    (appearsInOrder enumRetYul [
+      "st := mload(__ecwr_ptr)",
+      "if iszero(lt(st, 3)) {",
+      "revert(0, 0)"
+    ])
+  let fullRetYul ← renderModule "withReturnModule uint256"
+    (Compiler.Modules.Calls.withReturnModule "w" 0x66666666 0 false .none)
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnModule .none leaves full-width word unchecked (#3016)"
+    (contains fullRetYul "w := mload(__ecwr_ptr)" &&
+      !(contains fullRetYul "gt(w,") &&
+      !(contains fullRetYul "signextend(") &&
+      !(contains fullRetYul "and(w,"))
+  let tupleRetYul ← renderModule "withReturnsModule tuple"
+    (Compiler.Modules.Calls.withReturnsModule ["ok", "code", "who"] 0x77777777 0 false
+      [.bool, .uintBits 8, .uintBits 160])
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "withReturnsModule validates every narrow tuple slot in order (#3016)"
+    (appearsInOrder tupleRetYul [
+      "ok := mload(add(__ecwrs_ptr, 0))",
+      "if gt(ok, 1) {",
+      "code := mload(add(__ecwrs_ptr, 32))",
+      "if iszero(eq(code, and(code, 0xff))) {",
+      "who := mload(add(__ecwrs_ptr, 64))",
+      "if iszero(eq(who, and(who, 0xffffffffffffffffffffffffffffffffffffffff))) {"
+    ])
+  let abiWordRetYul ← renderModule "abiCallModule narrow words"
+    (Compiler.Modules.Calls.abiCallModule 0x88888888 [.bytesParam "payload"] (.words ["ok", "who"]) true
+      [.bool, .uintBits 160])
+    [Compiler.Yul.YulExpr.ident "target"]
+  expectTrue "abiCallModule .words validates narrow return words (#3016)"
+    (appearsInOrder abiWordRetYul [
+      "ok := mload(add(__abi_out, 0))",
+      "if gt(ok, 1) {",
+      "who := mload(add(__abi_out, 32))",
+      "if iszero(eq(who, and(who, 0xffffffffffffffffffffffffffffffffffffffff))) {"
+    ])
+  match (Compiler.Modules.Calls.withReturnsModule ["a", "b"] 0x77777777 0 false [.bool]).compile
+      {} [Compiler.Yul.YulExpr.ident "target"] with
+  | .ok _ => throw (IO.userError "withReturnsModule should reject mismatched returnChecks length")
+  | .error err =>
+      expectTrue "withReturnsModule rejects mismatched returnChecks length"
+        (contains err "expected 2 return checks, got 1")
 
 #eval! runTests
 

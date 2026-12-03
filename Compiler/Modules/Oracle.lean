@@ -11,11 +11,13 @@
 
 import Compiler.ECM
 import Compiler.CompilationModel
+import Compiler.Modules.Calls
 
 namespace Compiler.Modules.Oracle
 
 open Compiler.Yul
 open Compiler.ECM
+open Compiler.Modules.Calls (ReturnWordCheck)
 open Compiler.CompilationModel (Stmt Expr freeMemoryPointer)
 
 private def selectorHex (selector : Nat) : String :=
@@ -23,9 +25,12 @@ private def selectorHex (selector : Nat) : String :=
 
 private def compileStaticWordRead
     (moduleName : String) (selector : Nat) (numStaticArgs : Nat)
-    (resultVars : List String) (args : List YulExpr) : Except String (List YulStmt) := do
+    (resultVars : List String) (args : List YulExpr)
+    (returnChecks : List ReturnWordCheck := []) : Except String (List YulStmt) := do
     if selector >= 2^32 then
       throw s!"{moduleName}: selector {selectorHex selector} exceeds 4 bytes"
+    if !returnChecks.isEmpty && returnChecks.length != resultVars.length then
+      throw s!"{moduleName}: expected {resultVars.length} return checks, got {returnChecks.length}"
     let targetExpr ← match args.head? with
       | some target => pure target
       | none => throw s!"{moduleName} expects at least 1 argument (target)"
@@ -68,12 +73,14 @@ private def compileStaticWordRead
       YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
     ]
     let bindResults := resultVars.map fun resultVar => YulStmt.let_ resultVar (YulExpr.lit 0)
-    let assignResults := resultVars.zipIdx.map fun (resultVar, idx) =>
+    let assignAndValidateResults := resultVars.zipIdx.flatMap fun (resultVar, idx) =>
       YulStmt.assign resultVar (YulExpr.call "mload" [
-        YulExpr.call "add" [ptrExpr, YulExpr.lit (idx * 32)]])
+        YulExpr.call "add" [ptrExpr, YulExpr.lit (idx * 32)]]) ::
+        (returnChecks.getD idx .none).compileYul resultVar
     pure (bindResults ++ [YulStmt.block (
       [loadPtr, storeSelector] ++ storeArgs ++ [advancePtr] ++
-      [YulStmt.let_ "__oracle_success" callExpr, revertOnFailure, requireExpectedWords] ++ assignResults
+      [YulStmt.let_ "__oracle_success" callExpr, revertOnFailure, requireExpectedWords] ++
+      assignAndValidateResults
     )])
 
 /-- Read-only oracle module that ABI-encodes `selector(staticArgs...)`, performs
@@ -97,9 +104,11 @@ def oracleReadUint256Module (resultVar : String) (selector : Nat) (numStaticArgs
 /-- Typed-interface oracle summary for a view method with one static ABI-word
     return. The summary name is source-shaped, e.g. `IOracle.price`, while the
     selector records the exact ABI method selector used by the generated
-    `staticcall`. -/
+    `staticcall`. Narrow return types enforce `returnCheck` with an empty revert
+    when malformed (#3016). -/
 def typedReadWordSummaryModule
-    (resultVar summaryName : String) (selector : Nat) (numStaticArgs : Nat) :
+    (resultVar summaryName : String) (selector : Nat) (numStaticArgs : Nat)
+    (returnCheck : ReturnWordCheck := .none) :
     ExternalCallModule where
   name := "oracleSummary"
   numArgs := 1 + numStaticArgs
@@ -111,13 +120,14 @@ def typedReadWordSummaryModule
   summarySelector := some selector
   summaryMutability := .staticcall
   compile := fun _ctx args =>
-    compileStaticWordRead "oracleSummary" selector numStaticArgs [resultVar] args
+    compileStaticWordRead "oracleSummary" selector numStaticArgs [resultVar] args [returnCheck]
 
 /-- Typed-interface oracle summary for a view method with multiple static ABI-word
     returns. Arguments are `[target] ++ staticArgs`, and each result variable is
-    bound to the corresponding return word. -/
+    bound to the corresponding return word and validated by `returnChecks` (#3016). -/
 def typedReadWordsSummaryModule
-    (resultVars : List String) (summaryName : String) (selector : Nat) (numStaticArgs : Nat) :
+    (resultVars : List String) (summaryName : String) (selector : Nat) (numStaticArgs : Nat)
+    (returnChecks : List ReturnWordCheck := []) :
     ExternalCallModule where
   name := "oracleSummary"
   numArgs := 1 + numStaticArgs
@@ -129,7 +139,7 @@ def typedReadWordsSummaryModule
   summarySelector := some selector
   summaryMutability := .staticcall
   compile := fun _ctx args =>
-    compileStaticWordRead "oracleSummary" selector numStaticArgs resultVars args
+    compileStaticWordRead "oracleSummary" selector numStaticArgs resultVars args returnChecks
 
 /-- Convenience: create a `Stmt.ecm` for a read-only `uint256` oracle call. -/
 def oracleReadUint256 (resultVar : String) (target : Expr) (selector : Nat) (staticArgs : List Expr) :

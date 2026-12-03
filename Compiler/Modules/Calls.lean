@@ -148,19 +148,86 @@ theorem selfDelegateMulticallBytesBody_empty_param :
       Except.error "selfDelegateMulticallBytes: arrayParam must be non-empty" := by
   rfl
 
-/-- Generic external call with single uint256 return.
+/-- Canonical ABI-v2 return-word validation for a single 32-byte static return
+word, matching `solc` 0.8 (`validator_revert_<type>`).
+When the raw 32-byte word differs from its canonical encoding (or exceeds an
+enum's member count), the caller reverts with empty data `revert(0, 0)`.
+Full-width types (`uint256`, `int256`, `bytes32`) use `.none`. -/
+inductive ReturnWordCheck where
+  | none
+  | bool
+  | uintBits (bits : Nat)
+  | intBits (bits : Nat)
+  | bytesLen (bytes : Nat)
+  | enumMembers (memberCount : Nat)
+  deriving Repr, BEq, DecidableEq
+
+/-- Compile a `ReturnWordCheck` on the bound Yul variable `varName` into a
+guard reverting with empty data (`revert(0, 0)`) when malformed. -/
+def ReturnWordCheck.compileYul (varName : String) : ReturnWordCheck → List YulStmt
+  | .none => []
+  | .bool =>
+      [YulStmt.if_ (YulExpr.call "gt" [YulExpr.ident varName, YulExpr.lit 1]) [
+        YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+      ]]
+  | .uintBits bits =>
+      if bits ≥ 256 then []
+      else
+        let mask := 2 ^ bits - 1
+        [YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "eq" [
+            YulExpr.ident varName,
+            YulExpr.call "and" [YulExpr.ident varName, YulExpr.hex mask]
+          ]
+        ]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+        ]]
+  | .intBits bits =>
+      if bits == 0 || bits ≥ 256 then []
+      else
+        let byteIdx := bits / 8 - 1
+        [YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "eq" [
+            YulExpr.ident varName,
+            YulExpr.call "signextend" [YulExpr.lit byteIdx, YulExpr.ident varName]
+          ]
+        ]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+        ]]
+  | .bytesLen bytes =>
+      if bytes ≥ 32 then []
+      else
+        let mask := (2 ^ (8 * bytes) - 1) * 2 ^ (8 * (32 - bytes))
+        [YulStmt.if_ (YulExpr.call "iszero" [
+          YulExpr.call "eq" [
+            YulExpr.ident varName,
+            YulExpr.call "and" [YulExpr.ident varName, YulExpr.hex mask]
+          ]
+        ]) [
+          YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+        ]]
+  | .enumMembers memberCount =>
+      [YulStmt.if_ (YulExpr.call "iszero" [
+        YulExpr.call "lt" [YulExpr.ident varName, YulExpr.lit memberCount]
+      ]) [
+        YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
+      ]]
+
+/-- Generic external call with single static ABI-word return.
     ABI-encodes `selector(args...)`, calls/staticcalls target, reverts on failure,
-    validates returndatasize >= 32, and binds the result.
+    validates `returndatasize >= 32`, binds the result, and enforces `returnCheck`
+    (reverting with empty data when a narrow return word is malformed, #3016).
 
     The module is parameterized by:
     - `resultVar`: name for the bound result variable
     - `selector`: the 4-byte function selector
     - `numArgs`: number of ABI-encoded arguments (not counting target)
     - `isStatic`: true for staticcall, false for call
+    - `returnCheck`: optional canonical ABI-v2 validation for narrow return types
 
     Arguments passed to compile: [target] ++ argExprs -/
 def withReturnModule (resultVar : String) (selector : Nat) (numArgs : Nat) (isStatic : Bool)
-    : ExternalCallModule where
+    (returnCheck : ReturnWordCheck := .none) : ExternalCallModule where
   name := "externalCallWithReturn"
   numArgs := 1 + numArgs  -- target + args
   resultVars := [resultVar]
@@ -215,18 +282,21 @@ def withReturnModule (resultVar : String) (selector : Nat) (numArgs : Nat) (isSt
     ]
     let bindResult := YulStmt.let_ resultVar (YulExpr.lit 0)
     let assignResult := YulStmt.assign resultVar (YulExpr.call "mload" [ptrExpr])
-    let callBlock := YulStmt.block ([loadPtr, storeSelector] ++ storeArgs ++ [advancePtr, letSuccess, revertBlock, sizeCheck, assignResult])
+    let validateResult := returnCheck.compileYul resultVar
+    let callBlock := YulStmt.block ([loadPtr, storeSelector] ++ storeArgs ++
+      [advancePtr, letSuccess, revertBlock, sizeCheck, assignResult] ++ validateResult)
     pure [bindResult, callBlock]
 
 /-- Generic external call with several static ABI-word returns (G14, mutable
     typed-interface tuple calls such as `let (a, b) ← s.prepare x`).
     ABI-encodes `selector(args...)`, calls/staticcalls target, forwards revert
     returndata on failure, requires `returndatasize >= 32 * resultVars.length`,
-    and binds word `i` of the return frame to `resultVars[i]`.
+    binds word `i` of the return frame to `resultVars[i]`, and enforces
+    `returnChecks[i]` (reverting with empty data when malformed, #3016).
 
     Arguments passed to compile: [target] ++ argExprs -/
 def withReturnsModule (resultVars : List String) (selector : Nat) (numArgs : Nat)
-    (isStatic : Bool) : ExternalCallModule where
+    (isStatic : Bool) (returnChecks : List ReturnWordCheck := []) : ExternalCallModule where
   name := "externalCallWithReturns"
   numArgs := 1 + numArgs  -- target + args
   resultVars := resultVars
@@ -239,6 +309,8 @@ def withReturnsModule (resultVars : List String) (selector : Nat) (numArgs : Nat
       | none => throw "externalCallWithReturns expects at least 1 argument (target)"
     if resultVars.isEmpty then
       throw "externalCallWithReturns expects at least one result variable"
+    if !returnChecks.isEmpty && returnChecks.length != resultVars.length then
+      throw s!"externalCallWithReturns: expected {resultVars.length} return checks, got {returnChecks.length}"
     let argExprs := args.drop 1
     let selectorExpr := YulExpr.call "shl" [YulExpr.lit 224, YulExpr.hex selector]
     let ptrName := "__ecwrs_ptr"
@@ -283,18 +355,20 @@ def withReturnsModule (resultVars : List String) (selector : Nat) (numArgs : Nat
       YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])
     ]
     let bindResults := resultVars.map fun resultVar => YulStmt.let_ resultVar (YulExpr.lit 0)
-    let assignResults := resultVars.zipIdx.map fun (resultVar, idx) =>
+    let assignAndValidateResults := resultVars.zipIdx.flatMap fun (resultVar, idx) =>
       YulStmt.assign resultVar (YulExpr.call "mload" [
-        YulExpr.call "add" [ptrExpr, YulExpr.lit (idx * 32)]])
+        YulExpr.call "add" [ptrExpr, YulExpr.lit (idx * 32)]]) ::
+        (returnChecks.getD idx .none).compileYul resultVar
     let callBlock := YulStmt.block ([loadPtr, storeSelector] ++ storeArgs ++
-      [advancePtr, letSuccess, revertBlock, sizeCheck] ++ assignResults)
+      [advancePtr, letSuccess, revertBlock, sizeCheck] ++ assignAndValidateResults)
     pure (bindResults ++ [callBlock])
 
 /-- Convenience: create a `Stmt.ecm` for an external call with return.
     Replaces the former `Stmt.externalCallWithReturn` variant. -/
 def withReturn (resultVar : String) (target : Expr) (selector : Nat)
-    (args : List Expr) (isStatic : Bool := false) : Stmt :=
-  .ecm (withReturnModule resultVar selector args.length isStatic) ([target] ++ args)
+    (args : List Expr) (isStatic : Bool := false)
+    (returnCheck : ReturnWordCheck := .none) : Stmt :=
+  .ecm (withReturnModule resultVar selector args.length isStatic returnCheck) ([target] ++ args)
 
 private def isStateIndependentYulBuiltin : String → Bool
   | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "addmod" | "mulmod"
@@ -584,7 +658,8 @@ private def abiShapeParamNames : AbiCallArgShape → List String
 
 /-- Yul of `abiCallModule` over its compiled arguments `[target] ++ words`. -/
 def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCallArgShape)
-    (ret : AbiCallReturnShape) (isStatic : Bool) (args : List YulExpr) :
+    (ret : AbiCallReturnShape) (isStatic : Bool) (args : List YulExpr)
+    (returnChecks : List ReturnWordCheck := []) :
     Except String (List YulStmt) := do
   if selector ≥ 2 ^ 32 then
     throw "externalCallAbi: selector exceeds 4 bytes"
@@ -593,6 +668,13 @@ def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCa
     | [] => throw "externalCallAbi expects at least 1 argument (target)"
   unless wordExprs.length == (shapes.map AbiCallArgShape.wordCount).sum do
     throw "externalCallAbi: argument words differ from the argument shapes"
+  match ret with
+  | .words vars =>
+      if !returnChecks.isEmpty && returnChecks.length != vars.length then
+        throw s!"externalCallAbi: expected {vars.length} return checks, got {returnChecks.length}"
+  | .boolBytes _ _ =>
+      if !returnChecks.isEmpty then
+        throw "externalCallAbi: returnChecks are only supported for static word returns"
   let isVoid := match ret with | .words [] => true | _ => false
   let baseOccupied := "__abi_ptr" :: "__abi_tail" :: "__abi_itail" :: "__abi_out" ::
     "__abi_offset" :: ret.vars ++ shapes.flatMap abiShapeParamNames ++
@@ -669,8 +751,9 @@ def abiCallBody (ctx : CompilationContext) (selector : Nat) (shapes : List AbiCa
         abiRevertEmptyIf (abiCall "lt" [rds, abiLit (32 * vars.length)]),
         YulStmt.let_ "__abi_out" (abiCall "mload" [abiLit freeMemoryPointer]),
         YulStmt.exprStmt (abiCall "returndatacopy" [out, abiLit 0, abiLit (32 * vars.length)])] ++
-        vars.zipIdx.map fun (v, idx) =>
-          YulStmt.assign v (abiCall "mload" [abiCall "add" [out, abiLit (32 * idx)]])
+        vars.zipIdx.flatMap fun (v, idx) =>
+          YulStmt.assign v (abiCall "mload" [abiCall "add" [out, abiLit (32 * idx)]]) ::
+            (returnChecks.getD idx .none).compileYul v
     | .boolBytes okVar bytesName =>
         let arrayName := abiReturnBytesArrayName bytesName
         let lengthWordVar := s!"{arrayName}_data_offset"
@@ -710,7 +793,8 @@ the return decoding of `ret` (see `AbiCallReturnShape`; malformed returndata
 reverts with empty data). Arguments: `[target] ++ words`, the words of the
 shapes in order. -/
 def abiCallModule (selector : Nat) (shapes : List AbiCallArgShape)
-    (ret : AbiCallReturnShape) (isStatic : Bool) : ExternalCallModule where
+    (ret : AbiCallReturnShape) (isStatic : Bool)
+    (returnChecks : List ReturnWordCheck := []) : ExternalCallModule where
   name := "externalCallAbi"
   numArgs := 1 + (shapes.map AbiCallArgShape.wordCount).sum
   resultVars := ret.vars
@@ -718,7 +802,7 @@ def abiCallModule (selector : Nat) (shapes : List AbiCallArgShape)
   readsState := true
   axioms := ["external_call_abi_interface"]
   summarySelector := some selector
-  compile := fun ctx args => abiCallBody ctx selector shapes ret isStatic args
+  compile := fun ctx args => abiCallBody ctx selector shapes ret isStatic args returnChecks
 
 /-- `noReturnModule` binds the target once, reverts with empty data on
 `iszero(extcodesize(target))` before allocating/encoding memory, and then runs

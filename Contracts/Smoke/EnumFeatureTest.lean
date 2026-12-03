@@ -141,11 +141,12 @@ verity_contract EnumIteRawWordRejected where
   function bad (cond : Bool) : Unit := do
     setStorage status (ite cond Status.Active 999)
 
-/--
-error: typed interface call 'IStatus.current' uses an enum-valued return; checked enum decoding from untrusted external returndata is not implemented
--/
+/- Enum-valued typed-interface returns are admitted: the call module reverts with
+empty data when the return word is not below the member count, as `solc` 0.8
+does (#3016; on-chain parity in `test/NarrowReturnValidationSmoke.t.sol`). -/
+/-- -/
 #guard_msgs in
-verity_contract TypedInterfaceEnumReturnRejected where
+verity_contract TypedInterfaceEnumReturnAccepted where
   enums
     enum Status { Pending, Active, Closed }
 
@@ -156,7 +157,7 @@ verity_contract TypedInterfaceEnumReturnRejected where
       function current() view returns (Status)
     end
 
-  function bad (source : IStatus) : Status := do
+  function readCurrent (source : IStatus) : Status := do
     let value ← source.current
     return value
 
