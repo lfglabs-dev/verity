@@ -2947,7 +2947,7 @@ private def scanStructArenaHazardsAux (flatStructAllocs : Array (String × Array
       let st0 := { st with violatedDeadStruct := st.violatedDeadStruct || deadHit }
       let st1 : StructArenaHazardState := match s with
         | .letVar b rhs =>
-            let matched := flatStructAllocs.filter fun (startB, _) => startB == b
+            let matched := flatStructAllocs.filter fun (startB, ms) => startB == b || ms.back? == some b
             let stAfterStruct :=
               if matched.isEmpty then st0
               else
@@ -3176,11 +3176,6 @@ private def joinArenaSummary (a b : ArenaValSummary) : ArenaValSummary :=
   { mayZero := mz, mayScalar := ms, mayPtr := mp, ptrEpoch := ep,
     invalid := a.invalid || b.invalid || (ms && mp) }
 
-private def exprHasHugeLiteral (e : Expr) : Bool :=
-  e.anyDeep fun
-    | .literal n => n ≥ 2 ^ 128
-    | _ => false
-
 private def evalArenaSummaryAux (allBindings : List (String × Expr))
     (varOrigins : Array (String × Array ArenaSlot))
     (storeSites : Array (Expr × Expr))
@@ -3189,6 +3184,8 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
     (below32Vars boolParams : Array String)
     (varSummaries : Array (String × ArenaValSummary))
     (slotSummaries : Array (ArenaSlot × ArenaValSummary))
+    (varUpperBounds : Array (ArenaBoundKey × Nat))
+    (nonZeroKeys : Array ArenaBoundKey)
     (hasUnknownRawStore : Bool)
     (currentEpoch : Option Nat) : Nat → Expr → ArenaValSummary
   | 0, _ => { invalid := true }
@@ -3200,7 +3197,8 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
   | _ + 1, .mload (.literal _) => { mayScalar := true }
   | fuel + 1, .mload addr =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel addr
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel addr
       if wa.invalid || (wa.mayPtr && wa.mayScalar) then { invalid := true }
       else if hasUnknownRawStore then { invalid := true }
       else
@@ -3227,21 +3225,27 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
             else { mayScalar := true }
   | fuel + 1, .add a b =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       if wa.invalid || wb.invalid then { invalid := true }
       else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
       else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
-        if exprHasHugeLiteral b then { invalid := true } else wa
+        if (exprUpperBoundAux varUpperBounds nonZeroKeys 32 b).isSome then wa
+        else { invalid := true }
       else if !wa.mayPtr && wb.mayPtr && !wb.mayScalar then
-        if exprHasHugeLiteral a then { invalid := true } else wb
+        if (exprUpperBoundAux varUpperBounds nonZeroKeys 32 a).isSome then wb
+        else { invalid := true }
       else { invalid := true }
   | fuel + 1, .sub a b =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       let isStrict (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayZero && !w.mayScalar
       if wa.invalid || wb.invalid then { invalid := true }
       else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
@@ -3253,9 +3257,11 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
         | .literal m => m < 32
         | _ => false
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       if wa.invalid || wb.invalid then { invalid := true }
       else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
       else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
@@ -3269,9 +3275,11 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
       else { invalid := true }
   | fuel + 1, .bitOr a b =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       if wa.invalid || wb.invalid then { invalid := true }
       else if !wa.mayPtr && !wb.mayPtr then { mayScalar := true }
       else if wa.mayPtr && !wa.mayScalar && !wb.mayPtr then
@@ -3281,7 +3289,8 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
       else { invalid := true }
   | fuel + 1, .shl (.literal k) (.shr (.literal k') inner) =>
       let wi := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel inner
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel inner
       if wi.invalid then { invalid := true }
       else if k == k' && 1 ≤ k && k ≤ 5 then wi
       else if !wi.mayPtr then { mayScalar := true }
@@ -3289,9 +3298,11 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
   | fuel + 1, .eq a b | fuel + 1, .lt a b | fuel + 1, .gt a b
   | fuel + 1, .le a b | fuel + 1, .ge a b =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       let isStrict (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayZero && !w.mayScalar
       let isClean (w : ArenaValSummary) := !w.invalid && w.mayPtr && !w.mayScalar
       if wa.invalid || wb.invalid then { invalid := true }
@@ -3303,21 +3314,26 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
       else { invalid := true }
   | fuel + 1, .logicalNot a =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       if wa.invalid || (wa.mayPtr && wa.mayScalar) then { invalid := true }
       else { mayScalar := true }
   | fuel + 1, .ite c y n =>
       let wc := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel c
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel c
       let wy := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel y
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel y
       let wn := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel n
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel n
       if wc.invalid || wc.mayPtr then { invalid := true }
       else joinArenaSummary wy wn
   | fuel + 1, .bitNot a =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       if wa.invalid || wa.mayPtr then { invalid := true } else { mayScalar := true }
   | fuel + 1, .bitXor a b | fuel + 1, .slt a b | fuel + 1, .sgt a b
   | fuel + 1, .logicalAnd a b | fuel + 1, .logicalOr a b
@@ -3327,18 +3343,23 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
   | fuel + 1, .keccak256 a b | fuel + 1, .min a b | fuel + 1, .max a b
   | fuel + 1, .wMulDown a b | fuel + 1, .wDivUp a b =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       if wa.invalid || wb.invalid || wa.mayPtr || wb.mayPtr then { invalid := true }
       else { mayScalar := true }
   | fuel + 1, .mulDivDown a b c | fuel + 1, .mulDivUp a b c =>
       let wa := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel a
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel a
       let wb := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel b
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel b
       let wc := evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-        below32Vars boolParams varSummaries slotSummaries hasUnknownRawStore currentEpoch fuel c
+        below32Vars boolParams varSummaries slotSummaries varUpperBounds nonZeroKeys
+        hasUnknownRawStore currentEpoch fuel c
       if wa.invalid || wb.invalid || wc.invalid || wa.mayPtr || wb.mayPtr || wc.mayPtr then
         { invalid := true }
       else { mayScalar := true }
@@ -3359,6 +3380,10 @@ private def evalArenaSummaryAux (allBindings : List (String × Expr))
 private structure ArenaSummaryState where
   varSummaries : Array (String × ArenaValSummary) := #[]
   slotSummaries : Array (ArenaSlot × ArenaValSummary) := #[]
+  varUpperBounds : Array (ArenaBoundKey × Nat) := #[]
+  nonZeroKeys : Array ArenaBoundKey := #[]
+  boolUpperBounds : Array (String × Array (ArenaBoundKey × Nat) × Array (ArenaBoundKey × Nat)) := #[]
+  boolCopies : Array (String × String) := #[]
   hasUnknownRawStore : Bool := false
   currentEpoch : Option Nat := some 0
   nextEpochId : Nat := 1
@@ -3417,7 +3442,8 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
   | fuel + 1, st, s :: rest =>
       let eval (cur : ArenaSummaryState) (e : Expr) : ArenaValSummary :=
         evalArenaSummaryAux allBindings varOrigins storeSites isolatedCaps rewindPairs
-          below32Vars boolParams cur.varSummaries cur.slotSummaries cur.hasUnknownRawStore
+          below32Vars boolParams cur.varSummaries cur.slotSummaries
+          cur.varUpperBounds cur.nonZeroKeys cur.hasUnknownRawStore
           cur.currentEpoch 128 e
       let checkE (cur : ArenaSummaryState) (e : Expr) : Bool := (eval cur e).invalid
       let leakE (cur : ArenaSummaryState) (e : Expr) : Bool :=
@@ -3425,6 +3451,43 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
         w.invalid || w.mayPtr
       let getOrigs (e : Expr) : Array ArenaSlot :=
         exprOriginsAux allBindings varOrigins storeSites isolatedCaps rewindPairs 64 e
+      let updateUpperOnBind (cur : ArenaSummaryState) (b : String) (rhs : Expr) : ArenaSummaryState :=
+        let bk : ArenaBoundKey := (false, b)
+        let strippedUpper := cur.varUpperBounds.filter (·.1 != bk)
+        let nextUpper := match exprUpperBoundAux cur.varUpperBounds cur.nonZeroKeys 32 rhs with
+          | some ub => strippedUpper.push (bk, ub)
+          | none => strippedUpper
+        let nextNz :=
+          let baseNz := cur.nonZeroKeys.filter (· != bk)
+          match rhs with
+          | .literal k => if k > 0 then baseNz.push bk else baseNz
+          | _ =>
+              if (arenaBoundKey rhs).any cur.nonZeroKeys.contains then baseNz.push bk
+              else baseNz
+        let cleanedBoolUpper := cur.boolUpperBounds.filterMap fun (k, tb, fb) =>
+          if k == b then none
+          else
+            let tb' := tb.filter (·.1 != bk)
+            let fb' := fb.filter (·.1 != bk)
+            if tb'.isEmpty && fb'.isEmpty then none else some (k, tb', fb')
+        let (rhsTb, rhsFb) :=
+          condUpperBoundsAux cur.varUpperBounds cur.nonZeroKeys cleanedBoolUpper 32 rhs
+        let nextBoolUpper :=
+          if !rhsTb.isEmpty || !rhsFb.isEmpty then
+            cleanedBoolUpper.push (b, rhsTb, rhsFb)
+          else cleanedBoolUpper
+        let baseCopies := cur.boolCopies.filter fun (dst, src) => dst != b && src != b
+        let nextCopies := match rhs with
+          | .localVar r =>
+              let trans := baseCopies.filterMap fun (dst, src) =>
+                if dst == r then some (b, src) else none
+              mergeStringPairs (baseCopies.push (b, r)) trans
+          | _ => baseCopies
+        { cur with
+          varUpperBounds := nextUpper
+          nonZeroKeys := nextNz
+          boolUpperBounds := nextBoolUpper
+          boolCopies := nextCopies }
       let st1 : ArenaSummaryState := match s with
         | .letVar b rhs =>
             let stPre :=
@@ -3433,13 +3496,22 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
               else st
             let rw := eval stPre rhs
             let nextVars := (stPre.varSummaries.filter (·.1 != b)).push (b, rw)
-            { stPre with varSummaries := nextVars, escaped := stPre.escaped || rw.invalid }
+            let stUb := updateUpperOnBind stPre b rhs
+            { stUb with varSummaries := nextVars, escaped := stPre.escaped || rw.invalid }
         | .assignVar b rhs =>
             let rw := eval st rhs
             let nextVars := (st.varSummaries.filter (·.1 != b)).push (b, rw)
-            { st with varSummaries := nextVars, escaped := st.escaped || rw.invalid }
+            let stUb := updateUpperOnBind st b rhs
+            { stUb with varSummaries := nextVars, escaped := st.escaped || rw.invalid }
         | .require e _ =>
-            { st with escaped := st.escaped || checkE st e }
+            let mergeBk (xs ys : Array ArenaBoundKey) : Array ArenaBoundKey :=
+              ys.foldl (fun acc x => if acc.contains x then acc else acc.push x) xs
+            let (tUb, _) := condUpperBoundsAux st.varUpperBounds st.nonZeroKeys st.boolUpperBounds 32 e
+            let (tNz, _) := condNonZeroKeys e
+            { st with
+              varUpperBounds := mergeMinBounds st.varUpperBounds tUb
+              nonZeroKeys := mergeBk st.nonZeroKeys tNz
+              escaped := st.escaped || checkE st e }
         | .mstore (.literal off) val =>
             let bad := checkE st val
             if off < 0x80 then
@@ -3495,8 +3567,15 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
         | .rawLog topics a b =>
             { st with escaped := st.escaped || topics.any (leakE st) || leakE st a || leakE st b }
         | .requireError cond _ args =>
+            let mergeBk (xs ys : Array ArenaBoundKey) : Array ArenaBoundKey :=
+              ys.foldl (fun acc x => if acc.contains x then acc else acc.push x) xs
             let bad := checkE st cond || args.any (leakE st)
-            { st with escaped := st.escaped || bad }
+            let (tUb, _) := condUpperBoundsAux st.varUpperBounds st.nonZeroKeys st.boolUpperBounds 32 cond
+            let (tNz, _) := condNonZeroKeys cond
+            { st with
+              varUpperBounds := mergeMinBounds st.varUpperBounds tUb
+              nonZeroKeys := mergeBk st.nonZeroKeys tNz
+              escaped := st.escaped || bad }
         | .tstore a b | .revertMemory a b =>
             { st with escaped := st.escaped || leakE st a || leakE st b }
         | .setMapping _ k v | .setMappingUint _ k v | .setStorageArrayElement _ k v =>
@@ -3510,12 +3589,27 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
         | .setMapping2Word _ k1 k2 _ v | .setStructMember2 _ k1 k2 _ v =>
             { st with escaped := st.escaped || leakE st k1 || leakE st k2 || leakE st v }
         | .ite cond yes no =>
+            let mergeBk (xs ys : Array ArenaBoundKey) : Array ArenaBoundKey :=
+              ys.foldl (fun acc x => if acc.contains x then acc else acc.push x) xs
             let badC := checkE st cond
+            let (tUb, fUb) :=
+              condUpperBoundsAux st.varUpperBounds st.nonZeroKeys st.boolUpperBounds 32 cond
+            let (tNz, fNz) := condNonZeroKeys cond
+            let yesEntry :=
+              { st with
+                varUpperBounds := mergeMinBounds st.varUpperBounds tUb
+                nonZeroKeys := mergeBk st.nonZeroKeys tNz
+                escaped := false }
             let rYes := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
-              rewindPairs below32Vars boolParams epochBumpBindings fuel { st with escaped := false } yes
+              rewindPairs below32Vars boolParams epochBumpBindings fuel yesEntry yes
+            let noEntry :=
+              { st with
+                varUpperBounds := mergeMinBounds st.varUpperBounds fUb
+                nonZeroKeys := mergeBk st.nonZeroKeys fNz
+                nextEpochId := rYes.nextEpochId
+                escaped := false }
             let rNo := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
-              rewindPairs below32Vars boolParams epochBumpBindings fuel
-              { st with nextEpochId := rYes.nextEpochId, escaped := false } no
+              rewindPairs below32Vars boolParams epochBumpBindings fuel noEntry no
             let yesTerm := stmtListAlwaysTerminatesAux 256 yes
             let noTerm := stmtListAlwaysTerminatesAux 256 no
             let esc := st.escaped || badC || rYes.escaped || rNo.escaped
@@ -3524,59 +3618,117 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
             else if noTerm && !yesTerm then
               { rYes with nextEpochId := rNo.nextEpochId, escaped := esc }
             else
+              let condAliases : Array String := match cond with
+                | .localVar cv =>
+                    #[cv] ++ st.boolCopies.filterMap fun (dst, src) =>
+                      if src == cv then some dst else none
+                | _ => #[]
+              let yesAsgn := stmtAssignedVarNamesAux 128 yes
+              let noAsgn := stmtAssignedVarNamesAux 128 no
               let joinedEp := if rYes.currentEpoch == rNo.currentEpoch then rYes.currentEpoch else none
               { varSummaries := joinVarSummaries rYes.varSummaries rNo.varSummaries
                 slotSummaries := joinSlotSummaries rYes.slotSummaries rNo.slotSummaries
+                varUpperBounds := intersectMaxBounds rYes.varUpperBounds rNo.varUpperBounds
+                nonZeroKeys := rYes.nonZeroKeys.filter rNo.nonZeroKeys.contains
+                boolUpperBounds := joinBoolUpperBounds condAliases tUb fUb yesAsgn noAsgn
+                  yes.isEmpty no.isEmpty rYes.boolUpperBounds rNo.boolUpperBounds
+                boolCopies := rYes.boolCopies.filter rNo.boolCopies.contains
                 hasUnknownRawStore := rYes.hasUnknownRawStore || rNo.hasUnknownRawStore
                 currentEpoch := joinedEp
                 nextEpochId := rNo.nextEpochId
                 escaped := esc }
-        | .forEach _ cnt body | .forEachSetBit _ cnt body =>
+        | .forEach loopVar cnt body | .forEachSetBit loopVar cnt body =>
+            let isSetBit := match s with | .forEachSetBit _ _ _ => true | _ => false
+            let cntUb? := exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 cnt
+            let bodyAsgn := stmtAssignedVarNamesAux 128 body
+            let invUb0 := st.varUpperBounds.filter fun ((isP, vn), _) =>
+              isP || !bodyAsgn.contains vn
+            let invUb :=
+              if isSetBit then mergeMinBounds invUb0 #[((false, loopVar), 255)]
+              else match cntUb? with
+                | some u => mergeMinBounds invUb0 #[((false, loopVar), if u == 0 then 0 else u - 1)]
+                | none => invUb0
+            let invNz := st.nonZeroKeys.filter fun (isP, vn) =>
+              isP || !bodyAsgn.contains vn
             let hasBump := stmtListHasEpochBumpAux epochBumpBindings 128 body
             let loopEp := if hasBump then none else st.currentEpoch
-            let inv := Id.run do
-              let mut cur := { st with currentEpoch := loopEp, escaped := false }
+            let (inv, converged) := Id.run do
+              let mut cur :=
+                { st with
+                  varUpperBounds := invUb, nonZeroKeys := invNz,
+                  boolUpperBounds := #[], boolCopies := #[],
+                  currentEpoch := loopEp, escaped := false }
+              let mut conv := false
               let maxIter := 4 * (allBindings.length + storeSites.size + 4)
               for _ in [:maxIter] do
                 let r := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
                   rewindPairs below32Vars boolParams epochBumpBindings fuel
-                  { cur with currentEpoch := loopEp, escaped := false } body
+                  { cur with
+                    varUpperBounds := invUb, nonZeroKeys := invNz,
+                    boolUpperBounds := #[], boolCopies := #[],
+                    currentEpoch := loopEp, escaped := false } body
                 let nv := joinVarSummaries cur.varSummaries r.varSummaries
                 let ns := joinSlotSummaries cur.slotSummaries r.slotSummaries
                 let nu := cur.hasUnknownRawStore || r.hasUnknownRawStore
                 if nv == cur.varSummaries && ns == cur.slotSummaries && nu == cur.hasUnknownRawStore then
+                  conv := true
                   break
                 cur := { cur with varSummaries := nv, slotSummaries := ns, hasUnknownRawStore := nu }
-              return cur
+              return (cur, conv)
             let rCheck := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
               rewindPairs below32Vars boolParams epochBumpBindings fuel inv body
-            let esc := st.escaped || leakE inv cnt || rCheck.escaped
+            let esc := st.escaped || !converged || leakE inv cnt || rCheck.escaped
             let afterEp := if hasBump then some st.nextEpochId else st.currentEpoch
             let afterNext := if hasBump then st.nextEpochId + 1 else st.nextEpochId
-            { inv with currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
-        | .forEachWhile _ cnt cond body =>
+            { inv with
+              varUpperBounds := invUb0, nonZeroKeys := invNz,
+              boolUpperBounds := #[], boolCopies := #[],
+              currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
+        | .forEachWhile loopVar cnt cond body =>
+            let cntUb? := exprUpperBoundAux st.varUpperBounds st.nonZeroKeys 32 cnt
+            let bodyAsgn := stmtAssignedVarNamesAux 128 body
+            let invUb0 := st.varUpperBounds.filter fun ((isP, vn), _) =>
+              isP || !bodyAsgn.contains vn
+            let invUb1 := match cntUb? with
+              | some u => mergeMinBounds invUb0 #[((false, loopVar), if u == 0 then 0 else u - 1)]
+              | none => invUb0
+            let invNz := st.nonZeroKeys.filter fun (isP, vn) =>
+              isP || !bodyAsgn.contains vn
+            let entryUb := mergeMinBounds invUb1 (condUpperBoundsAux invUb1 invNz #[] 32 cond).1
             let hasBump := stmtListHasEpochBumpAux epochBumpBindings 128 body
             let loopEp := if hasBump then none else st.currentEpoch
-            let inv := Id.run do
-              let mut cur := { st with currentEpoch := loopEp, escaped := false }
+            let (inv, converged) := Id.run do
+              let mut cur :=
+                { st with
+                  varUpperBounds := entryUb, nonZeroKeys := invNz,
+                  boolUpperBounds := #[], boolCopies := #[],
+                  currentEpoch := loopEp, escaped := false }
+              let mut conv := false
               let maxIter := 4 * (allBindings.length + storeSites.size + 4)
               for _ in [:maxIter] do
                 let r := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
                   rewindPairs below32Vars boolParams epochBumpBindings fuel
-                  { cur with currentEpoch := loopEp, escaped := false } body
+                  { cur with
+                    varUpperBounds := entryUb, nonZeroKeys := invNz,
+                    boolUpperBounds := #[], boolCopies := #[],
+                    currentEpoch := loopEp, escaped := false } body
                 let nv := joinVarSummaries cur.varSummaries r.varSummaries
                 let ns := joinSlotSummaries cur.slotSummaries r.slotSummaries
                 let nu := cur.hasUnknownRawStore || r.hasUnknownRawStore
                 if nv == cur.varSummaries && ns == cur.slotSummaries && nu == cur.hasUnknownRawStore then
+                  conv := true
                   break
                 cur := { cur with varSummaries := nv, slotSummaries := ns, hasUnknownRawStore := nu }
-              return cur
+              return (cur, conv)
             let rCheck := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps
               rewindPairs below32Vars boolParams epochBumpBindings fuel inv body
-            let esc := st.escaped || leakE inv cnt || checkE inv cond || rCheck.escaped
+            let esc := st.escaped || !converged || leakE inv cnt || checkE inv cond || rCheck.escaped
             let afterEp := if hasBump then some st.nextEpochId else st.currentEpoch
             let afterNext := if hasBump then st.nextEpochId + 1 else st.nextEpochId
-            { inv with currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
+            { inv with
+              varUpperBounds := invUb0, nonZeroKeys := invNz,
+              boolUpperBounds := #[], boolCopies := #[],
+              currentEpoch := afterEp, nextEpochId := afterNext, escaped := esc }
         | .unsafeBlock _ body =>
             flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
               below32Vars boolParams epochBumpBindings fuel st body
@@ -3596,11 +3748,17 @@ private def flowArenaSummariesAux (allBindings : List (String × Expr))
               let joined := rs.foldl (fun acc r =>
                 { varSummaries := joinVarSummaries acc.varSummaries r.varSummaries
                   slotSummaries := joinSlotSummaries acc.slotSummaries r.slotSummaries
+                  varUpperBounds := intersectMaxBounds acc.varUpperBounds r.varUpperBounds
+                  nonZeroKeys := acc.nonZeroKeys.filter r.nonZeroKeys.contains
+                  boolUpperBounds := #[]
+                  boolCopies := #[]
                   hasUnknownRawStore := acc.hasUnknownRawStore || r.hasUnknownRawStore
                   currentEpoch := if acc.currentEpoch == r.currentEpoch then acc.currentEpoch else none
                   nextEpochId := finalNext
                   escaped := acc.escaped || r.escaped })
-                { r0 with nextEpochId := finalNext, escaped := st.escaped || badScr || r0.escaped }
+                { r0 with
+                  boolUpperBounds := #[], boolCopies := #[],
+                  nextEpochId := finalNext, escaped := st.escaped || badScr || r0.escaped }
               joined
         | _ => st
       flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
@@ -3646,11 +3804,14 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
       failAt site0.node
         "inline-assembly scratch memory arena cannot be combined with high-level memory buffers or ABI allocations in the same root"
   let flatAllocs := env.arenaState.flatStructAllocs
-  let epochBumpPre := flatAllocs.foldl
-    (fun acc (sb, _) => if acc.contains sb then acc else acc.push sb) #[]
+  let epochBumpBindings := flatAllocs.foldl (fun acc (startB, ms) =>
+    let acc1 := if acc.contains startB then acc else acc.push startB
+    match ms.back? with
+    | some lastB => if acc1.contains lastB then acc1 else acc1.push lastB
+    | none => acc1) #[]
   let allBindings := body.toList.flatMap stmtBindings
   let storeSites := collectArenaStoreSitesAux 4096 body.toList
-  let rewindScan := scanArenaRewindsAux epochBumpPre 4096 {} body.toList
+  let rewindScan := scanArenaRewindsAux epochBumpBindings 4096 {} body.toList
   let rewindPairs := rewindScan.rewindPairs
   let isolatedCaps := rewindScan.isolatedCaps
   let varOrigins := computeArenaOrigins allBindings storeSites isolatedCaps rewindPairs
@@ -3671,7 +3832,7 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
           initUpperBounds := mergeMinBounds initUpperBounds #[((true, p), ub)]
         if let some rawB := env.rawBindings.find? id then
           initUpperBounds := mergeMinBounds initUpperBounds #[((false, rawB), ub)]
-  let flow := collectUnseededArenaOpsAux arenaBindings env.yulFreePointerBindings epochBumpPre
+  let flow := collectUnseededArenaOpsAux arenaBindings env.yulFreePointerBindings epochBumpBindings
     allBindings varOrigins storeSites isolatedCaps rewindPairs 4096
     { varUpperBounds := initUpperBounds } body.toList
   for site in sites do
@@ -3745,13 +3906,9 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
       if !boolParams.contains p && env.scalarTy.find? id == some ParamType.bool then
         boolParams := boolParams.push p
   let below32Vars := computeBelow32Vars allBindings boolParams
-  let epochBumpBindings := flatAllocs.foldl (fun acc (startB, ms) =>
-    let acc1 := if acc.contains startB then acc else acc.push startB
-    match ms.back? with
-    | some lastB => if acc1.contains lastB then acc1 else acc1.push lastB
-    | none => acc1) #[]
   let initSummary : ArenaSummaryState :=
-    { varSummaries := allowedFpLoads.map fun b => (b, { mayPtr := true, ptrEpoch := some 0 }) }
+    { varSummaries := allowedFpLoads.map fun b => (b, { mayPtr := true, ptrEpoch := some 0 })
+      varUpperBounds := initUpperBounds }
   let sumFlow := flowArenaSummariesAux allBindings varOrigins storeSites isolatedCaps rewindPairs
     below32Vars boolParams epochBumpBindings 4096 initSummary body.toList
   if sumFlow.escaped then

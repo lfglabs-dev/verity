@@ -518,6 +518,54 @@ solidity_import rejHelperStructParamRewind from "Contracts/SolidityImportSmoke"
   contract YulMemoryArenaRejections
   function helperStructParamReadAfterRewind(uint256)
 
+/--
+error: YulMemoryArenaRejections.sol:171:20: YulFunctionCall: [solidity-import:unsupported] raw free-memory pointer value cannot escape or be compared to a fixed address
+closure: YulMemoryArenaRejections.unboundedAddendPointerWrapLeak -> YulMemoryArenaRejections._scratchStart
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejUnboundedAddendWrapLeak from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function unboundedAddendPointerWrapLeak(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:171:20: YulFunctionCall: [solidity-import:unsupported] raw free-memory pointer value cannot escape or be compared to a fixed address
+closure: YulMemoryArenaRejections.nestedStructDeleteEpochDelta -> YulMemoryArenaRejections._scratchStart
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejNestedStructDeleteEpoch from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function nestedStructDeleteEpochDelta()
+
+/--
+error: YulMemoryArenaRejections.sol:171:20: YulFunctionCall: [solidity-import:unsupported] scalarized memory struct cannot be accessed after resetting the inline-assembly scratch arena
+closure: YulMemoryArenaRejections.nestedStructDeleteReadAfterRewind -> YulMemoryArenaRejections._scratchStart
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejNestedStructDeleteRewind from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function nestedStructDeleteReadAfterRewind()
+
+/--
+error: YulMemoryArenaRejections.sol:171:20: YulFunctionCall: [solidity-import:unsupported] scalarized memory struct cannot be accessed after resetting the inline-assembly scratch arena
+closure: YulMemoryArenaRejections.structCtorArgArenaRewind -> YulMemoryArenaRejections._scratchStart
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejStructCtorArgRewind from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function structCtorArgArenaRewind(uint256)
+
 -- 8. Universal provenance theorems over `exprIsArenaPtr`, `isArenaAlignMask`, and `computeArenaBindings`.
 
 /-- Reading the free-memory pointer `mload(0x40)` is universally an arena pointer for any binding set. -/
