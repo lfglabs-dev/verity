@@ -72,10 +72,12 @@ forEach "i" count (do
 )
 ```
 
-`Stmt.forEach` is bounded iteration. The current compiler proof covers
-zero-bound loops with supported bodies and arbitrary literal-bound empty-body
-loops; positive loops with non-empty bodies compile at the surface but are not
-yet in the generic IR-generation preservation theorem. Accumulator-style loops
+`Stmt.forEach` is bounded iteration. The generic IR-generation preservation
+theorem covers zero-bound loops with supported bodies, and loops with any literal
+bound whose body is in the straight-line core (`assignVar`, `require`, `return`,
+`stop`, `mstore`, `tstore`, with no top-level `letVar`;
+`SupportedStmtList.forEachLiteralCore`). Loops with other bodies or a nonliteral
+bound compile but are outside that theorem. Accumulator-style loops
 assign outer `let mut` locals inside the `forEach` body (`Stmt.assignVar`), as
 in the checked-in `Contracts/Smoke/LoopSemanticsSmoke.lean`.
 
