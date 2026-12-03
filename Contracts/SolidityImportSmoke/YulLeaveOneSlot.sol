@@ -375,6 +375,43 @@ contract YulLeaveOneSlot {
         }
     }
 
+    /// Two sequential loops that both declare `i` in `init`: each `let` is scoped to its own loop,
+    /// so the second declaration is legal and starts from `x`.
+    function siblingLoopLocals(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, 1) }
+            for { let i := x } lt(i, 2) { i := add(i, 1) } { r := add(r, 10) }
+        }
+    }
+
+    /// The same two loops with the second counter renamed: the control for `siblingLoopLocals`.
+    function siblingLoopRenamed(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, 1) }
+            for { let j := x } lt(j, 2) { j := add(j, 1) } { r := add(r, 10) }
+        }
+    }
+
+    /// A bare `let` in a sibling `if` after a loop that declared the same name.
+    function siblingBlockLocal(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            for { let i := 0 } lt(i, 2) { i := add(i, 1) } { r := add(r, 1) }
+            if x { let i := 10 r := add(r, i) }
+        }
+    }
+
+    /// A second loop that reuses the first loop's counter name, in a function whose first loop has a
+    /// conditional `leave`.
+    function siblingLoopAfterLeave(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(v) -> z {
+                for { let i := 0 if eq(v, 3) { leave } } lt(i, 2) { i := add(i, 1) } { z := add(z, 1) }
+                for { let i := v } lt(i, 2) { i := add(i, 1) } { z := add(z, 10) }
+            }
+            r := f(x)
+        }
+    }
+
     /// A `let` declared *after* both conditional exits in `init` is still in scope for the
     /// condition, the body and the `post` block of the loop it guards — the code that follows the
     /// exits runs inside their fence.
