@@ -332,4 +332,35 @@ contract ScratchArenaFixture {
         resetScratch(saved);
         return (rawCalldataSize() << 8) | acc;
     }
+
+    /// 7. Bounded Yul `for` loop with `break` inside a scratch-arena block: allocates and zero-fills
+    ///    4 words before the loop, writes each iteration's word, breaks early when `i == stopAt`
+    ///    (skipping the remainder of `body` and `post`), restores `0x40` after the loop, and checks
+    ///    that the restored free-memory pointer equals the saved base (`fpDelta == 0`).
+    function arenaLoopBreakProbe(uint256 stopAt, uint256 seedVal)
+        external
+        pure
+        returns (uint256 acc, uint256 completed, uint256 tailWord)
+    {
+        uint256 fpDelta;
+        assembly ("memory-safe") {
+            let saved := mload(0x40)
+            calldatacopy(saved, calldatasize(), 0x80)
+            mstore(0x40, add(saved, 0x80))
+            let i := 0
+            for { let mask := 0x0f } mask {
+                mask := shr(1, mask)
+                i := add(i, 1)
+            } {
+                mstore(add(saved, shl(5, and(i, 3))), add(seedVal, i))
+                if eq(i, stopAt) { break }
+                acc := xor(acc, mload(add(saved, shl(5, and(i, 3)))))
+                completed := add(completed, 1)
+            }
+            mstore(0x40, saved)
+            fpDelta := sub(mload(0x40), saved)
+            tailWord := mload(add(saved, 0x60))
+        }
+        completed = (completed << 8) | fpDelta;
+    }
 }

@@ -49,7 +49,7 @@ NEGATIVE_SWAP = (
     '            calldatacopy(node, calldatasize(), 0)\n',
 )
 
-MINIMUM_TRANSACTIONS = 32
+MINIMUM_TRANSACTIONS = 35
 
 
 def solc_binary(version: str) -> Path:
@@ -145,6 +145,12 @@ def transactions_for(count: int, seed: int, target: str, identifiers: dict[str, 
     add('probePointerInvariants', ['uint256'], [8])
     add('dirtyArenaReuseProbe', ['uint256', 'uint256'], [0xabcdef, 0x123456])
 
+    # 7. Bounded Yul `for` loop with taken (`stopAt = 0`, `1`) and untaken (`stopAt = 9`) `break`
+    #    over scratch-arena memory with `0x40` restoration after the loop.
+    add('arenaLoopBreakProbe', ['uint256', 'uint256'], [0, 0x101])
+    add('arenaLoopBreakProbe', ['uint256', 'uint256'], [1, 0x101])
+    add('arenaLoopBreakProbe', ['uint256', 'uint256'], [9, 0x101])
+
     if len(calls) != MINIMUM_TRANSACTIONS:
         raise HarnessError(
             f'deterministic prefix length {len(calls)} != MINIMUM_TRANSACTIONS {MINIMUM_TRANSACTIONS}'
@@ -156,7 +162,7 @@ def transactions_for(count: int, seed: int, target: str, identifiers: dict[str, 
         (1 << 128) - 1, MAX_WORD - 2, MAX_WORD - 1, MAX_WORD,
     ]
     while len(calls) < count:
-        pick = rng.randrange(9)
+        pick = rng.randrange(10)
         if pick == 0:
             add('probePointerInvariants', ['uint256'], [rng.choice([0, 1, 2, 4, 16, 17])])
         elif pick == 1:
@@ -175,6 +181,9 @@ def transactions_for(count: int, seed: int, target: str, identifiers: dict[str, 
         elif pick == 6:
             add('calldataSizeAndZeroBlockProbe', ['uint256'], [rng.randrange(16)])
         elif pick == 7:
+            add('arenaLoopBreakProbe', ['uint256', 'uint256'],
+                [rng.choice([0, 1, 2, 3, 4, 9]), rng.choice(word_pool)])
+        elif pick == 8:
             add('storedRecords', ['uint256'], [rng.choice([0, 1, 2, 10, 42])])
         else:
             add(rng.choice(['committedDigest', 'committedCount']), [], [])

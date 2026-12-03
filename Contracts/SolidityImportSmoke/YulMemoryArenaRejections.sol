@@ -358,6 +358,65 @@ contract YulMemoryArenaRejections {
         _writeDirect(p, 0xdeadbeef);
         return box.a;
     }
+
+    // 29. Genuinely dirty `0x40` (non-arena write) before conditional `break` with restore skipped in `body`.
+    function breakSkipsDirtyFreePtrRestoreInBody(uint256 stopAt) external pure returns (uint256 out) {
+        assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+                mstore(0x40, 0x1234)
+                if eq(i, stopAt) { break }
+                mstore(0x40, fp)
+            }
+            out := stopAt
+        }
+    }
+
+    // 30. Genuinely dirty `0x40` (non-arena write) in `body` before `break` with restore only in `post`.
+    function breakSkipsDirtyFreePtrRestoreInPost(uint256 stopAt) external pure returns (uint256 out) {
+        assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) {
+                mstore(0x40, fp)
+                i := add(i, 1)
+            } {
+                mstore(0x40, 0x1234)
+                if eq(i, stopAt) { break }
+            }
+            out := stopAt
+        }
+    }
+
+    // 31. Non-must-initialized arena pointer: nulled before conditional `break`, reassigned only after `break`.
+    function breakLeavesArenaPtrUninitialized(uint256 stopAt) external pure returns (uint256 out) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            mstore(0x40, add(fp, 0x40))
+            let ptr := fp
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+                ptr := 0
+                if eq(i, stopAt) { break }
+                ptr := add(fp, 0x20)
+            }
+            out := mload(ptr)
+            mstore(0x40, fp)
+        }
+    }
+
+    // 32. Boundary control: modeled arena `0x40` bump whose restore is skipped by `break` cannot coexist
+    //     with high-level memory (`abi.encode`) that could observe the leaked free-memory pointer.
+    function breakModeledBumpLeakedToHighLevelMemory(uint256 stopAt) external pure returns (uint256) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+                mstore(0x40, add(fp, 0x40))
+                if eq(i, stopAt) { break }
+                mstore(0x40, fp)
+            }
+        }
+        bytes memory buf = abi.encode(stopAt);
+        return buf.length;
+    }
 }
 
 library ArenaReceiverOps {
