@@ -106,6 +106,16 @@ structure YulArenaSite where
   file : String
   stack : List Nat
 
+/-- Active non-bumping inline-assembly scratch base (`let m := mload(0x40)`) whose lifetime
+is confined to its declaring Yul block and whose writes are statically bounded and tracked
+by byte bitmask for `keccak256`. -/
+structure YulScratchBase where
+  yulName : String
+  binding : String
+  declNode : Json
+  writtenBytes : Nat := 0
+  sawKeccak : Bool := false
+
 /-- Root-sticky state for inline-assembly scratch-arena checks, stored on `BytesStructEnv` so
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
 structure YulArenaRootState where
@@ -122,6 +132,8 @@ structure YulArenaRootState where
   /-- Block-scoped flag tracking whether a literal `mstore` in the current Yul block has dirtied
       `[0x40, 0x60)` without restoring `0x40`. -/
   yulFreePointerDirty : Bool := false
+  /-- Block-scoped non-bumping `let m := mload(0x40)` scratch base for bounded write+keccak. -/
+  yulScratchBase : Option YulScratchBase := none
 
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted
