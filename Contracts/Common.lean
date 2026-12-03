@@ -612,6 +612,21 @@ def arrayElementChecked {α : Type} (values : Array α) (index : Uint256) : Cont
     ContractResult.success (values[(index : Nat)]'h) state
   else
     ContractResult.revert "Array index out of bounds" state
+/-- `mulDiv512Down a b c` as a contract body runs it: the floor quotient when
+`mulDiv512Down? a b c` is `some`, else a revert with empty data (zero divisor or quotient
+above `MAX_UINT256`), like the compiled helper's `revert(0, 0)`. The macro rewrites every
+`mulDiv512Down a b c` in a `verity_contract` body to this action. -/
+def mulDiv512DownChecked (a b c : Uint256) : Contract Uint256 := fun state =>
+  match Verity.Stdlib.Math.mulDiv512Down? a b c with
+  | some q => ContractResult.success q state
+  | none => ContractResult.revert (.raw []) state
+/-- `mulDiv512Up a b c` as a contract body runs it: the ceil quotient when
+`mulDiv512Up? a b c` is `some`, else a revert with empty data, like
+`mulDiv512DownChecked`. -/
+def mulDiv512UpChecked (a b c : Uint256) : Contract Uint256 := fun state =>
+  match Verity.Stdlib.Math.mulDiv512Up? a b c with
+  | some q => ContractResult.success q state
+  | none => ContractResult.revert (.raw []) state
 /-- A memory array of `len` zero words (`let arr : Array T ← allocArray len`; `T` defaults to
 `Uint256`, and the zero word of an address or a bool is `default`). -/
 def allocArray {α : Type} [Inhabited α] (len : Uint256) : Contract (Array α) :=

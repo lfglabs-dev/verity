@@ -68,10 +68,15 @@ contract MulDiv512SmokeTest is Test, YulTestBase {
     function testCeilRevertsWhenRoundedQuotientIs2Pow256() public {
         uint256 m = type(uint256).max;
         // floor((2^256-2)^2 / (2^256-3)) = 2^256-1 with a non-zero remainder.
-        (bool success,) = yulContract.call(
+        (bool success, bytes memory data) = yulContract.call(
             abi.encodeWithSignature("storeCeil(uint256,uint256,uint256)", m - 1, m - 1, m - 2)
         );
         assertFalse(success, "ceil of 2^256 must revert, not wrap to 0");
+        // Empty revert data, as `mulDiv512UpChecked` models it.
+        assertEq(data.length, 0, "empty revert data");
+        (success, data) = yulContract.call(abi.encodeWithSignature("storeFloor(uint256,uint256,uint256)", 1, 1, 0));
+        assertFalse(success, "zero divisor reverts");
+        assertEq(data.length, 0, "empty revert data");
         _check("storeFloor(uint256,uint256,uint256)", m - 1, m - 1, m - 2, false);
     }
 
@@ -87,5 +92,29 @@ contract MulDiv512SmokeTest is Test, YulTestBase {
     function testFuzzMatchesReference(uint256 a, uint256 b, uint256 c) public {
         _check("storeFloor(uint256,uint256,uint256)", a, b, c, false);
         _check("storeCeil(uint256,uint256,uint256)", a, b, c, true);
+    }
+
+    /// `MulDiv512BranchSmoke` agrees with its Lean `example`s: the untaken branch does not
+    /// revert, a nested call reverts with empty data on a zero divisor.
+    function testBranchAndNestedMatchLean() public {
+        address branch = deployCompiledVerityModule(
+            "Contracts.Smoke.MulDiv512BranchSmoke",
+            "MulDiv512BranchSmoke",
+            _smokeYulDir()
+        );
+        uint256 m = type(uint256).max;
+        (bool ok, bytes memory data) =
+            branch.call(abi.encodeWithSignature("floorUnlessZero(uint256,uint256,uint256)", 1, 1, 0));
+        assertTrue(ok, "untaken mulDiv512Down branch must not revert");
+        assertEq(abi.decode(data, (uint256)), 0);
+        (ok, data) = branch.call(abi.encodeWithSignature("floorUnlessZero(uint256,uint256,uint256)", m, m, 1));
+        assertFalse(ok, "taken branch overflows");
+        assertEq(data.length, 0, "empty revert data");
+        (ok, data) = branch.call(abi.encodeWithSignature("ceilPlusOne(uint256,uint256,uint256)", 1, 1, 0));
+        assertFalse(ok, "nested mulDiv512Up reverts on a zero divisor");
+        assertEq(data.length, 0, "empty revert data");
+        (ok, data) = branch.call(abi.encodeWithSignature("ceilPlusOne(uint256,uint256,uint256)", 3, 5, 2));
+        assertTrue(ok);
+        assertEq(abi.decode(data, (uint256)), 9);
     }
 }

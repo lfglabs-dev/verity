@@ -63,10 +63,14 @@ let product <- requireSomeUintError (safeMul sum b) MulOverflow(sum, b)
 ### Fixed-point helpers
 
 In `Stdlib.Math`: `mulDivDown`, `mulDivUp`, `wMulDown`, `wDivUp`,
-`SNARK_SCALAR_FIELD`, `modField`. Full-precision proof helpers `mulDiv512Down?`
-/ `mulDiv512Up?` return `Option Uint256` (`none` on zero divisor or quotient
-overflow). First-class compiler lowering for a 512-bit division primitive is
-tracked separately.
+`SNARK_SCALAR_FIELD`, `modField`. `mulDivDown`/`mulDivUp` compute `a * b` in
+256 bits. `mulDiv512Down a b c` / `mulDiv512Up a b c` keep the full 512-bit
+product (Solidity `Math.mulDiv`) and compile to a Yul helper that reverts with
+empty data on a zero divisor or a quotient above `2^256 - 1`. In a contract body
+they revert there too: the macro runs them as `mulDiv512DownChecked` /
+`mulDiv512UpChecked`. The pure `Stdlib.Math` defs are total (`0` on those
+inputs) and the proof helpers `mulDiv512Down?` / `mulDiv512Up?` return
+`Option Uint256` (`none` exactly where the contract reverts).
 
 ## Bit operations
 
