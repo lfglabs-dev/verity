@@ -626,6 +626,39 @@ contract GeneralWhileAndHelperContinueRejections {
             }
         }
     }
+
+    function _shl8Wide(uint256 x) internal pure returns (uint256) {
+        return x << 8;
+    }
+
+    function widthMismatchSentinelWrap(uint8 a, uint16 start)
+        external
+        pure
+        returns (uint16 v, uint256 acc)
+    {
+        v = start;
+        require(v >= (a << 8), "ge");
+        unchecked {
+            while (v != _shl8Wide(a)) {
+                acc += 1;
+                --v;
+            }
+        }
+    }
+
+    function cursorForContinueCancelsStep(uint256 maxAcc) external pure returns (uint256 acc) {
+        uint256 rem = 2;
+        for (bytes32 tag = bytes32(0); tag == bytes32(0); rem += 1) {
+            --rem;
+            if (acc < maxAcc) {
+                unchecked {
+                    acc += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
 }
 
 type CustomVal8 is uint8;

@@ -671,4 +671,26 @@ solidity_import rejCursorForInitClobbersZeroInit from "Contracts/SolidityImportS
   contract GeneralWhileAndHelperContinueRejections
   function cursorForInitClobbersZeroInit(uint256,uint256)
 
+/--
+error: GeneralWhileAndHelperContinueRejections.sol:642:20: BinaryOperation: [solidity-import:unsupported] an unchecked while (v != sentinel) loop can wrap past its sentinel
+closure: GeneralWhileAndHelperContinueRejections.widthMismatchSentinelWrap
+v != _shl8Wide(a)
+-/
+#guard_msgs in
+solidity_import rejWidthMismatchSentinel from "Contracts/SolidityImportSmoke" entry "GeneralWhileAndHelperContinueRejections.sol"
+  using viaIrProfile
+  contract GeneralWhileAndHelperContinueRejections
+  function widthMismatchSentinelWrap(uint8,uint16)
+
+/--
+error: GeneralWhileAndHelperContinueRejections.sol:651:14: VariableDeclaration: [solidity-import:unsupported] a cursor for loop has no derivable iteration bound
+closure: GeneralWhileAndHelperContinueRejections.cursorForContinueCancelsStep
+bytes32 tag
+-/
+#guard_msgs in
+solidity_import rejCursorForContinueCancelsStep from "Contracts/SolidityImportSmoke" entry "GeneralWhileAndHelperContinueRejections.sol"
+  using viaIrProfile
+  contract GeneralWhileAndHelperContinueRejections
+  function cursorForContinueCancelsStep(uint256)
+
 end SolidityImportSmoke.GeneralWhileAndHelperContinueChecks
