@@ -24,11 +24,13 @@ namespace Compiler.CompilationModel.SolidityImport
 
 structure Profile where
   /-- Exact solc release. The importer accepts only its pinned releases
-      (0.7.6, 0.8.10, 0.8.26, 0.8.28, 0.8.30, 0.8.34, 0.8.35 and 0.8.38 with their
-      exact commit suffixes). The legacy release admits only its documented scalar
-      subset. Solc 0.8.35 adds the `amsterdam` target, lowered to its `@future` fork;
-      0.8.38 accepts targets up to `osaka`; 0.8.30 and 0.8.28 accept targets up to
-      `prague`. -/
+      (0.7.6, 0.8.10, 0.8.19, 0.8.20, 0.8.24, 0.8.26, 0.8.28, 0.8.30, 0.8.33,
+      0.8.34, 0.8.35 and 0.8.38 with their exact commit suffixes). The legacy
+      release admits only its documented scalar subset. Solc 0.8.35 adds the
+      `amsterdam` target, lowered to its `@future` fork; 0.8.38, 0.8.34 and
+      0.8.33 accept targets up to `osaka`; 0.8.30 and 0.8.28 accept targets up
+      to `prague`; 0.8.26 and 0.8.24 up to `cancun`; 0.8.20 up to `shanghai`;
+      0.8.19 up to `paris`; and 0.8.10 up to `london` (`viaIR := false`). -/
   solc : String := "0.8.34+commit.80d5c536"
   evmVersion : String
   viaIR : Bool

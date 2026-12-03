@@ -123,6 +123,22 @@ private def solcReleases : Array SolcRelease := #[
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := true },
+  { longVersion := "0.8.33+commit.64118f21",
+    binaryName := "solc-0.8.33",
+    sha256s := #[
+      "1274e5c4621ae478090c5a1f48466fd3c5f658ed9e14b15a0b213dc806215468",
+      "8324280591ce398d7e2722846bc10ecf1779b13a328ef97b687c92cd9c70801a"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.33+commit.64118f21.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.33+commit.64118f21.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    supportedEvmVersions := #[
+      "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
+      "istanbul", "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
   { longVersion := "0.8.30+commit.73712a01",
     binaryName := "solc-0.8.30",
     sha256s := #[
@@ -166,6 +182,54 @@ private def solcReleases : Array SolcRelease := #[
     hasNoImportCallbackFlag := true,
     supportedEvmVersions := #[
       "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
+  { longVersion := "0.8.24+commit.e11b9ed9",
+    binaryName := "solc-0.8.24",
+    sha256s := #[
+      "fb03a29a517452b9f12bcf459ef37d0a543765bb3bbc911e70a87d6a37c30d5f",
+      "cc2d44c706905ccc382f484625dff61d741e0c24232d226f139a6835fc644f3f"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.24+commit.e11b9ed9.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.24+commit.e11b9ed9.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    supportedEvmVersions := #[
+      "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
+  { longVersion := "0.8.20+commit.a1b79de6",
+    binaryName := "solc-0.8.20",
+    sha256s := #[
+      "0479d44fdf9c501c25337fdc540419f1593b884a87b47f023da4f1c700fda782",
+      "fc329945e0068e4e955d0a7b583776dc8d25e72ab657a044618a7ce7dd0519aa"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.20+commit.a1b79de6.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.20+commit.a1b79de6.Darwin.appleclang"],
+    hasNoImportCallbackFlag := false,
+    supportedEvmVersions := #[
+      "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
+  { longVersion := "0.8.19+commit.7dd6d404",
+    binaryName := "solc-0.8.19",
+    sha256s := #[
+      "7a5c1d3dc9a8eba62bb2ec37192c9178ae5fe8a54a56e5573fd3c9c17cd9eb48",
+      "38c8523ab67e0b3e21c48189d6bfb99ad6879b9ce02e0d802ec8be598bb2622d"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.19+commit.7dd6d404.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.19+commit.7dd6d404.Darwin.appleclang"],
+    hasNoImportCallbackFlag := false,
+    supportedEvmVersions := #[
+      "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := true },

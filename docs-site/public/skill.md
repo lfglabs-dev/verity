@@ -55,13 +55,14 @@ re-run `lake update && lake build`.
 
 If the project has Solidity, install the pinned importer `solc` for each
 supported version found in step 1 (supported pins: `0.8.34`, `0.8.38`,
-`0.8.35`, `0.8.30`, `0.8.28`, `0.8.26`, `0.8.10`, `0.7.6`):
+`0.8.35`, `0.8.33`, `0.8.30`, `0.8.28`, `0.8.26`, `0.8.24`, `0.8.20`,
+`0.8.19`, `0.8.10`, `0.7.6`):
 
     python3 .lake/packages/verity/scripts/setup_solc_import.py \
       --version <X> --output .lake/solidity-import/solc-<X>
 
-If the project pins an unsupported Solidity version (e.g. `=0.8.24` or
-`=0.8.20`), do **not** substitute a system `solc` (the importer checks
+If the project pins an unsupported Solidity version (e.g. `=0.8.17` or
+`=0.6.12`), do **not** substitute a system `solc` (the importer checks
 SHA-256 pins) and do **not** edit the user's pragma — flag the version gap
 and present the options below.
 

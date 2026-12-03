@@ -49,6 +49,14 @@ RELEASES = {
             "macosx-amd64": "0a2829292697dda542e4e365bb63fbd6d3ed51537140222a880ab760cffa7746",
         },
     },
+    "0.8.33": {
+        "binary_name": "solc-0.8.33",
+        "long_version": "0.8.33+commit.64118f21",
+        "sha256": {
+            "linux-amd64": "1274e5c4621ae478090c5a1f48466fd3c5f658ed9e14b15a0b213dc806215468",
+            "macosx-amd64": "8324280591ce398d7e2722846bc10ecf1779b13a328ef97b687c92cd9c70801a",
+        },
+    },
     "0.8.30": {
         "binary_name": "solc-0.8.30",
         "long_version": "0.8.30+commit.73712a01",
@@ -71,6 +79,30 @@ RELEASES = {
         "sha256": {
             "linux-amd64": "d5f23436f443edb85d8e76906d12f0a86ce0490e7663a9e608efeb7a93f149ef",
             "macosx-amd64": "0ff016aef2396b12d1fc65429d8ea6cf53c2ee4b041bb8925644615ee1c30ab9",
+        },
+    },
+    "0.8.24": {
+        "binary_name": "solc-0.8.24",
+        "long_version": "0.8.24+commit.e11b9ed9",
+        "sha256": {
+            "linux-amd64": "fb03a29a517452b9f12bcf459ef37d0a543765bb3bbc911e70a87d6a37c30d5f",
+            "macosx-amd64": "cc2d44c706905ccc382f484625dff61d741e0c24232d226f139a6835fc644f3f",
+        },
+    },
+    "0.8.20": {
+        "binary_name": "solc-0.8.20",
+        "long_version": "0.8.20+commit.a1b79de6",
+        "sha256": {
+            "linux-amd64": "0479d44fdf9c501c25337fdc540419f1593b884a87b47f023da4f1c700fda782",
+            "macosx-amd64": "fc329945e0068e4e955d0a7b583776dc8d25e72ab657a044618a7ce7dd0519aa",
+        },
+    },
+    "0.8.19": {
+        "binary_name": "solc-0.8.19",
+        "long_version": "0.8.19+commit.7dd6d404",
+        "sha256": {
+            "linux-amd64": "7a5c1d3dc9a8eba62bb2ec37192c9178ae5fe8a54a56e5573fd3c9c17cd9eb48",
+            "macosx-amd64": "38c8523ab67e0b3e21c48189d6bfb99ad6879b9ce02e0d802ec8be598bb2622d",
         },
     },
     "0.8.10": {
