@@ -387,6 +387,22 @@ contract C {
     }
 }
 ''', ['badLoop(uint256,uint256)'], expect='same-rejection'),
+    inline('struct-string-copy-delete', '''contract C {
+    struct Entry {
+        address account;
+        uint8 flags;
+        string text;
+        bytes payload;
+        uint64 tail;
+    }
+    mapping(uint256 => Entry) private entries;
+
+    function moveEntry(uint256 from, uint256 to) external {
+        entries[to] = entries[from];
+        delete entries[from];
+    }
+}
+''', ['moveEntry(uint256,uint256)']),
     # Contract creation and `try this.f()` reject at the construct in every contract: the
     # multi-slot lowerings were a staticcall to this contract and an oracle call success bit.
     inline('contract-creation', '''contract Child {

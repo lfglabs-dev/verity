@@ -282,12 +282,12 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
     if (field? top "members").isSome then
       unless (← mNat (← mField item "offset")) == 0 do
         throwError "top-level storage struct {name} must start at byte offset 0"
-      let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays, subStructs,
-          signedMembers) ← decodeStructLayoutMembers name "" 0 types top
+      let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
+          structBytesMembers, subStructs, signedMembers) ← decodeStructLayoutMembers name "" 0 types top
       let field : Field := { name, ty := .uint256, slot := some slot }
       return { slot, field, keyCount := 0, memberNames := names, opaqueNames := skipped,
                booleanMembers, signedMembers, structFixedArrays, structMappings, structDynamicArrays,
-               subStructs, structMembers := members' }
+               structBytesMembers, subStructs, structMembers := members' }
     if let some baseId := optStr top "base" then
       unless (← mNat (← mField item "offset")) == 0 do
         throwError "top-level fixed storage array {name} must start at byte offset 0"
@@ -542,8 +542,8 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
     return { slot, field, keyCount := if key2.isSome then 2 else 1,
              memberNames := #[], opaqueNames := #[], scalarMapping := true,
              booleanMapping := leafType == "bool" }
-  let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays, subStructs,
-      signedMembers) ← decodeStructLayoutMembers name "" 0 types structTy
+  let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
+      structBytesMembers, subStructs, signedMembers) ← decodeStructLayoutMembers name "" 0 types structTy
   let ty : FieldType :=
     match key2 with
     | some k2 => .mappingStruct2 key1 k2 members'.toList
@@ -551,7 +551,7 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
   let field : Field := { name, ty, slot := some slot }
   pure { slot, field, keyCount := if key2.isSome then 2 else 1,
          memberNames := names, opaqueNames := skipped, booleanMembers, structFixedArrays, structMappings,
-         structDynamicArrays, subStructs, signedMembers, structMembers := members' }
+         structDynamicArrays, structBytesMembers, subStructs, signedMembers, structMembers := members' }
 
 /-- Marks a layout item that came from solc's `transientStorageLayout`. -/
 private def transientLayoutKey : String := "verityTransientLayout"
@@ -1142,7 +1142,7 @@ private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ 
         pure (field, qm, Expr.structMember2 field k1 k2 qm)
     | .outer _ _ | .rawSlot _ _ | .bytesSlot _ _ => failAt at_ "member access on an incomplete mapping"
   let info ← resolveField fieldName at_
-  if info.opaqueNames.contains qualMember then
+  if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
     failAt at_ s!"member {qualMember} is opaque in this slice"
   unless info.memberNames.contains qualMember do
     failAt at_ s!"member {qualMember} is not a layout member of {fieldName}"
@@ -18554,7 +18554,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             unless !info.scalarMapping && info.fixedArrayLength.isNone && info.keyCount == count &&
                 info.structMappings.isEmpty && info.opaqueNames.isEmpty &&
                 info.structFixedArrays.isEmpty && info.structDynamicArrays.isEmpty &&
-                !info.memberNames.isEmpty do
+                info.structBytesMembers.isEmpty && !info.memberNames.isEmpty do
               failAt p "struct storage-to-memory parameter copy requires a scalar-member struct layout"
             unless sMembers.size == info.memberNames.size do
               failAt p "struct declaration member count does not match storage layout"
@@ -24752,6 +24752,7 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
           !info.structMappings.any (underSub ·.member) && !info.opaqueNames.any underSub &&
           !info.structFixedArrays.any (underSub ·.member) &&
           !info.structDynamicArrays.any (underSub ·.member) &&
+          !info.structBytesMembers.any (underSub ·.member) &&
           (if subPrefix.isEmpty then info.subStructs.isEmpty
            else info.subStructs.contains (subPrefix, sid) &&
              !info.subStructs.any (·.1.startsWith (subPrefix ++ "."))) do
@@ -25045,6 +25046,160 @@ private partial def checkStructConditionalSource (pre : Array Stmt) (target righ
       (← keyOrderObservable pre target stripped rightFirst) then
     failAt right "struct conditional with a reference branch beside a target key prelude is unsupported"
 
+private partial def copyWholeStorageStructWithBytes (pre : Array Stmt) (dstPath : SPath)
+    (target right : Json) (rightFirst : Bool := false) : M (Array Stmt) := do
+  let right ← stripParens right
+  unless ((← mType right).splitOn " storage").length > 1 &&
+      ["Identifier", "IndexAccess", "MemberAccess", "FunctionCall"].contains (← mKind right) do
+    failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  if !pre.isEmpty && (statefulCallIn right (← get) || assignmentIn right) then
+    failAt target "struct storage write key prelude with stateful RHS is unsupported"
+  checkStructConditionalSource pre target right (rightFirst := rightFirst)
+  let (targetSid, sDecl) ← resolveStructDeclFromType target
+  let (srcSid, _) ← resolveStructDeclFromType right
+  unless srcSid == targetSid do
+    failAt target "struct assignment type mismatch"
+  let sMembers ← mArr (← mField sDecl "members")
+  unless !sMembers.isEmpty do
+    failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let .path srcPathPre rawSrcPath ← lowerRef right
+    | failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let bindExpr (e : Expr) : M (Array Stmt × Expr) := do
+    match e with
+    | .literal _ => pure (#[], e)
+    | _ => do
+        let keyVar ← fresh
+        pure (#[.letVar keyVar e], .localVar keyVar)
+  let bindPath (p : SPath) : M (Array Stmt × SPath) := do
+    match p with
+    | .zero field => pure (#[], .zero field)
+    | .one field k1 => do
+        let (p1, k1) ← bindExpr k1
+        pure (p1, .one field k1)
+    | .two field k1 k2 => do
+        let (p1, k1) ← bindExpr k1
+        let (p2, k2) ← bindExpr k2
+        pure (p1 ++ p2, .two field k1 k2)
+    | .rawSlot rSid slot => do
+        let (p1, slot) ← bindExpr slot
+        pure (p1, .rawSlot rSid slot)
+    | _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let (srcKeyPre, srcPath) ← bindPath rawSrcPath
+  let (dstKeyPre, dstPath) ← bindPath dstPath
+  let (dstBaseStmts, dstBaseSlot, dstBytesMembers, dstRawInfo?, dstFieldInfo?) ← match dstPath with
+    | .rawSlot rawSid baseSlot => do
+        unless rawSid == targetSid do
+          failAt target "raw-slot struct target declaration mismatch"
+        let rawInfo ← resolveRawStructInfo rawSid target
+        let nonBytesOpaque := rawInfo.opaqueMemberNames.filter fun m =>
+          !rawInfo.bytesMembers.any (·.member == m)
+        unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
+            rawInfo.subStructs.isEmpty && nonBytesOpaque.isEmpty &&
+            rawInfo.scalars.size + rawInfo.bytesMembers.size == sMembers.size do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        pure (#[], baseSlot, rawInfo.bytesMembers, some rawInfo, none)
+    | .zero rawField | .one rawField _ | .two rawField _ _ => do
+        let count := match dstPath with
+          | .zero _ => 0
+          | .one _ _ => 1
+          | _ => 2
+        let (name, subPrefix) := splitSPathField rawField
+        unless subPrefix == "" do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        let info ← resolveField name target
+        unless !info.scalarMapping && info.fixedArrayLength.isNone && info.keyCount == count &&
+            info.structMappings.isEmpty && info.opaqueNames.isEmpty &&
+            info.structFixedArrays.isEmpty && info.structDynamicArrays.isEmpty &&
+            info.subStructs.isEmpty &&
+            info.memberNames.size + info.structBytesMembers.size == sMembers.size do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        markField name
+        let (baseStmts, baseSlot) ← computeSPathBaseSlot dstPath info 0 target
+        pure (baseStmts, baseSlot, info.structBytesMembers, none, some info)
+    | _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let (srcBaseStmts, srcBaseSlot, srcBytesMembers, srcRawInfo?, srcFieldInfo?) ← match srcPath with
+    | .rawSlot rawSid baseSlot => do
+        unless rawSid == targetSid do
+          failAt right "raw-slot struct declaration mismatch"
+        let rawInfo ← resolveRawStructInfo rawSid right
+        let nonBytesOpaque := rawInfo.opaqueMemberNames.filter fun m =>
+          !rawInfo.bytesMembers.any (·.member == m)
+        unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
+            rawInfo.subStructs.isEmpty && nonBytesOpaque.isEmpty &&
+            rawInfo.scalars.size + rawInfo.bytesMembers.size == sMembers.size do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        pure (#[], baseSlot, rawInfo.bytesMembers, some rawInfo, none)
+    | .zero rawField | .one rawField _ | .two rawField _ _ => do
+        let count := match srcPath with
+          | .zero _ => 0
+          | .one _ _ => 1
+          | _ => 2
+        let (name, subPrefix) := splitSPathField rawField
+        unless subPrefix == "" do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        let info ← resolveField name right
+        unless !info.scalarMapping && info.fixedArrayLength.isNone && info.keyCount == count &&
+            info.structMappings.isEmpty && info.opaqueNames.isEmpty &&
+            info.structFixedArrays.isEmpty && info.structDynamicArrays.isEmpty &&
+            info.subStructs.isEmpty &&
+            info.memberNames.size + info.structBytesMembers.size == sMembers.size do
+          failAt target "whole struct storage assignment requires a scalar-member struct layout"
+        markField name
+        let (baseStmts, baseSlot) ← computeSPathBaseSlot srcPath info 0 right
+        pure (baseStmts, baseSlot, info.structBytesMembers, none, some info)
+    | _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let mut copyBody : Array Stmt := #[]
+  for mNode in sMembers do
+    let mName ← mStr (← mField mNode "name")
+    let mTy ← mType mNode
+    if mTy == "string" || mTy == "bytes" then
+      let some dstB := dstBytesMembers.find? (·.member == mName)
+        | failAt mNode s!"unknown struct bytes member {mName}"
+      let some srcB := srcBytesMembers.find? (·.member == mName)
+        | failAt mNode s!"unknown struct bytes member {mName}"
+      copyBody := copyBody ++ (← lowerStorageBytesCopyFromStorage
+        (rawStructMemberSlot dstBaseSlot dstB.wordOffset)
+        (rawStructMemberSlot srcBaseSlot srcB.wordOffset))
+    else
+      unless (paramType mTy).isSome do
+        failAt mNode s!"unsupported flat struct storage member {mName}"
+      let readVal ← match srcRawInfo?, srcFieldInfo? with
+        | some rawInfo, _ => do
+            let some mInfo := rawInfo.scalars.find? (·.member == mName)
+              | failAt mNode s!"unsupported flat struct storage member {mName}"
+            let rawRead ← readRawStructScalar #[] srcBaseSlot mInfo
+            atom (← storageEnumRead mNode rawRead)
+        | _, some info => do
+            unless info.memberNames.contains mName do
+              failAt mNode s!"unsupported flat struct storage member {mName}"
+            let rawRead ← memberRead #[] srcPath mName right
+            atom (← storageEnumRead mNode rawRead)
+        | _, _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+      let writeStmts ← match dstRawInfo?, dstFieldInfo? with
+        | some rawInfo, _ => do
+            let some mInfo := rawInfo.scalars.find? (·.member == mName)
+              | failAt target s!"unknown struct layout member {mName}"
+            let (enumPre, checkedExpr) ← validateEnumExpr target mTy readVal.expr
+            writeRawStructScalar enumPre dstBaseSlot mInfo checkedExpr false
+        | _, some info => do
+            unless info.memberNames.contains mName do
+              failAt target s!"unknown struct layout member {mName}"
+            let (enumPre, checkedExpr) ← validateEnumExpr target mTy readVal.expr
+            let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot checkedExpr) else checkedExpr
+            let wStmt ← match dstPath with
+              | .zero field => pure (Stmt.setStorage (topStructMemberFieldName field mName) stored)
+              | .one field key => pure (Stmt.setStructMember field key mName stored)
+              | .two field key1 key2 => pure (Stmt.setStructMember2 field key1 key2 mName stored)
+              | _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+            pure (enumPre.push wStmt)
+        | _, _ => failAt target "whole struct storage assignment requires a scalar-member struct layout"
+      copyBody := copyBody ++ readVal.pre ++ writeStmts
+  return srcPathPre ++ srcKeyPre ++ pre ++ dstKeyPre ++ srcBaseStmts ++ dstBaseStmts ++ #[
+    .ite (.eq dstBaseSlot srcBaseSlot)
+      []
+      copyBody.toList
+  ]
+
 private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (deleting : Bool)
     (target expression : Json) : M (Array Stmt) := do
   if !deleting then
@@ -25052,6 +25207,8 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
       failAt target "memory-writing helper right-hand side with a memory-reading index or key is unsupported"
   if let .rawSlot rawSid baseSlot := path then
     let rawInfo ← resolveRawStructInfo rawSid target
+    let nonBytesOpaque := rawInfo.opaqueMemberNames.filter fun m =>
+      !rawInfo.bytesMembers.any (·.member == m)
     if deleting then
       unless rawInfo.mappings.isEmpty do
         failAt target "cannot delete struct with mapping members"
@@ -25059,19 +25216,25 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
         failAt target "cannot delete struct with dynamic-array members"
       unless rawInfo.subStructs.isEmpty do
         failAt target "cannot delete struct with nested struct members"
-      -- A `string`/`bytes` member's contents live outside the struct's words.
-      unless rawInfo.opaqueMemberNames.isEmpty do
+      unless nonBytesOpaque.isEmpty do
         failAt target "cannot delete struct with members outside this slice"
-      unless rawInfo.wordCount > 0 && !rawInfo.scalars.isEmpty do
+      unless rawInfo.wordCount > 0 && (!rawInfo.scalars.isEmpty || !rawInfo.bytesMembers.isEmpty) do
         failAt target "cannot delete empty struct layout"
       modify fun e => { e with usedRawStorage := true }
-      let mut out := pre
+      let baseVar ← fresh
+      let mut out := pre.push (.letVar baseVar baseSlot)
+      for bInfo in rawInfo.bytesMembers do
+        out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot (.localVar baseVar) bInfo.wordOffset))
       for w in [:rawInfo.wordCount] do
-        out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot baseSlot w) (.literal 0))
+        unless rawInfo.bytesMembers.any (·.wordOffset == w) do
+          out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot (.localVar baseVar) w) (.literal 0))
       return out
     unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
-        rawInfo.subStructs.isEmpty && rawInfo.opaqueMemberNames.isEmpty && !rawInfo.scalars.isEmpty do
+        rawInfo.subStructs.isEmpty && nonBytesOpaque.isEmpty &&
+        (!rawInfo.scalars.isEmpty || !rawInfo.bytesMembers.isEmpty) do
       failAt target "whole struct storage assignment requires a scalar-member struct layout"
+    if !rawInfo.bytesMembers.isEmpty then
+      return ← copyWholeStorageStructWithBytes pre path target (← mField expression "rightHandSide") (rightFirst := true)
     let (targetSid, sDecl) ← resolveStructDeclFromType target
     unless targetSid == rawSid do
       failAt target "raw-slot struct target declaration mismatch"
@@ -25129,16 +25292,26 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
       failAt target "cannot delete mapping struct with dynamic-array members"
     unless info.structFixedArrays.isEmpty do
       failAt target "cannot delete mapping struct with fixed-array members"
-    unless !info.memberNames.isEmpty do
+    unless !info.memberNames.isEmpty || !info.structBytesMembers.isEmpty do
       failAt target "cannot delete empty mapping struct layout"
     markField name
     let mut out := pre
+    let bytesBase? ← if info.structBytesMembers.isEmpty then pure none else do
+      let (baseStmts, baseSlot) ← computeSPathBaseSlot path info 0 target
+      out := out ++ baseStmts
+      pure (some baseSlot)
     for member in info.memberNames do
       out := out.push (writeMember member (.literal 0))
+    if let some baseSlot := bytesBase? then
+      for bInfo in info.structBytesMembers do
+        out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot baseSlot bInfo.wordOffset))
     return out
   unless info.structMappings.isEmpty && info.opaqueNames.isEmpty &&
-      info.structFixedArrays.isEmpty && info.structDynamicArrays.isEmpty && !info.memberNames.isEmpty do
+      info.structFixedArrays.isEmpty && info.structDynamicArrays.isEmpty &&
+      (!info.memberNames.isEmpty || !info.structBytesMembers.isEmpty) do
     failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  if !info.structBytesMembers.isEmpty then
+    return ← copyWholeStorageStructWithBytes pre path target (← mField expression "rightHandSide")
   let (targetSid, _) ← resolveStructDeclFromType target
   let right ← mField expression "rightHandSide"
   if !pre.isEmpty && (statefulCallIn right (← get) || assignmentIn right) then
@@ -25547,7 +25720,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let info ← resolveField name c
               if info.structMappings.any (·.member == qualMember) then
                 failAt c s!"struct mapping member {member} requires a mapping key"
-              if info.opaqueNames.contains qualMember then failAt c s!"member {member} is opaque in this slice"
+              if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
+                failAt c s!"member {member} is opaque in this slice"
               if info.structFixedArrays.any (·.member == qualMember) then
                 failAt c s!"struct fixed array member {member} requires an element index"
               if info.structDynamicArrays.any (·.member == qualMember) then
@@ -25897,7 +26071,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let info ← resolveField name target
         if info.structMappings.any (·.member == qualMember) then
           failAt target s!"struct mapping member {member} requires a mapping key"
-        if info.opaqueNames.contains qualMember then failAt target s!"member {member} is opaque in this slice"
+        if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
+          failAt target s!"member {member} is opaque in this slice"
         if info.structFixedArrays.any (·.member == qualMember) then
           failAt target s!"struct fixed array member {member} requires an element index"
         if let some dynInfo := info.structDynamicArrays.find? (·.member == qualMember) then
@@ -25919,6 +26094,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             unless !info.structMappings.any (underSub ·.member) && !info.opaqueNames.any underSub &&
                 !info.structFixedArrays.any (underSub ·.member) &&
                 !info.structDynamicArrays.any (underSub ·.member) &&
+                !info.structBytesMembers.any (underSub ·.member) &&
                 !info.subStructs.any (·.1.startsWith (qualMember ++ ".")) do
               failAt target "whole struct storage assignment requires a scalar-member struct layout"
             let right ← mField expression "rightHandSide"
@@ -26637,7 +26813,8 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
         let info ← resolveField name target
         if info.structMappings.any (·.member == qualMember) then
           failAt target s!"struct mapping member {cMember} requires a mapping key"
-        if info.opaqueNames.contains qualMember then failAt target s!"member {cMember} is opaque in this slice"
+        if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
+          failAt target s!"member {cMember} is opaque in this slice"
         if info.structFixedArrays.any (·.member == qualMember) then
           failAt target s!"struct fixed array member {cMember} requires an element index"
         if info.structDynamicArrays.any (·.member == qualMember) then
@@ -26892,7 +27069,8 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
         let info ← resolveField name target
         if info.structMappings.any (·.member == qualMember) then
           failAt target s!"struct mapping member {cMember} requires a mapping key"
-        if info.opaqueNames.contains qualMember then failAt target s!"member {cMember} is opaque in this slice"
+        if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
+          failAt target s!"member {cMember} is opaque in this slice"
         if info.structFixedArrays.any (·.member == qualMember) then
           failAt target s!"struct fixed array member {cMember} requires an element index"
         if info.structDynamicArrays.any (·.member == qualMember) then
@@ -30338,9 +30516,9 @@ private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcPa
                  publicVarGetterReturns := #[if info.stringStorage then .string else .bytes] }
       let getterBindStmts := #[Stmt.letVar dataBinding buf.pointer, Stmt.letVar lenBinding buf.size]
       return ((buf.pre ++ getterBindStmts).push (.returnBytes memStem), srcParams)
-    if (!info.structMembers.isEmpty || !info.structFixedArrays.isEmpty) && info.fixedArrayLength.isNone then
+    if (!info.structMembers.isEmpty || !info.structFixedArrays.isEmpty || !info.structBytesMembers.isEmpty) && info.fixedArrayLength.isNone then
       unless info.opaqueNames.isEmpty && info.structMappings.isEmpty &&
-          info.structDynamicArrays.isEmpty && info.subStructs.isEmpty do
+          info.structDynamicArrays.isEmpty && info.structBytesMembers.isEmpty && info.subStructs.isEmpty do
         failAt varDecl s!"public struct getter for {name} with nested or non-scalar members is outside this slice"
       let (pre, retExprs, retTypes) ← readPublicStructGetterMembers (.zero name) #[] true
       modify fun e => { e with publicVarGetterReturns := retTypes }
@@ -30422,7 +30600,7 @@ private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcPa
         return (a.pre.push (.returnValues [a.expr]), srcParams)
       else
         unless info.opaqueNames.isEmpty && info.structMappings.isEmpty &&
-            info.structDynamicArrays.isEmpty && info.subStructs.isEmpty do
+            info.structDynamicArrays.isEmpty && info.structBytesMembers.isEmpty && info.subStructs.isEmpty do
           failAt varDecl s!"public mapping struct getter for {name} with nested or non-scalar members is outside this slice"
         let (pre, retExprs, retTypes) ← readPublicStructGetterMembers (.one name k0) #[] true
         modify fun e => { e with publicVarGetterReturns := retTypes }
@@ -30458,7 +30636,7 @@ private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcPa
         return (a.pre.push (.returnValues [a.expr]), srcParams)
       else
         unless info.opaqueNames.isEmpty && info.structMappings.isEmpty &&
-            info.structDynamicArrays.isEmpty && info.subStructs.isEmpty do
+            info.structDynamicArrays.isEmpty && info.structBytesMembers.isEmpty && info.subStructs.isEmpty do
           failAt varDecl s!"public mapping struct getter for {name} with nested or non-scalar members is outside this slice"
         let (pre, retExprs, retTypes) ← readPublicStructGetterMembers (.two name k0 k1) #[] true
         modify fun e => { e with publicVarGetterReturns := retTypes }
