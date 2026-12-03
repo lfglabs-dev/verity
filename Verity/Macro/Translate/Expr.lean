@@ -3492,6 +3492,22 @@ partial def translateLeanDefCall?
   let some info ← leanDefInfo? fnName
     | pure none
   let (paramTypeExprs, resultTypeExpr) := peelForallTypes info.type
+  -- A `verity_intrinsic` wrapper's body is the intrinsic's trust-boundary
+  -- model; lower the call to the declared intrinsic, never inline the model.
+  if let some entry := intrinsicEntryOfWrapper? (← getEnv) fnName then
+    let inferArgType (arg : Term) :=
+      match linkedExternalLowerer? with
+      | some lowerer => lowerer.inferType arg visitingConstants
+      | none =>
+          inferPureExprType fields constDecls immutableDecls externalDecls params locals arg
+            visitingConstants
+    checkLeanDefCallArgs stx.raw fnDisplay argTerms paramTypeExprs
+      (← argTerms.mapM inferArgType)
+    let argExprs ← argTerms.mapM (translatePureExprWithTypes fields constDecls immutableDecls
+      params locals · visitingConstants linkedExternalLowerer?)
+    return some (← `(Compiler.CompilationModel.Expr.intrinsic $(strTerm entry.decl.name)
+      $(← yulLoweringTerm entry.decl.yul) $(← hardForkTermFromParsed entry.decl.minFork)
+      [ $[$argExprs],* ]))
   let some body := peelLambdaBody info.value argTerms.size
     | throwErrorAt stx s!"Lean helper '{fnDisplay}' body is not a transparent function definition"
   for (arg, argIdx) in argTerms.zipIdx do
@@ -4215,7 +4231,7 @@ partial def translatePureExprWithTypes
       translateIntrinsic name lowering args (← `(Verity.Core.Intrinsics.HardFork.cancun))
   | `(term| intrinsic $name:term $lowering:term $args:term) =>
       let intrinsicName := ← expectStringOrIdent name
-      let registered ← liftIO getRegisteredIntrinsics
+      let registered ← getRegisteredIntrinsics
       let minFork ←
         match registered.find? (fun decl => decl.name = intrinsicName) with
         | some decl => pure decl.minFork

@@ -7,16 +7,38 @@ namespace Verity.Macro
 open Lean
 open Lean.Elab.Command
 
-/-! Minimal session-local registry for intrinsics declared via `verity_intrinsic`.
-   Sufficient for same-module declaration-before-use.
-   Cross-module requires attribute-based collection (future). -/
-private initialize intrinsicDeclRegistry : IO.Ref (Array Verity.Core.Intrinsics.IntrinsicDecl) ← IO.mkRef #[]
+/-- A `verity_intrinsic` declaration together with the Lean wrapper constant it
+generates (`def <name> : Uint256 → … → Uint256 := <semantics>`). -/
+structure IntrinsicEntry where
+  /-- Fully qualified name of the generated Lean wrapper definition. -/
+  wrapper : Name
+  /-- The declared descriptor (Yul lowering, `min_fork`, obligations). -/
+  decl : Verity.Core.Intrinsics.IntrinsicDecl
 
-def getRegisteredIntrinsics : IO (Array Verity.Core.Intrinsics.IntrinsicDecl) :=
-  intrinsicDeclRegistry.get
+/-! Registry of intrinsics declared via `verity_intrinsic`. It is a persistent
+   environment extension, so a declaration is visible in every module that
+   imports the declaring module, not only in the declaring module itself. -/
+initialize intrinsicDeclExt :
+    SimplePersistentEnvExtension IntrinsicEntry (Array IntrinsicEntry) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := Array.push
+    addImportedFn := fun arrays => arrays.foldl (· ++ ·) #[]
+  }
 
-def registerIntrinsic (d : Verity.Core.Intrinsics.IntrinsicDecl) : IO Unit :=
-  intrinsicDeclRegistry.modify (·.push d)
+/-- All intrinsics declared in this module and in the modules it imports. -/
+def registeredIntrinsicEntries (env : Environment) : Array IntrinsicEntry :=
+  intrinsicDeclExt.getState env
+
+def getRegisteredIntrinsics : CommandElabM (Array Verity.Core.Intrinsics.IntrinsicDecl) := do
+  pure ((registeredIntrinsicEntries (← getEnv)).map (·.decl))
+
+def registerIntrinsic (wrapper : Name) (d : Verity.Core.Intrinsics.IntrinsicDecl) :
+    CommandElabM Unit :=
+  modifyEnv (intrinsicDeclExt.addEntry · { wrapper := wrapper, decl := d })
+
+/-- The intrinsic whose generated Lean wrapper is the constant `wrapper`, if any. -/
+def intrinsicEntryOfWrapper? (env : Environment) (wrapper : Name) : Option IntrinsicEntry :=
+  (registeredIntrinsicEntries env).find? (·.wrapper == wrapper)
 
 def hardForkTermFromParsed (fork : Verity.Core.Intrinsics.HardFork) : CommandElabM Term := do
   match fork with

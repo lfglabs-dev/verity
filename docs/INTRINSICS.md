@@ -39,18 +39,29 @@ verity_intrinsic clz (x : Uint256) : Uint256 where
     assumed "EIP-7939 CLZ opcode; chain must support Osaka+ execution semantics"]
 ```
 
-Lean proofs can use the generated wrapper `clz x`. Verity contract bodies use
-the explicit intrinsic form so the compiler sees the lowering descriptor:
+The declaration generates a Lean wrapper `clz : Uint256 → Uint256` whose body is
+`semantics`. Lean proofs use it as an ordinary function. In a Verity contract
+body, a call to the wrapper and the explicit intrinsic form are the same
+intrinsic:
 
 ```lean
-let leadingZeros :=
+let leadingZeros := clz x
+let leadingZeros' :=
   intrinsic_osaka "clz" (Verity.Core.Intrinsics.YulLowering.verbatim 1 1 "1e") [x]
 ```
 
-The three-argument contract form can infer `min_fork` only when the
-`verity_intrinsic` declaration is in the same elaboration session. Cross-module
-uses should use the explicit fork form shown above:
-`intrinsic_cancun`, `intrinsic_prague`, or `intrinsic_osaka`.
+Both compile to the declared lowering (`verbatim_1i_1o(hex"1e", x)`) under the
+declared `min_fork`, and both mean `semantics` in the EDSL model: the compiled
+code never contains the `semantics` term. The explicit form takes its EDSL
+meaning from the `verity_intrinsic` declaration named by its first argument; an
+explicit form whose name has no declaration elaborates to `panic!` unless the
+consumer adds a `macro_rules` override for it.
+
+Declarations are recorded in a persistent environment extension, so a wrapper
+call, the three-argument `intrinsic "clz" lowering [x]` form (which takes
+`min_fork` from the declaration), and the EDSL meaning of the explicit form all
+work in any module that imports the declaring module. The explicit fork forms
+are `intrinsic_cancun`, `intrinsic_prague`, and `intrinsic_osaka`.
 `intrinsic_fusaka` is accepted as a compatibility alias for the Ethereum
 combined network-upgrade name.
 
