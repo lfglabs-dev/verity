@@ -79,14 +79,12 @@ contract InterfaceCompositeReturnSmokeTest is Test, YulTestBase {
         assertEq(q.payer, address(0xCAFE));
     }
 
-    /// Like every single-word external result in Verity, an address leaf is masked to
-    /// 160 bits (Solidity's decoder would revert instead).
-    function testDirtyAddressWordIsMasked() public {
+    /// A dirty address leaf of a composite result reverts with empty data, as solc's
+    /// ABI decoder does (#3016; per-type parity in `NarrowReturnValidationSmoke.t.sol`).
+    function testDirtyAddressWordRevertsEmpty() public {
         pool.setDirty(true);
         (bool ok, bytes memory data) = _call("pair(address)");
-        assertTrue(ok);
-        (uint256 amount, address who) = abi.decode(data, (uint256, address));
-        assertEq(amount, 11);
-        assertEq(who, address(0xBEEF));
+        assertFalse(ok);
+        assertEq(data.length, 0);
     }
 }

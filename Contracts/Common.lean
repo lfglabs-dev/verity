@@ -839,6 +839,7 @@ class ExternalResult (α : Type) where
   wordCount : Nat := 1
   fromWords : List Uint256 → α := fun words =>
     fromWord (words.head?.getD 0)
+  validWords : List Uint256 → Bool := fun _ => true
 /-- Aggregate/no-result executable stubs have no single-word decoding. Keep
 their historical inhabited default; concrete scalar decoders below have the
 normal higher priority and therefore return the journaled stub word. -/
@@ -887,18 +888,30 @@ instance : ExternalResult Uint256 where
   fromWord value := value
 instance : ExternalResult Uint16 where
   fromWord value := Verity.wordToUint16 value
+  validWords words := decide ((words.head?.getD 0).val < 65536)
 instance : ExternalResult (UIntN bits) where
   fromWord value := Verity.Core.UIntN.ofUint256 bits value
+  validWords words := bits ≥ 256 || decide ((words.head?.getD 0).val < 2 ^ bits)
 instance : ExternalResult (IntN bits) where
   fromWord value := Verity.Core.IntN.ofUint256 bits value
+  validWords words :=
+    bits == 0 || bits ≥ 256 ||
+      let w := words.head?.getD 0
+      (Verity.Core.IntN.ofUint256 bits w).toUint256 == w
 instance : ExternalResult (BytesN bytes) where
   fromWord value := Verity.Core.BytesN.ofUint256 bytes value
+  validWords words :=
+    bytes ≥ 32 ||
+      let w := words.head?.getD 0
+      (Verity.Core.BytesN.ofUint256 bytes w).toUint256 == w
 instance : ExternalResult Int256 where
   fromWord value := toInt256 value
 instance : ExternalResult Address where
   fromWord value := wordToAddress value
+  validWords words := decide ((words.head?.getD 0).val < 2 ^ 160)
 instance : ExternalResult Bool where
   fromWord value := value != 0
+  validWords words := decide ((words.head?.getD 0).val < 2)
 instance [ExternalResult α] [ExternalResult β] : ExternalResult (α × β) where
   wordCount := ExternalResult.wordCount (α := α) + ExternalResult.wordCount (α := β)
   fromWord value :=
@@ -907,6 +920,10 @@ instance [ExternalResult α] [ExternalResult β] : ExternalResult (α × β) whe
     let leftCount := ExternalResult.wordCount (α := α)
     (ExternalResult.fromWords (words.take leftCount),
       ExternalResult.fromWords (words.drop leftCount))
+  validWords words :=
+    let leftCount := ExternalResult.wordCount (α := α)
+    ExternalResult.validWords (α := α) (words.take leftCount) &&
+      ExternalResult.validWords (α := β) (words.drop leftCount)
 instance [ExternalResult α] : ExternalResult (Array α) where
   fromWord value := #[ExternalResult.fromWord value]
   fromWords words :=
@@ -914,6 +931,11 @@ instance [ExternalResult α] : ExternalResult (Array α) where
     if width == 0 then #[] else
       (List.range (words.length / width)).toArray.map fun i =>
         ExternalResult.fromWords (words.drop (i * width) |>.take width)
+  validWords words :=
+    let width := ExternalResult.wordCount (α := α)
+    if width == 0 then true else
+      (List.range (words.length / width)).all fun i =>
+        ExternalResult.validWords (α := α) (words.drop (i * width) |>.take width)
 
 namespace Call
 
@@ -1225,7 +1247,8 @@ def externalStaticCallContractWordsResolved {α : Type} [ExternalResult α]
       .revert (failedCallPayload post data) state
   | .revert message _ => .revert message state
 
-/-- Typed-interface variant whose callee is supplied by the interface value. -/
+/-- Typed-interface variant whose callee is supplied by the interface value.
+Reverts with empty data when any narrow return word violates `ExternalResult.validWords` (#3016). -/
 def externalCallContractWordsTo {α : Type} [ExternalResult α]
     (name : String) (target : Address) (args : List Uint256)
     (adv : AdversaryModel := .stub) (arity : Nat := 1) (siteId : Nat := 0) :
@@ -1234,8 +1257,10 @@ def externalCallContractWordsTo {α : Type} [ExternalResult α]
       (linkedCallSite name args arity .call target.toNat 0 [] siteId)).run state with
   | .success (.success returndata) post =>
       if arity ≤ returndata.length then
-        .success (ExternalResult.fromWords
-          ((returndata.take arity).map Core.Uint256.ofNat)) post
+        let words := (returndata.take arity).map Core.Uint256.ofNat
+        if ExternalResult.validWords (α := α) words then
+          .success (ExternalResult.fromWords words) post
+        else .revert .empty state
       else .revert "external call returned malformed data" state
   | .success (.failure data) post | .success (.revert data) post =>
       .revert (failedCallPayload post data) state
@@ -1249,8 +1274,10 @@ def externalStaticCallContractWordsTo {α : Type} [ExternalResult α]
       (linkedCallSite name args arity .staticcall target.toNat 0 [] siteId)).run state with
   | .success (.success returndata) post =>
       if arity ≤ returndata.length then
-        .success (ExternalResult.fromWords
-          ((returndata.take arity).map Core.Uint256.ofNat)) post
+        let words := (returndata.take arity).map Core.Uint256.ofNat
+        if ExternalResult.validWords (α := α) words then
+          .success (ExternalResult.fromWords words) post
+        else .revert .empty state
       else .revert "external call returned malformed data" state
   | .success (.failure data) post | .success (.revert data) post =>
       .revert (failedCallPayload post data) state
@@ -1493,8 +1520,10 @@ def externalCallAbiTo {α : Type} [ExternalResult α]
         (abiCallSite name target selector args isStatic arity siteId)).run state with
     | .success (.success returndata) post =>
         if arity ≤ returndata.length then
-          .success (ExternalResult.fromWords
-            ((returndata.take arity).map Core.Uint256.ofNat)) post
+          let words := (returndata.take arity).map Core.Uint256.ofNat
+          if ExternalResult.validWords (α := α) words then
+            .success (ExternalResult.fromWords words) post
+          else .revert .empty state
         else .revert "external call returned malformed data" state
     | .success (.failure _) _ | .success (.revert _) _ =>
         .revert "external call failed" state
@@ -1599,9 +1628,14 @@ theorem statePreserving_externalCallAbiTo_static {α : Type} [ExternalResult α]
     | success data =>
         simp only [hres] at h
         by_cases harity : arity ≤ data.length
-        · simp only [harity, if_true, ContractResult.success.injEq] at h
-          obtain ⟨_, rfl⟩ := h
-          exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
+        · simp only [harity, if_true] at h
+          by_cases hvalid : ExternalResult.validWords (α := α)
+              ((data.take arity).map Core.Uint256.ofNat) = true
+          · simp only [hvalid, if_true, ContractResult.success.injEq] at h
+            obtain ⟨_, rfl⟩ := h
+            exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
+          · simp only [hvalid] at h
+            cases h
         · simp only [harity, if_false] at h
           cases h
 
@@ -1620,26 +1654,21 @@ theorem externalCallAbiTo_journal {α : Type} [ExternalResult α]
     ∃ entry, s'.calls = s.calls ++ [entry] ∧
       entry.calldata = abiCallBytes selector args ∧ entry.target = target.toNat := by
   unfold externalCallAbiTo at h
-  by_cases hguard : arity = 0 ∧ s.codeSize target.toNat = 0
-  · simp [hguard] at h
-  · simp only [hguard, if_false] at h
-    have hj := abiCallSite_journal ctx.adversary name target selector args isStatic arity siteId s
-    dsimp only at hj
-    revert h
-    generalize hrun : (commonExternalCall ctx.adversary
-      (abiCallSite name target selector args isStatic arity siteId)).run s = r
-    rw [hrun] at hj
-    intro h
-    rcases r with ⟨res, post⟩ | ⟨_, _⟩
-    · rcases res with data | _ | _
-      · by_cases harity : arity ≤ data.length
-        · simp only [harity, if_true, ContractResult.success.injEq] at h
-          obtain ⟨_, rfl⟩ := h
-          exact ⟨_, hj.1, hj.2, rfl⟩
-        · simp [harity] at h
-      · cases h
-      · cases h
-    · cases h
+  split at h; · cases h
+  have hj := abiCallSite_journal ctx.adversary name target selector args isStatic arity siteId s
+  dsimp only at hj
+  revert h
+  generalize hrun : (commonExternalCall ctx.adversary
+    (abiCallSite name target selector args isStatic arity siteId)).run s = r
+  rw [hrun] at hj
+  intro h
+  rcases r with ⟨res, post⟩ | ⟨_, _⟩
+  · rcases res with data | _ | _ <;> try cases h
+    dsimp only at h
+    split at h <;> try cases h
+    split at h <;> try cases h
+    exact ⟨_, hj.1, hj.2, rfl⟩
+  · cases h
 
 /-! ### Faithful responders for `deferred` linked contracts (G15)
 
@@ -1737,7 +1766,8 @@ theorem externalStaticCallContractWordsTo_withViewLinks {α : Type} [ExternalRes
     (words : List Uint256) (s' : ContractState)
     (hlink : links name target = some body)
     (hhop : Contract.hopCallView target (body args) s = ContractResult.success words s')
-    (harity : arity ≤ words.length) :
+    (harity : arity ≤ words.length)
+    (hvalid : ExternalResult.validWords (α := α) (words.take arity) = true := by rfl) :
     ∃ post,
       (externalStaticCallContractWordsTo (α := α) name target args
           (base.withViewLinks links) arity siteId).run s =
@@ -1759,7 +1789,7 @@ theorem externalStaticCallContractWordsTo_withViewLinks {α : Type} [ExternalRes
       rawReturndata := none }, ?_, ?_⟩
   · have hlen : arity ≤ (words.map Core.Uint256.val).length := by simpa using harity
     simp only [externalStaticCallContractWordsTo, Contract.run, commonExternalCall_apply, hres,
-      if_pos hlen, ← List.map_take, map_ofNat_val,
+      if_pos hlen, ← List.map_take, map_ofNat_val, hvalid, if_true,
       Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
       Compiler.CompilationModel.DenoteExternalCalls.ExternalCallResult.succeeded]
     rfl
@@ -1926,7 +1956,8 @@ theorem externalCallContractWordsTo_withLinks {α : Type} [ExternalResult α]
     (words : List Uint256) (s' : ContractState)
     (hlink : links name target = some body)
     (hhop : Contract.hopCall target (body args) s = ContractResult.success words s')
-    (harity : arity ≤ words.length) :
+    (harity : arity ≤ words.length)
+    (hvalid : ExternalResult.validWords (α := α) (words.take arity) = true := by rfl) :
     (externalCallContractWordsTo (α := α) name target args
         (base.withLinks links) arity siteId).run s =
       ContractResult.success (ExternalResult.fromWords (words.take arity))
@@ -1942,7 +1973,7 @@ theorem externalCallContractWordsTo_withLinks {α : Type} [ExternalResult α]
   simp only [hhop] at hres htr
   have hlen : arity ≤ (words.map Core.Uint256.val).length := by simpa using harity
   simp only [externalCallContractWordsTo, Contract.run, commonExternalCall_apply, hres,
-    if_pos hlen, ← List.map_take, map_ofNat_val,
+    if_pos hlen, ← List.map_take, map_ofNat_val, hvalid, if_true,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCall, (linkedCallSite_proj ..).1, htr,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
@@ -2059,7 +2090,8 @@ theorem externalStaticCallContractWordsTo_withLinks {α : Type} [ExternalResult 
     (words : List Uint256) (s' : ContractState)
     (hlink : links name target = some body)
     (hhop : Contract.hopCallView target (body args) s = ContractResult.success words s')
-    (harity : arity ≤ words.length) :
+    (harity : arity ≤ words.length)
+    (hvalid : ExternalResult.validWords (α := α) (words.take arity) = true := by rfl) :
     ∃ post,
       (externalStaticCallContractWordsTo (α := α) name target args
           (base.withLinks links) arity siteId).run s =
@@ -2070,7 +2102,7 @@ theorem externalStaticCallContractWordsTo_withLinks {α : Type} [ExternalResult 
   have hraw := withLinks_revertBytes_staticcall base links
     (linkedCallSite name args arity .staticcall target.toNat 0 [] siteId) s rfl
   obtain ⟨post, hrun, hpost⟩ := externalStaticCallContractWordsTo_withViewLinks (α := α) base links
-    name target args arity siteId s body words s' hlink hhop harity
+    name target args arity siteId s body words s' hlink hhop harity hvalid
   refine ⟨post, ?_, hpost⟩
   rw [← hrun]
   simp only [externalStaticCallContractWordsTo, Contract.run, commonExternalCall_apply, hres,

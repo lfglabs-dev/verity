@@ -253,6 +253,29 @@ def normalizeBoundValueStmt?
   let normalized ← normalizeTranslatedExprForType expectedTy source localExpr
   return some (← `(Compiler.CompilationModel.Stmt.assignVar $(strTerm name) $normalized))
 
+/-- Canonical ABI-v2 return-word check (`Compiler.Modules.Calls.ReturnWordCheck`)
+for a static single-word typed-interface return leaf (#3016). Full-width types
+(`uint256`, `int256`, `bytes32`) return `.none`. -/
+def returnWordCheckTerm (ty : ValueType) : CommandElabM Term :=
+  match ty with
+  | .bool => `(Compiler.Modules.Calls.ReturnWordCheck.bool)
+  | .address => `(Compiler.Modules.Calls.ReturnWordCheck.uintBits 160)
+  | .uint8 => `(Compiler.Modules.Calls.ReturnWordCheck.uintBits 8)
+  | .uint16 => `(Compiler.Modules.Calls.ReturnWordCheck.uintBits 16)
+  | .uintN bits =>
+      if bits < 256 then `(Compiler.Modules.Calls.ReturnWordCheck.uintBits $(natTerm bits))
+      else `(Compiler.Modules.Calls.ReturnWordCheck.none)
+  | .intN bits =>
+      if bits < 256 then `(Compiler.Modules.Calls.ReturnWordCheck.intBits $(natTerm bits))
+      else `(Compiler.Modules.Calls.ReturnWordCheck.none)
+  | .bytesN bytes =>
+      if bytes < 32 then `(Compiler.Modules.Calls.ReturnWordCheck.bytesLen $(natTerm bytes))
+      else `(Compiler.Modules.Calls.ReturnWordCheck.none)
+  | .enum _ memberCount =>
+      `(Compiler.Modules.Calls.ReturnWordCheck.enumMembers $(natTerm memberCount))
+  | .newtype _ baseType => returnWordCheckTerm baseType
+  | _ => `(Compiler.Modules.Calls.ReturnWordCheck.none)
+
 def immutableHiddenName (imm : ImmutableDecl) : String :=
   s!"__immutable_{imm.name}"
 
@@ -1494,21 +1517,13 @@ def requireTypedInterfaceStaticParams
     fixed-arrays of word-likes) as typed-interface return shapes.
     True dynamic returns (bytes/string, arrays with dynamic elements) are
     still rejected here with the #1982 error until full ABI-frame
-    typed-interface lowering exists. -/
-partial def containsEnumInterfaceReturn : ValueType → Bool
-  | .enum _ _ => true
-  | .array ty | .fixedArray ty _ | .newtype _ ty => containsEnumInterfaceReturn ty
-  | .tuple tys => tys.any containsEnumInterfaceReturn
-  | .struct _ fields => fields.any (fun field => containsEnumInterfaceReturn field.snd)
-  | _ => false
-
+    typed-interface lowering exists. Enum-valued return leaves are accepted:
+    the call modules check them against the member count
+    (`ReturnWordCheck.enumMembers`, empty revert as in `solc` 0.8, #3016). -/
 def requireTypedInterfaceStaticReturns
     (stx : Syntax) (externalName : String) (returnTys : Array ValueType) : CommandElabM Unit := do
   for h : i in [:returnTys.size] do
     let ty := returnTys[i]
-    if containsEnumInterfaceReturn ty then
-      throwErrorAt stx
-        s!"typed interface call '{externalName}' uses an enum-valued return; checked enum decoding from untrusted external returndata is not implemented"
     if staticAbiWordCount? ty |>.isNone then
       throwErrorAt stx
         s!"typed interface call '{externalName}' currently supports only static (single-word or composite) returns; return {i + 1} has {renderValueType ty}. Dynamic and composite ABI returns require ABI-frame typed-interface lowering, which is not implemented yet (#1982)."
@@ -5253,11 +5268,17 @@ def typedInterfaceTupleLocals (ext : ExternalDecl) (names : Array (Option String
 
 /-- `Stmt.ecm (abiCallModule ..) (target :: words)` for an ABI-frame typed-interface call. -/
 def abiFrameCallStmt (ext : ExternalDecl) (selector : Nat) (targetExpr : Term)
-    (shapes words : Array Term) (ret : Term) : CommandElabM Term := do
+    (shapes words : Array Term) (ret : Term) (returnChecks : Array Term := #[]) : CommandElabM Term := do
   let isStaticTerm ← if ext.isView then `(true) else `(false)
-  `(Compiler.CompilationModel.Stmt.ecm
-      (Compiler.Modules.Calls.abiCallModule $(natTerm selector) [ $[$shapes],* ] $ret $isStaticTerm)
-      [ $targetExpr, $[$words],* ])
+  if returnChecks.isEmpty then
+    `(Compiler.CompilationModel.Stmt.ecm
+        (Compiler.Modules.Calls.abiCallModule $(natTerm selector) [ $[$shapes],* ] $ret $isStaticTerm)
+        [ $targetExpr, $[$words],* ])
+  else
+    `(Compiler.CompilationModel.Stmt.ecm
+        (Compiler.Modules.Calls.abiCallModule $(natTerm selector) [ $[$shapes],* ] $ret $isStaticTerm
+          [ $[$returnChecks],* ])
+        [ $targetExpr, $[$words],* ])
 
 /-- Tuple bind of an ABI-frame typed-interface call (`isAbiFrameTypedInterface`): a
 `(Bool, Bytes)` return binds the flag and a `memoryBytes` local; static single-word returns
@@ -5306,12 +5327,9 @@ def tupleAbiFrameCallBindStmts?
       unless isSingleWordStaticValueType ty do
         throwErrorAt rhs s!"typed interface call '{ext.name}' tuple binding requires static single-word returns or (Bool, Bytes)"
     let resultNameTerms := resultNames.map strTerm
+    let checkTerms ← leaves.mapM returnWordCheckTerm
     let ret ← `(Compiler.Modules.Calls.AbiCallReturnShape.words [ $[$resultNameTerms],* ])
-    let mut stmts := #[← abiFrameCallStmt ext selector targetExpr shapes words ret]
-    for (name?, ty) in names.zip leaves do
-      if let some name := name? then
-        if let some normalization ← normalizeBoundValueStmt? ty rhs name then
-          stmts := stmts.push normalization
+    let stmts := #[← abiFrameCallStmt ext selector targetExpr shapes words ret checkTerms]
     let typedLocals := (names.zip leaves).filterMap fun (name?, ty) =>
       name?.map (fun localName => mkTypedLocal localName ty)
     pure (some (stmts, typedLocals))
@@ -5388,14 +5406,17 @@ def tupleExternalCallBindStmt?
             name?.map (fun localName => mkTypedLocal localName ty)
           -- View methods keep the static oracle-summary ECM; state-changing
           -- methods (Solidity allows multi-return mutable external calls) use
-          -- the generic ABI `call` with several return words.
+          -- the generic ABI `call` with several return words. Both enforce
+          -- canonical ABI-v2 return-word checks on every narrow leaf (#3016).
+          let checkTerms ← ext.returnTys.mapM returnWordCheckTerm
           let stmt ← if ext.isView then
               `(Compiler.CompilationModel.Stmt.ecm
                 (Compiler.Modules.Oracle.typedReadWordsSummaryModule
                   [ $[$resultNameTerms],* ]
                   $(strTerm ext.name)
                   $(natTerm selector)
-                  $(natTerm argExprs.size))
+                  $(natTerm argExprs.size)
+                  [ $[$checkTerms],* ])
                 [ $targetExpr, $[$argExprs],* ])
             else
               `(Compiler.CompilationModel.Stmt.ecm
@@ -5403,7 +5424,8 @@ def tupleExternalCallBindStmt?
                   [ $[$resultNameTerms],* ]
                   $(natTerm selector)
                   $(natTerm argExprs.size)
-                  false)
+                  false
+                  [ $[$checkTerms],* ])
                 [ $targetExpr, $[$argExprs],* ])
           pure (some (stmt, typedLocals))
       | _ => pure none

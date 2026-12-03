@@ -592,6 +592,27 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
   `state.codeSize target.toNat = 0`. Whether a non-empty code account actually
   implements the declared ABI method remains covered by
   `external_call_abi_interface`.
+- **Canonical narrow return-word validation (#3016)**: typed-interface calls
+  returning narrow static types (`Bool`, `Address`, `uint8`/`uint16`/`uintN`
+  for `N < 256`, `intN` for `N < 256`, `bytesN` for `N < 32`, `enum` with
+  `memberCount`, and narrow `newtype`s — including composite/tuple leaves and
+  discarded `_` tuple slots) validate every bound 32-byte return word against
+  its canonical `solc` 0.8 ABI coder v2 encoding (`Compiler.Modules.Calls.ReturnWordCheck`
+  in `withReturnModule`, `withReturnsModule`, `abiCallModule` `.words`,
+  `typedReadWordSummaryModule`, and `typedReadWordsSummaryModule`) and revert
+  with empty data (`revert(0, 0)`) on malformed words before any post-call
+  storage writes commit, instead of silently normalizing dirty words.
+  Full-width `uint256`, `int256`, and `bytes32` return words are unchanged.
+  In the executable plane, `ExternalResult.validWords` (and the macro's
+  `withDeclaredExternalResultDecoder` validator) mirrors the same per-leaf
+  check in `Contracts.externalCallContractWordsTo`,
+  `Contracts.externalStaticCallContractWordsTo`, and
+  `Contracts.externalCallAbiTo`, reverting with `RevertPayload.empty` on
+  malformed narrow words. Enum-valued typed-interface returns, previously
+  rejected at elaboration, are admitted with this check (`lt(word, memberCount)`,
+  the same empty revert as `solc`'s `validator_revert_t_enum`); enum-valued
+  `linked_externals` results stay rejected. On-chain parity against `solc` 0.8
+  is checked by `test/NarrowReturnValidationSmoke.t.sol`.
 - **ABI-frame typed-interface calls (#1982 progress)**: a method taking
   `Bytes` or returning `(Bool, Bytes)` lowers to
   `Compiler.Modules.Calls.abiCallModule` (Solidity head/tail calldata, pre-call
