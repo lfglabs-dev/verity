@@ -25,11 +25,13 @@ interface IStatusSource {
     function getStatus() external view returns (uint256, bool);
     function getQuote(uint256 id) external view returns (uint16, bool, address);
     function getCheckedQuote(uint104 amount, uint256 tag) external view returns (uint16, bool, address);
+    function getNamedQuote(uint256 id, uint256 tag, address user) external view returns (uint16, bool, address);
     function getTierStatus(Tier tier) external view returns (uint256, bool);
 }
 
 interface ITarget {
     function probe(uint256 x) external view returns (uint256);
+    function probeNamed(uint256 first, uint256 second, address user) external view returns (uint256);
 }
 
 interface IFactory {
@@ -147,5 +149,21 @@ contract InterfaceMultiReturnAndReceiver {
 
     function readTierStatus(address src, uint256 raw) external view returns (uint256, bool) {
         return IStatusSource(src).getTierStatus(Tier(raw));
+    }
+
+    function readNamedQuote(address src, uint256 id, uint256 tag, address user)
+        external
+        view
+        returns (uint16, bool, address)
+    {
+        return IStatusSource(src).getNamedQuote({tag: tag, user: user, id: id});
+    }
+
+    function probeNamedViaHelper(uint256 id, uint256 first, uint256 second, address user)
+        external
+        view
+        returns (uint256)
+    {
+        return _getTarget(id).probeNamed({second: second, user: user, first: first});
     }
 }

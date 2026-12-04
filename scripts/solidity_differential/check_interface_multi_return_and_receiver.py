@@ -48,6 +48,8 @@ FUNCTIONS = [
     'readCheckedQuote(address,uint256,uint256)',
     'readCheckedQuoteViaHelper(uint256,uint256,uint256)',
     'readTierStatus(address,uint256)',
+    'readNamedQuote(address,uint256,uint256,address)',
+    'probeNamedViaHelper(uint256,uint256,uint256,address)',
 ]
 
 
@@ -240,6 +242,34 @@ def main():
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [EMPTY, 2])
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_dirty_bool, 1])
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_short_63, 1])
+
+    # Reordered side-effect-free named arguments on multi-return and single-return typed calls:
+    # MultiWordStaticOracle folds calldata words in order, so swapping written vs declared order
+    # changes word0 (and dirty/empty/revert paths exercise exact ABI validation).
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [src_quote_good, 5, 11, target_b_addr])
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [src_quote_good, 11, 5, target_a_addr])
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [src_quote_dirty_u16, 5, 11, target_b_addr])
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [src_quote_dirty_addr, 5, 11, target_b_addr])
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [EMPTY, 5, 11, target_b_addr])
+    add('readNamedQuote(address,uint256,uint256,address)',
+        ['address', 'uint256', 'uint256', 'address'],
+        [src_reverts, 5, 11, target_b_addr])
+    add('probeNamedViaHelper(uint256,uint256,uint256,address)',
+        ['uint256', 'uint256', 'uint256', 'address'],
+        [7, 4, 9, target_a_addr])
+    add('probeNamedViaHelper(uint256,uint256,uint256,address)',
+        ['uint256', 'uint256', 'uint256', 'address'],
+        [7, 9, 4, target_b_addr])
 
     environment = {
         'program': 'multi-word-static-oracle-v1',
