@@ -26,7 +26,10 @@ from .identity import ImplementationIdentity
 from .stateful import replay_three_routes
 
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
+ACTOR_1 = '0x0000000000000000000000000000000000001111'
+ACTOR_2 = '0x0000000000000000000000000000000000002222'
 EMPTY = '0x' + '00' * 19 + '77'
+PANIC_OVERFLOW = '0x4e487b71' + (0x11).to_bytes(32, 'big').hex()
 FUNCTIONS = [
     'callChecked(address,uint256,uint256)',
     'callOverflow(address,uint256)',
@@ -40,6 +43,15 @@ FUNCTIONS = [
     'revertEffectful(uint256)',
     'requireEffectful(bool,uint256)',
     'seedWeight(uint256)',
+    'selectPackedSelector(uint8)',
+    'shiftFixedBytesConsts(uint8)',
+    'requireNamedStorageMember(uint256)',
+    'requireNamedCalldataMember((address,uint256),address)',
+    'requireEagerChecked(bool,uint256)',
+    'ifRevertLazyChecked(bool,uint256)',
+    'emitNamedChecked(uint256,uint256)',
+    'hashWithNamedNestedNonce(bytes32,bytes32,address,uint256)',
+    'nonceOf(address)',
     'read()',
 ]
 
@@ -188,6 +200,55 @@ def run_pipeline(root: Path, output: Path, via_ir: bool, driver: Path):
     make_tx(static_calls, block_base, 'revertEffectful(uint256)', ['uint256'], [10])
     make_tx(static_calls, block_base, 'requireEffectful(bool,uint256)', ['bool', 'uint256'], [True, 10])
     make_tx(static_calls, block_base, 'requireEffectful(bool,uint256)', ['bool', 'uint256'], [False, 10])
+    # Packed bytes16 selector-table constant shifts + bytes1/3/31 constants.
+    sel_start = len(static_calls)
+    for slot_idx in range(4):
+        make_tx(static_calls, block_base, 'selectPackedSelector(uint8)', ['uint8'], [slot_idx])
+    make_tx(static_calls, block_base, 'shiftFixedBytesConsts(uint8)', ['uint8'], [0])
+    make_tx(static_calls, block_base, 'shiftFixedBytesConsts(uint8)', ['uint8'], [5])
+    # Named storage & calldata struct-member custom errors + eager require vs lazy if/revert.
+    make_tx(static_calls, block_base, 'requireNamedStorageMember(uint256)', ['uint256'], [42])
+    make_tx(static_calls, block_base, 'requireNamedStorageMember(uint256)', ['uint256'], [99])
+    make_tx(static_calls, block_base, 'requireNamedCalldataMember((address,uint256),address)',
+            ['(address,uint256)', 'address'], [(ACTOR_1, 7), ACTOR_1])
+    make_tx(static_calls, block_base, 'requireNamedCalldataMember((address,uint256),address)',
+            ['(address,uint256)', 'address'], [(ACTOR_1, 7), ACTOR_2])
+    eager_true_ovf_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'requireEagerChecked(bool,uint256)', ['bool', 'uint256'],
+            [True, (1 << 256) - 1])
+    make_tx(static_calls, block_base, 'requireEagerChecked(bool,uint256)', ['bool', 'uint256'], [False, 10])
+    lazy_true_ok_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'ifRevertLazyChecked(bool,uint256)', ['bool', 'uint256'],
+            [True, (1 << 256) - 1])
+    lazy_false_ovf_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'ifRevertLazyChecked(bool,uint256)', ['bool', 'uint256'],
+            [False, (1 << 256) - 1])
+    make_tx(static_calls, block_base, 'ifRevertLazyChecked(bool,uint256)', ['bool', 'uint256'], [False, 10])
+    # Named checked-arithmetic event: ok (2 logs) and overflow/underflow Panic(0x11) with 0 logs.
+    named_emit_ok_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'emitNamedChecked(uint256,uint256)', ['uint256', 'uint256'], [10, 5])
+    named_emit_ovf_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'emitNamedChecked(uint256,uint256)',
+            ['uint256', 'uint256'], [(1 << 256) - 1, 1])
+    named_emit_udf_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'emitNamedChecked(uint256,uint256)', ['uint256', 'uint256'], [43, 0])
+    # Named-argument library helper with nested stateful nonce consumption (incremented once per call).
+    dom = keccak(text='CHECKED-ARG-DOMAIN')
+    payload_h = keccak(text='CHECKED-ARG-PAYLOAD')
+    nonce_digest_1_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'hashWithNamedNestedNonce(bytes32,bytes32,address,uint256)',
+            ['bytes32', 'bytes32', 'address', 'uint256'], [dom, payload_h, ACTOR_1, 1_900_000_000])
+    nonce_read_1_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'nonceOf(address)', ['address'], [ACTOR_1])
+    nonce_digest_2_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'hashWithNamedNestedNonce(bytes32,bytes32,address,uint256)',
+            ['bytes32', 'bytes32', 'address', 'uint256'], [dom, payload_h, ACTOR_1, 1_900_000_000])
+    nonce_read_2_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'nonceOf(address)', ['address'], [ACTOR_1])
+    make_tx(static_calls, block_base, 'hashWithNamedNestedNonce(bytes32,bytes32,address,uint256)',
+            ['bytes32', 'bytes32', 'address', 'uint256'], [dom, payload_h, ACTOR_2, 1_900_000_000])
+    nonce_read_actor2_idx = len(static_calls)
+    make_tx(static_calls, block_base, 'nonceOf(address)', ['address'], [ACTOR_2])
     make_tx(static_calls, block_base, 'read()', [], [])
 
     static_env = {
@@ -208,6 +269,31 @@ def run_pipeline(root: Path, output: Path, via_ir: bool, driver: Path):
         raise HarnessError(f"3-route A/B/C divergence in checked-arguments (viaIR={via_ir}, static): {output / 'static-campaign.json'}")
     if {r['status'] for r in static_result['observations']['source']} != {'ok', 'revert'}:
         raise HarnessError('checked-arguments static campaign must exercise both ok and revert paths')
+    src_obs = static_result['observations']['source']
+    expected_sels = [
+        '0x' + keccak(text=sig)[:4].hex() + '00' * 28
+        for sig in ('opAlpha(uint256)', 'opBeta(uint256)', 'opGamma(uint256)', 'opDelta(uint256)')
+    ]
+    for offset, expected_sel in enumerate(expected_sels):
+        obs = src_obs[sel_start + offset]
+        if obs['status'] != 'ok' or obs['data'] != expected_sel:
+            raise HarnessError(f'packed selector slot {offset} mismatch: {obs}')
+    if src_obs[eager_true_ovf_idx]['status'] != 'revert' or src_obs[eager_true_ovf_idx]['data'] != PANIC_OVERFLOW:
+        raise HarnessError(f'eager require(true, E(max+1)) must revert Panic(0x11): {src_obs[eager_true_ovf_idx]}')
+    if src_obs[lazy_true_ok_idx]['status'] != 'ok':
+        raise HarnessError(f'lazy if(!true) revert E(max+1) must succeed: {src_obs[lazy_true_ok_idx]}')
+    if src_obs[lazy_false_ovf_idx]['status'] != 'revert' or src_obs[lazy_false_ovf_idx]['data'] != PANIC_OVERFLOW:
+        raise HarnessError(f'lazy if(!false) revert E(max+1) must revert Panic(0x11): {src_obs[lazy_false_ovf_idx]}')
+    if src_obs[named_emit_ok_idx]['status'] != 'ok' or len(src_obs[named_emit_ok_idx]['events']) != 2:
+        raise HarnessError(f'named checked emit must log 2 events: {src_obs[named_emit_ok_idx]}')
+    for idx in (named_emit_ovf_idx, named_emit_udf_idx):
+        if src_obs[idx]['status'] != 'revert' or src_obs[idx]['data'] != PANIC_OVERFLOW or src_obs[idx]['events']:
+            raise HarnessError(f'named checked emit panic must revert Panic(0x11) with 0 events: {src_obs[idx]}')
+    if src_obs[nonce_digest_1_idx]['data'] == src_obs[nonce_digest_2_idx]['data']:
+        raise HarnessError('nested stateful nonce must change digest across consecutive calls')
+    for idx, expected_nonce in ((nonce_read_1_idx, 1), (nonce_read_2_idx, 2), (nonce_read_actor2_idx, 1)):
+        if src_obs[idx]['status'] != 'ok' or int(src_obs[idx]['data'], 16) != expected_nonce:
+            raise HarnessError(f'expected nonce {expected_nonce}, got {src_obs[idx]}')
 
     # Part 2: Void external call with checked arguments against RecordingCallResponder.
     resp_specs = [
