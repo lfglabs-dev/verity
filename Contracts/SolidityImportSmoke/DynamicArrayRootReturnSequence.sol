@@ -65,10 +65,6 @@ contract SequenceFixture {
         total ^= x;
         LocalGuard.validate(address(0), address(0), x);
         checkLocal(address(uint160(x == 2 ? 1 : 0)), abi.encodeWithSelector(IWordProbe.probe.selector));
-        int24 tick = int24(int256(x % 600)) - 300;
-        int24 spacing = x == 4 ? int24(0) : int24(int256((x % 5) + 1));
-        LocalBitmap.mark(bitmapState.bits, tick, spacing);
-        total ^= bitmapState.bits[int16(tick >> 8)];
         if (x != 0) {
             flag = true;
             bytes memory packed = abi.encodePacked(uint8(x), total);
@@ -125,5 +121,15 @@ contract SequenceFixture {
         for (uint256 i = 0; i < n; ++i) {
             head[i] = members[i];
         }
+    }
+
+    // Scalar-returning root (not a forwarded bytes-tuple return) so the
+    // renamed `TickBitmap.flipTick` call site meets every condition of the
+    // removed shortcut guard.
+    function markBit(uint256 x) external returns (uint256) {
+        int24 tick = int24(int256(x % 600)) - 300;
+        int24 spacing = int24(int256((x / 600) % 64));
+        LocalBitmap.mark(bitmapState.bits, tick, spacing);
+        return bitmapState.bits[int16(tick >> 8)];
     }
 }

@@ -1140,6 +1140,18 @@ def main():
     rng = random.Random(args.seed)
     calls = [(names[0], [7]), ('fail()', []), ('read()', [])]
     calls.extend((names[0], [value]) for value in args.change_prefix)
+    if 'markBit(uint256)' in source['methodIdentifiers']:
+        # Exercise the renamed `TickBitmap.flipTick` library body from a
+        # non-forwarded scalar root: misaligned tick (succeeds vs old empty
+        # revert), aligned tick twice (OR bit `tick & 0xff` vs old XOR of
+        # `tick / spacing`), and `spacing == 0` (`require(tickSpacing > 0)`).
+        mark_bit_prefix = [
+            ('markBit(uint256)', [3307]),
+            ('markBit(uint256)', [3310]),
+            ('markBit(uint256)', [3310]),
+            ('markBit(uint256)', [310]),
+        ]
+        calls.extend(mark_bit_prefix[:max(0, args.transactions - len(calls))])
     if 'readNamedPart(address)' in source['methodIdentifiers']:
         key = int(senders[0], 16)
         for writer, enabled in [('writePartMemory', 1), ('writePartCalldata', 0)]:
@@ -1934,6 +1946,8 @@ def main():
             ])
         elif name == 'forwardBytes(uint256)':
             call_args = [rng.choice((0, 1, 2, 255, (1 << 256) - 1))]
+        elif name == 'markBit(uint256)':
+            call_args = [rng.choice((310, 600, 3307, 3310, 299 + 3 * 600))]
         elif name in ('run(uint256)', 'runShadow(uint256)', 'runBranch(uint256)'):
             call_args = [rng.choice((0, 1, 3, 4, 255, (1 << 256) - 2, (1 << 256) - 1))]
         elif name in ('execAsmGuard(uint256)', 'execSubstituted(uint256)', 'execBranch(uint256)'):
