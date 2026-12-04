@@ -624,6 +624,70 @@ class SolidityDifferentialTests(unittest.TestCase):
                     self.assertGreaterEqual(given, minimum)
             self.assertTrue(declaring <= checked, declaring - checked)
 
+    def test_storage_models_match_stateful_selector_order(self):
+        # Every extra root function imported by a `check_storage` model driver must appear in
+        # `check_stateful.py`'s selector list in the same relative order; otherwise the campaign
+        # fails at setup with "Selector count mismatch" without the smoke build or `make check`
+        # noticing.
+        import ast
+        import re
+        from solidity_differential import check_stateful, check_storage
+
+        stateful_src = (Path(__file__).parent / "solidity_differential" / "check_stateful.py").read_text()
+        tree = ast.parse(stateful_src)
+        extras = None
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+                    and node.target.id == "extra_name" and isinstance(node.iter, ast.Tuple)):
+                resolved = []
+                for elt in node.iter.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                        resolved.append(elt.value)
+                    elif isinstance(elt, ast.Name):
+                        resolved.append(getattr(check_stateful, elt.id))
+                    elif isinstance(elt, ast.Starred) and isinstance(elt.value, ast.Name):
+                        resolved.extend(getattr(check_stateful, elt.value.id))
+                    else:
+                        self.fail(f"Unexpected extra_name element: {ast.dump(elt)}")
+                extras = resolved
+                break
+        self.assertIsNotNone(extras, "extra_name selector tuple not found in check_stateful.py")
+        extra_idx = {sig: i for i, sig in enumerate(extras)}
+        by_name = {}
+        for i, sig in enumerate(extras):
+            by_name.setdefault(sig.split("(", 1)[0], []).append((i, sig))
+
+        elementary = re.compile(
+            r"^(?:u?int(?:8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)?|address|bool|bytes(?:[1-9]|[12][0-9]|3[0-2])?|string)(?:\[\d*\])*$"
+        )
+        root = Path(__file__).resolve().parent.parent
+        checked = 0
+        for fixture_name, stem in sorted(check_storage.FIXTURE_CONTRACTS.items()):
+            model = root / "Contracts" / "SolidityImportSmoke" / f"{stem}Model.lean"
+            if not model.exists():
+                continue
+            fns = re.findall(r"^\s+function\s+([A-Za-z0-9_]+)\(([^)]*)\)", model.read_text(), re.M)
+            if not fns:
+                continue
+            checked += 1
+            prev_idx = -1
+            for fn_name, raw_params in fns[3:]:
+                params = [p for p in re.sub(r"[«»\s]+", "", raw_params).split(",") if p]
+                sig = f"{fn_name}({','.join(params)})"
+                with self.subTest(fixture=fixture_name, function=sig):
+                    if all(elementary.match(p) for p in params):
+                        self.assertIn(sig, extra_idx, f"{stem}Model.lean imports {sig} missing from check_stateful.py")
+                        idx = extra_idx[sig]
+                        self.assertGreater(idx, prev_idx, f"Selector order mismatch for {stem} at {sig}")
+                        prev_idx = idx
+                    else:
+                        matches = [i for i, _ in by_name.get(fn_name, [])]
+                        self.assertTrue(matches, f"{stem}Model.lean imports {sig} missing from check_stateful.py")
+                        after = [i for i in matches if i > prev_idx]
+                        self.assertTrue(after, f"Selector order mismatch for {stem} at {sig}")
+                        prev_idx = after[0]
+        self.assertGreater(checked, 100)
+
 
 if __name__ == "__main__":
     unittest.main()
