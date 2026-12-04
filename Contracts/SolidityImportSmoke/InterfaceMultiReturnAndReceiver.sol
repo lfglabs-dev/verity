@@ -159,6 +159,16 @@ contract InterfaceMultiReturnAndReceiver {
         return IStatusSource(src).getTierStatus(Tier(raw));
     }
 
+    function readTierStatusDestructured(address src, uint256 raw) external view returns (uint256) {
+        (uint256 value, bool ok) = IStatusSource(src).getTierStatus(Tier(raw));
+        return ok ? value + 1 : value;
+    }
+
+    function readTierStatusViaHelper(uint256 id, uint256 raw) external view returns (uint256) {
+        (uint256 value, bool ok) = _checkedSource(id).getTierStatus(Tier(raw));
+        return ok ? value + 1 : value;
+    }
+
     function readNamedQuote(address src, uint256 id, uint256 tag, address user)
         external
         view

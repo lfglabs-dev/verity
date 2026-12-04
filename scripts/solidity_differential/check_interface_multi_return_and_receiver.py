@@ -48,6 +48,8 @@ FUNCTIONS = [
     'readCheckedQuote(address,uint256,uint256)',
     'readCheckedQuoteViaHelper(uint256,uint256,uint256)',
     'readTierStatus(address,uint256)',
+    'readTierStatusDestructured(address,uint256)',
+    'readTierStatusViaHelper(uint256,uint256)',
     'readNamedQuote(address,uint256,uint256,address)',
     'probeNamedViaHelper(uint256,uint256,uint256,address)',
     'selectStatusDirect(bool,address)',
@@ -249,6 +251,14 @@ def main():
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [EMPTY, 2])
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_dirty_bool, 1])
     add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_short_63, 1])
+    add('readTierStatusDestructured(address,uint256)', ['address', 'uint256'], [src_status_fold, 0])
+    add('readTierStatusDestructured(address,uint256)', ['address', 'uint256'], [src_status_fold, 1])
+    add('readTierStatusDestructured(address,uint256)', ['address', 'uint256'], [EMPTY, 2])
+    add('readTierStatusDestructured(address,uint256)', ['address', 'uint256'], [src_reverts, 2])
+    add('readTierStatusDestructured(address,uint256)', ['address', 'uint256'], [src_dirty_bool, 1])
+    add('readTierStatusViaHelper(uint256,uint256)', ['uint256', 'uint256'], [99, 2])
+    add('readTierStatusViaHelper(uint256,uint256)', ['uint256', 'uint256'], [7, 2])
+    add('readTierStatusViaHelper(uint256,uint256)', ['uint256', 'uint256'], [7, 1])
 
     # Reordered side-effect-free named arguments on multi-return and single-return typed calls:
     # MultiWordStaticOracle folds calldata words in order, so swapping written vs declared order

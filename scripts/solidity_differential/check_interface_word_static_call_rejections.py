@@ -112,11 +112,15 @@ CASES = [
     ('error-argument', WORD, 'error Coded(uint256 code);',
      'require(x > 1, Coded(IWord(oracle).quote(1, bytes32(0)))); return x;', None),
     # An `enum` conversion as a whole argument converts at its position and panics with
-    # 0x21 out of range (#2719): view, with a result and without return values.
+    # 0x21 out of range (#2719, #2831): single-return view, multi-return view (admitted
+    # by #3083 via `externalArgs := true` in `lowerInterfaceMultiStaticCall`), non-view
+    # with a result, and void.
     ('enum-cast-view-argument', ENUM, '',
      'uint256 v = IWord(oracle).f(IWord.Mode(x)); return v;', None),
     ('enum-cast-parenthesized-argument', ENUM, '',
      'uint256 v = IWord(oracle).f((IWord.Mode(uint8(x)))); return v;', None),
+    ('enum-cast-multi-return-argument', ENUM, '',
+     '(uint256 a, uint256 b) = IWord(oracle).pair(IWord.Mode(x)); return a + b;', None),
     ('enum-cast-result-argument', ENUM, 'uint256 s;',
      's = x; bytes32 w = IWord(oracle).g(x + 1, IWord.Mode(x)); return uint256(w);', None),
     ('enum-cast-void-argument', ENUM, 'uint256 s;',
@@ -129,9 +133,6 @@ CASES = [
     # Anywhere else in an argument a conversion stays rejected.
     ('enum-cast-in-conditional-argument', ENUM, '',
      'uint256 v = IWord(oracle).f(x > 1 ? IWord.Mode(x) : IWord.Mode.A); return v;',
-     ('IWord.Mode(x)', 0, 'FunctionCall', ENUM_CAST)),
-    ('enum-cast-multi-return-argument', ENUM, '',
-     '(uint256 a, uint256 b) = IWord(oracle).pair(IWord.Mode(x)); return a + b;',
      ('IWord.Mode(x)', 0, 'FunctionCall', ENUM_CAST)),
     ('enum-cast-in-abi-encode', ENUM, '',
      'return uint256(keccak256(abi.encode(IWord.Mode(x))));',
