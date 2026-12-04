@@ -156,21 +156,24 @@ def main():
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='yul-narrow-result-', dir='.lake')).resolve())
     output.mkdir(parents=True, exist_ok=args.output is None)
-    code, _ = campaign(output / 'call', CALL_FIXTURE.read_text(), CALL_DRIVER.read_text(),
-                       args.transactions, args.seed, args.shrink_attempts, contract=CALL_CONTRACT,
-                       anchor=CALL_ANCHOR, plan=call_transactions)
-    if code:
-        raise SystemExit(f'Yul narrow result call divergence: {output / "call"}')
-    code, _ = campaign(output / 'static', STATIC_FIXTURE.read_text(), STATIC_DRIVER.read_text(),
-                       args.transactions, args.seed, args.shrink_attempts, contract=STATIC_CONTRACT,
-                       anchor=STATIC_ANCHOR, plan=static_transactions, responder=ORACLE,
-                       responder_contract='RawStaticOracle', parameters=ORACLES,
-                       program='raw-static-oracle-v1')
-    if code:
-        raise SystemExit(f'Yul narrow result staticcall divergence: {output / "static"}')
+    for label, via_ir in (('via-ir', True), ('legacy', False)):
+        suffix = '' if via_ir else '-legacy'
+        code, _ = campaign(output / f'call{suffix}', CALL_FIXTURE.read_text(), CALL_DRIVER.read_text(),
+                           args.transactions, args.seed, args.shrink_attempts, contract=CALL_CONTRACT,
+                           anchor=CALL_ANCHOR, plan=call_transactions, via_ir=via_ir)
+        if code:
+            raise SystemExit(f'Yul narrow result call ({label}) divergence: {output / f"call{suffix}"}')
+        code, _ = campaign(output / f'static{suffix}', STATIC_FIXTURE.read_text(), STATIC_DRIVER.read_text(),
+                           args.transactions, args.seed, args.shrink_attempts, contract=STATIC_CONTRACT,
+                           anchor=STATIC_ANCHOR, plan=static_transactions, responder=ORACLE,
+                           responder_contract='RawStaticOracle', parameters=ORACLES,
+                           program='raw-static-oracle-v1', via_ir=via_ir)
+        if code:
+            raise SystemExit(f'Yul narrow result staticcall ({label}) divergence: {output / f"static{suffix}"}')
     write_json(output / 'summary.json', {'passed': True, 'transactions': args.transactions,
-        'seed': args.seed, 'scope': 'imported Yul writes and reads of narrow named results: '
-                                    'source EVM / Denote / compiled model'})
+        'seed': args.seed, 'profiles': ['via-ir', 'legacy'],
+        'scope': 'imported Yul writes and reads of narrow named results (via-IR and legacy): '
+                 'source EVM / Denote / compiled model'})
     print(f'Yul narrow result A/B/C agree: {output}')
     return 0
 

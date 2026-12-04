@@ -3,6 +3,8 @@ pragma solidity 0.8.34;
 
 interface IYulNarrowResultTransfer {
     function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function approve(address spender, uint256 amount) external returns (bool);
 }
 
 interface IYulNarrowResultPairQuery {
@@ -116,6 +118,52 @@ library YulNarrowResultLib {
         }
     }
 
+    /// The success of a transferFrom-shaped `call` (writes `0x64` bytes, restoring `0x40` and `0x60`).
+    function transferFromFlag(address token, address from, address to, uint256 amount, bool bubble)
+        internal returns (bool success)
+    {
+        bytes4 selector = IYulNarrowResultTransfer.transferFrom.selector;
+        assembly ("memory-safe") {
+            let fmp := mload(0x40)
+            mstore(0x00, selector)
+            mstore(0x04, and(from, shr(96, not(0))))
+            mstore(0x24, and(to, shr(96, not(0))))
+            mstore(0x44, amount)
+            success := call(gas(), token, 0, 0x00, 0x64, 0x00, 0x20)
+            if iszero(and(success, eq(mload(0x00), 1))) {
+                if and(iszero(success), bubble) {
+                    returndatacopy(fmp, 0x00, returndatasize())
+                    revert(fmp, returndatasize())
+                }
+                success := and(success, and(iszero(returndatasize()), gt(extcodesize(token), 0)))
+            }
+            mstore(0x40, fmp)
+            mstore(0x60, 0)
+        }
+    }
+
+    /// The success of an approve-shaped `call` (`0x44` bytes, restoring `0x40`).
+    function approveFlag(address token, address spender, uint256 amount, bool bubble)
+        internal returns (bool success)
+    {
+        bytes4 selector = IYulNarrowResultTransfer.approve.selector;
+        assembly ("memory-safe") {
+            let fmp := mload(0x40)
+            mstore(0x00, selector)
+            mstore(0x04, and(spender, shr(96, not(0))))
+            mstore(0x24, amount)
+            success := call(gas(), token, 0, 0x00, 0x44, 0x00, 0x20)
+            if iszero(and(success, eq(mload(0x00), 1))) {
+                if and(iszero(success), bubble) {
+                    returndatacopy(fmp, 0x00, returndatasize())
+                    revert(fmp, returndatasize())
+                }
+                success := and(success, and(iszero(returndatasize()), gt(extcodesize(token), 0)))
+            }
+            mstore(0x40, fmp)
+        }
+    }
+
     /// A single named `bool` result read back in Yul.
     function readBack(uint256 w) internal pure returns (bool flag) {
         assembly ("memory-safe") {
@@ -182,6 +230,14 @@ contract YulNarrowResultOneSlot {
 
     function transferChecked(address token, address to, uint256 amount) external {
         if (!YulNarrowResultLib.transferFlag(token, to, amount, true)) revert();
+    }
+
+    function transferFromChecked(address token, address from, address to, uint256 amount) external {
+        if (!YulNarrowResultLib.transferFromFlag(token, from, to, amount, true)) revert();
+    }
+
+    function approveChecked(address token, address spender, uint256 amount) external {
+        if (!YulNarrowResultLib.approveFlag(token, spender, amount, false)) revert();
     }
 
     /// A dirty `bool` into a packed storage member, an event, `abi.encode`, a memory array

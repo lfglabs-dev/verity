@@ -186,7 +186,7 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
              contract='YulMemoryCallFixture', anchor=ANCHOR, plan=transactions_for,
              responder=RESPONDER, responder_contract='RecordingCallResponder',
              parameters=RESPONDERS, program='recording-call-responder-v1',
-             self_balance=None):
+             self_balance=None, via_ir=True):
     """Run one imported variant of `contract` against the recording responders, one
     account without code and the sender; `plan(count, seed, caller, responders)` lists
     the transactions. Returns (exit code, report). `responder`, `responder_contract`,
@@ -199,12 +199,18 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
     if template.count(anchor) != 1:
         raise HarnessError('nonunique imported source anchor')
     driver = directory / 'Driver.lean'
-    driver.write_text(template.replace(anchor, f'from "{directory}" entry "Sequence.sol"'))
+    rendered_driver = template.replace(anchor, f'from "{directory}" entry "Sequence.sol"')
+    if not via_ir:
+        if rendered_driver.count('viaIR := true') != 1:
+            raise HarnessError('nonunique viaIR flag in model driver')
+        rendered_driver = rendered_driver.replace('viaIR := true', 'viaIR := false')
+    driver.write_text(rendered_driver)
     responder_source = (root / responder).read_text()
+    settings = {**SETTINGS, 'viaIR': via_ir}
     compiled = solc_compile({
         'language': 'Solidity',
         'sources': {'Sequence.sol': {'content': source}, responder.name: {'content': responder_source}},
-        'settings': {**SETTINGS, 'outputSelection': {'*': {'*': [
+        'settings': {**settings, 'outputSelection': {'*': {'*': [
             'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}}},
     }, directory, directory / 'solc', solc=solc)['contracts']
     caller_contract = compiled['Sequence.sol'][contract]

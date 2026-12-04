@@ -582,7 +582,8 @@ contract C {
                 'mulSat(uint256,uint256)', 'mulTry(uint256,uint256)', 'readBackRaw(uint256)',
                 'squareRaw(uint8)', 'localWord(uint256)', 'localUses(uint256)', 'localKey(uint256)',
                 'clampedRaw(uint256,uint256)', 'queryPair(address)', 'sendFlag(address,uint256)',
-                'transferChecked(address,address,uint256)', 'packedFlag(uint256)', 'emitFlag(uint256)',
+                'transferChecked(address,address,uint256)', 'transferFromChecked(address,address,address,uint256)',
+                'approveChecked(address,address,uint256)', 'packedFlag(uint256)', 'emitFlag(uint256)',
                 'encodedFlag(uint256)', 'arrayFlag(uint256)', 'sameFlag(uint256,uint256)']),
     # A stateful helper call as the right `+` operand beside a local or parameter, as a lone
     # helper argument and as a using-for receiver (the A/B/C fixture of the same shapes).

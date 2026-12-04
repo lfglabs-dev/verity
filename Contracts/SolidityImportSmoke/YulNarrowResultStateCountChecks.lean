@@ -25,6 +25,8 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulNarrowR
   function queryPair(address)
   function sendFlag(address,uint256)
   function transferChecked(address,address,uint256)
+  function transferFromChecked(address,address,address,uint256)
+  function approveChecked(address,address,uint256)
   function emitFlag(uint256)
 
 solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulNarrowResultTwoSlots.sol"
@@ -48,6 +50,8 @@ solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "YulNarrowR
   function queryPair(address)
   function sendFlag(address,uint256)
   function transferChecked(address,address,uint256)
+  function transferFromChecked(address,address,address,uint256)
+  function approveChecked(address,address,uint256)
   function emitFlag(uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulNarrowResultOneSlot.sol"
@@ -71,6 +75,8 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulNarrowResul
   function queryPair(address)
   function sendFlag(address,uint256)
   function transferChecked(address,address,uint256)
+  function transferFromChecked(address,address,address,uint256)
+  function approveChecked(address,address,uint256)
   function emitFlag(uint256)
 
 solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulNarrowResultTwoSlots.sol"
@@ -94,6 +100,8 @@ solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "YulNarrowResul
   function queryPair(address)
   function sendFlag(address,uint256)
   function transferChecked(address,address,uint256)
+  function transferFromChecked(address,address,address,uint256)
+  function approveChecked(address,address,uint256)
   function emitFlag(uint256)
 
 private def body (model : CompilationModel) (name : String) : String :=
@@ -147,6 +155,8 @@ included, with a body that does not depend on the unrelated slot. -/
   sameBody oneLegacy.model twoLegacy.model "queryPair" && sameBody oneIr.model twoIr.model "queryPair" &&
   sameBody oneLegacy.model twoLegacy.model "sendFlag" && sameBody oneIr.model twoIr.model "sendFlag" &&
   sameBody oneLegacy.model twoLegacy.model "transferChecked" && sameBody oneIr.model twoIr.model "transferChecked" &&
+  sameBody oneLegacy.model twoLegacy.model "transferFromChecked" && sameBody oneIr.model twoIr.model "transferFromChecked" &&
+  sameBody oneLegacy.model twoLegacy.model "approveChecked" && sameBody oneIr.model twoIr.model "approveChecked" &&
   sameBody oneLegacy.model twoLegacy.model "emitFlag" && sameBody oneIr.model twoIr.model "emitFlag"
 
 /-! Expected results: solc 0.8.34 on the EVM (osaka), legacy and via-IR, optimizer off and at
