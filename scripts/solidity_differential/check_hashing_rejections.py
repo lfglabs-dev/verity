@@ -25,8 +25,10 @@ def main():
         ('packed-unary-not', '', 'bool c', 'keccak256(abi.encodePacked(!c))',
          '!c', 'effectful ABI encoding argument is unsupported'),
         ('packed-struct', 'struct S { uint256 a; }', 'S memory s', 'keccak256(abi.encodePacked(abi.encode(s), s.a))', None, None),
+        # Since 343d79f47, abi.encodePacked routes `uint256[] memory` arguments through
+        # `lowerDynArrayValue`, which still refuses struct-member dynamic arrays at `s.a`.
         ('packed-member-array', 'struct S { uint256[] a; }', 'S memory s', 'keccak256(abi.encodePacked(s.a))',
-         's.a', 'hash input must be a supported ABI encoding'),
+         's.a', 'unsupported dynamic memory array expression'),
         ('multi-struct', 'struct S { uint256 a; }', 'S memory s', 'keccak256(abi.encode(s, uint256(0)))', None, None),
         # Dynamic-member structs are ABI-encodable since #2551 (lowerAbiEncodeArgs).
         ('multi-dynamic-struct', 'struct S { uint256[] a; }', 'S memory s', 'keccak256(abi.encode(s, uint256(0)))',
