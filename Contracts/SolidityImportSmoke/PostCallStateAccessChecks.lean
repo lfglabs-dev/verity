@@ -29,6 +29,7 @@ solidity_import postCallWriteIr from "Contracts/SolidityImportSmoke" entry "Post
   function pingThenRequire(address,uint256)
   function pingLoop(address,uint256)
   function pingThenBalance(address)
+  function pingThenBalanceOnly(address)
   function pingThenView(address,address)
   function read()
 
@@ -45,8 +46,18 @@ solidity_import callbackTransferIr from "Contracts/SolidityImportSmoke"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract SyntheticCallbackTransfer
   function deposit(address,uint256)
+  function depositPull(address,uint256)
   function transferOut(address,address,uint256)
   function read(address)
+
+solidity_import restrictedSetterIr from "Contracts/SolidityImportSmoke"
+  entry "PostCallStateAccess.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract SyntheticRestrictedSetter
+  function setAuthority(address)
+  function setFee(uint256)
+  function bumpFee(uint256)
+  function readFee()
 
 solidity_import postCallEventIr from "Contracts/SolidityImportSmoke" entry "PostCallStateAccess.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -59,6 +70,7 @@ solidity_import postCallEventIr from "Contracts/SolidityImportSmoke" entry "Post
 private def postCallWrite : CompilationModel := postCallWriteIr.model
 private def legacyWrite : CompilationModel := postCallWriteLegacy.model
 private def callbackTransfer : CompilationModel := callbackTransferIr.model
+private def restrictedSetter : CompilationModel := restrictedSetterIr.model
 private def postCallEvent : CompilationModel := postCallEventIr.model
 
 private def flags (model : CompilationModel) (name : String) :
@@ -77,7 +89,13 @@ private def postCall (abi : String) : Option (Bool × Bool × Bool × List Strin
 #guard flags postCallWrite "twoPingsThenCount" == postCall "solidity_scalar_abi_entry"
 #guard flags postCallWrite "pingThenRequire" == postCall "solidity_scalar_abi_entry"
 #guard flags postCallWrite "pingLoop" == postCall "solidity_scalar_abi_entry"
+#guard flags callbackTransfer "depositPull" == postCall "solidity_scalar_abi_entry"
 #guard flags callbackTransfer "transferOut" == postCall "solidity_scalar_abi_entry"
+#guard flags restrictedSetter "setFee" == postCall "solidity_scalar_abi_entry"
+#guard flags restrictedSetter "bumpFee" == postCall "solidity_scalar_abi_entry"
+#guard flags restrictedSetter "setAuthority" ==
+  some (false, false, false, ["solidity_scalar_abi_entry"])
+#guard flags restrictedSetter "readFee" == some (false, false, false, [])
 #guard flags postCallEvent "notify" == postCall "solidity_scalar_abi_entry"
 #guard flags postCallEvent "tryNotify" == postCall "solidity_scalar_abi_entry"
 -- A read after the call. The CEI opt-out comes from the call following the closed code-size
@@ -86,6 +104,8 @@ private def postCall (abi : String) : Option (Bool × Bool × Bool × List Strin
   ["solidity_scalar_abi_entry", "solidity_closed_transport_cei", "solidity_post_call_state_access"])
 #guard flags postCallWrite "pingThenBalance" == some (true, false, true,
   ["solidity_scalar_abi_entry", "solidity_closed_transport_cei", "solidity_post_call_state_access"])
+#guard flags postCallWrite "pingThenBalanceOnly" == some (true, false, true,
+  ["solidity_scalar_abi_entry", "solidity_closed_transport_cei", "solidity_post_call_state_access"])
 #guard flags postCallWrite "pingThenView" == some (true, false, true,
   ["solidity_scalar_abi_entry", "solidity_closed_transport_cei", "solidity_post_call_state_access"])
 #guard flags postCallEvent "tryNotifyRead" == some (true, false, true,
@@ -93,6 +113,8 @@ private def postCall (abi : String) : Option (Bool × Bool × Bool × List Strin
 -- Trust report labels open post-call windows `reentrancy_adversarial`, never `reentrancy_trusted`.
 #guard (collectStaticOptOuts postCallWrite).any (·.optOut == "reentrancy_adversarial")
 #guard (collectStaticOptOuts postCallWrite).all (·.optOut != "reentrancy_trusted")
+#guard (collectStaticOptOuts restrictedSetter).any (·.optOut == "reentrancy_adversarial")
+#guard (collectStaticOptOuts restrictedSetter).all (·.optOut != "reentrancy_trusted")
 -- No call: no flag.
 #guard flags postCallWrite "read" == some (false, false, false, [])
 #guard flags callbackTransfer "deposit" == some (false, false, false, ["solidity_scalar_abi_entry"])
@@ -198,6 +220,96 @@ private def callbackAgain : Denote.ByteCallEnvironment :=
   reverted [0xde, 0xad]
 #guard summary (frame postCallWrite "pingThenCount" [noCode, 5] world0 user inert) == reverted []
 
+-- Balance-only post-call reader observes the callee's committed `selfBalance`.
+private def fundCaller (amount : Nat) : Denote.ByteCallEnvironment :=
+  env <| callOnly fun _ world =>
+    .success { world with selfBalance := Verity.Core.Uint256.ofNat amount } [] []
+
+#guard summary (frame postCallWrite "pingThenBalanceOnly" [callee] world0 user (fundCaller 77)) ==
+  ok [77] [0, 0]
+
+-- Pull-then-account (`depositPull`): a re-entrant callee writing `credit[user]` before the
+-- outer accounting runs is observed by `credit[msg.sender] += amount`.
+private def pullReenter : Denote.ByteCallEnvironment :=
+  reenter callbackTransfer "deposit" [user, 7]
+
+private def pullCreditAfter (amount : Nat) (byteCalls : Denote.ByteCallEnvironment) :
+    Option (List UInt8) :=
+  match frame callbackTransfer "depositPull" [callee, amount] world0 user byteCalls with
+  | .ok r => if r.success then
+      match frame callbackTransfer "read" [user] r.world user inert with
+      | .ok read => some read.data
+      | .error _ => none
+    else none
+  | .error _ => none
+
+#guard pullCreditAfter 10 inert == some ([10, 1].flatMap Denote.wordBytes)
+#guard pullCreditAfter 10 pullReenter == some ([17, 1].flatMap Denote.wordBytes)
+
+-- `restricted` setter (`STATICCALL` `canCallWithDelay` + conditional `CALL` `consumeScheduledOp`):
+-- re-entrant callback during `consumeScheduledOp` writes `fee`, and outer `bumpFee` observes it.
+private def restrictedWorld : Verity.ContractState :=
+  match frame restrictedSetter "setAuthority" [callee] world0 user inert with
+  | .ok r => r.world
+  | .error _ => world0
+
+private def authorityEnv (immediate : Bool) (delay : Nat)
+    (onConsume : Option (Request → Verity.ContractState →
+      Response Verity.ContractState Verity.StorageKey) := none) :
+    Denote.ByteCallEnvironment :=
+  let staticBytes := Denote.wordBytes (if immediate then 1 else 0) ++ Denote.wordBytes delay
+  env
+    { respond := fun request world =>
+        if request.kind = .staticcall then .success world staticBytes []
+        else if request.kind = .call then
+          match onConsume with
+          | some f => f request world
+          | none => .success world [] []
+        else .success world [] []
+      valid := by
+        intro request world
+        by_cases hs : request.kind = .staticcall
+        · simp [Response.valid, hs]
+        · by_cases hc : request.kind = .call
+          · cases onConsume with
+            | none => simp [Response.valid, hc]
+            | some f =>
+                simp only [hc, ↓reduceIte]
+                cases f request world <;> simp [Response.valid, hs]
+          · simp [Response.valid, hs, hc] }
+
+private def reenterBumpFee (delta : Nat) : Denote.ByteCallEnvironment :=
+  authorityEnv false 1 <| some fun request world =>
+    let nested := { Transactions.beginReentrantFrame world with
+      events := world.events, sender := Verity.Core.Address.ofNat request.target }
+    let callback : Except String Transactions.FrameResult := do
+      let some fn := restrictedSetter.functions.find? (fun f : FunctionSpec => f.name == "bumpFee")
+        | throw "missing callback"
+      let some bindings := Denote.bindExternalParams 0 fn.bindingParams [delta] | throw "abi"
+      let immediateEnv := authorityEnv true 0
+      Transactions.finishFrame nested (Denote.execStmtList Differential.oracle
+        (Denote.effectiveFields restrictedSetter)
+        { world := nested, bindings, errors := restrictedSetter.errors,
+          byteCallAdversary := immediateEnv.adversary, byteCallGas := some gas } fn.body)
+    match callback with
+    | .ok result =>
+        if result.success then
+          .success (DenoteByteExternalCalls.commitCalleeWorld world result.world) [] []
+        else .revert result.data []
+    | .error _ => .exceptional []
+
+#guard summary (frame restrictedSetter "setFee" [42] restrictedWorld user (authorityEnv true 0)) ==
+  ok [] [callee, 42]
+#guard summary (frame restrictedSetter "bumpFee" [5] restrictedWorld user (reenterBumpFee 10)) ==
+  ok [15] [callee, 15]
+#guard (match frame restrictedSetter "bumpFee" [5] restrictedWorld user
+    (authorityEnv false 1 (some fun _ _ => .revert [0xde, 0xad] [])) with
+  | .ok r => (!r.success, r.data, (r.world.readSlot 1).val)
+  | .error _ => (false, [], 999)) == (true, [0xde, 0xad], 0)
+#guard (match frame restrictedSetter "setFee" [42] restrictedWorld user (authorityEnv false 0) with
+  | .ok r => (!r.success, (r.world.readSlot 1).val)
+  | .error _ => (false, 999)) == (true, 0)
+
 private def deposited (amount : Nat) : Verity.ContractState :=
   match frame callbackTransfer "deposit" [user, amount] world0 user inert with
   | .ok r => r.world
@@ -290,6 +402,7 @@ private def write : Stmt := .setStorage "counter" (.add (.storage "counter") (.l
 -- The unerased bodies violate CEI: the importer records the opt-out it relies on.
 #guard (Compiler.CompilationModel.stmtListCEIViolation [closedCall, write] false).isSome
 #guard !onlyTrailingCallReentrancyWindows [closedCall, write]
+#guard !onlyTrailingCallReentrancyWindows [closedCall, .return .selfBalance]
 #guard onlyTrailingCallReentrancyWindows [write, closedCall]
 
 end SolidityImportSmoke.PostCallStateAccessChecks

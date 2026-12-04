@@ -258,13 +258,14 @@ def onlyStaticCallCEIBarriers (body : List Stmt) : Bool :=
   (Compiler.CompilationModel.stmtListCEIViolation body false).isSome &&
     (Compiler.CompilationModel.stmtListCEIViolation (body.map eraseClosedStaticCalls) false).isNone
 
-/-- Expressions that read no persistent or transient storage and make no call. -/
+/-- Expressions that read no persistent or transient storage, self-balance, or external call. -/
 def exprStorageFree (expression : Expr) : Bool :=
   !expression.anyDeep fun
     | .storage _ | .storageAddr _ | .mapping _ _ | .mappingWord _ _ _ | .mappingPackedWord _ _ _ _
     | .mapping2 _ _ _ | .mapping2Word _ _ _ _ | .mappingUint _ _ | .mappingChain _ _
     | .structMember _ _ _ | .structMember2 _ _ _ _ | .storageArrayLength _
-    | .storageArrayElement _ _ | .tload _ | .call .. | .staticcall .. | .delegatecall ..
+    | .storageArrayElement _ _ | .tload _ | .selfBalance
+    | .call .. | .staticcall .. | .delegatecall ..
     | .internalCall _ _ | .externalCall _ _ | .adtTag _ _ | .adtField .. => true
     | _ => false
 

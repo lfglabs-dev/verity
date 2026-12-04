@@ -7,6 +7,15 @@ interface ISyntheticCallee {
 
 interface ISyntheticToken {
     function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
+interface ISyntheticAuthority {
+    function canCallWithDelay(address caller, address target, bytes4 selector)
+        external
+        view
+        returns (bool immediate, uint32 delay);
+    function consumeScheduledOp(address caller, bytes calldata data) external;
 }
 
 interface ISyntheticViewOracle {
@@ -65,6 +74,13 @@ contract SyntheticPostCallWrite {
         return counter + address(this).balance;
     }
 
+    /// Reading only `address(this).balance` after a closed call (no storage read/write):
+    /// still observes mutable post-call world state and must carry `reentrancyAdversarial`.
+    function pingThenBalanceOnly(address target) external returns (uint256) {
+        ISyntheticCallee(target).ping(0);
+        return address(this).balance;
+    }
+
     /// A typed `view` call (`STATICCALL`) after a closed `CALL`.
     function pingThenView(address target, address oracle) external returns (uint256) {
         ISyntheticCallee(target).ping(0);
@@ -101,8 +117,64 @@ contract SyntheticCallbackTransfer {
         transfers += 1;
     }
 
+    /// Pull-then-account: optional-bool `transferFrom` low-level `CALL`, then accounting.
+    function depositPull(address token, uint256 amount) external {
+        (bool success, bytes memory returndata) =
+            token.call(abi.encodeCall(ISyntheticToken.transferFrom, (msg.sender, address(this), amount)));
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(returndata, 0x20), mload(returndata))
+            }
+        }
+        require(returndata.length == 0 || abi.decode(returndata, (bool)), "transferFrom returned false");
+        credit[msg.sender] += amount;
+        transfers += 1;
+    }
+
     function read(address account) external view returns (uint256, uint256) {
         return (credit[account], transfers);
+    }
+}
+
+/// AccessManaged-style `restricted` modifier: `STATICCALL` (`canCallWithDelay`), then when
+/// delayed a `CALL` (`consumeScheduledOp(msg.sender, msg.data)`), followed by storage updates.
+contract SyntheticRestrictedSetter {
+    address private authority;
+    uint256 private fee;
+
+    error Unauthorized(address caller);
+
+    modifier restricted() {
+        bytes4 selector = bytes4(msg.data[0:4]);
+        (bool immediate, uint32 delay) =
+            ISyntheticAuthority(authority).canCallWithDelay(
+                msg.sender, address(this), selector
+            );
+        if (!immediate) {
+            if (delay > 0) {
+                ISyntheticAuthority(authority).consumeScheduledOp(msg.sender, msg.data);
+            } else {
+                revert Unauthorized(msg.sender);
+            }
+        }
+        _;
+    }
+
+    function setAuthority(address authority_) external {
+        authority = authority_;
+    }
+
+    function setFee(uint256 newFee) external restricted {
+        fee = newFee;
+    }
+
+    function bumpFee(uint256 delta) external restricted returns (uint256) {
+        fee += delta;
+        return fee;
+    }
+
+    function readFee() external view returns (uint256) {
+        return fee;
     }
 }
 
