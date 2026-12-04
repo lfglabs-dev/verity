@@ -37,6 +37,11 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function readTierStatus(address,uint256)
   function readNamedQuote(address,uint256,uint256,address)
   function probeNamedViaHelper(uint256,uint256,uint256,address)
+  function selectStatusDirect(bool,address)
+  function selectStatusAssign(bool,address,address)
+  function selectStatusStructAssign(bool,address,address)
+  function selectStatusElided(bool,address,address)
+  function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
 
 solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceMultiReturnAndReceiver.sol"
   using callProfileLegacy
@@ -58,6 +63,11 @@ solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "Inter
   function readTierStatus(address,uint256)
   function readNamedQuote(address,uint256,uint256,address)
   function probeNamedViaHelper(uint256,uint256,uint256,address)
+  function selectStatusDirect(bool,address)
+  function selectStatusAssign(bool,address,address)
+  function selectStatusStructAssign(bool,address,address)
+  function selectStatusElided(bool,address,address)
+  function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
 
 example := imported.covered
 example := importedLegacy.covered
@@ -79,12 +89,15 @@ private def srcEmpty : Nat := 0x1006
 private def srcQuoteGood : Nat := 0x1007
 private def srcQuoteDirtyU16 : Nat := 0x1008
 private def srcQuoteDirtyAddr : Nat := 0x1009
+private def srcStatusFold : Nat := 0x100a
 private def targetA : Nat := 0x2001
 private def targetB : Nat := 0x2002
 private def factoryGood : Nat := 0x3001
 private def factoryDirtyAddr : Nat := 0x3002
 
 private def customRevert : List UInt8 := [0xde, 0xad, 0xbe, 0xef]
+private def selGetAltStatus : List UInt8 := [0x2c, 0x05, 0x52, 0xcc]
+private def selGetAltCheckedQuote : List UInt8 := [0x8b, 0x83, 0x37, 0x8a]
 
 private def calldataWord (calldata : List UInt8) (idx : Nat) : Nat :=
   (List.range 32).foldl (fun acc i => acc * 256 + (calldata.getD (4 + 32 * idx + i) 0).toNat) 0
@@ -112,9 +125,17 @@ private def mockCalls : ByteCallEnvironment :=
           let arg1 := calldataWord req.calldata 1
           let arg2 := calldataWord req.calldata 2
           (true, wordBytes (arg0 * 17 + arg1 * 3 + 1) ++ wordBytes 1 ++ wordBytes arg2, [])
+        else if req.calldata.take 4 == selGetAltCheckedQuote then
+          let id := calldataArg0 req.calldata
+          (true, wordBytes (id + 200) ++ wordBytes 0 ++ wordBytes targetB, [])
         else
           let id := calldataArg0 req.calldata
           (true, wordBytes (id + 100) ++ wordBytes 1 ++ wordBytes targetA, [])
+      else if req.target == srcStatusFold then
+        if req.calldata.take 4 == selGetAltStatus then
+          (true, wordBytes 77 ++ wordBytes 0, [])
+        else
+          (true, wordBytes 42 ++ wordBytes 1, [])
       else if req.target == srcQuoteDirtyU16 then
         (true, wordBytes 0x10000 ++ wordBytes 1 ++ wordBytes targetA, [])
       else if req.target == srcQuoteDirtyAddr then
@@ -170,6 +191,9 @@ private def errTagTooLarge (y : Nat) : List UInt8 :=
 
 private def errUnknownSource (id : Nat) : List UInt8 :=
   [0xa5, 0x62, 0x13, 0xc2] ++ wordBytes id
+
+private def errInvalidSelect (mode : Nat) : List UInt8 :=
+  [0x44, 0x66, 0x1e, 0xd2] ++ wordBytes mode
 
 private def panicEnum : List UInt8 :=
   [0x4e, 0x48, 0x7b, 0x71] ++ wordBytes 0x21
@@ -251,8 +275,55 @@ private def u104Overflow : Nat := 2 ^ 104
 #guard runBoth "probeNamedViaHelper" [7, 9, 4, targetB]
   (some (true, none, [9 * 257 + 4 * 13 + targetB]))
 
+-- Conditional `c ? x.f() : x.g()` returning a tuple on both viaIR and legacy profiles:
+-- only the selected call executes, same-receiver selector distinguishes both branches,
+-- untaken branch reverts/empty/dirty do not trigger, and condition -> receiver -> arg0 -> arg1 -> call
+-- order holds on both arms.
+#guard runBoth "selectStatusDirect" [1, srcStatusFold] (some (true, none, [77, 0]))
+#guard runBoth "selectStatusDirect" [0, srcStatusFold] (some (true, none, [42, 1]))
+#guard runBoth "selectStatusDirect" [1, srcDirtyBool] (some (false, some [], []))
+#guard runBoth "selectStatusDirect" [0, srcShort63] (some (false, some [], []))
+#guard runBoth "selectStatusDirect" [1, srcEmpty] (some (false, some [], []))
+#guard runBoth "selectStatusDirect" [0, srcReverts] (some (false, some customRevert, []))
+
+#guard runBoth "selectStatusAssign" [1, srcStatusFold, srcReverts] (some (true, none, [77, 0]))
+#guard runBoth "selectStatusAssign" [0, srcReverts, srcStatusFold] (some (true, none, [42, 1]))
+#guard runBoth "selectStatusAssign" [1, srcStatusFold, srcEmpty] (some (true, none, [77, 0]))
+#guard runBoth "selectStatusAssign" [0, srcDirtyBool, srcStatusFold] (some (true, none, [42, 1]))
+#guard runBoth "selectStatusAssign" [1, srcDirtyBool, srcStatusFold] (some (false, some [], []))
+#guard runBoth "selectStatusAssign" [0, srcStatusFold, srcReverts] (some (false, some customRevert, []))
+
+#guard runBoth "selectStatusStructAssign" [1, srcStatusFold, srcReverts] (some (true, none, [77, 0]))
+#guard runBoth "selectStatusStructAssign" [0, srcReverts, srcStatusFold] (some (true, none, [42, 1]))
+#guard runBoth "selectStatusStructAssign" [1, srcShort63, srcStatusFold] (some (false, some [], []))
+#guard runBoth "selectStatusStructAssign" [0, srcStatusFold, srcEmpty] (some (false, some [], []))
+
+#guard runBoth "selectStatusElided" [1, srcStatusFold, srcDirtyBool] (some (true, none, [77]))
+#guard runBoth "selectStatusElided" [0, srcDirtyBool, srcStatusFold] (some (true, none, [42]))
+#guard runBoth "selectStatusElided" [1, srcDirtyBool, srcStatusFold] (some (false, some [], []))
+#guard runBoth "selectStatusElided" [0, srcStatusFold, srcDirtyBool] (some (false, some [], []))
+
+#guard runBoth "selectCheckedQuoteOrder" [2, 99, 99, u104Overflow, 101, u104Overflow, 101]
+  (some (false, some (errInvalidSelect 2), []))
+#guard runBoth "selectCheckedQuoteOrder" [1, 8, 99, 5, 9, u104Overflow, 101]
+  (some (true, none, [205, 0, targetB]))
+#guard runBoth "selectCheckedQuoteOrder" [0, 99, 8, u104Overflow, 101, 5, 9]
+  (some (true, none, [105, 1, targetA]))
+#guard runBoth "selectCheckedQuoteOrder" [1, 99, 8, u104Overflow, 101, 5, 9]
+  (some (false, some (errUnknownSource 99), []))
+#guard runBoth "selectCheckedQuoteOrder" [1, 8, 99, u104Overflow, 101, 5, 9]
+  (some (false, some (errAmountTooLarge u104Overflow), []))
+#guard runBoth "selectCheckedQuoteOrder" [1, 8, 99, 5, 101, 5, 9]
+  (some (false, some (errTagTooLarge 101), []))
+#guard runBoth "selectCheckedQuoteOrder" [0, 8, 99, 5, 9, u104Overflow, 101]
+  (some (false, some (errUnknownSource 99), []))
+#guard runBoth "selectCheckedQuoteOrder" [0, 99, 8, 5, 9, u104Overflow, 101]
+  (some (false, some (errAmountTooLarge u104Overflow), []))
+#guard runBoth "selectCheckedQuoteOrder" [0, 99, 8, 5, 9, 5, 101]
+  (some (false, some (errTagTooLarge 101), []))
+
 /--
-error: InterfaceMultiReturnArgRejections.sol:35:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:38:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.statefulArg
 _bump()
 -/
@@ -264,7 +335,7 @@ solidity_import rejStatefulArg from "Contracts/SolidityImportSmoke"
   function statefulArg(address,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:39:42: UnaryOperation: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:42:42: UnaryOperation: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.assignmentArg
 x++
 -/
@@ -276,7 +347,7 @@ solidity_import rejAssignmentArg from "Contracts/SolidityImportSmoke"
   function assignmentArg(address,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:43:42: FunctionCall: [solidity-import:unsupported] effectful ABI encoding argument is unsupported
+error: InterfaceMultiReturnArgRejections.sol:46:42: FunctionCall: [solidity-import:unsupported] effectful ABI encoding argument is unsupported
 closure: InterfaceMultiReturnArgRejections.nestedExternalArg
 IScalarProbe(probe).one(x)
 -/
@@ -288,7 +359,7 @@ solidity_import rejNestedExternalArg from "Contracts/SolidityImportSmoke"
   function nestedExternalArg(address,address,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:51:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:54:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.reorderedRevertingNamedArgs
 IMultiArgTarget(src).pair({b: _checkSecond(b), a: _checkFirst(a)})
 -/
@@ -300,7 +371,7 @@ solidity_import rejReorderedRevertingNamedArgs from "Contracts/SolidityImportSmo
   function reorderedRevertingNamedArgs(address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:51:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:54:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.reorderedRevertingNamedArgs
 IMultiArgTarget(src).pair({b: _checkSecond(b), a: _checkFirst(a)})
 -/
@@ -312,7 +383,7 @@ solidity_import rejReorderedRevertingNamedArgsLegacy from "Contracts/SolidityImp
   function reorderedRevertingNamedArgs(address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:59:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:62:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.reorderedRevertingSingleNamedArgs
 IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
 -/
@@ -324,7 +395,7 @@ solidity_import rejReorderedRevertingSingleNamedArgs from "Contracts/SolidityImp
   function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:59:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+error: InterfaceMultiReturnArgRejections.sol:62:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.reorderedRevertingSingleNamedArgs
 IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
 -/
@@ -334,5 +405,101 @@ solidity_import rejReorderedRevertingSingleNamedArgsLegacy from "Contracts/Solid
   using callProfileLegacy
   contract InterfaceMultiReturnArgRejections
   function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to an array element or computed key is unsupported: solc evaluates the right-hand side first
+closure: InterfaceMultiReturnArgRejections.condComputedKeyTarget
+IMultiArgTarget(srcB).pair(b, a)
+-/
+#guard_msgs in
+solidity_import rejCondComputedKeyTarget from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function condComputedKeyTarget(bool,uint256,address,address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to an array element or computed key is unsupported: solc evaluates the right-hand side first
+closure: InterfaceMultiReturnArgRejections.condComputedKeyTarget
+IMultiArgTarget(srcB).pair(b, a)
+-/
+#guard_msgs in
+solidity_import rejCondComputedKeyTargetLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnArgRejections
+  function condComputedKeyTarget(bool,uint256,address,address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address
+closure: InterfaceMultiReturnArgRejections.condDiscardedTuple
+IMultiArgTarget(srcA).pair
+-/
+#guard_msgs in
+solidity_import rejCondDiscardedTuple from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function condDiscardedTuple(bool,address,address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address
+closure: InterfaceMultiReturnArgRejections.condDiscardedTuple
+IMultiArgTarget(srcA).pair
+-/
+#guard_msgs in
+solidity_import rejCondDiscardedTupleLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnArgRejections
+  function condDiscardedTuple(bool,address,address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:81:9: Conditional: [solidity-import:unsupported] a conditional expression statement between calls without return values is unsupported
+closure: InterfaceMultiReturnArgRejections.condVoidDiscarded
+alt ? IMultiArgTarget(srcA).ping() : IMultiArgTarget(srcB).ping()
+-/
+#guard_msgs in
+solidity_import rejCondVoidDiscarded from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function condVoidDiscarded(bool,address,address)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:81:9: Conditional: [solidity-import:unsupported] a conditional expression statement between calls without return values is unsupported
+closure: InterfaceMultiReturnArgRejections.condVoidDiscarded
+alt ? IMultiArgTarget(srcA).ping() : IMultiArgTarget(srcB).ping()
+-/
+#guard_msgs in
+solidity_import rejCondVoidDiscardedLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnArgRejections
+  function condVoidDiscarded(bool,address,address)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:91:15: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.condReorderedRevertingNamedArgs
+IMultiArgTarget(srcB).pair({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejCondReorderedRevertingNamedArgs from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function condReorderedRevertingNamedArgs(bool,address,address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:91:15: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.condReorderedRevertingNamedArgs
+IMultiArgTarget(srcB).pair({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejCondReorderedRevertingNamedArgsLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnArgRejections
+  function condReorderedRevertingNamedArgs(bool,address,address,uint256,uint256)
 
 end SolidityImportSmoke.InterfaceMultiReturnAndReceiverChecks

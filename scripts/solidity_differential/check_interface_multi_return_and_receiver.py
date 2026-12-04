@@ -50,6 +50,11 @@ FUNCTIONS = [
     'readTierStatus(address,uint256)',
     'readNamedQuote(address,uint256,uint256,address)',
     'probeNamedViaHelper(uint256,uint256,uint256,address)',
+    'selectStatusDirect(bool,address)',
+    'selectStatusAssign(bool,address,address)',
+    'selectStatusStructAssign(bool,address,address)',
+    'selectStatusElided(bool,address,address)',
+    'selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
 ]
 
 
@@ -151,11 +156,13 @@ def main():
         (52, 0, 0, False, 32, 0xFFFF),                              # 10: targetB (distinct calldata-dependent word)
         (target_a_int, 0, 0, False, 32, 0),                         # 11: factoryGood (returns targetA)
         ((1 << 160) + target_b_int, 0, 0, False, 32, 0),            # 12: factoryDirtyAddr (dirty addr -> revert empty)
+        (42, 1, 0, False, 64, 0xFFFF),                              # 13: srcStatusFold (folds selector: getStatus != getAltStatus)
     ]
     accounts = [address(i + 1) for i in range(len(oracle_specs))]
     src_good, src_dirty_bool, src_short_63, src_extra_96, src_reverts = accounts[0:5]
     src_quote_good, src_quote_dirty_u16, src_quote_dirty_addr = accounts[5:8]
     factory_good, factory_dirty_addr = accounts[10:12]
+    src_status_fold = accounts[12]
 
     oracle_bytecodes = [
         '0x' + mock_bin + encode(['uint256', 'uint256', 'uint256', 'bool', 'uint256', 'uint256'], list(spec)).hex()
@@ -270,6 +277,76 @@ def main():
     add('probeNamedViaHelper(uint256,uint256,uint256,address)',
         ['uint256', 'uint256', 'uint256', 'address'],
         [7, 9, 4, target_b_addr])
+
+    # Conditional `c ? x.f() : x.g()` returning a tuple:
+    # selector-folding oracle distinguishes both branches on the same receiver,
+    # untaken reverting/empty/dirty branches do not run, and condition -> receiver -> args -> call
+    # order holds across direct return, storage assignment, memory-struct assignment, and elision.
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [True, src_status_fold])
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [False, src_status_fold])
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [True, src_dirty_bool])
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [False, src_short_63])
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [True, EMPTY])
+    add('selectStatusDirect(bool,address)', ['bool', 'address'], [False, src_reverts])
+
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_status_fold, src_reverts])
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_reverts, src_status_fold])
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_status_fold, EMPTY])
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_dirty_bool, src_status_fold])
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_dirty_bool, src_status_fold])
+    add('selectStatusAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_status_fold, src_reverts])
+
+    add('selectStatusStructAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_status_fold, src_reverts])
+    add('selectStatusStructAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_reverts, src_status_fold])
+    add('selectStatusStructAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_short_63, src_status_fold])
+    add('selectStatusStructAssign(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_status_fold, EMPTY])
+
+    add('selectStatusElided(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_status_fold, src_dirty_bool])
+    add('selectStatusElided(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_dirty_bool, src_status_fold])
+    add('selectStatusElided(bool,address,address)', ['bool', 'address', 'address'],
+        [True, src_dirty_bool, src_status_fold])
+    add('selectStatusElided(bool,address,address)', ['bool', 'address', 'address'],
+        [False, src_status_fold, src_dirty_bool])
+
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [2, 99, 99, u104_overflow, 101, u104_overflow, 101])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [1, 8, 99, 5, 9, u104_overflow, 101])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [0, 99, 8, u104_overflow, 101, 5, 9])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [1, 99, 8, u104_overflow, 101, 5, 9])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [1, 8, 99, u104_overflow, 101, 5, 9])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [1, 8, 99, 5, 101, 5, 9])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [0, 8, 99, 5, 9, u104_overflow, 101])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [0, 99, 8, 5, 9, u104_overflow, 101])
+    add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+        ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+        [0, 99, 8, 5, 9, 5, 101])
 
     environment = {
         'program': 'multi-word-static-oracle-v1',

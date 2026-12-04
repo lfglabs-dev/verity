@@ -23,8 +23,10 @@ library CheckedArgLib {
 
 interface IStatusSource {
     function getStatus() external view returns (uint256, bool);
+    function getAltStatus() external view returns (uint256, bool);
     function getQuote(uint256 id) external view returns (uint16, bool, address);
     function getCheckedQuote(uint104 amount, uint256 tag) external view returns (uint16, bool, address);
+    function getAltCheckedQuote(uint104 amount, uint256 tag) external view returns (uint16, bool, address);
     function getNamedQuote(uint256 id, uint256 tag, address user) external view returns (uint16, bool, address);
     function getTierStatus(Tier tier) external view returns (uint256, bool);
 }
@@ -45,6 +47,12 @@ contract InterfaceMultiReturnAndReceiver {
     using CheckedArgLib for uint256;
 
     error UnknownSource(uint256 id);
+    error InvalidSelect(uint256 mode);
+
+    struct StatusPair {
+        uint256 value;
+        bool ok;
+    }
 
     uint256 internal lastValue;
     bool internal lastOk;
@@ -165,5 +173,48 @@ contract InterfaceMultiReturnAndReceiver {
         returns (uint256)
     {
         return _getTarget(id).probeNamed({second: second, user: user, first: first});
+    }
+
+    function _checkSelect(uint256 mode) internal pure returns (bool) {
+        if (mode > 1) revert InvalidSelect(mode);
+        return mode == 1;
+    }
+
+    function selectStatusDirect(bool alt, address src) external view returns (uint256, bool) {
+        return alt ? IStatusSource(src).getAltStatus() : IStatusSource(src).getStatus();
+    }
+
+    function selectStatusAssign(bool alt, address srcA, address srcB) external returns (uint256, bool) {
+        (lastValue, lastOk) = alt ? IStatusSource(srcA).getAltStatus() : IStatusSource(srcB).getStatus();
+        return (lastValue, lastOk);
+    }
+
+    function selectStatusStructAssign(bool alt, address srcA, address srcB)
+        external
+        view
+        returns (uint256, bool)
+    {
+        StatusPair memory res;
+        (res.value, res.ok) = alt ? IStatusSource(srcA).getAltStatus() : IStatusSource(srcB).getStatus();
+        return (res.value, res.ok);
+    }
+
+    function selectStatusElided(bool alt, address srcA, address srcB) external view returns (uint256) {
+        (uint256 value, ) = alt ? IStatusSource(srcA).getAltStatus() : IStatusSource(srcB).getStatus();
+        return value;
+    }
+
+    function selectCheckedQuoteOrder(
+        uint256 mode,
+        uint256 idA,
+        uint256 idB,
+        uint256 a,
+        uint256 b,
+        uint256 c,
+        uint256 d
+    ) external view returns (uint16, bool, address) {
+        return _checkSelect(mode)
+            ? _checkedSource(idA).getAltCheckedQuote(a.toUint104(), CheckedArgLib.requireSmallTag(b))
+            : _checkedSource(idB).getCheckedQuote(c.toUint104(), CheckedArgLib.requireSmallTag(d));
     }
 }
