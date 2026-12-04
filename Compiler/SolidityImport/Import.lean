@@ -14443,7 +14443,7 @@ private partial def lowerStorageBytesDelete (pre : Array Stmt) (name : String) (
       [ .ite (.gt (.localVar oldLen) (.literal 31))
           clearLong
           [rawWrite (.literal 0)] ]
-      []
+      (if (← get).viaIR then [] else [rawWrite (.literal 0)])
   ]
   return pre ++ stmts
 
@@ -25225,9 +25225,13 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
       let mut out := pre.push (.letVar baseVar baseSlot)
       for bInfo in rawInfo.bytesMembers do
         out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot (.localVar baseVar) bInfo.wordOffset))
-      for w in [:rawInfo.wordCount] do
-        unless rawInfo.bytesMembers.any (·.wordOffset == w) do
-          out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot (.localVar baseVar) w) (.literal 0))
+      if (← get).viaIR then
+        for w in [:rawInfo.wordCount] do
+          unless rawInfo.bytesMembers.any (·.wordOffset == w) do
+            out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot (.localVar baseVar) w) (.literal 0))
+      else
+        for mInfo in rawInfo.scalars do
+          out := out ++ (← writeRawStructScalar #[] (.localVar baseVar) mInfo (.literal 0) true)
       return out
     unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
         rawInfo.subStructs.isEmpty && nonBytesOpaque.isEmpty &&
@@ -25303,6 +25307,14 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
     for member in info.memberNames do
       out := out.push (writeMember member (.literal 0))
     if let some baseSlot := bytesBase? then
+      if (← get).viaIR then
+        modify fun e => { e with usedRawStorage := true }
+        let mut scalarWords : Array Nat := #[]
+        for sm in info.structMembers do
+          unless scalarWords.contains sm.wordOffset do
+            scalarWords := scalarWords.push sm.wordOffset
+        for w in scalarWords do
+          out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot baseSlot w) (.literal 0))
       for bInfo in info.structBytesMembers do
         out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot baseSlot bInfo.wordOffset))
     return out

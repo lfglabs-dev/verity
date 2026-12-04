@@ -589,6 +589,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-general-while-nonpure-cond-recheck',
                    'import-struct-string-copy-tail-cleanup',
                    'import-struct-string-delete-skip-bytes',
+                   'import-struct-string-viair-delete-padding',
                    'import-nested-dynamic-struct-root-offset',
                    'import-nested-dynamic-struct-root-size',
                    'import-nested-dynamic-struct-calldata-array-size',

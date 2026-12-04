@@ -1144,11 +1144,15 @@ MUTANTS.update({
         '        writeLongStmts\n'
         '        writeShortStmts ]'),
     'import-struct-string-delete-skip-bytes': (
-        '    if let some baseSlot := bytesBase? then\n'
         '      for bInfo in info.structBytesMembers do\n'
         '        out := out ++ (← lowerStorageBytesDelete #[] "" (rawStructMemberSlot baseSlot bInfo.wordOffset))',
-        '    if let some _baseSlot := bytesBase? then\n'
-        '      pure ()'),
+        '      for _bInfo in info.structBytesMembers do\n'
+        '        pure ()'),
+    'import-struct-string-viair-delete-padding': (
+        '        for w in scalarWords do\n'
+        '          out := out.push (.setStorageArrayElement rawStorageFieldName (rawStructMemberSlot baseSlot w) (.literal 0))',
+        '        for _w in scalarWords do\n'
+        '          pure ()'),
 })
 
 
@@ -1273,7 +1277,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 def run(directory, output, name):
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
-                '--transactions', '50', '--seed', '3028', '--shrink-attempts', '60',
+                '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
                 '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')

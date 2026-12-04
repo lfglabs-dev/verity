@@ -720,7 +720,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-string-copy-delete{suffix}', ['-m',
             'solidity_differential.check_struct_string_copy_delete', *flags,
-            '--transactions', str(capped('check_struct_string_copy_delete', transactions, 64)),
+            '--transactions', str(capped('check_struct_string_copy_delete', transactions, 80)),
             '--seed', str(seed),
             '--output', str(output / f'struct-string-copy-delete{suffix}')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
