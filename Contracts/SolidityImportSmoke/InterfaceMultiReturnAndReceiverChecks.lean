@@ -35,6 +35,8 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function readCheckedQuote(address,uint256,uint256)
   function readCheckedQuoteViaHelper(uint256,uint256,uint256)
   function readTierStatus(address,uint256)
+  function readNamedQuote(address,uint256,uint256,address)
+  function probeNamedViaHelper(uint256,uint256,uint256,address)
 
 solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceMultiReturnAndReceiver.sol"
   using callProfileLegacy
@@ -54,6 +56,8 @@ solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "Inter
   function readCheckedQuote(address,uint256,uint256)
   function readCheckedQuoteViaHelper(uint256,uint256,uint256)
   function readTierStatus(address,uint256)
+  function readNamedQuote(address,uint256,uint256,address)
+  function probeNamedViaHelper(uint256,uint256,uint256,address)
 
 example := imported.covered
 example := importedLegacy.covered
@@ -82,8 +86,11 @@ private def factoryDirtyAddr : Nat := 0x3002
 
 private def customRevert : List UInt8 := [0xde, 0xad, 0xbe, 0xef]
 
+private def calldataWord (calldata : List UInt8) (idx : Nat) : Nat :=
+  (List.range 32).foldl (fun acc i => acc * 256 + (calldata.getD (4 + 32 * idx + i) 0).toNat) 0
+
 private def calldataArg0 (calldata : List UInt8) : Nat :=
-  (List.range 32).foldl (fun acc i => acc * 256 + (calldata.getD (4 + i) 0).toNat) 0
+  calldataWord calldata 0
 
 private def mockCalls : ByteCallEnvironment :=
   { gas := some 30000000
@@ -100,8 +107,14 @@ private def mockCalls : ByteCallEnvironment :=
       else if req.target == srcReverts then
         (false, customRevert, [])
       else if req.target == srcQuoteGood then
-        let id := calldataArg0 req.calldata
-        (true, wordBytes (id + 100) ++ wordBytes 1 ++ wordBytes targetA, [])
+        if req.calldata.length == 100 then
+          let arg0 := calldataWord req.calldata 0
+          let arg1 := calldataWord req.calldata 1
+          let arg2 := calldataWord req.calldata 2
+          (true, wordBytes (arg0 * 17 + arg1 * 3 + 1) ++ wordBytes 1 ++ wordBytes arg2, [])
+        else
+          let id := calldataArg0 req.calldata
+          (true, wordBytes (id + 100) ++ wordBytes 1 ++ wordBytes targetA, [])
       else if req.target == srcQuoteDirtyU16 then
         (true, wordBytes 0x10000 ++ wordBytes 1 ++ wordBytes targetA, [])
       else if req.target == srcQuoteDirtyAddr then
@@ -109,7 +122,13 @@ private def mockCalls : ByteCallEnvironment :=
       else if req.target == targetA then
         (true, wordBytes (calldataArg0 req.calldata * 3 + 1), [])
       else if req.target == targetB then
-        (true, wordBytes (calldataArg0 req.calldata * 5 + 2), [])
+        if req.calldata.length == 100 then
+          let arg0 := calldataWord req.calldata 0
+          let arg1 := calldataWord req.calldata 1
+          let arg2 := calldataWord req.calldata 2
+          (true, wordBytes (arg0 * 257 + arg1 * 13 + arg2), [])
+        else
+          (true, wordBytes (calldataArg0 req.calldata * 5 + 2), [])
       else if req.target == factoryGood then
         let id := calldataArg0 req.calldata
         (true, wordBytes (if id == 1 then targetA else targetB), [])
@@ -216,6 +235,22 @@ private def u104Overflow : Nat := 2 ^ 104
 #guard runBoth "readTierStatus" [srcDirtyBool, 1] (some (false, some [], []))
 #guard runBoth "readTierStatus" [srcShort63, 1] (some (false, some [], []))
 
+-- Reordered side-effect-free named arguments on multi-return and single-return typed calls
+-- on both viaIR and legacy profiles: distinct observable scalar words distinguish declared
+-- parameter order from written argument order.
+#guard runBoth "readNamedQuote" [srcQuoteGood, 5, 11, targetB]
+  (some (true, none, [5 * 17 + 11 * 3 + 1, 1, targetB]))
+#guard runBoth "readNamedQuote" [srcQuoteGood, 11, 5, targetA]
+  (some (true, none, [11 * 17 + 5 * 3 + 1, 1, targetA]))
+#guard runBoth "readNamedQuote" [srcQuoteDirtyU16, 5, 11, targetB] (some (false, some [], []))
+#guard runBoth "readNamedQuote" [srcQuoteDirtyAddr, 5, 11, targetB] (some (false, some [], []))
+#guard runBoth "readNamedQuote" [srcEmpty, 5, 11, targetB] (some (false, some [], []))
+#guard runBoth "readNamedQuote" [srcReverts, 5, 11, targetB] (some (false, some customRevert, []))
+#guard runBoth "probeNamedViaHelper" [7, 4, 9, targetA]
+  (some (true, none, [4 * 257 + 9 * 13 + targetA]))
+#guard runBoth "probeNamedViaHelper" [7, 9, 4, targetB]
+  (some (true, none, [9 * 257 + 4 * 13 + targetB]))
+
 /--
 error: InterfaceMultiReturnArgRejections.sol:35:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.statefulArg
@@ -265,6 +300,18 @@ solidity_import rejReorderedRevertingNamedArgs from "Contracts/SolidityImportSmo
   function reorderedRevertingNamedArgs(address,uint256,uint256)
 
 /--
+error: InterfaceMultiReturnArgRejections.sol:51:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.reorderedRevertingNamedArgs
+IMultiArgTarget(src).pair({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejReorderedRevertingNamedArgsLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnArgRejections
+  function reorderedRevertingNamedArgs(address,uint256,uint256)
+
+/--
 error: InterfaceMultiReturnArgRejections.sol:59:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
 closure: InterfaceMultiReturnArgRejections.reorderedRevertingSingleNamedArgs
 IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
@@ -273,6 +320,18 @@ IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
 solidity_import rejReorderedRevertingSingleNamedArgs from "Contracts/SolidityImportSmoke"
   entry "InterfaceMultiReturnArgRejections.sol"
   using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:59:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.reorderedRevertingSingleNamedArgs
+IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejReorderedRevertingSingleNamedArgsLegacy from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfileLegacy
   contract InterfaceMultiReturnArgRejections
   function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
 
