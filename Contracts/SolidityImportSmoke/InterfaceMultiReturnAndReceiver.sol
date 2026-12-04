@@ -1,9 +1,31 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
+enum Tier {
+    Low,
+    High
+}
+
+library CheckedArgLib {
+    error AmountTooLarge(uint256 value);
+    error TagTooLarge(uint256 value);
+
+    function toUint104(uint256 x) internal pure returns (uint104) {
+        if (x > type(uint104).max) revert AmountTooLarge(x);
+        return uint104(x);
+    }
+
+    function requireSmallTag(uint256 y) internal pure returns (uint256) {
+        if (y > 100) revert TagTooLarge(y);
+        return y + 1;
+    }
+}
+
 interface IStatusSource {
     function getStatus() external view returns (uint256, bool);
     function getQuote(uint256 id) external view returns (uint16, bool, address);
+    function getCheckedQuote(uint104 amount, uint256 tag) external view returns (uint16, bool, address);
+    function getTierStatus(Tier tier) external view returns (uint256, bool);
 }
 
 interface ITarget {
@@ -18,6 +40,10 @@ interface IFactory {
 /// general receiver expressions (internal helper, chained interface staticcall,
 /// mapping/state variable, conditional) hoisted into temporaries.
 contract InterfaceMultiReturnAndReceiver {
+    using CheckedArgLib for uint256;
+
+    error UnknownSource(uint256 id);
+
     uint256 internal lastValue;
     bool internal lastOk;
     uint256 internal lastProbe;
@@ -95,5 +121,31 @@ contract InterfaceMultiReturnAndReceiver {
 
     function statusViaHelper(uint256 id) external view returns (uint256, bool) {
         return _getSource(id).getStatus();
+    }
+
+    function _checkedSource(uint256 id) internal view returns (IStatusSource) {
+        address src = sourceById[id];
+        if (src == address(0)) revert UnknownSource(id);
+        return IStatusSource(src);
+    }
+
+    function readCheckedQuote(address src, uint256 x, uint256 y)
+        external
+        view
+        returns (uint16, bool, address)
+    {
+        return IStatusSource(src).getCheckedQuote(x.toUint104(), CheckedArgLib.requireSmallTag(y));
+    }
+
+    function readCheckedQuoteViaHelper(uint256 id, uint256 x, uint256 y)
+        external
+        view
+        returns (uint16, bool, address)
+    {
+        return _checkedSource(id).getCheckedQuote(x.toUint104(), CheckedArgLib.requireSmallTag(y));
+    }
+
+    function readTierStatus(address src, uint256 raw) external view returns (uint256, bool) {
+        return IStatusSource(src).getTierStatus(Tier(raw));
     }
 }

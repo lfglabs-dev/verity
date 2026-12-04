@@ -82,6 +82,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "hashing-rejections",
     "immutable-lowering",
     "interface-multi-return-and-receiver",
+    "interface-multi-return-and-receiver-legacy",
     "interface-static-call",
     "interface-static-call-rejections",
     "interface-void-call",

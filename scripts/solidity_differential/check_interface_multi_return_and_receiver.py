@@ -45,6 +45,9 @@ FUNCTIONS = [
     'probeViaState(uint256)',
     'probeViaConditional(bool,uint256,uint256)',
     'statusViaHelper(uint256)',
+    'readCheckedQuote(address,uint256,uint256)',
+    'readCheckedQuoteViaHelper(uint256,uint256,uint256)',
+    'readTierStatus(address,uint256)',
 ]
 
 
@@ -54,12 +57,20 @@ def address(nonce: int) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--legacy', action='store_true',
+                        help='compare against legacy solc codegen (viaIR=false)')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     fixture = root / 'Contracts/SolidityImportSmoke/InterfaceMultiReturnAndReceiver.sol'
     oracle = root / 'Contracts/SolidityImportSmoke/MultiWordStaticOracle.sol'
-    driver = root / 'Contracts/SolidityImportSmoke/InterfaceMultiReturnAndReceiverModel.lean'
+    driver_name = (
+        'InterfaceMultiReturnAndReceiverLegacyModel.lean'
+        if args.legacy else
+        'InterfaceMultiReturnAndReceiverModel.lean'
+    )
+    driver = root / 'Contracts/SolidityImportSmoke' / driver_name
+    settings = {**SETTINGS, 'viaIR': not args.legacy}
     if args.output:
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
@@ -74,7 +85,7 @@ def main():
                 oracle.name: {'content': oracle.read_text()},
             },
             'settings': {
-                **SETTINGS,
+                **settings,
                 'outputSelection': {'*': {'*': ['evm.bytecode.object', 'evm.methodIdentifiers']}},
             },
         },
@@ -207,6 +218,28 @@ def main():
     add('probeViaConditional(bool,uint256,uint256)', ['bool', 'uint256', 'uint256'], [True, 7, 10])
     add('probeViaConditional(bool,uint256,uint256)', ['bool', 'uint256', 'uint256'], [False, 7, 10])
     add('statusViaHelper(uint256)', ['uint256'], [7])
+
+    # Checked/reverting internal helper arguments and fallible enum casts in multi-return staticcalls:
+    # receiver -> arg0 -> arg1 -> external call order, plus dirty/short/empty/reverting responses.
+    u104_overflow = 1 << 104
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [src_quote_good, 5, 9])
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [src_quote_good, u104_overflow, 101])
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [EMPTY, 5, 101])
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [src_reverts, u104_overflow, 1])
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [src_quote_dirty_u16, 5, 9])
+    add('readCheckedQuote(address,uint256,uint256)', ['address', 'uint256', 'uint256'], [EMPTY, 5, 9])
+    add('readCheckedQuoteViaHelper(uint256,uint256,uint256)', ['uint256', 'uint256', 'uint256'], [99, u104_overflow, 101])
+    add('readCheckedQuoteViaHelper(uint256,uint256,uint256)', ['uint256', 'uint256', 'uint256'], [7, u104_overflow, 101])
+    add('readCheckedQuoteViaHelper(uint256,uint256,uint256)', ['uint256', 'uint256', 'uint256'], [7, 5, 101])
+    add('configure(address,uint256,address,address)',
+        ['address', 'uint256', 'address', 'address'],
+        [target_a_addr, 8, target_b_addr, src_quote_good])
+    add('readCheckedQuoteViaHelper(uint256,uint256,uint256)', ['uint256', 'uint256', 'uint256'], [8, 5, 9])
+    add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_good, 0])
+    add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_good, 1])
+    add('readTierStatus(address,uint256)', ['address', 'uint256'], [EMPTY, 2])
+    add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_dirty_bool, 1])
+    add('readTierStatus(address,uint256)', ['address', 'uint256'], [src_short_63, 1])
 
     environment = {
         'program': 'multi-word-static-oracle-v1',
