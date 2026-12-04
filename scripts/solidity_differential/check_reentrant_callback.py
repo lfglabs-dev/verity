@@ -22,6 +22,10 @@ checked arithmetic panics, and logs on all three routes (source EVM A, Denote B,
   commits, or commits before the callee reverts with no data: each clause is reached through
   re-entry, the failed frame's writes (the callback's included) roll back and an untaken
   failure is re-raised.
+- `TransientReentrantGuard`: a `bool` transient reentrancy lock packed with an `address`
+  transient active-caller field read across an internal helper; a re-entrant callback observes
+  both transient fields and reverts on re-entry, and a revert leaves both cleared for the next
+  transaction.
 
 Negative control: each contract replays its witness prefix with every callback hook configured as
 an account that answers without calling back on the model route only, and asserts that the model
@@ -475,6 +479,102 @@ def try_clause_check(caller, hooks, observations, negative_observations):
         raise HarnessError('negative control: a re-entrant Error(string) without callback went undetected')
 
 
+TRANSIENT_GUARD_ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "TransientReentrantGuard.sol"'
+GUARDED_PING = selector('guardedPing(address)')
+OBSERVE_CALLBACK = selector('observeDuringCallback()')
+REENTRANT_ERR = '0x' + keccak(text='Reentrant()')[:4].hex()
+
+
+def transient_guard_hooks(accounts):
+    inert = int(accounts[0], 16)
+    # 0: inert callee; 1: failing inert; 2: re-entrant guardedPing(inert) (hits _locked);
+    # 3: re-entrant observeDuringCallback() (reads _locked and _activeCaller via helper);
+    # 4: re-entrant observeDuringCallback() then revert.
+    return [
+        (0, 0, 0, 0, 0, NO_CALLBACK),
+        (0, 0, 0, 0, 0, NO_CALLBACK | REVERT_AFTER),
+        (GUARDED_PING, 1, inert, 0, 0, 0),
+        (OBSERVE_CALLBACK, 0, 0, 0, 0, 0),
+        (OBSERVE_CALLBACK, 0, 0, 0, 0, REVERT_AFTER),
+    ]
+
+
+def transient_guard_txs(count, seed, caller, hooks):
+    inert, failing, reenter_guarded, reenter_observe, reenter_observe_revert = hooks
+    targets = [*hooks, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+    first_block = len(hooks) + 2
+
+    def add(function, types, values):
+        make_call(calls, caller, first_block, function, types, values)
+
+    # Tx 0 (negative-control witness): re-entrant guardedPing reverts on _locked; try/catch catches it.
+    add('guardedTryPing(address)', ['address'], [reenter_guarded])
+    # Tx 1: uncaught re-entry bubbles Reentrant() and rolls back persistent + transient writes.
+    add('guardedPing(address)', ['address'], [reenter_guarded])
+    # Tx 2: next transaction succeeds, proving Tx 1 left _locked and _activeCaller cleared.
+    add('guardedPing(address)', ['address'], [inert])
+    # Tx 3: callback reads _activeCaller == SENDER across internal helper _currentCaller().
+    add('guardedPing(address)', ['address'], [reenter_observe])
+    # Tx 4: revert inside guarded body rolls back count and leaves transient slot 0 cleared.
+    add('guardedPingAndRevert(address)', ['address'], [inert])
+    # Tx 5: next transaction succeeds after guardedPingAndRevert.
+    add('guardedPing(address)', ['address'], [inert])
+    # Tx 6: callback commits then hook reverts, rolling back everything.
+    add('guardedPing(address)', ['address'], [reenter_observe_revert])
+    # Tx 7: read final persistent and transient state.
+    add('read()', [], [])
+    for target in targets:
+        add('guardedPing(address)', ['address'], [target])
+        add('guardedTryPing(address)', ['address'], [target])
+    add('guardedPing(address)', ['address'], [failing])
+    add('observeDuringCallback()', [], [])
+    while len(calls) < count:
+        choice = rng.randrange(5)
+        target = rng.choice(targets)
+        if choice == 0:
+            add('guardedPing(address)', ['address'], [target])
+        elif choice == 1:
+            add('guardedTryPing(address)', ['address'], [target])
+        elif choice == 2:
+            add('guardedPingAndRevert(address)', ['address'], [target])
+        elif choice == 3:
+            add('observeDuringCallback()', [], [])
+        else:
+            add('read()', [], [])
+    return calls
+
+
+def transient_guard_check(caller, hooks, observations, negative_observations):
+    del hooks
+    word = lambda n: '0x' + encode(['uint256'], [n]).hex()
+    sender_int = int(SENDER, 16)
+    for route, rows in observations.items():
+        if (rows[0]['status'] != 'ok' or rows[0]['data'] != word(2)
+                or slot_word(rows[0], caller, 0) != 1
+                or slot_word(rows[0], caller, 1) != sender_int
+                or slot_word(rows[0], caller, 2) != 1):
+            raise HarnessError(f'{route}: guardedTryPing did not catch re-entrant lock revert')
+        if (rows[1]['status'] != 'revert' or rows[1]['data'] != REENTRANT_ERR
+                or slot_word(rows[1], caller, 0) != 1):
+            raise HarnessError(f'{route}: guardedPing did not bubble Reentrant() on re-entry')
+        if rows[2]['status'] != 'ok' or slot_word(rows[2], caller, 0) != 2:
+            raise HarnessError(f'{route}: lock not cleared for next tx after re-entry revert')
+        if (rows[3]['status'] != 'ok' or slot_word(rows[3], caller, 0) != 3
+                or slot_word(rows[3], caller, 3) != sender_int):
+            raise HarnessError(f'{route}: callback did not observe _activeCaller across helper')
+        if rows[4]['status'] != 'revert' or slot_word(rows[4], caller, 0) != 3:
+            raise HarnessError(f'{route}: guardedPingAndRevert did not roll back')
+        if rows[5]['status'] != 'ok' or slot_word(rows[5], caller, 0) != 4:
+            raise HarnessError(f'{route}: lock not cleared for next tx after guarded rollback')
+        if rows[6]['status'] != 'revert' or slot_word(rows[6], caller, 0) != 4:
+            raise HarnessError(f'{route}: reverting hook did not roll back')
+    if (negative_observations['source'][0]['data'] != word(2)
+            or negative_observations['model'][0]['data'] != word(1)):
+        raise HarnessError('negative control: transient lock re-entry without callback went undetected')
+
+
 SPECS = {
     'ReentrantCallbackFixture': {
         'fixture': FIXTURE,
@@ -525,6 +625,16 @@ SPECS = {
         'plan': try_clause_txs,
         'negative_prefix': 1,
         'check': try_clause_check,
+    },
+    'TransientReentrantGuard': {
+        'fixture': Path('Contracts/SolidityImportSmoke/TransientReentrantGuard.sol'),
+        'driver': Path('Contracts/SolidityImportSmoke/TransientReentrantGuardModel.lean'),
+        'anchor': TRANSIENT_GUARD_ANCHOR,
+        'hooks': transient_guard_hooks,
+        'hook_count': 5,
+        'plan': transient_guard_txs,
+        'negative_prefix': 1,
+        'check': transient_guard_check,
     },
 }
 
