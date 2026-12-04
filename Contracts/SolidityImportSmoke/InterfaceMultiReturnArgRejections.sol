@@ -3,6 +3,7 @@ pragma solidity 0.8.34;
 
 interface IMultiArgTarget {
     function pair(uint256 a, uint256 b) external view returns (uint256, bool);
+    function ping() external;
 }
 
 interface IScalarProbe {
@@ -15,6 +16,8 @@ contract InterfaceMultiReturnArgRejections {
     error SecondBad();
 
     uint256 internal counter;
+    bool internal lastOk;
+    mapping(uint256 => uint256) internal vals;
 
     function _bump() internal returns (uint256) {
         counter += 1;
@@ -57,5 +60,34 @@ contract InterfaceMultiReturnArgRejections {
         returns (uint256)
     {
         return IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)});
+    }
+
+    function condComputedKeyTarget(bool alt, uint256 idx, address srcA, address srcB, uint256 a, uint256 b)
+        external
+    {
+        (vals[idx + 1], lastOk) = alt ? IMultiArgTarget(srcA).pair(a, b) : IMultiArgTarget(srcB).pair(b, a);
+    }
+
+    function condDiscardedTuple(bool alt, address srcA, address srcB, uint256 a, uint256 b)
+        external
+        view
+        returns (uint256)
+    {
+        alt ? IMultiArgTarget(srcA).pair(a, b) : IMultiArgTarget(srcB).pair(b, a);
+        return 7;
+    }
+
+    function condVoidDiscarded(bool alt, address srcA, address srcB) external {
+        alt ? IMultiArgTarget(srcA).ping() : IMultiArgTarget(srcB).ping();
+    }
+
+    function condReorderedRevertingNamedArgs(bool alt, address srcA, address srcB, uint256 a, uint256 b)
+        external
+        view
+        returns (uint256, bool)
+    {
+        return alt
+            ? IMultiArgTarget(srcA).pair(a, b)
+            : IMultiArgTarget(srcB).pair({b: _checkSecond(b), a: _checkFirst(a)});
     }
 }

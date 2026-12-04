@@ -29,6 +29,11 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function readTierStatus(address,uint256)
   function readNamedQuote(address,uint256,uint256,address)
   function probeNamedViaHelper(uint256,uint256,uint256,address)
+  function selectStatusDirect(bool,address)
+  function selectStatusAssign(bool,address,address)
+  function selectStatusStructAssign(bool,address,address)
+  function selectStatusElided(bool,address,address)
+  function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
 
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
