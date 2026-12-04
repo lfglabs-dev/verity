@@ -5,7 +5,8 @@ interaction: `SyntheticPostCallWrite` reads and writes storage, runs follow-up c
 calls, checks `require` over storage, loops over a closed call + write, reads
 `address(this).balance`, and runs a typed `view` call after a typed void interface call;
 `SyntheticCallbackTransfer` subtracts from and adds to storage after an optional-bool
-low-level `CALL`; and `SyntheticPostCallEvent` logs after a typed void call and reads and
+low-level `CALL` (`transferOut`, and the pull-then-account `depositPull`); and
+`SyntheticPostCallEvent` logs after a typed void call and reads and
 writes storage in both clauses of a `try`. Each contract runs its own A/B/C sequence
 against the recording call responders (every response shape, success and failure; each
 writes its own storage on every answered call), one account without code and the sender
@@ -118,17 +119,25 @@ def callback_transfer(count, seed, caller, responders):
         plan.add('transferOut(address,address,uint256)', ['address', 'address', 'uint256'],
                  [token, RECEIVER, 1 + index])
         plan.add('read(address)', ['address'], [RECEIVER])
+        # Pull-then-account: the token's answer, then `credit[msg.sender]` and `transfers`.
+        plan.add('depositPull(address,uint256)', ['address', 'uint256'], [token, 2 + index])
+        plan.add('read(address)', ['address'], [SENDER])
+    # `credit[msg.sender] += amount` overflows after a successful pull.
+    plan.add('depositPull(address,uint256)', ['address', 'uint256'], [plan.targets[0], 2 ** 256 - 1])
     # More than the credit: the pre-call check fails before any interaction.
     plan.add('transferOut(address,address,uint256)', ['address', 'address', 'uint256'],
              [plan.targets[0], SENDER, 1])
     while len(plan.calls) < count:
-        choice = rng.randrange(4)
+        choice = rng.randrange(5)
         holder = rng.choice(holders)
         if choice == 0:
             plan.add('deposit(address,uint256)', ['address', 'uint256'], [holder, amounts(rng)])
         elif choice in (1, 2):
             plan.add('transferOut(address,address,uint256)', ['address', 'address', 'uint256'],
                      [rng.choice(plan.targets), holder, rng.choice([0, 1, 3, 50, rng.getrandbits(12)])])
+        elif choice == 3:
+            plan.add('depositPull(address,uint256)', ['address', 'uint256'],
+                     [rng.choice(plan.targets), amounts(rng)])
         else:
             plan.add('read(address)', ['address'], [holder])
     return plan.calls
