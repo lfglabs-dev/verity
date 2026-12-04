@@ -17274,22 +17274,29 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
       failAt j "typed interface staticcall parameters must be address, uint256, bytes32 or bool"
   unless args.size == params.size do
     failAt j "typed interface staticcall argument count differs from its declaration"
-  -- One narrow unsigned word `uint8` .. `uint248` (#2914): solc reverts with no data unless
-  -- the word is below `2^N`, so on success the raw word is already the value.
+  -- One narrow unsigned (`uint8`..`uint248`) or signed (`int8`..`int248`) word (#2914):
+  -- under ABI coder v2, solc reverts with no data unless the word is canonical (below `2^N`
+  -- for `uintN`, sign-extended from `N` bits for `intN`), also when discarded; on success
+  -- the raw word is already the value. Under ABI coder v1, legacy cleans narrow words
+  -- instead of reverting, so `int8`..`int248` stays rejected there.
   let isNarrowUnsignedReturn := returnTypes.size == 1 &&
     (returnTypes[0]!).startsWith "uint" && (bitsOf (returnTypes[0]!)).any (· < 256)
-  let isSupportedExtraReturn := returnTypes == #["address"] || isNarrowUnsignedReturn
+  let isNarrowSignedReturn := returnTypes.size == 1 && !env.abiCoderV1 &&
+    (signedBitsOf (returnTypes[0]!)).any (· < 256)
+  let isSupportedExtraReturn :=
+    returnTypes == #["address"] || isNarrowUnsignedReturn || isNarrowSignedReturn
   let returnType := returnTypes.getD 0 "uint256"
   unless isSupportedExtraReturn || isNonpayableCallback do
     unless returnTypes.size == 1 && ["uint256", "int256", "bytes32", "bytes4", "bool"].contains returnType do
-      failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address"
+      failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes32, bytes4, bool or address"
   -- All three transports deliver the first complete return word. solc's ABI decoder
-  -- validates `bytes4`, `address` and `uint8`..`uint248` words (dirty padding reverts with
-  -- no data) even when the value is discarded; on success the raw word is already the value.
+  -- validates `bytes4`, `address`, `uint8`..`uint248` and `int8`..`int248` words (dirty
+  -- padding or wrong sign extension reverts with no data) even when the value is discarded;
+  -- on success the raw word is already the value.
   let decoded (pre : Array Stmt) (result : String) : Val :=
     let word := Expr.localVar result
     let guard := if returnType == "bytes4" || isSupportedExtraReturn then
-      abiDecodeScalarGuard? returnType none word else none
+      (callWordReturnGuard? returnType none word).getD none else none
     -- The call route checks its word as solc does; `bytesBoolModule` already rejects a `bool`
     -- word above 1.
     let guard := if !isNonpayableCallback then guard

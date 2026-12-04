@@ -38,6 +38,8 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceS
   function discardedSmall(address)
   function rateWord(address)
   function discardedRate(address)
+  function signedDeltaWord(address)
+  function discardedSignedDelta(address)
 
 solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceStaticCallTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -63,6 +65,8 @@ solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceS
   function discardedSmall(address)
   function rateWord(address)
   function discardedRate(address)
+  function signedDeltaWord(address)
+  function discardedSignedDelta(address)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "InterfaceStaticCallOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -88,6 +92,8 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "InterfaceStati
   function discardedSmall(address)
   function rateWord(address)
   function discardedRate(address)
+  function signedDeltaWord(address)
+  function discardedSignedDelta(address)
 
 solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "InterfaceStaticCallTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -113,6 +119,8 @@ solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "InterfaceStati
   function discardedSmall(address)
   function rateWord(address)
   function discardedRate(address)
+  function signedDeltaWord(address)
+  function discardedSignedDelta(address)
 
 /-- Oracle mock that returns 5. -/
 private def feedFive : Nat := 0x5fbdb2315678afecb367f032d93f642f64180aa3
@@ -134,6 +142,10 @@ private def feedFold : Nat := 0xa513e6e4b8f2a923d98304ec87f64353c4d5c853
 private def feedShort : Nat := 0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6
 /-- Oracle mock that returns the address of `feedFive`. -/
 private def feedSelf : Nat := 0x8a791620dd6260079bf849dc5567adc3f2fdc318
+/-- Oracle mock that returns `-128` (`2^256 - 128`, smallest canonical `int8`). -/
+private def feedNeg128 : Nat := 0x610178da211fef7d417bc0e6fed39f05609ad788
+/-- Oracle mock that returns `128` (malformed `int8`: positive without sign extension). -/
+private def feedDirtyInt8 : Nat := 0xb7f8bc63bbcad18155201308c8f3540b07f84f5e
 
 /-- Mock accounts as deployed on Anvil: address, value, failure flag, response length, mask. -/
 private def oracles : List (Nat × Nat × Nat × Nat × Nat) := [
@@ -146,7 +158,9 @@ private def oracles : List (Nat × Nat × Nat × Nat × Nat) := [
   (feedOne, 1, 0, 32, 0),
   (feedFold, 0, 0, 32, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff),
   (feedShort, 5, 0, 31, 0),
-  (feedSelf, 0x5fbdb2315678afecb367f032d93f642f64180aa3, 0, 32, 0)
+  (feedSelf, 0x5fbdb2315678afecb367f032d93f642f64180aa3, 0, 32, 0),
+  (feedNeg128, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80, 0, 32, 0),
+  (feedDirtyInt8, 128, 0, 32, 0)
 ]
 
 /-- The code-less account of the campaign. -/
@@ -246,6 +260,10 @@ private def agrees (model : CompilationModel) (name : String) :
 #guard sameBody oneIr.model twoIr.model "rateWord"
 #guard sameBody oneLegacy.model twoLegacy.model "discardedRate"
 #guard sameBody oneIr.model twoIr.model "discardedRate"
+#guard sameBody oneLegacy.model twoLegacy.model "signedDeltaWord"
+#guard sameBody oneIr.model twoIr.model "signedDeltaWord"
+#guard sameBody oneLegacy.model twoLegacy.model "discardedSignedDelta"
+#guard sameBody oneIr.model twoIr.model "discardedSignedDelta"
 
 /-- `peerQuote` on Anvil, legacy. -/
 private def peerQuoteLegacy : List (List Nat × Outcome) := [
@@ -504,6 +522,31 @@ private def discardedRateLegacy : List (List Nat × Outcome) := [
 #guard !discardedRateLegacy.isEmpty && discardedRateLegacy.all (agrees oneLegacy.model "discardedRate")
 #guard !discardedRateLegacy.isEmpty && discardedRateLegacy.all (agrees twoLegacy.model "discardedRate")
 
+/-- `signedDeltaWord` (`int8` return, #2914) on Anvil, legacy: a word not sign-extended from 8 bits
+reverts with no data, so `5` and `-128` are clean while `128` and `300` revert. -/
+private def signedDeltaWordLegacy : List (List Nat × Outcome) := [
+  ([feedNeg128], .ok 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80),
+  ([feedDirtyInt8], .revert ""),
+  ([feedDirtyU8], .revert ""),
+  ([feedFive], .ok 5),
+  ([feedFail], .revert "000000000000000000000000000000000000000000000000000000000000000b"),
+  ([feedShort], .revert ""),
+  ([emptyAccount], .revert "")]
+#guard !signedDeltaWordLegacy.isEmpty && signedDeltaWordLegacy.all (agrees oneLegacy.model "signedDeltaWord")
+#guard !signedDeltaWordLegacy.isEmpty && signedDeltaWordLegacy.all (agrees twoLegacy.model "signedDeltaWord")
+
+/-- `discardedSignedDelta` on Anvil, legacy: the discarded `int8` word is still validated. -/
+private def discardedSignedDeltaLegacy : List (List Nat × Outcome) := [
+  ([feedNeg128], .ok 1),
+  ([feedDirtyInt8], .revert ""),
+  ([feedDirtyU8], .revert ""),
+  ([feedFive], .ok 1),
+  ([feedFail], .revert "000000000000000000000000000000000000000000000000000000000000000b"),
+  ([feedShort], .revert ""),
+  ([emptyAccount], .revert "")]
+#guard !discardedSignedDeltaLegacy.isEmpty && discardedSignedDeltaLegacy.all (agrees oneLegacy.model "discardedSignedDelta")
+#guard !discardedSignedDeltaLegacy.isEmpty && discardedSignedDeltaLegacy.all (agrees twoLegacy.model "discardedSignedDelta")
+
 /-- `peerQuote` on Anvil, ir. -/
 private def peerQuoteIr : List (List Nat × Outcome) := [
   ([feedFive, feedOne], .ok 5),
@@ -760,5 +803,30 @@ private def discardedRateIr : List (List Nat × Outcome) := [
   ([emptyAccount], .revert "")]
 #guard !discardedRateIr.isEmpty && discardedRateIr.all (agrees oneIr.model "discardedRate")
 #guard !discardedRateIr.isEmpty && discardedRateIr.all (agrees twoIr.model "discardedRate")
+
+/-- `signedDeltaWord` (`int8` return, #2914) on Anvil, ir: a word not sign-extended from 8 bits
+reverts with no data, so `5` and `-128` are clean while `128` and `300` revert. -/
+private def signedDeltaWordIr : List (List Nat × Outcome) := [
+  ([feedNeg128], .ok 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff80),
+  ([feedDirtyInt8], .revert ""),
+  ([feedDirtyU8], .revert ""),
+  ([feedFive], .ok 5),
+  ([feedFail], .revert "000000000000000000000000000000000000000000000000000000000000000b"),
+  ([feedShort], .revert ""),
+  ([emptyAccount], .revert "")]
+#guard !signedDeltaWordIr.isEmpty && signedDeltaWordIr.all (agrees oneIr.model "signedDeltaWord")
+#guard !signedDeltaWordIr.isEmpty && signedDeltaWordIr.all (agrees twoIr.model "signedDeltaWord")
+
+/-- `discardedSignedDelta` on Anvil, ir: the discarded `int8` word is still validated. -/
+private def discardedSignedDeltaIr : List (List Nat × Outcome) := [
+  ([feedNeg128], .ok 1),
+  ([feedDirtyInt8], .revert ""),
+  ([feedDirtyU8], .revert ""),
+  ([feedFive], .ok 1),
+  ([feedFail], .revert "000000000000000000000000000000000000000000000000000000000000000b"),
+  ([feedShort], .revert ""),
+  ([emptyAccount], .revert "")]
+#guard !discardedSignedDeltaIr.isEmpty && discardedSignedDeltaIr.all (agrees oneIr.model "discardedSignedDelta")
+#guard !discardedSignedDeltaIr.isEmpty && discardedSignedDeltaIr.all (agrees twoIr.model "discardedSignedDelta")
 
 end SolidityImportSmoke.InterfaceStaticCallStateCountChecks

@@ -8,6 +8,7 @@ interface IWordFeed {
     function owner() external view returns (address);
     function small() external view returns (uint8);
     function rate() external view returns (uint16);
+    function delta() external view returns (int8);
     function allowed(address account) external view returns (bool);
 }
 
@@ -76,6 +77,18 @@ contract InterfaceStaticCallTwoSlots {
 
     function discardedRate(address feed) external returns (uint256) {
         IWordFeed(feed).rate();
+        stored[0] = 1;
+        return 1;
+    }
+
+    function signedDeltaWord(address feed) external returns (uint256) {
+        int8 d = IWordFeed(feed).delta();
+        stored[0] = 1;
+        return uint256(int256(d));
+    }
+
+    function discardedSignedDelta(address feed) external returns (uint256) {
+        IWordFeed(feed).delta();
         stored[0] = 1;
         return 1;
     }

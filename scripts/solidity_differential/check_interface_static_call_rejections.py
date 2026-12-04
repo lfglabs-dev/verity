@@ -19,7 +19,7 @@ MESSAGES = {
     'key-order': 'typed interface staticcall in an assignment to an array element or computed key '
                  'is unsupported: solc evaluates the right-hand side first',
     'non-view': 'typed interface calls to non-view functions are outside this slice',
-    'return': 'typed interface staticcall must return exactly one uint256, uint8..uint248, int256, bytes32, bytes4, bool or address',
+    'return': 'typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes32, bytes4, bool or address',
     'tuple-return': 'typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, bytes32, bytes4, bool or address',
     'receiver': 'typed interface call receiver must be an explicit interface conversion of an address',
     'external': 'external contract calls are outside this slice',
@@ -76,11 +76,19 @@ CASES = [
     ('uint248-discarded',
      'interface IPriceOracle {\n    function price() external view returns (uint248);\n}\n', '',
      'IPriceOracle(oracle).price(); return 1;', None),
-    # Signed narrow, fixed-bytes and enum words keep the located rejection.
+    # One narrow signed word (#2914): under ABI coder v2 solc reverts with no data unless
+    # the word is sign-extended from N bits, also when discarded.
     ('narrow-return',
      'interface IPriceOracle {\n    function price() external view returns (int128);\n}\n', '',
+     'int128 v = IPriceOracle(oracle).price(); return uint256(int256(v));', None),
+    ('int8-discarded',
+     'interface IPriceOracle {\n    function price() external view returns (int8);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;', None),
+    ('int128-coder-v1',
+     'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (int128);\n}\n', '',
      'int128 v = IPriceOracle(oracle).price(); return uint256(int256(v));',
      ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'return')),
+    # Fixed-bytes (other than bytes4/bytes32) and enum words keep the located rejection.
     ('bytes2-return',
      'interface IPriceOracle {\n    function price() external view returns (bytes2);\n}\n', '',
      'bytes2 v = IPriceOracle(oracle).price(); return uint256(uint16(v));',
