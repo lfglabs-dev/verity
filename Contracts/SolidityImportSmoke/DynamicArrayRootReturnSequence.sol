@@ -13,9 +13,21 @@ library LocalGuard {
     }
 }
 
+library LocalBitmap {
+    function mark(mapping(int16 => uint256) storage self, int24 tick, int24 tickSpacing) internal {
+        require(tickSpacing > 0, "bitmap");
+        self[int16(tick >> 8)] |= uint256(1) << uint8(uint24(tick) & 0xff);
+    }
+}
+
 contract SequenceFixture {
+    struct BitmapState {
+        mapping(int16 => uint256) bits;
+    }
+
     address[] private members;
     uint256 private total;
+    BitmapState private bitmapState;
 
     function change(uint256 x) external returns (address[] memory added, uint256[] memory amounts) {
         uint256 n = x % 4;
@@ -53,6 +65,10 @@ contract SequenceFixture {
         total ^= x;
         LocalGuard.validate(address(0), address(0), x);
         checkLocal(address(uint160(x == 2 ? 1 : 0)), abi.encodeWithSelector(IWordProbe.probe.selector));
+        int24 tick = int24(int256(x % 600)) - 300;
+        int24 spacing = x == 4 ? int24(0) : int24(int256((x % 5) + 1));
+        LocalBitmap.mark(bitmapState.bits, tick, spacing);
+        total ^= bitmapState.bits[int16(tick >> 8)];
         if (x != 0) {
             flag = true;
             bytes memory packed = abi.encodePacked(uint8(x), total);
