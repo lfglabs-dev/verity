@@ -2263,6 +2263,9 @@ DYNAMIC_ARRAY_ROOT_RETURN_UNNAMED = {
         'library LocalGuard {': 'library CurrencyLibrary {',
         'function validate(': 'function transfer(',
         'LocalGuard.validate(': 'CurrencyLibrary.transfer(',
+        'library LocalBitmap {': 'library TickBitmap {',
+        'function mark(': 'function flipTick(',
+        'LocalBitmap.mark(': 'TickBitmap.flipTick(',
         'function checkLocal(': 'function _callOptionalReturn(',
         '        checkLocal(': '        _callOptionalReturn(',
         'function run(uint256 v) external returns (bool ok, bytes memory data) {':
