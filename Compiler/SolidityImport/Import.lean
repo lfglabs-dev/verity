@@ -32543,8 +32543,8 @@ def importSlice
               proofStatus := .unchecked }] else []) ++
             (if postCallState then [{
               name := "solidity_post_call_state_access"
-              obligation := "Storage reads, storage writes or logs follow a closed value-free " ++
-                "low-level CALL, and every external interaction is a closed transport. Denote " ++
+              obligation := "Storage reads, balance reads, storage writes or logs follow a closed " ++
+                "CALL, and every external interaction is a closed transport. Denote " ++
                 "runs them against the world the callee's response committed, which an " ++
                 "unconstrained adversary chooses freely, including by re-entering any " ++
                 "entrypoint, so the model assumes nothing about the callee. The source has no " ++
