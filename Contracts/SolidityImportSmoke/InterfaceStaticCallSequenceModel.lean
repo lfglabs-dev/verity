@@ -17,6 +17,8 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceSt
   function sum(address,address)
   function capped(address,uint16)
   function checkNarrow(address,uint256)
+  function signedDelta(address,int8)
+  function checkSignedNarrow(address,uint256)
   function stored()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := ⟨fun _ _ => 0, fun _ _ _ => 0⟩

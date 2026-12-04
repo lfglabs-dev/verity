@@ -10,6 +10,11 @@ interface INarrowPriceOracle {
     function price() external view returns (uint16);
 }
 
+// Same selector as `IPriceOracle.price`, decoded as one narrow signed word (#2914).
+interface ISignedPriceOracle {
+    function price() external view returns (int8);
+}
+
 contract InterfaceStaticCallFixture {
     uint256 private saved;
     uint256 private observed;
@@ -61,6 +66,19 @@ contract InterfaceStaticCallFixture {
     function checkNarrow(address oracle, uint256 next) external returns (uint256) {
         saved = next;
         INarrowPriceOracle(oracle).price();
+        return next;
+    }
+
+    function signedDelta(address oracle, int8 offset) external returns (uint256) {
+        int8 delta = ISignedPriceOracle(oracle).price();
+        int8 shifted = delta + offset;
+        observed = uint256(int256(shifted));
+        return observed;
+    }
+
+    function checkSignedNarrow(address oracle, uint256 next) external returns (uint256) {
+        saved = next;
+        ISignedPriceOracle(oracle).price();
         return next;
     }
 

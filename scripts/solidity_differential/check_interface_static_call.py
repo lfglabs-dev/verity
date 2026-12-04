@@ -47,13 +47,18 @@ ORACLES = [
     # (whose increment overflows) and the smallest dirty one.
     (0xffff, False, 32, EXPECTED, 4),
     (0x10000, False, 64, EXPECTED, 4),
+    # `int8` boundary words for `ISignedPriceOracle` (#2914): smallest clean `-128`,
+    # largest negative dirty `-129`, and smallest positive dirty `128`.
+    ((1 << 256) - 128, False, 32, EXPECTED, 4),
+    ((1 << 256) - 129, False, 32, EXPECTED, 4),
+    (128, False, 32, EXPECTED, 4),
 ]
 EMPTY = '0x' + '00' * 19 + '77'
 SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
             'metadata': {'bytecodeHash': 'none'}}
 ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "InterfaceStaticCallSequence.sol"'
-# Seven calls per target in the deterministic prefix, the ten helper pairs and `stored()`.
-MINIMUM_TRANSACTIONS = 7 * (len(ORACLES) + 1) + 11
+# Ten calls per target in the deterministic prefix, the ten helper pairs and `stored()`.
+MINIMUM_TRANSACTIONS = 10 * (len(ORACLES) + 1) + 11
 
 
 def address(nonce):
@@ -77,7 +82,7 @@ def transactions_for(count, seed, caller, oracles):
         index = len(calls)
         selector = keccak(text=function)[:4].hex()
         name = function[:function.index('(')]
-        words = [int(v, 16) if isinstance(v, str) else int(v) for v in values]
+        words = [int(v, 16) if isinstance(v, str) else int(v) % (1 << 256) for v in values]
         calls.append({'id': str(index), 'function': name, 'args': words, 'sender': SENDER,
                       'target': caller, 'data': '0x' + selector + encode(types, values).hex(),
                       'value': '0x0', 'timestamp': 1000000100 + index,
@@ -93,12 +98,15 @@ def transactions_for(count, seed, caller, oracles):
         add('capped(address,uint16)', ['address', 'uint16'], [target, 1000])
         add('capped(address,uint16)', ['address', 'uint16'], [target, 0xffff])
         add('checkNarrow(address,uint256)', ['address', 'uint256'], [target, len(calls) + 1])
+        add('signedDelta(address,int8)', ['address', 'int8'], [target, 1])
+        add('signedDelta(address,int8)', ['address', 'int8'], [target, -1])
+        add('checkSignedNarrow(address,uint256)', ['address', 'uint256'], [target, len(calls) + 1])
     for first, second in [(0, 1), (1, 1), (4, 6), (6, 4), (0, 2), (2, 0), (5, 3), (9, 9),
                           (0, len(oracles)), (7, 8)]:
         add('sum(address,address)', ['address', 'address'], [targets[first], targets[second]])
     add('stored()', [], [])
     while len(calls) < count:
-        choice = rng.randrange(8)
+        choice = rng.randrange(10)
         target = rng.choice(targets)
         if choice == 0:
             add('read(address)', ['address'], [target])
@@ -114,6 +122,10 @@ def transactions_for(count, seed, caller, oracles):
             add('capped(address,uint16)', ['address', 'uint16'], [target, rng.getrandbits(16)])
         elif choice == 7:
             add('checkNarrow(address,uint256)', ['address', 'uint256'], [target, rng.getrandbits(256)])
+        elif choice == 8:
+            add('signedDelta(address,int8)', ['address', 'int8'], [target, rng.randint(-128, 127)])
+        elif choice == 9:
+            add('checkSignedNarrow(address,uint256)', ['address', 'uint256'], [target, rng.getrandbits(256)])
         else:
             add('stored()', [], [])
     return calls
@@ -236,7 +248,7 @@ def main():
         write_json(output / 'completed.json', completed)
     write_json(output / 'summary.json', {'passed': True, 'variants': completed,
         'transactions': args.transactions, 'seed': args.seed,
-        'scope': 'imported typed-interface uint256 and uint16 staticcalls: source EVM / Denote / compiled model'})
+        'scope': 'imported typed-interface uint256, uint16 and int8 staticcalls: source EVM / Denote / compiled model'})
     print(f'interface staticcall variants agree: {output}')
 
 
