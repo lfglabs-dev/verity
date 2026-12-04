@@ -270,6 +270,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-memory-value-call",
     "yul-narrow-result",
     "yul-scratch-keccak",
+    "yul-scratch-keccak-legacy",
+    "yul-scratch-position-key",
 )
 
 

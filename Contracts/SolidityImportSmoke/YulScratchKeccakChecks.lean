@@ -19,6 +19,7 @@ solidity_import scratchIr from "Contracts/SolidityImportSmoke"
   function hashSwitchAllPaths(uint256, bytes32, bytes32, bytes32)
   function hashConstantStrideAndEmpty(bytes32, bytes32)
   function hashThenHighLevelAlloc(bytes32, bytes32, bytes)
+  function hashPreservingLiveBuffer(bytes32, uint256, bool)
 
 solidity_import scratchLegacy from "Contracts/SolidityImportSmoke"
   entry "YulScratchKeccak.sol"
@@ -30,6 +31,7 @@ solidity_import scratchLegacy from "Contracts/SolidityImportSmoke"
   function hashSwitchAllPaths(uint256, bytes32, bytes32, bytes32)
   function hashConstantStrideAndEmpty(bytes32, bytes32)
   function hashThenHighLevelAlloc(bytes32, bytes32, bytes)
+  function hashPreservingLiveBuffer(bytes32, uint256, bool)
 
 example := scratchIr.covered
 example := scratchLegacy.covered
@@ -288,5 +290,17 @@ solidity_import rejMixedWithBumpingArena from "Contracts/SolidityImportSmoke"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract YulScratchKeccakRejections
   function mixedWithBumpingArena(bytes32)
+
+/--
+error: YulScratchKeccakRejections.sol:220:20: YulFunctionCall: [solidity-import:unsupported] Yul scratch keccak256 range [12, 70) reads unwritten bytes above mload(0x40)
+closure: YulScratchKeccakRejections.incompletePackedKeyScratch
+keccak256(add(fmp, 0x0c), 0x3a)
+-/
+#guard_msgs in
+solidity_import rejIncompletePackedKeyScratch from "Contracts/SolidityImportSmoke"
+  entry "YulScratchKeccakRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulScratchKeccakRejections
+  function incompletePackedKeyScratch(address, int24, bytes32)
 
 end SolidityImportSmoke.YulScratchKeccakChecks

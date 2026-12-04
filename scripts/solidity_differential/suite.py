@@ -493,15 +493,23 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             332, 5, 6, 5, 7, 263, 335, 2 ** 256 - 1]),
         '--output', str(output / 'multi-return-buffers')]))
     # Statically bounded, non-bumping inline-assembly scratch write+keccak (`let m := mload(0x40)`
-    # without modifying `0x40`): 6 cases across x % 6 (5-word hash, multi-return string buffers
+    # without modifying `0x40`): 7 cases across x % 7 (5-word hash, multi-return string buffers
     # before scratch hash, unaligned overlapping + chained keccak, switch-with-default all-arms
-    # intersection, constant stride + empty keccak, and high-level abi.encode/new bytes after).
-    checks.append(('yul-scratch-keccak', ['-m', 'solidity_differential.check_stateful',
-        '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchKeccakSequence.sol',
-        '--model-driver', 'Contracts/SolidityImportSmoke/YulScratchKeccakSequenceModel.lean',
-        '--transactions', str(max(32, transactions)), '--seed', str(seed),
-        '--change-prefix', *map(str, [0, 1, 7, 2, 8, 3, 9, 15, 4, 5, 11, 17, 23, 29, 2 ** 256 - 1]),
-        '--output', str(output / 'yul-scratch-keccak')]))
+    # intersection, constant stride + empty keccak, high-level abi.encode/new bytes after, and
+    # live high-level bytes/string buffers allocated before and read after) across solc 0.8.34
+    # via-IR and legacy (`--no-via-ir`), plus packed 58-byte scratch position-key liquidity updates.
+    for check, model_driver, extra in (
+            ('yul-scratch-keccak', 'YulScratchKeccakSequenceModel', []),
+            ('yul-scratch-keccak-legacy', 'YulScratchKeccakLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchKeccakSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [0, 1, 8, 2, 9, 3, 10, 17, 4, 5, 12, 6, 13, 20, 27, 2 ** 256 - 1]),
+            '--output', str(output / check)]))
+    checks.append(('yul-scratch-position-key', ['-m', 'solidity_differential.check_yul_scratch_position_key',
+        '--transactions', str(capped('check_yul_scratch_position_key', transactions, 24)),
+        '--seed', str(seed), '--output', str(output / 'yul-scratch-position-key')]))
     # Narrow `T[] calldata` arrays copied to memory (returned as `T[] memory`, passed to a memory
     # helper) with clean and out-of-range elements (check_stateful's NARROW_COPY_CALLS prefix).
     # The 0.8.34 fixture runs via-IR (the copy reverts); its solc 0.8.10 twin runs the legacy
