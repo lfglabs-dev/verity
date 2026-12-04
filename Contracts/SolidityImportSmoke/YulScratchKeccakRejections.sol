@@ -206,4 +206,19 @@ contract YulScratchKeccakRejections {
             digest := keccak256(m, 0x20)
         }
     }
+
+    function incompletePackedKeyScratch(address owner, int24 tickLower, bytes32 salt)
+        external
+        pure
+        returns (bytes32 key)
+    {
+        assembly ("memory-safe") {
+            let fmp := mload(0x40)
+            mstore(add(fmp, 0x26), salt)
+            mstore(add(fmp, 0x03), tickLower)
+            mstore(fmp, owner)
+            key := keccak256(add(fmp, 0x0c), 0x3a)
+            mstore(add(fmp, 0x40), 0)
+        }
+    }
 }

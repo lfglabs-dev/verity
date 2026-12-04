@@ -18,25 +18,24 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "UniswapV4Ty
   function exttload(bytes32)
   function setPoolFee(PoolKey, uint24)
   function accountPoolBalanceDelta(PoolKey, int128, int128)
+  function recordPositionLiquidity(int24, int24, bytes32, uint256)
+  function positions(bytes32)
 def model : CompilationModel := imported.model
 
 /-
-`recordPositionLiquidity` hashes its position key in a helper whose inline assembly reads
-the free-memory pointer (`mload(0x40)`) to use it as an allocation base. A free-pointer read is
-admitted only to restore the pointer or place a bubbled revert, so the function is a located
-rejection. It used to import only through a name-keyed shim that replaced the
-helper body with `keccak256(abi.encode(..))` (128 bytes instead of the 58 packed bytes).
+`recordPositionLiquidity` hashes its 58-byte packed position key in `PositionSlice.calculatePositionKey`
+via a statically bounded, non-bumping scratch write+`keccak256` block at `mload(0x40)` without
+modifying `0x40` and with every byte in `[0x0c, 0x46)` written before `keccak256(add(fmp, 0x0c), 0x3a)`.
+Strict import admits it with exact memory effects (no shim); incomplete scratch initialization
+remains rejected (see `YulScratchKeccakChecks`).
 -/
-/--
-error: UniswapV4TypesAndTransientSequence.sol:114:24: YulFunctionCall: [solidity-import:unsupported] Yul reads of the free-memory pointer may only restore it or place a bubbled revert
-closure: SequenceFixture.recordPositionLiquidity -> PositionSlice.calculatePositionKey
-mload(0x40)
--/
-#guard_msgs in
 solidity_import positionKeyHelper from "Contracts/SolidityImportSmoke" entry "UniswapV4TypesAndTransientSequence.sol"
   using { solc := "0.8.26+commit.8a97fa7a", evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
   contract SequenceFixture
   function recordPositionLiquidity(int24, int24, bytes32, uint256)
+
+example := positionKeyHelper.covered
+#guard positionKeyHelper.report.functions.all (·.denoteCovered)
 -- Mapping slots use the actual Keccak oracle shared with differential execution.
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end SolidityImportSmoke.UniswapV4TypesAndTransientSequenceModel
