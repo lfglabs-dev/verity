@@ -19,6 +19,14 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "RawSlotTwoD
   function deleteGridEntry(uint256,uint256)
   function rawGridWords(uint256,uint256)
   function rawAccountWords(address,uint256)
+  function readGridAmountOnly(uint256,uint256)
+  function guardedBump(uint256,uint256,uint128,uint64)
+  function writeLane(uint256,uint8)
+  function readLane(uint256)
+  function setBitmapBit(uint256,uint8)
+  function writeWideAndTail(uint256,uint256,uint32)
+  function writeConfig(uint32,address,uint8,uint64)
+  function rawAfterWideSlot()
 
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

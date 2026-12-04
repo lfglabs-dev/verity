@@ -12,6 +12,12 @@ solidity_profile rawSlotProfile where
   optimizerRuns := some 466
   bytecodeHash := "none"
 
+solidity_profile rawSlotLegacyProfile where
+  evmVersion := "osaka"
+  viaIR := false
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "RawSlotTwoDimStructMapping.sol"
   using rawSlotProfile
   contract RawSlotTwoDimStructMapping
@@ -23,9 +29,39 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "RawSlotTwoD
   function deleteGridEntry(uint256,uint256)
   function rawGridWords(uint256,uint256)
   function rawAccountWords(address,uint256)
+  function readGridAmountOnly(uint256,uint256)
+  function guardedBump(uint256,uint256,uint128,uint64)
+  function writeLane(uint256,uint8)
+  function readLane(uint256)
+  function setBitmapBit(uint256,uint8)
+  function writeWideAndTail(uint256,uint256,uint32)
+  function writeConfig(uint32,address,uint8,uint64)
+  function rawAfterWideSlot()
 
-#guard imported.report.functions.length == 8
+solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "RawSlotTwoDimStructMapping.sol"
+  using rawSlotLegacyProfile
+  contract RawSlotTwoDimStructMapping
+  function writeDirectGrid(uint256,uint256,uint128,uint64,uint8,bool,address,uint96)
+  function readDirectGrid(uint256,uint256)
+  function updateViaPointer(uint256,uint256,uint128,uint64,bool)
+  function writeAndReadAccount(address,uint256,uint128,uint8,address,uint96)
+  function readRowHelper(uint256,uint256)
+  function deleteGridEntry(uint256,uint256)
+  function rawGridWords(uint256,uint256)
+  function rawAccountWords(address,uint256)
+  function readGridAmountOnly(uint256,uint256)
+  function guardedBump(uint256,uint256,uint128,uint64)
+  function writeLane(uint256,uint8)
+  function readLane(uint256)
+  function setBitmapBit(uint256,uint8)
+  function writeWideAndTail(uint256,uint256,uint32)
+  function writeConfig(uint32,address,uint8,uint64)
+  function rawAfterWideSlot()
+
+#guard imported.report.functions.length == 16
 #guard imported.report.functions.all (·.denoteCovered)
+#guard importedLegacy.report.functions.length == 16
+#guard importedLegacy.report.functions.all (·.denoteCovered)
 
 private def oracle := SolidityImport.Differential.oracle
 
@@ -113,5 +149,82 @@ private def entryWord1 (owner cap : Nat) : Nat :=
 #guard runSeq [
     ("writeDirectGrid", [1, 2, 10, 20, 3, 0, 0x1, 1])
   ] == some (false, some (panicBytes 0x21), [])
+
+-- Guarded storage-pointer helper over 2D struct mapping: succeeds when owner != 0.
+#guard runSeq [
+    ("writeDirectGrid", [7, 8, 50, 10, 1, 0, 0xbeef, 99]),
+    ("guardedBump", [7, 8, 25, 30])
+  ] == some (true, none, [75, 30])
+
+-- Packed narrow fixed-size array across both words and Panic(0x32) out of range.
+#guard runSeq [
+    ("writeLane", [0, 0xaa]),
+    ("writeLane", [33, 0xbb]),
+    ("readLane", [0])
+  ] == some (true, none, [0xaa])
+
+#guard runSeq [
+    ("writeLane", [34, 1])
+  ] == some (false, some (panicBytes 0x32), [])
+
+-- Nested bitmap fixed-size array and Panic(0x32) out of range.
+#guard runSeq [
+    ("setBitmapBit", [3, 5])
+  ] == some (true, none, [32])
+
+#guard runSeq [
+    ("setBitmapBit", [4, 0])
+  ] == some (false, some (panicBytes 0x32), [])
+
+-- Huge non-enumerated array + exact raw slot arithmetic past uint256[600000000].
+#guard runSeq [
+    ("writeWideAndTail", [599999999, 0x1234, 77]),
+    ("rawAfterWideSlot", [])
+  ] == some (true, none, [77])
+
+#guard runSeq [
+    ("writeWideAndTail", [600000000, 1, 2])
+  ] == some (false, some (panicBytes 0x32), [])
+
+-- Mapped struct with reserved _gap preserves sibling fields.
+#guard runSeq [
+    ("writeConfig", [4, 0xcafe, 9, 555])
+  ] == some (true, none, [0xcafe, 9, 555])
+
+/--
+error: RawSlotTwoDimStructMapping.sol:278:9: ExpressionStatement: [solidity-import:unsupported] unreachable statement after storage pointer helper return
+closure: RawSlotTwoDimStructMappingRejections.readAfterReturnGrid -> RawSlotTwoDimStructMappingRejections._afterReturnGrid
+require(e.owner != address(0))
+-/
+#guard_msgs in
+solidity_import rejAfterReturn from "Contracts/SolidityImportSmoke"
+  entry "RawSlotTwoDimStructMapping.sol"
+  using rawSlotProfile
+  contract RawSlotTwoDimStructMappingRejections
+  function readAfterReturnGrid(uint256,uint256)
+
+/--
+error: RawSlotTwoDimStructMapping.sol:286:16: IndexAccess: [solidity-import:unsupported] cannot delete struct with members outside this slice
+closure: RawSlotTwoDimStructMappingRejections.deleteConfigWithGap
+_store().configs[id]
+-/
+#guard_msgs in
+solidity_import rejDeleteGap from "Contracts/SolidityImportSmoke"
+  entry "RawSlotTwoDimStructMapping.sol"
+  using rawSlotProfile
+  contract RawSlotTwoDimStructMappingRejections
+  function deleteConfigWithGap(uint32)
+
+/--
+error: RawSlotTwoDimStructMapping.sol:294:27: MemberAccess: [solidity-import:unsupported] struct fixed array member lanes requires an element index
+closure: RawSlotTwoDimStructMappingRejections.passUnindexedLanes
+_store().lanes
+-/
+#guard_msgs in
+solidity_import rejUnindexedLanes from "Contracts/SolidityImportSmoke"
+  entry "RawSlotTwoDimStructMapping.sol"
+  using rawSlotProfile
+  contract RawSlotTwoDimStructMappingRejections
+  function passUnindexedLanes()
 
 end SolidityImportSmoke.RawSlotTwoDimStructMappingChecks
