@@ -13571,6 +13571,18 @@ private partial def lowerEncodedMem (id : Nat) (effects : Array Stmt) (arg : Jso
     pre := pre ++ (AbiEncoding.staticWords pointer finish values).toArray
     return { pre, pointer := .localVar pointer, size := .literal (32 * values.length) }
   let some schema := mem.schema | failAt arg "missing full ABI encoding schema"
+  -- A struct with only scalar members (a static root parameter given a schema so its members
+  -- can be written) is encoded in place, like the `staticTypes` branch: no offset word.
+  if !schema.any AbiSchema.isDynamicMember then
+    let mut pre := effects
+    let mut values := []
+    for member in schema do
+      let .scalar field := member | failAt arg "static encoding schema mismatch"
+      let value ← atom (← readAbiMember id #[] field.name arg)
+      pre := pre ++ value.pre
+      values := values ++ [value.expr]
+    pre := pre ++ (AbiEncoding.staticWords pointer finish values).toArray
+    return { pre, pointer := .localVar pointer, size := .literal (32 * values.length) }
   let base := Expr.localVar pointer
   let tuple := Expr.add base (.literal 32)
   let mut pre := effects ++ (AbiEncoding.reserve pointer finish

@@ -41,6 +41,23 @@ theorem envelope_calldata_root_is_executable :
       (AbiRootLowering.root "envelope" 2 0 envelopeSchema false).body = true := by
   decide +kernel
 
+/-- A struct with only static members, `(address, uint256)`, as the root
+parameter at head word 1 of 4: ABI encodes it in place, so its calldata
+pointer is `4 + 32`, with no offset word read (and no `2^64` offset bound,
+which a real address in the first member would fail). -/
+def legSchema : List AbiSchema.Member :=
+  [.scalar ⟨"token", .address⟩, .scalar ⟨"weight", .uint ⟨31, by decide⟩⟩]
+
+theorem static_root_is_in_place :
+    (AbiRootLowering.root "leg" 4 1 legSchema false).body =
+      [AbiLowering.guard (.logicalNot (.slt (.sub .calldatasize (.literal 4)) (.literal 128))),
+       .letVar "leg_calldata" (.literal 36)] := by
+  rfl
+
+theorem static_memory_root_is_executable :
+    executableStmtListCovered (AbiRootLowering.root "leg" 4 1 legSchema true).body = true := by
+  decide +kernel
+
 theorem memory_write_is_not_read_only :
     stmtCovered (.mstore (.literal 64) (.literal 128)) = false := by rfl
 
