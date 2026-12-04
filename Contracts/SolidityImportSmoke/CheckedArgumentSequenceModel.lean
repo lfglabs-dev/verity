@@ -24,6 +24,15 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "CheckedArgu
   function revertEffectful(uint256)
   function requireEffectful(bool,uint256)
   function seedWeight(uint256)
+  function selectPackedSelector(SelSlot)
+  function shiftFixedBytesConsts(uint8)
+  function requireNamedStorageMember(uint256)
+  function requireNamedCalldataMember(OwnerTicket,address)
+  function requireEagerChecked(bool,uint256)
+  function ifRevertLazyChecked(bool,uint256)
+  function emitNamedChecked(uint256,uint256)
+  function hashWithNamedNestedNonce(bytes32,bytes32,address,uint256)
+  function nonceOf(address)
   function read()
 
 def model : CompilationModel := imported.model

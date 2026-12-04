@@ -142,6 +142,62 @@ contract RejectFixture {
         'function entry(uint256)',
         '[solidity-import:unsupported] stateful helper call arguments require explicit evaluation-order support',
     ),
+    (
+        'reordered-named-custom-error-args',
+        '''// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+contract RejectFixture {
+    struct Cluster { uint256 debtId; }
+    Cluster internal cluster;
+    error Mismatch(uint256 clusterDebtId, uint256 debtId);
+    function entry(uint256 id) external view {
+        require(id == cluster.debtId, Mismatch({debtId: id, clusterDebtId: cluster.debtId}));
+    }
+}
+''',
+        'function entry(uint256)',
+        '[solidity-import:unsupported] named custom-error arguments are unsupported',
+    ),
+    (
+        'reordered-named-checked-event-args',
+        '''// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+contract RejectFixture {
+    event Synced(uint256 principal, uint256 outstanding);
+    function entry(uint256 p, uint256 i, uint256 paid) external {
+        emit Synced({outstanding: i - paid, principal: p + i});
+    }
+}
+''',
+        'function entry(uint256,uint256,uint256)',
+        '[solidity-import:unsupported] named event arguments are unsupported',
+    ),
+    (
+        'reordered-named-nested-stateful-call',
+        '''// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+library DigestLib {
+    function combine(bytes32 domain, bytes32 bodyHash) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked(hex"1901", domain, bodyHash));
+    }
+}
+contract RejectFixture {
+    mapping(address => uint256) internal nonces;
+    bytes32 internal constant TH = keccak256("T(bytes32,uint256,uint256)");
+    function _useNonce(address actor) internal returns (uint256 cur) {
+        unchecked { cur = nonces[actor]++; }
+    }
+    function entry(bytes32 dom, bytes32 items, address actor, uint256 dl) external returns (bytes32) {
+        return DigestLib.combine({
+            bodyHash: keccak256(abi.encode(TH, items, _useNonce(actor), dl)),
+            domain: dom
+        });
+    }
+}
+''',
+        'function entry(bytes32,bytes32,address,uint256)',
+        '[solidity-import:unsupported] named call arguments are outside this slice',
+    ),
 ]
 
 
