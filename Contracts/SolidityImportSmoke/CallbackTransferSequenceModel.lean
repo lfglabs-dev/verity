@@ -9,7 +9,8 @@ import Compiler.Yul.PrettyPrint
 /-!
 A/B/C driver for `PostCallStateAccess.sol` (`check_post_call_state_access.py` and
 `check_reentrant_callback.py`): mapping writes and a checked subtraction after an
-optional-bool low-level `CALL` (`SyntheticCallbackTransfer`).
+optional-bool low-level `CALL`, and the pull-then-account `depositPull` (a `transferFrom` call,
+then a checked addition to the caller's credit) (`SyntheticCallbackTransfer`).
 -/
 namespace SolidityImportSmoke.CallbackTransferSequenceModel
 open Compiler.CompilationModel
@@ -18,6 +19,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "PostCallSta
   contract SyntheticCallbackTransfer
   function deposit(address,uint256)
   function transferOut(address,address,uint256)
+  function depositPull(address,uint256)
   function read(address)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
