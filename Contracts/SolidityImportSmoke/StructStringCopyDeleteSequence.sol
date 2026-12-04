@@ -24,7 +24,8 @@ library StorageSlot {
 }
 
 /// Construct-generic stateful differential fixture for whole-struct storage copy
-/// and `delete` with `string`/`bytes` members alongside packed scalars.
+/// and `delete` with `string`/`bytes` members alongside packed scalars, dirty
+/// storage padding words, cross-layout copies, and ERC-7201 raw-slot structs.
 contract StructStringCopyDeleteFixture {
     bytes32 private constant RAW_SLOT =
         0x79b4402849e9301de01c1662e83cb9dc5a09a5206b5ed4de7429ce4e16d79900;
@@ -38,15 +39,24 @@ contract StructStringCopyDeleteFixture {
         uint64 tail;
     }
 
+    struct DynamicOnly {
+        string label;
+        bytes data;
+    }
+
     struct RawState {
         mapping(uint256 => Entry) items;
         uint256 sentinel;
     }
 
-    mapping(uint256 => Entry) internal entries;
-    Entry internal topA;
-    Entry internal topB;
-    uint256 internal neighborSentinel;
+    mapping(uint256 => Entry) internal entries;                        // slot 0
+    mapping(uint256 => mapping(uint256 => Entry)) internal nested;     // slot 1
+    mapping(uint256 => DynamicOnly) internal dynamicOnly;              // slot 2
+    Entry internal topA;                                               // slots 3..6
+    Entry internal topB;                                               // slots 7..10
+    uint8 internal smallNeighbor;                                      // slot 11
+    uint256 internal neighborSentinel;                                 // slot 12
+    uint256 internal cursor;                                           // slot 13
 
     function _raw() private pure returns (RawState storage $) {
         assembly ("memory-safe") {
@@ -81,6 +91,22 @@ contract StructStringCopyDeleteFixture {
         }
     }
 
+    function seedWord(uint256 slot, uint256 val) external {
+        _sstore(slot, val);
+    }
+
+    function readWord(uint256 slot) external view returns (uint256) {
+        return _sload(slot);
+    }
+
+    function seedStringAt(uint256 slot, string calldata text) external {
+        StorageSlot.getStringSlot(bytes32(slot)).value = text;
+    }
+
+    function seedBytesAt(uint256 slot, bytes calldata payload) external {
+        StorageSlot.getBytesSlot(bytes32(slot)).value = payload;
+    }
+
     function seedEntry(
         uint256 k,
         address account,
@@ -98,6 +124,7 @@ contract StructStringCopyDeleteFixture {
         uint256 base = _entryBaseSlot(k);
         StorageSlot.getStringSlot(bytes32(base + 1)).value = text;
         StorageSlot.getBytesSlot(bytes32(base + 2)).value = payload;
+        smallNeighbor = uint8(sentinel);
         neighborSentinel = sentinel;
     }
 
@@ -119,6 +146,30 @@ contract StructStringCopyDeleteFixture {
         delete entries[k];
     }
 
+    function copyNested(uint256 a1, uint256 b1, uint256 a2, uint256 b2) external {
+        nested[a2][b2] = nested[a1][b1];
+    }
+
+    function deleteNested(uint256 a, uint256 b) external {
+        delete nested[a][b];
+    }
+
+    function copyDynamicOnly(uint256 from, uint256 to) external {
+        dynamicOnly[to] = dynamicOnly[from];
+    }
+
+    function deleteDynamicOnly(uint256 k) external {
+        delete dynamicOnly[k];
+    }
+
+    function setCursor(uint256 v) external {
+        cursor = v;
+    }
+
+    function copyLhsPostInc() external {
+        dynamicOnly[cursor++] = dynamicOnly[cursor];
+    }
+
     function seedTopFromEntry(uint256 k) external {
         topA = entries[k];
     }
@@ -137,6 +188,16 @@ contract StructStringCopyDeleteFixture {
 
     function copyTopBToEntry(uint256 k) external {
         entries[k] = topB;
+    }
+
+    function nestedToRaw(uint256 a, uint256 b, uint256 k) external {
+        RawState storage $ = _raw();
+        $.items[k] = nested[a][b];
+    }
+
+    function rawToNested(uint256 k, uint256 a, uint256 b) external {
+        RawState storage $ = _raw();
+        nested[a][b] = $.items[k];
     }
 
     function seedRaw(
@@ -200,7 +261,7 @@ contract StructStringCopyDeleteFixture {
         textHash = keccak256(bytes(s));
         payloadLen = b.length;
         payloadHash = keccak256(b);
-        sentinel = neighborSentinel;
+        sentinel = neighborSentinel ^ (uint256(smallNeighbor) << 248);
     }
 
     function inspectEntryTails(uint256 k)

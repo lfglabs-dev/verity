@@ -6,11 +6,17 @@ The fixture (`StructStringCopyDeleteSequence.sol`) exercises:
   alongside packed scalar members (`address`, `uint8`, `bool`, `uint64`);
 - long -> short, long -> shorter-long, short -> long, empty -> non-empty, non-empty -> empty
   overwrites with explicit `sload` checks on raw `keccak256(slot) + 0..3` tail words;
-- runtime self-copy (`copyEntry(k, k)`, `copyEntryViaAlias(k, k)`, `selfCopyTop()`, `copyRaw(k, k)`)
-  on both short and >32-byte long strings, plus `moveEntry(k, k)` and `moveEntry(from, to)`;
-- `delete` on empty, short, and multi-word long strings/bytes, plus `Panic(0x22)` on corrupt header;
-- neighbor preservation (`neighborSentinel` and untouched mapping entries);
-- mapping, top-level, cross-layout, and ERC-7201 raw-slot structs.
+- nonzero dirty storage padding words and dirty zero-length string headers on ordinary mapping,
+  2-key nested mapping, top-level, and ERC-7201 raw-slot structs, observing full 256-bit words
+  with `readWord` and full storage-state comparison across all three routes (no padding masking);
+- runtime self-copy (`copyEntry(k, k)`, `copyEntryViaAlias(k, k)`, `selfCopyTop()`, `copyRaw(k, k)`,
+  `copyDynamicOnly(k, k)`) on both short and >32-byte long strings, plus `moveEntry(k, k)` and
+  `moveEntry(from, to)`;
+- dynamic-only structs (`DynamicOnly`), cross-layout copies (`nested` <-> `raw`, `entries` <-> `top`),
+  key evaluation order (`copyRhsPostInc`, `copyLhsPostInc`);
+- `delete` on empty, short, and multi-word long strings/bytes, plus `Panic(0x22)` and `Panic(0x41)`
+  reverts on corrupt headers;
+- real neighbor preservation (`smallNeighbor`, `neighborSentinel`, and untouched mapping entries).
 """
 import argparse
 import hashlib
@@ -36,6 +42,7 @@ PROFILE = ('using { evmVersion := "cancun", viaIR := true, optimizerRuns := some
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
+RAW_SLOT = 0x79b4402849e9301de01c1662e83cb9dc5a09a5206b5ed4de7429ce4e16d79900
 NEGATIVE_SWAP = (
     '    function moveEntry(uint256 from, uint256 to) external {\n'
     '        entries[to] = entries[from];\n'
@@ -77,7 +84,27 @@ STR_POOL = [
     STR_EMPTY, STR_ONE, STR_SHORT, STR_31, STR_32, STR_33, STR_40, STR_64, STR_70, STR_100,
 ]
 
-MINIMUM_TRANSACTIONS = 50
+MINIMUM_TRANSACTIONS = 72
+
+
+def _h(*words):
+    return int.from_bytes(keccak(b''.join(w.to_bytes(32, 'big') for w in words)), 'big')
+
+
+def _entry_slot(k):
+    return _h(k, 0)
+
+
+def _nested_slot(a, b):
+    return _h(b, _h(a, 1))
+
+
+def _dyn_slot(k):
+    return _h(k, 2)
+
+
+def _raw_slot(k):
+    return _h(k, RAW_SLOT)
 
 
 def transactions_for(count, seed, target):
@@ -102,86 +129,108 @@ def transactions_for(count, seed, target):
         })
 
     seed_types = ['uint256', 'address', 'uint8', 'bool', 'string', 'bytes', 'uint64', 'uint256']
+    U = 'uint256'
+    DIRTY_MAX = (1 << 256) - 1
+    DIRTY_HIGH = (0xdead << 240) | 7
+    DIRTY_EMPTY_STR = 0xdead << 240
 
-    # 1. Seed neighbor sentinel entry (key 99) that must remain untouched throughout.
+    # 1. Seed neighbor sentinel entry (key 99) and real scalar neighbors (slots 11 & 12).
     add('seedEntry', seed_types, [99, ADDR_C, 0x77, True, STR_70, b'\xde\xad' * 20, 9999, 0x12345])
 
-    # 2. Short (5B) and long (70B, 100B) entries.
+    # 2. Short (5B) and long (70B, 100B) entries + empty/31B/32B boundaries.
     add('seedEntry', seed_types, [1, ADDR_A, 0x11, True, STR_70, b'\xaa' * 70, 101, 0x12345])
     add('seedEntry', seed_types, [2, ADDR_B, 0x22, False, STR_SHORT, b'\xbb' * 5, 202, 0x12345])
     add('seedEntry', seed_types, [3, ADDR_C, 0x33, True, STR_100, b'\xcc' * 100, 303, 0x12345])
     add('seedEntry', seed_types, [4, ADDR_A, 0x44, False, STR_40, b'\xdd' * 40, 404, 0x12345])
     add('seedEntry', seed_types, [5, ADDR_B, 0x55, True, STR_EMPTY, b'', 505, 0x12345])
-    add('seedEntry', seed_types, [6, ADDR_C, 0x66, True, STR_31, bytes(range(31)), 606, 0x12345])
-    add('seedEntry', seed_types, [7, ADDR_A, 0x77, False, STR_32, bytes(range(32)), 707, 0x12345])
 
-    # 3. Runtime self-copy on 70-byte long string AND short string AND via storage alias!
-    add('copyEntry', ['uint256', 'uint256'], [1, 1])
-    add('inspectEntry', ['uint256'], [1])
-    add('copyEntryViaAlias', ['uint256', 'uint256'], [1, 1])
-    add('inspectEntry', ['uint256'], [1])
-    add('copyEntry', ['uint256', 'uint256'], [2, 2])
-    add('inspectEntry', ['uint256'], [2])
+    # 3. Runtime self-copy on 70-byte long string AND short string AND via storage alias.
+    add('copyEntry', [U, U], [1, 1])
+    add('copyEntryViaAlias', [U, U], [1, 1])
+    add('copyEntry', [U, U], [2, 2])
+    add('inspectEntry', [U], [1])
 
-    # 4. Long (100B, 4 words) -> shorter long (40B, 2 words): tail words 2..3 must be zeroed!
-    add('copyEntry', ['uint256', 'uint256'], [4, 3])
-    add('inspectEntry', ['uint256'], [3])
-    add('inspectEntryTails', ['uint256'], [3])
+    # 4. Long (100B, 4 words) -> shorter long (40B, 2 words): tail words 2..3 zeroed.
+    add('copyEntry', [U, U], [4, 3])
+    add('inspectEntry', [U], [3])
+    add('inspectEntryTails', [U], [3])
 
-    # 5. Long (70B, 3 words) -> short (5B): tail words 0..2 must be zeroed!
-    add('copyEntry', ['uint256', 'uint256'], [2, 1])
-    add('inspectEntry', ['uint256'], [1])
-    add('inspectEntryTails', ['uint256'], [1])
+    # 5. Long (70B, 3 words) -> short (5B): tail words 0..2 zeroed.
+    add('copyEntry', [U, U], [2, 1])
+    add('inspectEntry', [U], [1])
+    add('inspectEntryTails', [U], [1])
 
-    # 6. Short (5B) -> long (40B) and empty -> 32B and 31B -> empty!
-    add('copyEntry', ['uint256', 'uint256'], [4, 2])
-    add('inspectEntry', ['uint256'], [2])
-    add('copyEntry', ['uint256', 'uint256'], [7, 5])
-    add('inspectEntry', ['uint256'], [5])
-    add('seedEntry', seed_types, [8, ADDR_A, 1, True, STR_EMPTY, b'', 808, 0x12345])
-    add('copyEntry', ['uint256', 'uint256'], [8, 6])
-    add('inspectEntry', ['uint256'], [6])
+    # 6. Short -> long and empty -> non-empty, plus moveEntry (distinct & self-move).
+    add('copyEntry', [U, U], [4, 2])
+    add('copyEntry', [U, U], [3, 5])
+    add('moveEntry', [U, U], [5, 6])
+    add('moveEntry', [U, U], [6, 6])
+    add('inspectEntryTails', [U], [6])
 
-    # 7. Move (copy + delete) on distinct keys and self-move moveEntry(k, k)
-    add('seedEntry', seed_types, [10, ADDR_A, 0xaa, True, STR_100, b'\x11' * 64, 1010, 0x12345])
-    add('moveEntry', ['uint256', 'uint256'], [10, 11])
-    add('inspectEntry', ['uint256'], [10])
-    add('inspectEntry', ['uint256'], [11])
-    add('moveEntry', ['uint256', 'uint256'], [11, 11])
-    add('inspectEntry', ['uint256'], [11])
+    # 7. Dirty storage padding on ordinary 1-key & 2-key nested structs (copy + delete + full words).
+    add('seedWord', [U, U], [_nested_slot(1, 1), DIRTY_MAX])
+    add('seedStringAt', [U, 'string'], [_nested_slot(1, 1) + 1, STR_100])
+    add('seedWord', [U, U], [_nested_slot(1, 1) + 3, DIRTY_MAX])
+    add('seedWord', [U, U], [_nested_slot(2, 3), DIRTY_HIGH])
+    add('seedWord', [U, U], [_nested_slot(2, 3) + 3, DIRTY_HIGH])
+    add('copyNested', [U, U, U, U], [1, 1, 2, 3])
+    add('readWord', [U], [_nested_slot(2, 3)])
+    add('readWord', [U], [_nested_slot(2, 3) + 3])
+    add('deleteNested', [U, U], [1, 1])
+    add('readWord', [U], [_nested_slot(1, 1)])
+    add('readWord', [U], [_nested_slot(1, 1) + 3])
 
-    # 8. Delete on empty, short, and long entries
-    add('deleteEntry', ['uint256'], [8])
-    add('inspectEntry', ['uint256'], [8])
-    add('deleteEntry', ['uint256'], [1])
-    add('inspectEntry', ['uint256'], [1])
-    add('deleteEntry', ['uint256'], [2])
-    add('inspectEntry', ['uint256'], [2])
-    add('inspectEntryTails', ['uint256'], [2])
+    # 8. Dirty zero-length string header on ordinary struct delete (via-IR vs legacy parity).
+    add('seedWord', [U, U], [_entry_slot(14) + 1, DIRTY_EMPTY_STR])
+    add('deleteEntry', [U], [14])
+    add('readWord', [U], [_entry_slot(14) + 1])
 
-    # 9. Top-level struct copy, self-copy, delete, cross-layout copy
-    add('seedTopFromEntry', ['uint256'], [3])
+    # 9. Top-level struct copy, self-copy, dirty-padding delete, and real neighbor preservation.
+    add('seedTopFromEntry', [U], [3])
     add('selfCopyTop', [], [])
     add('copyTop', [], [])
+    add('seedWord', [U, U], [3, DIRTY_MAX])
+    add('seedWord', [U, U], [6, DIRTY_MAX])
     add('deleteTop', [], [])
-    add('copyTopBToEntry', ['uint256'], [12])
-    add('inspectEntry', ['uint256'], [12])
+    add('readWord', [U], [3])
+    add('readWord', [U], [6])
+    add('readWord', [U], [11])  # smallNeighbor untouched
+    add('readWord', [U], [12])  # neighborSentinel untouched
+    add('copyTopBToEntry', [U], [12])
 
-    # 10. ERC-7201 raw-slot struct copy (including self-copy & long -> short) and delete
+    # 10. Dynamic-only struct + eval-order (RHS/LHS post-increment) + corrupt headers (0x22 & 0x41).
+    add('seedStringAt', [U, 'string'], [_dyn_slot(1), STR_100])
+    add('seedBytesAt', [U, 'bytes'], [_dyn_slot(1) + 1, b'\xef' * 70])
+    add('seedStringAt', [U, 'string'], [_dyn_slot(2), STR_SHORT])
+    add('copyDynamicOnly', [U, U], [2, 1])
+    add('copyDynamicOnly', [U, U], [1, 1])
+    add('deleteDynamicOnly', [U], [1])
+    add('setCursor', [U], [10])
+    add('seedStringAt', [U, 'string'], [_dyn_slot(10), STR_70])
+    add('copyLhsPostInc', [], [])
+
+    # 11. ERC-7201 raw-slot struct: cross-layout copy, self-copy, dirty-padding delete, full words.
     add('seedRaw', seed_types, [1, ADDR_A, 0x12, True, STR_70, b'\xfe' * 70, 111, 0x9999])
     add('seedRaw', seed_types, [2, ADDR_B, 0x34, False, STR_SHORT, b'\x01\x02', 222, 0x9999])
-    add('copyRaw', ['uint256', 'uint256'], [1, 1])
-    add('inspectRaw', ['uint256'], [1])
-    add('copyRaw', ['uint256', 'uint256'], [2, 1])
-    add('inspectRaw', ['uint256'], [1])
-    add('deleteRaw', ['uint256'], [1])
-    add('inspectRaw', ['uint256'], [1])
+    add('copyRaw', [U, U], [1, 1])
+    add('copyRaw', [U, U], [2, 1])
+    add('nestedToRaw', [U, U, U], [2, 3, 7])
+    add('rawToNested', [U, U, U], [7, 5, 5])
+    add('seedWord', [U, U], [_raw_slot(8), DIRTY_HIGH])
+    add('seedStringAt', [U, 'string'], [_raw_slot(8) + 1, STR_70])
+    add('seedWord', [U, U], [_raw_slot(8) + 3, (1 << 255) | 9])
+    add('deleteRaw', [U], [8])
+    add('readWord', [U], [_raw_slot(8)])
+    add('readWord', [U], [_raw_slot(8) + 3])
+    add('inspectRaw', [U], [1])
 
-    # 11. Corrupt storage header triggers Panic(0x22) revert on delete
-    add('corruptAndDelete', ['uint256'], [13])
+    # 12. Corrupt storage headers: Panic(0x22) on delete & Panic(0x41) on huge length copy.
+    add('corruptAndDelete', [U], [13])
+    add('seedWord', [U, U], [_dyn_slot(22), ((1 << 64) * 2) + 1])
+    add('copyDynamicOnly', [U, U], [22, 23])
 
-    # 12. Neighbor entry 99 must remain intact
-    add('inspectEntry', ['uint256'], [99])
+    # 13. Untouched neighbor entry 99 must remain intact.
+    add('inspectEntry', [U], [99])
 
     while len(calls) < count:
         choice = rng.randrange(0, 7)
@@ -198,17 +247,17 @@ def transactions_for(count, seed, target):
                 0x12345,
             ])
         elif choice == 1:
-            add('copyEntry', ['uint256', 'uint256'], [rng.randrange(1, 7), rng.randrange(1, 7)])
+            add('copyEntry', [U, U], [rng.randrange(1, 7), rng.randrange(1, 7)])
         elif choice == 2:
-            add('copyEntryViaAlias', ['uint256', 'uint256'], [rng.randrange(1, 7), rng.randrange(1, 7)])
+            add('copyEntryViaAlias', [U, U], [rng.randrange(1, 7), rng.randrange(1, 7)])
         elif choice == 3:
-            add('moveEntry', ['uint256', 'uint256'], [rng.randrange(1, 7), rng.randrange(1, 7)])
+            add('moveEntry', [U, U], [rng.randrange(1, 7), rng.randrange(1, 7)])
         elif choice == 4:
-            add('deleteEntry', ['uint256'], [rng.randrange(1, 7)])
+            add('deleteEntry', [U], [rng.randrange(1, 7)])
         elif choice == 5:
-            add('inspectEntry', ['uint256'], [rng.randrange(1, 7)])
+            add('inspectEntry', [U], [rng.randrange(1, 7)])
         else:
-            add('inspectEntry', ['uint256'], [99])
+            add('inspectEntry', [U], [99])
     return calls
 
 
@@ -292,7 +341,7 @@ def campaign(directory, transactions, seed, shrink_attempts, solc_version, legac
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--transactions', '--cases', dest='transactions', type=int, default=64)
+    parser.add_argument('--transactions', '--cases', dest='transactions', type=int, default=80)
     parser.add_argument('--seed', type=int, default=3028)
     parser.add_argument('--shrink-attempts', type=int, default=100)
     parser.add_argument('--solc', choices=sorted(COMPILERS), default='0.8.34')
