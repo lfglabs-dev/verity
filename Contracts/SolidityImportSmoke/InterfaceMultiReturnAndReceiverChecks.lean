@@ -35,6 +35,8 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function readCheckedQuote(address,uint256,uint256)
   function readCheckedQuoteViaHelper(uint256,uint256,uint256)
   function readTierStatus(address,uint256)
+  function readTierStatusDestructured(address,uint256)
+  function readTierStatusViaHelper(uint256,uint256)
   function readNamedQuote(address,uint256,uint256,address)
   function probeNamedViaHelper(uint256,uint256,uint256,address)
   function selectStatusDirect(bool,address)
@@ -61,6 +63,8 @@ solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "Inter
   function readCheckedQuote(address,uint256,uint256)
   function readCheckedQuoteViaHelper(uint256,uint256,uint256)
   function readTierStatus(address,uint256)
+  function readTierStatusDestructured(address,uint256)
+  function readTierStatusViaHelper(uint256,uint256)
   function readNamedQuote(address,uint256,uint256,address)
   function probeNamedViaHelper(uint256,uint256,uint256,address)
   function selectStatusDirect(bool,address)
@@ -134,6 +138,9 @@ private def mockCalls : ByteCallEnvironment :=
       else if req.target == srcStatusFold then
         if req.calldata.take 4 == selGetAltStatus then
           (true, wordBytes 77 ++ wordBytes 0, [])
+        else if req.calldata.length == 36 then
+          let tier := calldataArg0 req.calldata
+          (true, wordBytes (42 + tier * 10) ++ wordBytes 1, [])
         else
           (true, wordBytes 42 ++ wordBytes 1, [])
       else if req.target == srcQuoteDirtyU16 then
@@ -258,6 +265,19 @@ private def u104Overflow : Nat := 2 ^ 104
 #guard runBoth "readTierStatus" [srcEmpty, 2] (some (false, some panicEnum, []))
 #guard runBoth "readTierStatus" [srcDirtyBool, 1] (some (false, some [], []))
 #guard runBoth "readTierStatus" [srcShort63, 1] (some (false, some [], []))
+
+-- Destructured multi-return `view` call with a sole fallible `Enum(x)` argument
+-- (#2831): in-range values encode distinct calldata words, out-of-range reverts
+-- with `Panic(0x21)` before empty/reverting callees, and receiver errors precede
+-- argument conversion in source order.
+#guard runBoth "readTierStatusDestructured" [srcStatusFold, 0] (some (true, none, [43]))
+#guard runBoth "readTierStatusDestructured" [srcStatusFold, 1] (some (true, none, [53]))
+#guard runBoth "readTierStatusDestructured" [srcEmpty, 2] (some (false, some panicEnum, []))
+#guard runBoth "readTierStatusDestructured" [srcReverts, 2] (some (false, some panicEnum, []))
+#guard runBoth "readTierStatusDestructured" [srcDirtyBool, 1] (some (false, some [], []))
+#guard runBoth "readTierStatusViaHelper" [99, 2] (some (false, some (errUnknownSource 99), []))
+#guard runBoth "readTierStatusViaHelper" [7, 2] (some (false, some panicEnum, []))
+#guard runBoth "readTierStatusViaHelper" [7, 1] (some (true, none, [43]))
 
 -- Reordered side-effect-free named arguments on multi-return and single-return typed calls
 -- on both viaIR and legacy profiles: distinct observable scalar words distinguish declared
