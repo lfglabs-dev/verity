@@ -57,7 +57,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: ce69dedc707cd3ee1c9958524d2659b56fca85f0 # main 2026-12-04 (#624 trust_pure_elab, baseline-to-head pure .olean seeding & fallback diagnostics)
+  TURBO_LEAN_COMMIT: 0464bf7547c96c51e89e15d82fa9450a8f0116bc # main 2026-12-04 (#628 pr-verify F4-safe excluded-file exemption, single-build fallback, root-pkg trust_pure_elab CAS binding & diagnostics)
 
 jobs:
   turbo-lean-verify:
@@ -125,7 +125,7 @@ jobs:
         run: python3 scripts/generate_print_axioms.py
 
       - name: Run turbo-lean CAS Import, Shard Check & GDSF GC
-        uses: Th0rgal/turbo-lean@ce69dedc707cd3ee1c9958524d2659b56fca85f0 # main 2026-12-04 (#624 trust_pure_elab, baseline-to-head pure .olean seeding & fallback diagnostics)
+        uses: Th0rgal/turbo-lean@0464bf7547c96c51e89e15d82fa9450a8f0116bc # main 2026-12-04 (#628 pr-verify F4-safe excluded-file exemption, single-build fallback, root-pkg trust_pure_elab CAS binding & diagnostics)
         with:
           project-dir: "."
           command: "check"
