@@ -26,6 +26,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ValueCallSe
   function sendValue(address,uint256)
   function forward(address,uint256,bytes)
   function probe(address,uint256)
+  function returnDataOnly(address,uint256,bytes)
   function sendViaHelper(address,uint256)
   function sendValueAndLog(address,uint256)
   function read()
@@ -119,6 +120,14 @@ private def failedCall : List UInt8 := [0xd6, 0xbd, 0xa2, 0x75]
 #guard observe "probe" [echo, 3] (balance := 2) ==
   some (true, wordBytes 0 ++ wordBytes 0, 2, 2, 0, 0)
 
+-- `returnDataOnly`: success omitted, only return data bound (echo, revert, underfunded).
+#guard observe "returnDataOnly" ([echo, 6, 96] ++ bytesTail [9, 8, 7]) ==
+  some (true, wordBytes 3, 994, 4, 6, 3)
+#guard observe "returnDataOnly" ([failing, 6, 96] ++ bytesTail [9]) ==
+  some (true, wordBytes 2, 1000, 4, 0, 0)
+#guard observe "returnDataOnly" ([echo, 2000, 96] ++ bytesTail [9]) ==
+  some (true, wordBytes 0, 1000, 4, 0, 0)
+
 -- The inlined `void` helper performs the same transfer.
 #guard observe "sendViaHelper" [echo, 7] == some (true, [], 993, 3, 7, 0)
 #guard observe "sendViaHelper" [failing, 7] == some (false, failedCall, 1000, 0, 0, 0)
@@ -136,7 +145,7 @@ private partial def valueCalls : List Stmt → Nat
   | .ite _ yes no :: rest => valueCalls yes + valueCalls no + valueCalls rest
   | _ :: rest => valueCalls rest
 
-#guard ["execute", "sendValue", "forward", "probe", "sendViaHelper", "sendValueAndLog"].all fun name =>
+#guard ["execute", "sendValue", "forward", "probe", "returnDataOnly", "sendViaHelper", "sendValueAndLog"].all fun name =>
   (imported.model.functions.find? (·.name == name)).any (valueCalls ·.body == 1)
 
 end SolidityImportSmoke.ValueCallChecks

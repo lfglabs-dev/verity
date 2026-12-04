@@ -15,6 +15,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ValueCallSe
   function sendValue(address,uint256)
   function forward(address,uint256,bytes)
   function probe(address,uint256)
+  function returnDataOnly(address,uint256,bytes)
   function sendViaHelper(address,uint256)
   function sendValueAndLog(address,uint256)
   function read()

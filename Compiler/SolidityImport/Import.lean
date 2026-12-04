@@ -17670,8 +17670,9 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     failAt s "low-level call must be destructured as (bool success, bytes memory returndata)"
   let success := declarations[0]!
   let data := declarations[1]!
-  unless success.isNull || (← mType success) == "bool" do
-    failAt success "low-level call success must be bound to a bool local"
+  unless success.isNull do
+    unless (← mType success) == "bool" do
+      failAt success "low-level call success must be bound to a bool local"
   let base ← mField member "expression"
   for operand in #[base, valueNode, dataNode] do
     if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then

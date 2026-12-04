@@ -79,6 +79,10 @@ CASES = [
     ('call-value-success-only', '', '',
      '(bool success, ) = to.call{value: amount}("");\n        require(success, TransferFailed());',
      None),
+    ('call-value-returndata-only', '', '',
+     '(, bytes memory returndata) = to.call{value: amount}("");\n'
+     '        require(returndata.length == 0, TransferFailed());',
+     None),
     ('call-gas', '', '',
      sequence(call='token.call{gas: 50000}(abi.encodeCall(IToken.transfer, (to, amount)))'),
      ('token.call{gas: 50000}', 0, 'FunctionCallOptions', 'options')),

@@ -150,6 +150,8 @@ def value_transactions_for(count, seed, caller, responders):
         add('forward(address,uint256,bytes)', ['address', 'uint256', 'bytes'],
             [target, index, bytes(range(min(index + 4, 36)))])
         add('probe(address,uint256)', ['address', 'uint256'], [target, 3 + index])
+        add('returnDataOnly(address,uint256,bytes)', ['address', 'uint256', 'bytes'],
+            [target, index, bytes(range(index % 5))])
         add('sendViaHelper(address,uint256)', ['address', 'uint256'], [target, 7])
         add('sendValueAndLog(address,uint256)', ['address', 'uint256'], [target, 4 + index])
     # Underfunded calls: fail before reaching the target with empty returndata and no debit.
@@ -159,7 +161,7 @@ def value_transactions_for(count, seed, caller, responders):
     add('contractBalance()', [], [])
     add('read()', [], [])
     while len(calls) < count:
-        choice = rng.randrange(7)
+        choice = rng.randrange(8)
         target = rng.choice(targets)
         amount = rng.choice([0, 1, 7, 25, VALUE_INITIAL_BALANCE + 1])
         payload = rng.choice([b'', b'\xaa', bytes(range(32)), bytes(range(40))])
@@ -174,8 +176,11 @@ def value_transactions_for(count, seed, caller, responders):
         elif choice == 3:
             add('probe(address,uint256)', ['address', 'uint256'], [target, amount])
         elif choice == 4:
-            add('sendViaHelper(address,uint256)', ['address', 'uint256'], [target, amount])
+            add('returnDataOnly(address,uint256,bytes)', ['address', 'uint256', 'bytes'],
+                [target, amount, payload])
         elif choice == 5:
+            add('sendViaHelper(address,uint256)', ['address', 'uint256'], [target, amount])
+        elif choice == 6:
             add('contractBalance()', [], [])
         else:
             add('read()', [], [])
@@ -280,7 +285,7 @@ def main():
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.variant == 'value':
-        minimum = 6 * (len(RESPONDERS) + 2) + 4
+        minimum = 7 * (len(RESPONDERS) + 2) + 4
         transactions = args.transactions if args.transactions is not None else 96
         if transactions < minimum:
             parser.error(f'at least {minimum} transactions cover every account and value-call shape')

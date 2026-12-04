@@ -48,6 +48,16 @@ contract EthSender {
         return (success, returndata.length);
     }
 
+    /// Success component omitted: only return data is bound.
+    function returnDataOnly(address target, uint256 value, bytes calldata data)
+        external
+        returns (uint256)
+    {
+        sent += 4;
+        (, bytes memory returndata) = target.call{value: value}(data);
+        return returndata.length;
+    }
+
     /// The same transfer inside an inlined `void` helper.
     function sendViaHelper(address to, uint256 amount) external {
         sent += 3;
