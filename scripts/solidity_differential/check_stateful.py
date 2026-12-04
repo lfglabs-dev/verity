@@ -996,6 +996,7 @@ def main():
         'run(uint256)',
         'runShadow(uint256)',
         'runBranch(uint256)',
+        'markBit(uint256)',
         'execAsmGuard(uint256)',
         'execSubstituted(uint256)',
         'execBranch(uint256)',
