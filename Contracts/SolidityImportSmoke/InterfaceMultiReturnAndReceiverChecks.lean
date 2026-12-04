@@ -11,6 +11,12 @@ solidity_profile callProfile where
   optimizerRuns := some 466
   bytecodeHash := "none"
 
+solidity_profile callProfileLegacy where
+  evmVersion := "osaka"
+  viaIR := false
+  optimizerRuns := some 466
+  bytecodeHash := "none"
+
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMultiReturnAndReceiver.sol"
   using callProfile
   contract InterfaceMultiReturnAndReceiver
@@ -26,6 +32,34 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function probeViaState(uint256)
   function probeViaConditional(bool,uint256,uint256)
   function statusViaHelper(uint256)
+  function readCheckedQuote(address,uint256,uint256)
+  function readCheckedQuoteViaHelper(uint256,uint256,uint256)
+  function readTierStatus(address,uint256)
+
+solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceMultiReturnAndReceiver.sol"
+  using callProfileLegacy
+  contract InterfaceMultiReturnAndReceiver
+  function configure(address,uint256,address,address)
+  function readStatusDecl(address)
+  function readStatusAssign(address)
+  function readStatusDirect(address)
+  function readStatusElided(address)
+  function readStatusDiscarded(address)
+  function readQuote(address,uint256)
+  function probeViaHelper(uint256,uint256)
+  function probeViaFactory(address,uint256,uint256)
+  function probeViaState(uint256)
+  function probeViaConditional(bool,uint256,uint256)
+  function statusViaHelper(uint256)
+  function readCheckedQuote(address,uint256,uint256)
+  function readCheckedQuoteViaHelper(uint256,uint256,uint256)
+  function readTierStatus(address,uint256)
+
+example := imported.covered
+example := importedLegacy.covered
+
+#guard imported.report.functions.all (·.denoteCovered)
+#guard importedLegacy.report.functions.all (·.denoteCovered)
 
 private def oracle := SolidityImport.Differential.oracle
 
@@ -86,17 +120,40 @@ private def mockCalls : ByteCallEnvironment :=
           req.kind == .staticcall && req.value == 0 && req.target != world.thisAddress.val } }
 
 private def configuredWorld : Verity.ContractState :=
-  ((Verity.defaultState.writePhysicalSlot 3 (.ofNat targetA)).writePhysicalSlot
+  (((Verity.defaultState.writePhysicalSlot 3 (.ofNat targetA)).writePhysicalSlot
     (oracle.mappingSlot 4 7) (.ofNat targetB)).writePhysicalSlot
-    (oracle.mappingSlot 5 7) (.ofNat srcGood)
+    (oracle.mappingSlot 5 7) (.ofNat srcGood)).writePhysicalSlot
+    (oracle.mappingSlot 5 8) (.ofNat srcQuoteGood)
 
-private def run (name : String) (args : List Nat) (world := configuredWorld) :
+private def runModel (m : CompilationModel) (name : String) (args : List Nat)
+    (world := configuredWorld) :
     Option (Bool × Option (List UInt8) × List Nat) := do
-  let fn ← imported.model.functions.find? (·.name == name)
-  let r := denoteFunction oracle imported.model fn
+  let fn ← m.functions.find? (·.name == name)
+  let r := denoteFunction oracle m fn
     { sender := 1, functionSelector := 0, args } world (byteCalls := mockCalls)
   let words := if r.returnWords.isEmpty then r.returnValue.toList else r.returnWords
   return (r.success, r.revertData, words)
+
+private def run (name : String) (args : List Nat) (world := configuredWorld) :
+    Option (Bool × Option (List UInt8) × List Nat) :=
+  runModel imported.model name args world
+
+private def runBoth (name : String) (args : List Nat)
+    (expected : Option (Bool × Option (List UInt8) × List Nat)) : Bool :=
+  runModel imported.model name args == expected &&
+  runModel importedLegacy.model name args == expected
+
+private def errAmountTooLarge (x : Nat) : List UInt8 :=
+  [0x08, 0x08, 0x3b, 0x2a] ++ wordBytes x
+
+private def errTagTooLarge (y : Nat) : List UInt8 :=
+  [0x75, 0x65, 0xdd, 0x4f] ++ wordBytes y
+
+private def errUnknownSource (id : Nat) : List UInt8 :=
+  [0xa5, 0x62, 0x13, 0xc2] ++ wordBytes id
+
+private def panicEnum : List UInt8 :=
+  [0x4e, 0x48, 0x7b, 0x71] ++ wordBytes 0x21
 
 -- Multi-return `(uint256, bool)` across declaration, assignment, direct return, elided, discarded.
 #guard run "readStatusDecl" [srcGood] == some (true, none, [42, 1])
@@ -129,5 +186,94 @@ private def run (name : String) (args : List Nat) (world := configuredWorld) :
 #guard run "probeViaConditional" [1, 7, 10] == some (true, none, [31])
 #guard run "probeViaConditional" [0, 7, 10] == some (true, none, [52])
 #guard run "statusViaHelper" [7] == some (true, none, [42, 1])
+
+-- Checked/reverting internal helper arguments and fallible enum conversions in
+-- multi-return staticcalls on both viaIR and legacy profiles: receiver -> arg0 -> arg1
+-- -> external call evaluation order, plus dirty/short/empty responses.
+private def u104Overflow : Nat := 2 ^ 104
+
+#guard runBoth "readCheckedQuote" [srcQuoteGood, 5, 9] (some (true, none, [105, 1, targetA]))
+#guard runBoth "readCheckedQuote" [srcQuoteGood, u104Overflow, 101]
+  (some (false, some (errAmountTooLarge u104Overflow), []))
+#guard runBoth "readCheckedQuote" [srcEmpty, 5, 101]
+  (some (false, some (errTagTooLarge 101), []))
+#guard runBoth "readCheckedQuote" [srcReverts, u104Overflow, 1]
+  (some (false, some (errAmountTooLarge u104Overflow), []))
+#guard runBoth "readCheckedQuote" [srcQuoteDirtyU16, 5, 9] (some (false, some [], []))
+#guard runBoth "readCheckedQuote" [srcEmpty, 5, 9] (some (false, some [], []))
+
+#guard runBoth "readCheckedQuoteViaHelper" [99, u104Overflow, 101]
+  (some (false, some (errUnknownSource 99), []))
+#guard runBoth "readCheckedQuoteViaHelper" [8, u104Overflow, 101]
+  (some (false, some (errAmountTooLarge u104Overflow), []))
+#guard runBoth "readCheckedQuoteViaHelper" [8, 5, 101]
+  (some (false, some (errTagTooLarge 101), []))
+#guard runBoth "readCheckedQuoteViaHelper" [8, 5, 9] (some (true, none, [105, 1, targetA]))
+
+#guard runBoth "readTierStatus" [srcGood, 0] (some (true, none, [42, 1]))
+#guard runBoth "readTierStatus" [srcGood, 1] (some (true, none, [42, 1]))
+#guard runBoth "readTierStatus" [srcEmpty, 2] (some (false, some panicEnum, []))
+#guard runBoth "readTierStatus" [srcDirtyBool, 1] (some (false, some [], []))
+#guard runBoth "readTierStatus" [srcShort63, 1] (some (false, some [], []))
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:35:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.statefulArg
+_bump()
+-/
+#guard_msgs in
+solidity_import rejStatefulArg from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function statefulArg(address,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:39:42: UnaryOperation: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.assignmentArg
+x++
+-/
+#guard_msgs in
+solidity_import rejAssignmentArg from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function assignmentArg(address,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:43:42: FunctionCall: [solidity-import:unsupported] effectful ABI encoding argument is unsupported
+closure: InterfaceMultiReturnArgRejections.nestedExternalArg
+IScalarProbe(probe).one(x)
+-/
+#guard_msgs in
+solidity_import rejNestedExternalArg from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function nestedExternalArg(address,address,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:51:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.reorderedRevertingNamedArgs
+IMultiArgTarget(src).pair({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejReorderedRevertingNamedArgs from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function reorderedRevertingNamedArgs(address,uint256,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:59:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.reorderedRevertingSingleNamedArgs
+IScalarProbe(probe).two({b: _checkSecond(b), a: _checkFirst(a)})
+-/
+#guard_msgs in
+solidity_import rejReorderedRevertingSingleNamedArgs from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
 
 end SolidityImportSmoke.InterfaceMultiReturnAndReceiverChecks

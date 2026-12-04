@@ -17053,7 +17053,10 @@ private partial def isInterfaceMultiReturnCall (j : Json) : M Bool := do
 /-- `I(a).f(args...)` for a `view` interface function returning a tuple of two or
 more scalar words (`uint256`, `uint8..uint248`, `int256`, `bytes32`, `bytes4`,
 `bool`, `address` / `contract`). Encodes the selector and arguments at the free
-pointer, executes `staticcall(gas(), target, inPtr, inSize, outPtr, 32 * N)` via
+pointer (hoisting reverting pure/view helper calls, checked arithmetic, and
+fallible `Enum(x)` conversions in source order via `externalArgs := true`, while
+stateful, assignment, and memory-writing arguments stay rejected), executes
+`staticcall(gas(), target, inPtr, inSize, outPtr, 32 * N)` via
 the closed `YulMemoryCall` static transport, forwards revert data on failure,
 reverts with no data on `returndatasize < 32 * N`, and decodes every return word
 with `abiDecodeScalarGuard?`, also when the results are discarded, as solc 0.8.34 and
@@ -17114,6 +17117,8 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     if isNonpayable && env.abiCoderV1 && (abiDecodeScalarGuard? rTy none (.literal 0)).isSome then
       failAt callee "typed interface calls to non-view functions are outside this slice"
   let args ← mArr (← mField j "arguments")
+  unless (← mArr (← mField j "names")).isEmpty do
+    failAt j "named call arguments are outside this slice"
   unless args.size == params.size do
     failAt j "typed interface staticcall argument count differs from its declaration"
   let some hex := optStr decl "functionSelector"
@@ -17138,7 +17143,7 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   let mut payloadPtr := Expr.literal 0
   let mut payloadSize := Expr.literal 0
   unless args.isEmpty do
-    let payload ← lowerAbiEncodeArgs args (some params)
+    let payload ← lowerAbiEncodeArgs args (some params) (externalArgs := true)
     let ptr ← atom { pre := payload.pre, expr := payload.pointer }
     let payloadBytes ← atom { pre := #[], expr := payload.size }
     pre := pre ++ ptr.pre ++ payloadBytes.pre
@@ -17230,6 +17235,8 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   let paramTypes := rawParamTypes.map fun ty =>
     if ty.startsWith "contract " then "address" else ty
   let args ← mArr (← mField j "arguments")
+  unless (← mArr (← mField j "names")).isEmpty do
+    failAt j "named call arguments are outside this slice"
   let returnTypes := rawReturnTypes.map fun ty =>
     if ty.startsWith "contract " then "address" else ty
   -- A `nonpayable` function, or a `payable` one called without value (the same `CALL` with
