@@ -3721,6 +3721,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                yulScratch0 := false,
                yulScratch32 := false,
                yulWrittenBytes := 0,
+               -- A scratch base is keyed by its Yul name, which is not in the callee's scope.
+               -- Keep the physical-memory checks and whole-root arena sites from the caller.
+               arenaState := { e.arenaState with yulScratchBase := none },
                yulFns := some { e.yulFnsGet with
                  leaveFlag := leaveFlag?,
                  inFunction := true,
