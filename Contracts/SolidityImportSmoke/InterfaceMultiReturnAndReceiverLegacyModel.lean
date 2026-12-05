@@ -36,6 +36,12 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function selectStatusStructAssign(bool,address,address)
   function selectStatusElided(bool,address,address)
   function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
+  function readSignedStatus(address)
+  function readSignedElided(address)
+  function readTaggedValue(address)
+  function readTaggedDiscarded(address)
+  function readTierValue(address)
+  function readTierElided(address)
 
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

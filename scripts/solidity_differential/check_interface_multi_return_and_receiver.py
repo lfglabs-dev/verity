@@ -57,6 +57,12 @@ FUNCTIONS = [
     'selectStatusStructAssign(bool,address,address)',
     'selectStatusElided(bool,address,address)',
     'selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
+    'readSignedStatus(address)',
+    'readSignedElided(address)',
+    'readTaggedValue(address)',
+    'readTaggedDiscarded(address)',
+    'readTierValue(address)',
+    'readTierElided(address)',
 ]
 
 
@@ -159,12 +165,23 @@ def main():
         (target_a_int, 0, 0, False, 32, 0),                         # 11: factoryGood (returns targetA)
         ((1 << 160) + target_b_int, 0, 0, False, 32, 0),            # 12: factoryDirtyAddr (dirty addr -> revert empty)
         (42, 1, 0, False, 64, 0xFFFF),                              # 13: srcStatusFold (folds selector: getStatus != getAltStatus)
+        # #2914 tuple elements, read as (int16, bool), (uint256, bytes2) and (uint256, Tier):
+        ((1 << 256) - 0x8000, 1, 0, False, 64, 0),                  # 14: int16 min, true; bytes2 1 dirty; Tier High
+        (0x8000, 1, 0, False, 64, 0),                               # 15: int16 not sign-extended
+        ((1 << 256) - 1, 2, 0, False, 64, 0),                       # 16: int16 -1, bool 2 dirty; bytes2 2 dirty; Tier 2 out of range
+        (0x8000, 2, 0, False, 64, 0),                               # 17: both (int16, bool) words dirty
+        (7, 0xABCD << 240, 0, False, 64, 0),                        # 18: clean bytes2 0xabcd; bool dirty
+        (7, (0xABCD << 240) | (1 << 239), 0, False, 64, 0),         # 19: bytes2 dirty in its first low byte
+        (7, 0, 0, False, 64, 0),                                    # 20: Tier Low, bytes2 zero, (7, false)
+        (1 << 255, 1, 0, False, 64, 0),                             # 21: int16 with only the top bit set
+        (7, 0, 0, False, 32, 0),                                    # 22: one word only (short)
     ]
     accounts = [address(i + 1) for i in range(len(oracle_specs))]
     src_good, src_dirty_bool, src_short_63, src_extra_96, src_reverts = accounts[0:5]
     src_quote_good, src_quote_dirty_u16, src_quote_dirty_addr = accounts[5:8]
     factory_good, factory_dirty_addr = accounts[10:12]
     src_status_fold = accounts[12]
+    narrow_tuple_sources = accounts[13:22]
 
     oracle_bytecodes = [
         '0x' + mock_bin + encode(['uint256', 'uint256', 'uint256', 'bool', 'uint256', 'uint256'], list(spec)).hex()
@@ -357,6 +374,14 @@ def main():
     add('selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)',
         ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
         [0, 99, 8, 5, 9, 5, 101])
+
+    # #2914: `(int16, bool)`, `(uint256, bytes2)` and `(uint256, Tier)` tuples, returned directly,
+    # elided, destructured into storage and discarded: every word is checked as solc's
+    # ABI coder v2 checks it on both pipelines (dirty words, short, empty, reverting).
+    for sig in ('readSignedStatus(address)', 'readSignedElided(address)', 'readTaggedValue(address)',
+                'readTaggedDiscarded(address)', 'readTierValue(address)', 'readTierElided(address)'):
+        for src in [*narrow_tuple_sources, src_short_63, src_extra_96, EMPTY, src_reverts]:
+            add(sig, ['address'], [src])
 
     environment = {
         'program': 'multi-word-static-oracle-v1',

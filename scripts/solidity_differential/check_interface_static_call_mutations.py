@@ -81,6 +81,14 @@ MUTANTS = {
         'let guard := if returnType == "bytes4" || (isSupportedExtraReturn && '
         '!(isFixedBytesOrEnumReturn && returnType.startsWith "bytes")) then',
         'runtime', None),
+    # #2914: tuple elements `int8`..`int248`, `bytes1`..`bytes31` and `enum` are admitted only for a
+    # `view` callee under ABI coder v2.
+    'import-interface-multi-narrow-coder-v1': (IMPORT,
+        'unless mutability == some "view" && !env.abiCoderV1 do',
+        'unless mutability == some "view" do', 'admission', 'int16-tuple-coder-v1'),
+    'import-interface-multi-narrow-view': (IMPORT,
+        'unless mutability == some "view" && !env.abiCoderV1 do',
+        'unless !env.abiCoderV1 do', 'admission', 'int16-tuple-nonpayable'),
 }
 
 
