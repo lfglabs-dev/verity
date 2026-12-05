@@ -48,10 +48,10 @@ MUTANTS = {
         'unless convTypes.size == 1 do', 'admission', 'payable-receiver'),
     'import-interface-static-return-guard': (IMPORT,
         'unless returnTypes.size == 1 && ["uint256", "int256", "bytes32", "bytes4", "bool"].contains returnType do',
-        'unless returnTypes.size == 1 do', 'admission', 'bytes2-return'),
+        'unless returnTypes.size == 1 do', 'admission', 'bytes2-coder-v1'),
     'import-interface-static-narrow-unsigned-guard': (IMPORT,
         '(returnTypes[0]!).startsWith "uint" && (bitsOf (returnTypes[0]!)).any (· < 256)',
-        '(bitsOf (returnTypes[0]!)).any (· < 256)', 'admission', 'enum-return'),
+        '(bitsOf (returnTypes[0]!)).any (· < 256)', 'admission', 'enum-coder-v1'),
     'import-interface-static-narrow-decode': (IMPORT,
         'let guard := if returnType == "bytes4" || isSupportedExtraReturn then',
         'let guard := if returnType == "bytes4" then', 'runtime', None),
@@ -64,6 +64,15 @@ MUTANTS = {
         'let guard := if returnType == "bytes4" || isSupportedExtraReturn then',
         'let guard := if returnType == "bytes4" || (isSupportedExtraReturn && !isNarrowSignedReturn) then',
         'runtime', None),
+    # #2914: `bytes1`..`bytes31` and `enum` words are admitted only under ABI coder v2, and the
+    # view route checks an `enum` ordinal against its member count (the campaign's `3` word).
+    'import-interface-static-fixed-bytes-enum-coder-v1': (IMPORT,
+        'let isFixedBytesOrEnumReturn := returnTypes.size == 1 && !env.abiCoderV1 &&',
+        'let isFixedBytesOrEnumReturn := returnTypes.size == 1 &&', 'admission', 'bytes2-coder-v1'),
+    'import-interface-static-enum-bound': (IMPORT,
+        '(callWordReturnGuard? returnType callEnumBound? word).getD none else none',
+        '(callWordReturnGuard? returnType (callEnumBound?.map (· + 1)) word).getD none else none',
+        'runtime', None),
 }
 
 
@@ -75,7 +84,7 @@ def environment(directory):
 
 def runtime(directory, output):
     argv = [sys.executable, '-m', 'solidity_differential.check_interface_static_call', '--single',
-            '--transactions', '171', '--seed', '2512', '--shrink-attempts', '60', '--output', str(output)]
+            '--transactions', '291', '--seed', '2512', '--shrink-attempts', '60', '--output', str(output)]
     result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
                             capture_output=True, timeout=7200)
     output.with_suffix('.log').write_text(result.stdout + result.stderr)

@@ -17200,12 +17200,14 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
   return (pre, retExprs)
 
 /-- `I(a).f(args...)` for a `view` interface function returning a single
-`uint256`, `int256`, `bytes32`, `bytes4`, `bool`, `address` or `uint8`..`uint248` over scalar,
+`uint256`, `int256`, `bytes32`, `bytes4`, `bool`, `address` or `uint8`..`uint248` (and, under
+ABI coder v2, `int8`..`int248`, `bytes1`..`bytes31` or an `enum`) over scalar,
 struct or dynamic `bytes`/`string` arguments. solc 0.8.34 ABI-encodes the selector and
 arguments at the free pointer, emits `staticcall(gas(), a, p, len, p, 32)`, forwards a failed
 call's complete return data as the revert payload, reverts with no data on fewer
 than 32 return bytes, decodes the first word (reverting with no data on a `bool`,
-`address` or `uintN` word out of range or a `bytes4` word with dirty low bytes)
+`address`, `uintN` or `enum` word out of range, an `intN` word not sign-extended or a
+`bytesN` word with dirty low bytes)
 and ignores extra bytes. With return data expected, the code-existence check is
 omitted, so an account without code takes the short-return revert. The closed
 `SolidityStaticCall` transports have this exact meaning in Denote and in
@@ -17245,7 +17247,8 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   -- coder v1 cleans a narrow, `bool` or `address` word instead of reverting, so under coder v1
   -- only words that need no check take this route.
   let isCallMutability := mutability == some "nonpayable" || mutability == some "payable"
-  let callEnumBound? ← if isStateVarGetter || rawReturnTypes.size != 1 || !isCallMutability then
+  -- The bound is also read by the `view` route below (an `enum` return, #2914).
+  let callEnumBound? ← if isStateVarGetter || rawReturnTypes.size != 1 then
       pure none else do
     let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
     validateEnumTypeIfNeeded rs[0]! rawReturnTypes[0]!
@@ -17279,24 +17282,32 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   -- for `uintN`, sign-extended from `N` bits for `intN`), also when discarded; on success
   -- the raw word is already the value. Under ABI coder v1, legacy cleans narrow words
   -- instead of reverting, so `int8`..`int248` stays rejected there.
+  -- One fixed-bytes `bytes1`..`bytes31` or `enum` word (#2914): under ABI coder v2, solc
+  -- 0.8.34 (via-IR and legacy) reverts with no data on nonzero low bytes or an ordinal at or
+  -- above the member count, also when discarded (`callWordReturnGuard?`). Under ABI coder v1,
+  -- legacy masks the low bytes and, for an `enum`, panics with `0x21` only when the value is
+  -- used, so both stay rejected there. A public getter's `enum` has no bound here and rejects.
   let isNarrowUnsignedReturn := returnTypes.size == 1 &&
     (returnTypes[0]!).startsWith "uint" && (bitsOf (returnTypes[0]!)).any (· < 256)
   let isNarrowSignedReturn := returnTypes.size == 1 && !env.abiCoderV1 &&
     (signedBitsOf (returnTypes[0]!)).any (· < 256)
-  let isSupportedExtraReturn :=
-    returnTypes == #["address"] || isNarrowUnsignedReturn || isNarrowSignedReturn
+  let isFixedBytesOrEnumReturn := returnTypes.size == 1 && !env.abiCoderV1 &&
+    ((returnTypes[0]!).startsWith "bytes" || (returnTypes[0]!).startsWith "enum ") &&
+    (callWordReturnGuard? (returnTypes[0]!) callEnumBound? (.localVar "")).any Option.isSome
+  let isSupportedExtraReturn := returnTypes == #["address"] || isNarrowUnsignedReturn ||
+    isNarrowSignedReturn || isFixedBytesOrEnumReturn
   let returnType := returnTypes.getD 0 "uint256"
   unless isSupportedExtraReturn || isNonpayableCallback do
     unless returnTypes.size == 1 && ["uint256", "int256", "bytes32", "bytes4", "bool"].contains returnType do
-      failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes32, bytes4, bool or address"
+      failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address"
   -- All three transports deliver the first complete return word. solc's ABI decoder
-  -- validates `bytes4`, `address`, `uint8`..`uint248` and `int8`..`int248` words (dirty
-  -- padding or wrong sign extension reverts with no data) even when the value is discarded;
-  -- on success the raw word is already the value.
+  -- validates `bytes1`..`bytes31`, `address`, `uint8`..`uint248`, `int8`..`int248` and
+  -- `enum` words (dirty padding, wrong sign extension or an ordinal out of range reverts
+  -- with no data) even when the value is discarded; on success the raw word is the value.
   let decoded (pre : Array Stmt) (result : String) : Val :=
     let word := Expr.localVar result
     let guard := if returnType == "bytes4" || isSupportedExtraReturn then
-      (callWordReturnGuard? returnType none word).getD none else none
+      (callWordReturnGuard? returnType callEnumBound? word).getD none else none
     -- The call route checks its word as solc does; `bytesBoolModule` already rejects a `bool`
     -- word above 1.
     let guard := if !isNonpayableCallback then guard
