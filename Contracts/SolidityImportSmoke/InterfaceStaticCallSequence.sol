@@ -27,6 +27,12 @@ interface IBandPriceOracle {
     function price() external view returns (PriceBand);
 }
 
+// A public `bytes2` state variable whose getter has the selector of `IPriceOracle.price`,
+// called through the contract type (#2914).
+contract FixedBytesTagStore {
+    bytes2 public price;
+}
+
 contract InterfaceStaticCallFixture {
     uint256 private saved;
     uint256 private observed;
@@ -116,6 +122,12 @@ contract InterfaceStaticCallFixture {
         saved = next;
         IBandPriceOracle(oracle).price();
         return next;
+    }
+
+    function getterTag(address oracle) external returns (uint256) {
+        bytes2 tag = FixedBytesTagStore(oracle).price();
+        observed = uint256(uint16(tag));
+        return uint256(bytes32(tag)) + 1;
     }
 
     function stored() external view returns (uint256, uint256) {

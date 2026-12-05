@@ -23,6 +23,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceSt
   function checkFixedNarrow(address,uint256)
   function band(address)
   function checkBandNarrow(address,uint256)
+  function getterTag(address)
   function stored()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := ⟨fun _ _ => 0, fun _ _ _ => 0⟩

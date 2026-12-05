@@ -73,6 +73,14 @@ MUTANTS = {
         '(callWordReturnGuard? returnType callEnumBound? word).getD none else none',
         '(callWordReturnGuard? returnType (callEnumBound?.map (· + 1)) word).getD none else none',
         'runtime', None),
+    # #2914 follow-up: on the view route, drop only the low-bytes check of a `bytes1`..`bytes31`
+    # word (the `enum` bound and every other guard stay); the campaign's dirty `bytes2` words
+    # (`1` and `(0xabcd << 240) | (1 << 239)`) revert on source.
+    'import-interface-static-fixed-bytes-decode': (IMPORT,
+        'let guard := if returnType == "bytes4" || isSupportedExtraReturn then',
+        'let guard := if returnType == "bytes4" || (isSupportedExtraReturn && '
+        '!(isFixedBytesOrEnumReturn && returnType.startsWith "bytes")) then',
+        'runtime', None),
 }
 
 
@@ -84,7 +92,7 @@ def environment(directory):
 
 def runtime(directory, output):
     argv = [sys.executable, '-m', 'solidity_differential.check_interface_static_call', '--single',
-            '--transactions', '291', '--seed', '2512', '--shrink-attempts', '60', '--output', str(output)]
+            '--transactions', '356', '--seed', '2512', '--shrink-attempts', '60', '--output', str(output)]
     result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
                             capture_output=True, timeout=7200)
     output.with_suffix('.log').write_text(result.stdout + result.stderr)
