@@ -2701,15 +2701,16 @@ partial def inferBindSourceType
       let f ← lookupStorageField fields (toString field.getId)
       match f.ty with
       | .scalar .uint256 => pure .uint256
+      | .scalar .uint8 => pure .uint8
       | .scalar .uint16 => pure .uint16
       | .scalar (.uintN bits) => pure (.uintN bits)
+      | .scalar .bool => pure .bool
       | .scalar .int256 => pure .int256
       | .scalar (.newtype ntName (.uint256)) => pure (.newtype ntName .uint256)
       | .scalar (.enum name memberCount) => pure (.enum name memberCount)
       | .scalar (.adt name maxFields) => pure (.adt name maxFields)
       | .scalar (.newtype _ (.address)) => throwErrorAt rhs s!"field '{f.name}' is Address-based newtype; use getStorageAddr"
       | .scalar .address => throwErrorAt rhs s!"field '{f.name}' is Address; use getStorageAddr"
-      | .scalar .bool => throwErrorAt rhs s!"field '{f.name}' is Bool; encode as Uint256 and use getStorage"
       | .dynamicArray _ => throwErrorAt rhs s!"field '{f.name}' is a storage dynamic array; use getStorageArrayLength/getStorageArrayElement"
       | .mappingStruct _ _ | .mappingStruct2 _ _ _ =>
           throwErrorAt rhs s!"field '{f.name}' is a struct-valued mapping; use structMember/structMember2"
@@ -5883,10 +5884,14 @@ def translateBindSource
   | `(term| getStorage $field:ident) =>
       let f ← lookupStorageField fields (toString field.getId)
       match f.ty with
-      | .scalar .uint256 | .scalar .int256 | .scalar .uint16 | .scalar (.uintN _)
+      | .scalar .uint256 | .scalar .int256 | .scalar .uint8 | .scalar .uint16 | .scalar (.uintN _)
       | .scalar (.newtype _ .uint256) | .scalar (.enum _ _) | .scalar (.adt _ _) =>
           `(Compiler.CompilationModel.Expr.storage $(strTerm f.name))
-      | .scalar .bool => throwErrorAt rhs s!"field '{f.name}' is Bool; encode as Uint256 and use getStorage"
+      -- Bool fields decode `word != 0`, matching the executable accessor (#3104).
+      | .scalar .bool =>
+          `(Compiler.CompilationModel.Expr.gt
+              (Compiler.CompilationModel.Expr.storage $(strTerm f.name))
+              (Compiler.CompilationModel.Expr.literal 0))
       | .scalar .address | .scalar (.newtype _ .address) =>
           throwErrorAt rhs s!"field '{f.name}' is Address; use getStorageAddr"
       | .scalar .unit => throwErrorAt rhs "invalid field type"

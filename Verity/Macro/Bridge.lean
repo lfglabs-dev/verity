@@ -269,8 +269,13 @@ private def mkFieldFrameConjunct (field : StorageFieldDecl) : CommandElabM Term 
       -- For scalar address (or address newtype): s'.storageAddr slot = s.storageAddr slot
       -- We use the right accessor based on the scalar type
       match field.ty with
+      -- A packed Address shares its slot word with its neighbours, so the
+      -- executable accessors keep it in the `storage` word, not `storageAddr`.
       | .scalar .address | .scalar (.newtype _ .address) =>
-          `(Verity.Specs.sameStorageAddrSlot $slotLit s s')
+          if field.packedBits.isSome then
+            `(Verity.Specs.sameStorageSlot $slotLit s s')
+          else
+            `(Verity.Specs.sameStorageAddrSlot $slotLit s s')
       | .scalar (.adt _ maxFields) =>
           let mut body : Term ← `(Verity.Specs.sameStorageSlot $slotLit s s')
           for idx in List.range maxFields do

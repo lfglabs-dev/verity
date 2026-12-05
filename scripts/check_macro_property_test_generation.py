@@ -56,6 +56,14 @@ EXCLUDED_CONTRACTS = {
     # cannot map FixedArray.
     "WholeCompositeValueSmoke",
     "WholeFixedArrayLocalRejected",
+    # Packed storage slots are covered on chain by test/PackedStorageParitySmoke.t.sol
+    # (slot words and return data against Solidity); the generated getter stubs
+    # store the expected value at bit offset 0, which is wrong for packed fields.
+    "StorageStructPackedParitySmoke",
+    "ScalarBytePackingSmoke",
+    "ScalarByteSpillSmoke",
+    "InheritedStorageStructPackedBase",
+    "InheritedStorageStructPackedChild",
     # The generated no-revert stub cannot currently fund the contract before
     # exercising `callWithValue`; Lean/Yul/trust-report tests cover this ECM.
     "CallWithValueSmoke",
