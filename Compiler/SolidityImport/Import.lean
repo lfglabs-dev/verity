@@ -6150,6 +6150,30 @@ private partial def isStorageStructBytesMember (j : Json) : M Bool := do
   return baseTy.startsWith "struct " && !baseTy.contains "[" &&
     (baseTy.endsWith " storage pointer" || baseTy.endsWith " storage ref")
 
+/-- The header slot of a `string`/`bytes` member of a top-level or mapping storage struct
+(`s.text`, `m[k].text`, `m[a][b].text`): the struct's base slot plus the member's word offset
+from the layout, with the base slot's key hashing as prelude. `none` when `member` is not a
+`string`/`bytes` member of the struct at `path`. A member under a nested struct member is
+rejected. -/
+private def structBytesMemberSlot? (path : SPath) (member : String) (at_ : Json) :
+    M (Option (Array Stmt × Expr × Bool)) := do
+  let (rawField, count) ← match path with
+    | .zero field => pure (field, 0)
+    | .one field _ => pure (field, 1)
+    | .two field _ _ => pure (field, 2)
+    | _ => return none
+  let (name, subPrefix) := splitSPathField rawField
+  let qualMember := qualifySPathMember subPrefix member
+  let info ← resolveField name at_
+  let some bInfo := info.structBytesMembers.find? (·.member == qualMember) | return none
+  unless subPrefix == "" do
+    failAt at_ s!"string/bytes member {qualMember} under a nested storage struct member is outside this slice"
+  unless !info.scalarMapping && info.fixedArrayLength.isNone && info.keyCount == count do
+    failAt at_ s!"string/bytes member {member} requires a struct storage path"
+  markField name
+  let (slotStmts, slotExpr) ← computeSPathBaseSlot path info bInfo.wordOffset at_
+  return some (slotStmts, slotExpr, bInfo.isString)
+
 /-- When a struct has a `bytes` member yet `bytesStructSchema?` rejected it,
 report the first member outside the `bytes` + unsigned-scalar/enum memory layout
 rather than blaming the `bytes` member in the flat-struct fallback. -/
@@ -11930,6 +11954,8 @@ private partial def lowerRef (j : Json) : M Ref := do
                 pure (.structMapping pre path mapInfo)
               else if let some dynInfo := info.structDynamicArrays.find? (·.member == qualMember) then
                 pure (.structDynamicArray pre path dynInfo)
+              else if let some (slotStmts, slotExpr, isString) ← structBytesMemberSlot? path member j then
+                pure (.path (pre ++ slotStmts) (.bytesSlot ("", slotExpr) isString))
               else
                 pure (.expr (← storageEnumRead j (← memberRead pre path member j)))
         | .structFixedArray pre _ arrInfo =>
@@ -14052,6 +14078,9 @@ private partial def resolveStorageBytesTarget? (j : Json) : M (Option (Array Stm
           let rawInfo ← resolveRawStructInfo structId j
           if let some bInfo := rawInfo.bytesMembers.find? (·.member == member) then
             return some (pre, "", rawStructMemberSlot baseSlot bInfo.wordOffset, bInfo.isString)
+      | .path pre path =>
+          if let some (slotStmts, slotExpr, isString) ← structBytesMemberSlot? path member j then
+            return some (pre ++ slotStmts, "", slotExpr, isString)
       | _ => pure ()
   if (← mKind j) == "Identifier" then
     let id ← refInt j
@@ -14531,7 +14560,8 @@ private partial def lowerStorageBytesDelete (pre : Array Stmt) (name : String) (
   return pre ++ stmts
 
 private partial def lowerStorageBytesWrite (name : String) (pre : Array Stmt)
-    (target right : Json) (slotExpr : Expr := .literal 0) (isString? : Option Bool := none) : M (Array Stmt) := do
+    (target right : Json) (slotExpr : Expr := .literal 0) (isString? : Option Bool := none)
+    (buffer? : Option (Expr × Expr) := none) : M (Array Stmt) := do
   let (slotExpr, isString) ← match isString? with
     | some isStr => pure (slotExpr, isStr)
     | none =>
@@ -14560,7 +14590,10 @@ private partial def lowerStorageBytesWrite (name : String) (pre : Array Stmt)
     if let some (rPre, srcName, _, _) ← resolveStorageBytesTarget? right then
       if rPre.isEmpty && srcName == name then
         return pre
-  let buf ← lowerEncodedBytes right (encodeOnly := true)
+  -- A value already built in memory (a struct constructor argument) comes as `buffer?`.
+  let buf : EncodedBytes ← match buffer? with
+    | some (pointer, size) => pure { pre := #[], pointer, size }
+    | none => lowerEncodedBytes right (encodeOnly := true)
   modify fun e => { e with encodingMemory := true }
   let ptr ← fresh
   let newLen ← fresh
@@ -25342,6 +25375,107 @@ private partial def copyWholeStorageStructWithBytes (pre : Array Stmt) (dstPath 
       copyBody.toList
   ]
 
+/-- `s = S(...)` / `m[k] = S({...})` for a top-level or mapping storage struct whose members are
+scalars and `string`/`bytes`. solc builds the memory struct first (positional arguments and
+legacy named arguments in declaration order, via-IR named arguments in source order; a
+`string`/`bytes` argument becomes a memory buffer then), then evaluates the target's keys, then
+copies member by member: scalars as member writes, `string`/`bytes` through the storage write
+of the buffer (short/long encoding, clearing a former long tail). -/
+private partial def writeStorageStructLiteralWithBytes (pre : Array Stmt) (path : SPath)
+    (info : FieldInfo) (writeMember : String → Expr → Stmt) (target right : Json) :
+    M (Array Stmt) := do
+  let (targetSid, sDecl) ← resolveStructDeclFromType target
+  let sid ← refInt (← mField right "expression")
+  unless sid ≥ 0 && sid.toNat == targetSid do
+    failAt right "struct constructor type mismatch"
+  let sMembers ← mArr (← mField sDecl "members")
+  let args ← mArr (← mField right "arguments")
+  let names ← match field? right "names" with
+    | some n => do (← mArr n).mapM mStr
+    | none => pure #[]
+  unless args.size == sMembers.size && !sMembers.isEmpty do
+    failAt right "struct constructor argument count mismatch"
+  unless info.subStructs.isEmpty &&
+      info.memberNames.size + info.structBytesMembers.size == sMembers.size do
+    failAt target "whole struct storage assignment requires a scalar-member struct layout"
+  let env ← get
+  if !pre.isEmpty && (statefulCallIn right env || assignmentIn right) then
+    failAt target "struct storage write key prelude with stateful RHS is unsupported"
+  let memberNames ← sMembers.mapM fun m => do mStr (← mField m "name")
+  -- `argOf[i]`: the argument of declaration member `i`; `order`: members in evaluation order.
+  let (argOf, order) ← if names.isEmpty then
+      pure (Array.range args.size, Array.range args.size)
+    else do
+      unless names.size == args.size do
+        failAt right "named struct constructor name/argument count mismatch"
+      for arg in args do
+        if statefulCallIn arg env || assignmentIn arg then
+          failAt right "named struct constructor with stateful or assignment argument is outside this slice"
+        if memoryWriteIn arg env then
+          failAt right "named struct constructor with memory-writing argument is outside this slice"
+      let argOf ← memberNames.mapM fun n => do
+        let some i := names.findIdx? (· == n)
+          | failAt right s!"missing struct constructor member {n}"
+        pure i
+      let sourceOrder ← names.mapM fun n => do
+        let some i := memberNames.findIdx? (· == n)
+          | failAt right s!"unknown struct constructor member {n}"
+        pure i
+      pure (argOf, if (← get).viaIR then sourceOrder else Array.range args.size)
+  -- A `string`/`bytes` member read from a memory reference is copied at the storage write; an
+  -- argument that can write memory, state or a local could change it after its evaluation.
+  for i in [:sMembers.size] do
+    let arg ← stripParens args[argOf[i]!]!
+    let mTy ← mType sMembers[i]!
+    if (mTy == "string" || mTy == "bytes") && (← mType arg).endsWith " memory" &&
+        ["Identifier", "IndexAccess", "MemberAccess"].contains (← mKind arg) then
+      let others := (Array.range args.size).filter (· != argOf[i]!)
+      if others.any (fun k => statefulCallIn args[k]! env || assignmentIn args[k]! ||
+          memoryWriteIn args[k]! env) then
+        failAt arg "struct constructor string/bytes memory reference beside a stateful argument is outside this slice"
+  let mut valuePre : Array Stmt := #[]
+  let mut scalarVals : Array (Option Expr) := Array.replicate sMembers.size none
+  let mut bytesVals : Array (Option (Expr × Expr)) := Array.replicate sMembers.size none
+  for i in order do
+    let mNode := sMembers[i]!
+    let mName := memberNames[i]!
+    let mTy ← mType mNode
+    let arg := args[argOf[i]!]!
+    if mTy == "string" || mTy == "bytes" then
+      unless info.structBytesMembers.any (·.member == mName) do
+        failAt mNode s!"unknown struct bytes member {mName}"
+      let buf ← lowerEncodedBytes arg (encodeOnly := true)
+      let ptr ← fresh
+      let len ← fresh
+      valuePre := (valuePre ++ buf.pre).push (.letVar ptr buf.pointer) |>.push (.letVar len buf.size)
+      bytesVals := bytesVals.set! i (some (.localVar ptr, .localVar len))
+    else
+      unless (paramType mTy).isSome && info.memberNames.contains mName do
+        failAt mNode s!"unsupported flat struct storage member {mName}"
+      let rawVal ← lowerExpr arg
+      let convVal ← atom (← convert mTy (← mType arg) rawVal arg)
+      let (enumPre, checkedExpr) ← validateEnumExpr target mTy (cleanHelperResultExpr mTy convVal)
+      let snap ← fresh
+      valuePre := (valuePre ++ convVal.pre ++ enumPre).push (.letVar snap checkedExpr)
+      scalarVals := scalarVals.set! i (some (.localVar snap))
+  let name := (splitSPathField (match path with
+    | .zero f | .one f _ | .two f _ _ => f
+    | _ => "")).1
+  markField name
+  let (baseStmts, baseSlot) ← computeSPathBaseSlot path info 0 target
+  let mut out := valuePre ++ pre ++ baseStmts
+  for i in [:sMembers.size] do
+    let mName := memberNames[i]!
+    if let some (ptr, len) := bytesVals[i]! then
+      let some bInfo := info.structBytesMembers.find? (·.member == mName)
+        | failAt sMembers[i]! s!"unknown struct bytes member {mName}"
+      out := out ++ (← lowerStorageBytesWrite "" #[] target args[argOf[i]!]!
+        (rawStructMemberSlot baseSlot bInfo.wordOffset) (some bInfo.isString) (some (ptr, len)))
+    else if let some v := scalarVals[i]! then
+      let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot v) else v
+      out := out.push (writeMember mName stored)
+  return out
+
 private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (deleting : Bool)
     (target expression : Json) : M (Array Stmt) := do
   if !deleting then
@@ -25465,6 +25599,9 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
       (!info.memberNames.isEmpty || !info.structBytesMembers.isEmpty) do
     failAt target "whole struct storage assignment requires a scalar-member struct layout"
   if !info.structBytesMembers.isEmpty then
+    let right ← stripParens (← mField expression "rightHandSide")
+    if (← mKind right) == "FunctionCall" && optStr right "kind" == some "structConstructorCall" then
+      return ← writeStorageStructLiteralWithBytes pre path info writeMember target right
     return ← copyWholeStorageStructWithBytes pre path target (← mField expression "rightHandSide")
   let (targetSid, _) ← resolveStructDeclFromType target
   let right ← mField expression "rightHandSide"
@@ -26225,8 +26362,26 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let info ← resolveField name target
         if info.structMappings.any (·.member == qualMember) then
           failAt target s!"struct mapping member {member} requires a mapping key"
-        if info.opaqueNames.contains qualMember || info.structBytesMembers.any (·.member == qualMember) then
+        if info.opaqueNames.contains qualMember then
           failAt target s!"member {member} is opaque in this slice"
+        if let some (slotStmts, slotExpr, isString) ← structBytesMemberSlot? path member target then
+          if !pre.isEmpty && !pre.all isStorageKeyCaptureStmt then
+            failAt target "member write key prelude is unsupported"
+          if deleting then
+            return ← lowerStorageBytesDelete (pre ++ slotStmts) "" slotExpr
+          let right ← mField expression "rightHandSide"
+          if !pre.isEmpty && (assignmentIn right || statefulCallIn right (← get)) then
+            failAt target "struct bytes/string member write prelude with stateful RHS is unsupported"
+          checkStorageBytesSourceOrder pre target right
+          let rightTy ← mType right
+          if rightTy.endsWith " storage ref" || rightTy.endsWith " storage pointer" then
+            -- solc copies storage to storage (`copy_byte_array_to_storage_from_storage`): a
+            -- no-op when the source is the target slot, so stale bytes of a short word stay.
+            unless rightTy.startsWith (if isString then "string storage" else "bytes storage") do
+              failAt right s!"cannot assign {rightTy} to {← mType target}"
+            if let some (srcPre, "", srcSlot, _) ← resolveStorageBytesTarget? right then
+              return srcPre ++ pre ++ slotStmts ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)
+          return ← lowerStorageBytesWrite "" (pre ++ slotStmts) target right slotExpr (some isString)
         if info.structFixedArrays.any (·.member == qualMember) then
           failAt target s!"struct fixed array member {member} requires an element index"
         if let some dynInfo := info.structDynamicArrays.find? (·.member == qualMember) then

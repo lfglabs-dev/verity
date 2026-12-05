@@ -231,24 +231,26 @@ def main():
         # Signed struct members import since e0375de09 (#2619); storage-signed-narrow-values (SignedNarrowValueSequence) checks the values on all three routes,
         # an int128 first member below an unsigned neighbour in one slot (#2831).
         ('member-signed', 'struct Box { int128 low; } mapping(uint256 => Box) private boxes;', 'boxes[1].low = 1; return x;', 'uint256', None),
-        # A `string` / `bytes` struct member is opaque: its scalar siblings import at
-        # solc's offsets; the member itself and whole-struct operations reject.
+        # A `string` / `bytes` struct member keeps its scalar siblings at solc's offsets; the member
+        # itself is read, written and deleted per member, and assigned from a struct literal, since #3102.
         ('member-string-sibling', STRING_MEMBER_BOX, 'uint8 id = uint8(x); boxes[id].bitmap = uint128(x); boxes[id].tail += 1; return uint256(boxes[id].bitmap) + boxes[id].tail;', 'uint256', None),
         ('member-string-sibling-ref', STRING_MEMBER_BOX, 'uint8 id = uint8(x); Box storage b = boxes[id]; b.tail = uint64(x); return b.tail;', 'uint256', None),
         ('member-string-sibling-two-key', 'struct Box { string label; uint8 flag; } mapping(uint256 => mapping(address => Box)) private boxes;', 'boxes[x][msg.sender].flag = 7; return boxes[x][msg.sender].flag;', 'uint256', None),
         ('member-string-sibling-top', 'struct Box { bytes data; uint64 tail; } Box private box;', 'box.tail = uint64(x); return box.tail;', 'uint256', None),
-        ('member-string-read', STRING_MEMBER_BOX, 'return bytes(boxes[1].label).length;', 'uint256', 'bytes() storage conversion requires a resolved storage identifier'),
-        ('member-string-memory-local', STRING_MEMBER_BOX, 'string memory s = boxes[1].label; return bytes(s).length;', 'uint256', 'hash input must be a supported ABI encoding'),
-        ('member-string-write', STRING_MEMBER_BOX, 'boxes[1].label = "a"; return x;', 'uint256', 'member label is opaque'),
-        ('member-string-delete', STRING_MEMBER_BOX, 'delete boxes[1].label; return x;', 'uint256', 'member label is opaque'),
-        ('member-string-ref-read', STRING_MEMBER_BOX, 'Box storage b = boxes[1]; return bytes(b.label).length;', 'uint256', 'bytes() storage conversion requires a resolved storage identifier'),
-        ('member-string-return', STRING_MEMBER_BOX, 'uint8 id = uint8(x); return boxes[id].label;', 'string memory', 'hash input must be a supported ABI encoding'),
-        ('member-bytes-push', 'struct Box { uint8 flag; bytes data; } mapping(uint256 => Box) private boxes;', 'boxes[1].data.push(0x01); return x;', 'uint256', 'member data is opaque'),
-        ('member-bytes-top-write', 'struct Box { bytes data; uint64 tail; } Box private box;', 'box.data = hex"01"; return x;', 'uint256', 'member data is opaque'),
+        ('member-string-read', STRING_MEMBER_BOX, 'return bytes(boxes[1].label).length;', 'uint256', None),
+        ('member-string-memory-local', STRING_MEMBER_BOX, 'string memory s = boxes[1].label; return bytes(s).length;', 'uint256', None),
+        ('member-string-write', STRING_MEMBER_BOX, 'boxes[1].label = "a"; return x;', 'uint256', None),
+        ('member-string-delete', STRING_MEMBER_BOX, 'delete boxes[1].label; return x;', 'uint256', None),
+        ('member-string-ref-read', STRING_MEMBER_BOX, 'Box storage b = boxes[1]; return bytes(b.label).length;', 'uint256', None),
+        ('member-string-return', STRING_MEMBER_BOX, 'uint8 id = uint8(x); return boxes[id].label;', 'string memory', None),
+        ('member-bytes-push', 'struct Box { uint8 flag; bytes data; } mapping(uint256 => Box) private boxes;', 'boxes[1].data.push(0x01); return x;', 'uint256', 'storage array push is outside this slice'),
+        ('member-bytes-top-write', 'struct Box { bytes data; uint64 tail; } Box private box;', 'box.data = hex"01"; return x;', 'uint256', None),
         # Whole-struct `delete` and storage-to-storage copy with `string`/`bytes` members import since #3028.
         ('member-string-whole-delete', STRING_MEMBER_BOX, 'delete boxes[1]; return x;', 'uint256', None),
         ('member-string-whole-copy', STRING_MEMBER_BOX, 'boxes[2] = boxes[1]; return x;', 'uint256', None),
-        ('member-string-whole-assign', STRING_MEMBER_BOX, 'boxes[1] = Box(1, "a", 2); return x;', 'uint256', 'requires a scalar-member struct layout'),
+        ('member-string-whole-assign', STRING_MEMBER_BOX, 'boxes[1] = Box(1, "a", 2); return x;', 'uint256', None),
+        ('member-string-nested-write', 'struct Inner { uint64 n; string label; } struct Box { uint8 flag; Inner inner; } mapping(uint256 => Box) private boxes;', 'boxes[x].inner.label = "a"; return x;', 'uint256', 'under a nested storage struct member is outside this slice'),
+        ('member-string-literal-named-stateful', STRING_MEMBER_BOX, 'boxes[1] = Box({label: "a", tail: 2, bitmap: uint128(x++)}); return x;', 'uint256', 'named struct constructor with stateful or assignment argument'),
         ('member-string-memory-copy', STRING_MEMBER_BOX, 'Box memory b = boxes[1]; return b.tail;', 'uint256', 'scalar-member struct layout'),
         ('helper-for', 'function helper(uint256 n) internal pure returns (uint256) { uint256 total; for (uint256 i = 0; i < n; i++) { total = total + i; } return total; }', 'return helper(x);', 'uint256', None),
         ('helper-for-return', 'function helper(uint256 n) internal pure returns (uint256) { for (uint256 i = 0; i < n; i++) { return i; } return 0; }', 'return helper(x);', 'uint256', None),
