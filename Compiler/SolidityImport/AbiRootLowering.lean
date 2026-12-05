@@ -220,13 +220,20 @@ def materializeElementFromCalldata (source : Expr) (stem : String)
 
 /-- Build the entry decoder in declaration order. Memory allocation begins at
 the current free pointer, initialized once by the function prelude. Calldata
-only validates the root head here; field checks remain at the actual reads. -/
+only validates the root head here; field checks remain at the actual reads.
+A struct with only static members is encoded in place in the root head, from
+word `parameterHeadWord`; any other struct through an offset at that word. -/
 def root (stem : String) (rootHeadWords parameterHeadWord : Nat)
     (schema : List Member) (inMemory : Bool) : Plan := Id.run do
   let calldataPointer := stem ++ "_calldata"
   let memoryPointer := stem ++ "_memory"
   let names := [calldataPointer]
-  let body := tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length
+  let body :=
+    if schema.any isDynamicMember then
+      tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length
+    else
+      [guard (.logicalNot (.slt (.sub .calldatasize (.literal 4)) (.literal (32*rootHeadWords)))),
+       .letVar calldataPointer (.literal (4 + 32*parameterHeadWord))]
   if !inMemory then return { calldataPointer, memoryPointer, names, body }
   let mat := materializeFromCalldata calldataPointer stem schema
   return {
