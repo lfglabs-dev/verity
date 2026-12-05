@@ -25,6 +25,12 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "StructArray
   function elementMemory(«Item[]»,uint256)
   function elementCopied(«Item[]»,uint256)
   function elementHelper(«Item[]»,uint256)
+  function keepCalldata(«Mixed[]»,uint256)
+  function keptView()
+  function keepMemory(«Mixed[]»,uint256)
+  function appendCalldata(«Mixed[]»,uint256)
+  function appendMemory(«Mixed[]»,uint256)
+  function keptListAt(uint256)
 def model : CompilationModel := imported.model
 -- Mapping slots use the actual Keccak oracle shared with differential execution.
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

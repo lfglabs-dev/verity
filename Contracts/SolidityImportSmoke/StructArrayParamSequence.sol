@@ -109,4 +109,40 @@ contract SequenceFixture {
     function read() external view returns (uint256) {
         return stored;
     }
+
+    // One element copied into storage (#2708): a struct variable and a pushed
+    // struct-array element whose narrow members pack into one slot, read back.
+    struct Mixed {
+        uint128 low;
+        uint64 mid;
+        bool flag;
+        address owner;
+    }
+
+    Mixed private kept;
+    Mixed[] private keptList;
+
+    function keepCalldata(Mixed[] calldata items, uint256 i) external {
+        kept = items[i];
+    }
+
+    function keepMemory(Mixed[] memory items, uint256 i) external {
+        kept = items[i];
+    }
+
+    function appendCalldata(Mixed[] calldata items, uint256 i) external {
+        keptList.push(items[i]);
+    }
+
+    function appendMemory(Mixed[] memory items, uint256 i) external {
+        keptList.push(items[i]);
+    }
+
+    function keptView() external view returns (uint128, uint64, bool, address) {
+        return (kept.low, kept.mid, kept.flag, kept.owner);
+    }
+
+    function keptListAt(uint256 k) external view returns (uint256, uint128, uint64, bool, address) {
+        return (keptList.length, keptList[k].low, keptList[k].mid, keptList[k].flag, keptList[k].owner);
+    }
 }

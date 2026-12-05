@@ -387,6 +387,34 @@ def _struct_array_param_calls():
         calls.append((sig, [64, 2] + items(3, dirty=True)))
         calls.append((sig, [64, 0] + items(3, dirty=True)))
         calls.append((sig, [64, 0, 3] + items(2)[1:]))
+    # One element copied into storage (#2708), appended so earlier indices stay:
+    # `Mixed` packs uint128, uint64 and bool into one slot and an address into
+    # the next. In- and out-of-range indices (Panic(0x32)), an empty array, an
+    # all-zero element (clears both slots), a dirty narrow member of the copied
+    # element (empty revert) and of another element (a calldata copy reads only
+    # the indexed element, a memory array decodes every element), the struct
+    # variable read back, and the pushed elements read back in and out of range.
+    mixed_sigs = ('keepCalldata((uint128,uint64,bool,address)[],uint256)',
+                  'keepMemory((uint128,uint64,bool,address)[],uint256)',
+                  'appendCalldata((uint128,uint64,bool,address)[],uint256)',
+                  'appendMemory((uint128,uint64,bool,address)[],uint256)')
+    def mixed(*elements):
+        return [len(elements)] + [word for element in elements for word in element]
+    full = ((1 << 128) - 1, (1 << 64) - 1, 1, (1 << 160) - 1)
+    small, other, zero = (0x11, 0x22, 1, 0xaaaa), (7, 8, 0, 0xbeef), (0, 0, 0, 0)
+    dirty = (((1 << 128) | 5, 1, 1, 1), (5, (1 << 64) | 1, 1, 1), (5, 1, 2, 1), (5, 1, 1, (1 << 160) | 1))
+    for sig in mixed_sigs:
+        for i in (1, 0, 2, 3, (1 << 256) - 1):
+            calls.append((sig, [64, i] + mixed(small, full, other)))
+        calls.append(('keptView()', []))
+        calls.append((sig, [64, 0] + mixed()))
+        calls.append((sig, [64, 0] + mixed(zero)))
+        calls.append(('keptView()', []))
+        for bad in dirty:
+            calls.append((sig, [64, 1] + mixed(small, bad)))
+        calls.append((sig, [64, 0] + mixed(full, dirty[2])))
+    for k in (0, 4, 8, 9, (1 << 256) - 1):
+        calls.append(('keptListAt(uint256)', [k]))
     return calls
 
 

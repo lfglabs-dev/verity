@@ -689,6 +689,23 @@ def _check_struct_bytes_array_routes(root: Path, output: Path) -> None:
         raise RuntimeError('struct-bytes-array negative control did not diverge')
 
 
+def _check_struct_array_routes(root: Path, output: Path) -> None:
+    """Root `S[]` arrays of flat structs (#2708) on all four pipelines
+    (`_check_pipeline_routes`), beside the via-IR metamorphic variants: the
+    element copies into storage (`kept = items[i]`, `keptList.push(items[i])`)
+    must succeed, write storage, and revert on some inputs on every pipeline."""
+    from .check_stateful import _struct_array_param_calls
+    run = _check_pipeline_routes(root, output, 'StructArrayParamSequence', _struct_array_param_calls())
+    copies = ('keepCalldata', 'keepMemory', 'appendCalldata', 'appendMemory')
+    for label, report in run['reports'].items():
+        rows = [(tx['function'], obs) for tx, obs in zip(run['txs'], report['observations']['source'])]
+        statuses = {obs['status'] for fn, obs in rows if fn in copies}
+        if statuses != {'ok', 'revert'}:
+            raise RuntimeError(f'struct-array storage copies {label}: expected successes and reverts, got {statuses}')
+        if not any(obs['touched'] for fn, obs in rows if fn in copies and obs['status'] == 'ok'):
+            raise RuntimeError(f'struct-array storage copies {label}: no storage write observed')
+
+
 def _check_yul_buffer_mcopy_routes(root: Path, output: Path) -> None:
     """Verify buffer-to-buffer Yul `mcopy` (#2804) on Cancun across Denote (`viaIR`
     and `legacy`), pinned `solc` (`cancun`, `viaIR` and `legacy`), and Verity Yul."""
@@ -1563,6 +1580,8 @@ def main():
         _check_calldata_bytes_wrapped_offset_routes(Path.cwd(), output)
     if args.fixture == 'struct-bytes-array-param':
         _check_struct_bytes_array_routes(Path.cwd(), output)
+    if args.fixture == 'struct-array-param':
+        _check_struct_array_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')
 
 
