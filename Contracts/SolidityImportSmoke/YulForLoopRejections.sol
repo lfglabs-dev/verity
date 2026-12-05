@@ -4,8 +4,8 @@ pragma solidity 0.8.34;
 // Loops the importer must refuse: it lowers a Yul `for` loop onto a bounded model loop, so a loop
 // whose counter cannot be proved to reach the condition's exit value, whose bound or counter is
 // written inside the loop, or whose counter step can wrap past the bound cannot be imported at
-// all. `continue` and `leave` are not lowered yet either: approximating them would silently
-// change the returned value. `break` is lowered (`YulBreakChecks`), so it is not refused here.
+// all. `leave` is not lowered yet either: approximating it would change the returned value.
+// `break` and `continue` are lowered (`YulBreakChecks`, `YulContinueChecks`), so neither is refused.
 
 contract UnboundedLoopC {
     function run(uint256 x) external pure returns (uint256) {
@@ -78,19 +78,6 @@ contract EffectfulBoundLoopC {
         uint256 r = x;
         assembly {
             for { let i := 0 } lt(i, extcodesize(0x1234)) { i := add(i, 1) } { r := add(r, i) }
-        }
-        return r;
-    }
-}
-
-contract ContinueLoopC {
-    function run(uint256 x) external pure returns (uint256) {
-        uint256 r = x;
-        assembly {
-            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
-                if eq(i, 2) { continue }
-                r := add(r, i)
-            }
         }
         return r;
     }

@@ -85,7 +85,7 @@ SOLC_AST_NODE_TYPES = {
     "UserDefinedValueTypeDefinition", "VariableDeclaration", "VariableDeclarationStatement",
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
     "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
-    "YulForLoop", "YulFunctionDefinition", "YulBreak",
+    "YulForLoop", "YulFunctionDefinition", "YulBreak", "YulContinue",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).

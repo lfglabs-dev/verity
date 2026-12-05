@@ -417,6 +417,88 @@ contract YulMemoryArenaRejections {
         bytes memory buf = abi.encode(stopAt);
         return buf.length;
     }
+
+    // 33. Genuinely dirty `0x40` (non-arena write) in `body` before `continue` with restore only in `post`.
+    function continueDirtyFreePtrRestoreInPost(uint256 skipAt) external pure returns (uint256 out) {
+        assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) {
+                mstore(0x40, fp)
+                i := add(i, 1)
+            } {
+                mstore(0x40, 0x1234)
+                if eq(i, skipAt) { continue }
+            }
+            out := skipAt
+        }
+    }
+
+    // 34. Non-must-initialized arena pointer: nulled before conditional `continue`, reassigned only after `continue`.
+    function continueLeavesArenaPtrUninitialized(uint256 skipAt) external pure returns (uint256 out) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            mstore(0x40, add(fp, 0x40))
+            let ptr := fp
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+                ptr := 0
+                if eq(i, skipAt) { continue }
+                ptr := add(fp, 0x20)
+            }
+            out := mload(ptr)
+            mstore(0x40, fp)
+        }
+    }
+
+    // 35. `post` dereferences an arena pointer nulled before conditional `continue` whose reassignment is skipped.
+    function continueSkipsPtrInitReadInPost(uint256 skipAt) external pure returns (uint256 out) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            mstore(0x40, add(fp, 0x40))
+            let ptr := fp
+            for { let i := 0 } lt(i, 4) {
+                out := add(out, mload(ptr))
+                i := add(i, 1)
+            } {
+                ptr := 0
+                if eq(i, skipAt) { continue }
+                ptr := add(fp, 0x20)
+            }
+            mstore(0x40, fp)
+        }
+    }
+
+    // 36. `post` loads a pointer from an arena memory slot whose `mstore` initialization a taken `continue` skips.
+    function continueSkipsPtrSlotInitReadInPost(uint256 skipAt) external pure returns (uint256 out) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            mstore(0x40, add(fp, 0x60))
+            calldatacopy(fp, calldatasize(), 0x20)
+            let target := add(fp, 0x20)
+            for { let i := 0 } lt(i, 4) {
+                let p := mload(fp)
+                out := add(out, mload(p))
+                i := add(i, 1)
+            } {
+                if eq(i, skipAt) { continue }
+                mstore(fp, target)
+            }
+        }
+    }
+
+    // 37. Boundary control: modeled arena `0x40` bump whose restore is skipped by `continue` cannot coexist
+    //     with high-level memory (`abi.encode`) that could observe the leaked free-memory pointer.
+    function continueModeledBumpLeakedToHighLevelMemory(uint256 skipAt) external pure returns (uint256) {
+        assembly ("memory-safe") {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
+                mstore(0x40, add(fp, 0x40))
+                if eq(i, skipAt) { continue }
+                mstore(0x40, fp)
+            }
+        }
+        bytes memory buf = abi.encode(skipAt);
+        return buf.length;
+    }
 }
 
 library ArenaReceiverOps {
