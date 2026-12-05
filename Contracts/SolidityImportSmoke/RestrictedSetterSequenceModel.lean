@@ -84,29 +84,27 @@ def respondView (accounts : List Nat) (nested : ByteCallEnvironment) (allowCallb
         else respondWith model oracle accounts nested allowCallback request world
     | _ => respondWith model oracle accounts nested allowCallback request world
 
+/-- Every response to a request other than a `STATICCALL` is valid. -/
+theorem valid_of_not_staticcall {request : Request} {world : Verity.ContractState}
+    (response : Response Verity.ContractState Verity.StorageKey)
+    (hkind : request.kind ≠ .staticcall) : Response.valid request world response := by
+  cases response with
+  | success after data touched => exact fun h => absurd h hkind
+  | revert data touched => trivial
+  | exceptional touched => trivial
+
 theorem respondView_valid (accounts : List Nat) (nested : ByteCallEnvironment)
     (allowCallback callbacks : Bool) (request : Request) (world : Verity.ContractState) :
     Response.valid request world
       (respondView accounts nested allowCallback callbacks request world) := by
-  unfold respondView
-  split
-  · intro _; rfl
-  · cases hk : request.kind with
-    | call =>
-        split
-        · unfold inertResponse
-          split <;> simp [Response.valid, hk]
-        · cases respondWith model oracle accounts nested allowCallback request world <;>
-            simp [Response.valid, hk]
-    | staticcall =>
-        exact respondWith_staticcall_valid model oracle accounts nested allowCallback request
-          world false hk
-    | delegatecall =>
-        cases respondWith model oracle accounts nested allowCallback request world <;>
-          simp [Response.valid, hk]
-    | create2 =>
-        cases respondWith model oracle accounts nested allowCallback request world <;>
-          simp [Response.valid, hk]
+  by_cases hstatic : request.kind = .staticcall
+  · unfold respondView
+    split
+    · intro _; rfl
+    · rw [hstatic]
+      exact respondWith_staticcall_valid model oracle accounts nested allowCallback request
+        world false hstatic
+  · exact valid_of_not_staticcall _ hstatic
 
 /-- Requests a nesting level accepts: the view entry, then `respondWith`'s own domain. -/
 def acceptsAt (accounts emptyAccounts : List Nat) (nested : ByteCallEnvironment)
