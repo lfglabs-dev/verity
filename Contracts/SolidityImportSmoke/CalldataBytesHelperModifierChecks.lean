@@ -277,4 +277,60 @@ private def overloadFailure : Bool := Id.run do
 
 #guard overloadFailure
 
+solidity_import resultUsesIR from "Contracts/SolidityImportSmoke" entry "CalldataBytesHelperModifier.sol"
+  using { evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
+  contract CalldataBytesHelperResultUses
+  function check(bytes)
+  function decodeWord(bytes,uint256)
+  function localTail(bytes,uint256)
+  function encodeHash(bytes,uint256)
+
+solidity_import resultUsesLegacy from "Contracts/SolidityImportSmoke" entry "CalldataBytesHelperModifier.sol"
+  using { evmVersion := "cancun", viaIR := false, optimizerRuns := some 200, bytecodeHash := "none" }
+  contract CalldataBytesHelperResultUses
+  function check(bytes)
+  function decodeWord(bytes,uint256)
+  function localTail(bytes,uint256)
+  function encodeHash(bytes,uint256)
+
+private def observeResultUses (model : CompilationModel) (name : String) (args : List Nat) :
+    Option (Bool × Option (List UInt8) × List Nat) := do
+  let fn ← model.functions.find? (·.name == name)
+  let r := denoteFunction SolidityImport.Differential.oracle model fn
+    {sender := 0, functionSelector := 0, args} Verity.defaultState
+  return (r.success, r.revertData, r.returnWords)
+
+-- Helpers taking arguments and returning `bytes calldata` (#2715). Expected values are the
+-- solc 0.8.34 results (cancun, runs 200), identical under via-IR and legacy: a malformed
+-- head or a slice start past the end reverts empty, a decode of fewer than 32 bytes
+-- reverts empty, and indexing an empty result is Panic(0x32).
+private def resultUsesCases : List (String × List Nat × (Bool × Option (List UInt8) × List Nat)) :=
+  [("check", [32, 3, 0xaabbcc * 2^232], (true, none, [3])),
+   ("check", [32, 0], (true, none, [0])),
+   ("check", [4096], (false, some [], [])),
+   ("check", [32, 5, 0x11 * 2^248], (true, none, [5])),
+   ("check", [32, 64, 0x11 * 2^248], (false, some [], [])),
+   ("decodeWord", [64, 1, 40, 0x11 * (2^248 - 1) / 255, 0x2222222222222222 * 2^192],
+     (true, none, [0x1111111111111111111111111111111111111111111111111111111111111122])),
+   ("decodeWord", [64, 9, 40, 0x11 * (2^248 - 1) / 255, 0x2222222222222222 * 2^192],
+     (false, some [], [])),
+   ("decodeWord", [64, 41, 40, 0x11 * (2^248 - 1) / 255, 0x2222222222222222 * 2^192],
+     (false, some [], [])),
+   ("localTail", [64, 1, 3, 0x112233 * 2^232], (true, none, [2, 0x22 * 2^248])),
+   ("localTail", [64, 3, 3, 0x112233 * 2^232], (false, some (panicBytes 0x32), [])),
+   ("localTail", [64, 4, 3, 0x112233 * 2^232], (false, some [], [])),
+   ("encodeHash", [64, 1, 3, 0x112233 * 2^232],
+     (true, none, [0xaad655369cabb234494bd5fa08550c1d0cfe364ee4d17c0c43cbddd6df76f8ea])),
+   ("encodeHash", [64, 4, 3, 0x112233 * 2^232], (false, some [], []))]
+
+#guard resultUsesCases.all fun (name, args, expected) =>
+  observeResultUses resultUsesIR.model name args == some expected
+#guard resultUsesCases.all fun (name, args, expected) =>
+  observeResultUses resultUsesLegacy.model name args == some expected
+
+#guard (Compiler.CompilationModel.compile resultUsesIR.model
+  (List.range resultUsesIR.model.functions.length) .cancun).isOk
+#guard (Compiler.CompilationModel.compile resultUsesLegacy.model
+  (List.range resultUsesLegacy.model.functions.length) .cancun).isOk
+
 end SolidityImportSmoke.CalldataBytesHelperModifierChecks
