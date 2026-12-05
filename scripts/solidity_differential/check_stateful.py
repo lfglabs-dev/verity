@@ -720,6 +720,22 @@ def _struct_bytes_array_param_calls():
     for specs in shapes:
         for i in sorted({0, len(specs)}):
             calls.append((record_sig, [64, i] + nodes(*specs)))
+    # An element bound to an `S calldata` local (#3048): every shape at in- and
+    # out-of-range indices, then the malformed heads, aliased and unpadded
+    # elements and wrapped offsets that `nodeAt` sees. Appended last, so the
+    # killing inputs above keep their indices.
+    local_sig = 'nodeAtLocal((uint16,uint8,bytes)[],uint256)'
+    for specs in shapes:
+        n = len(specs)
+        for i in sorted({0, max(n - 1, 0), n, M - 1}):
+            calls.append((local_sig, [64, i] + nodes(*specs)))
+    for words in malformed:
+        calls.append((local_sig, [64, 1] + words[1:]))
+    for words in (aliased, into_heads, unpadded):
+        calls.append((local_sig, [64, 0] + words))
+    for value in (1 << 255, M - 300):
+        for index in (2, 5):
+            calls.append((local_sig, [64, 0] + patch(index, value)[1:]))
     return calls
 
 
@@ -871,10 +887,56 @@ def _struct_param_fields_calls():
     return calls
 
 
+def _bytes_concat_rebind_encode_call_calls():
+    """Byte-buffer shapes the importer admits on purpose
+    (BytesConcatRebindEncodeCallSequence): root `bytes.concat` returns over
+    zero, small, high-byte and all-ones words; tuple assignment into a
+    `new bytes(n)` local for n = x + 1 short, word-boundary and long, the
+    helper's custom-error revert (x = 7), the initialiser's `Panic(0x41)`
+    (x = 2^64) and `Panic(0x11)` (x = 2^256 - 1), and the two-step rebinding
+    with an empty buffer (`r[0]` panics, x % 70 == 0); `abi.encodeCall` with a
+    static struct beside a literal, empty, short, word-boundary and long
+    calldata `bytes`, a dirty `bytes` length and an offset past calldata, and
+    a packed `(uint8, address, bool)` struct after a `string` of 0 to 65 bytes
+    with dirty `uint8` / `address` words; `bytes.concat` used as a value, as a
+    `bytes32` conversion and indexed in and past its 36-byte buffer
+    (`Panic(0x32)` at 36, 1000 and 2^256 - 1)."""
+    M = 1 << 256
+    words = (0, 1, 0xff, 1 << 255, (0xdeadbeef << 224) | 0x1234, M - 1)
+    calls = [('concatWord(uint256)', [w]) for w in words]
+    for x, tag in ((0, 0), (7, 0xab << 248), (M - 1, (0x01020304 << 224) | 0xff), (1 << 128, M - 1)):
+        calls.append(('concatWords(uint256,bytes32)', [x, tag]))
+    for x in (0, 1, 2, 7, 30, 31, 32, 33, 1000, 1 << 64, M - 1):
+        calls.append(('rebindNewBytes(uint256)', [x]))
+    for x in (0, 1, 2, 14, 15, 69, 70, 71, 141, 1 << 64, M - 1):
+        calls.append(('rebindNewBytesTwice(uint256)', [x]))
+    for x in (0, 1, 1 << 255, M - 1):
+        calls.append(('encodeStructBesideLiteral(uint256)', [x]))
+    sig = 'encodeStructBesideCalldata(uint256,uint256,bytes)'
+    for x, y, size in ((0, 0, 0), (1, 2, 1), (M - 1, 1 << 200, 31), (5, 6, 32), (7, 8, 33), (9, 10, 70)):
+        calls.append((sig, [x, y, 96] + _bytes_words(_BYTE_PAYLOADS[size])))
+    calls.append((sig, [1, 2, 96, 200] + _bytes_words(_BYTE_PAYLOADS[5])[1:]))
+    calls.append((sig, [1, 2, 4096]))
+    sig = 'encodeStructAfterString(uint8,address,uint256)'
+    for tag, who, n in ((0, 0, 0), (0xab, 0x1234, 1), (0xff, (1 << 160) - 1, 31), (7, 0xbeef, 32),
+                        (9, 0xcafe, 33), (1, 2, 65), (3, 4, 66), (5, 6, M - 1)):
+        calls.append((sig, [tag, who, n]))
+    calls.append((sig, [256, 1, 3]))
+    calls.append((sig, [1, 1 << 160, 3]))
+    for x, tag in ((0, 0), (M - 1, 0xab << 248), ((0xdeadbeef << 224) | 7, (0x01020304 << 224) | 0xff),
+                   (1 << 128, M - 1)):
+        calls.append(('concatHead(uint256,bytes32)', [x, tag]))
+    for x, i in ((M - 1, 0), ((0xdeadbeef << 224) | 0x1234, 31), (0x1234, 32), (0x01020304, 35),
+                 (0x01020304, 36), (7, 1000), (M - 1, M - 1), (1 << 255, 3)):
+        calls.append(('concatByteAt(uint256,uint256)', [x, i]))
+    return calls
+
+
 ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _bytes_array_param_calls,
                     _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls,
                     _calldata_bytes_wrapped_offset_calls,
-                    _struct_bytes_array_param_calls, _struct_param_fields_calls)
+                    _struct_bytes_array_param_calls, _struct_param_fields_calls,
+                    _bytes_concat_rebind_encode_call_calls)
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 

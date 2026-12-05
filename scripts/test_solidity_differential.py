@@ -189,6 +189,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-byte-constant-conversions",
     "storage-bytes",
     "storage-bytes-array-param",
+    "storage-bytes-concat-rebind-encode-call",
     "storage-calldata-bytes-wrapped-offset",
     "storage-bytes-named-return-slice-struct",
     "storage-bytes-named-return-stateless",

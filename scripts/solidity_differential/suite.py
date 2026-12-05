@@ -182,6 +182,12 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('storage-struct-param-fields', ['-m', 'solidity_differential.check_storage',
         '--fixture', 'struct-param-fields', '--transactions', str(max(200, transactions)),
         '--seed', str(seed), '--output', str(output / 'storage-struct-param-fields')]))
+    # Byte-buffer shapes admitted on purpose (root `bytes.concat` returns, tuple
+    # assignment into a `new bytes(n)` local, `abi.encodeCall` with a static struct
+    # beside `bytes` / `string`) on solc 0.8.34 / 0.8.38, via-IR and legacy.
+    checks.append(('storage-bytes-concat-rebind-encode-call', ['-m', 'solidity_differential.check_storage',
+        '--fixture', 'bytes-concat-rebind-encode-call', '--transactions', str(max(96, transactions)),
+        '--seed', str(seed), '--output', str(output / 'storage-bytes-concat-rebind-encode-call')]))
     for fixture in ('dynamic-array-root-returns', 'dynamic-array-root-returns-stateless'):
         checks.append(('storage-' + fixture, ['-m', 'solidity_differential.check_storage',
             '--fixture', fixture, '--transactions', str(max(64, transactions)),

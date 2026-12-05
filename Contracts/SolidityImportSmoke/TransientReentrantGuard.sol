@@ -109,3 +109,60 @@ contract TransientReentrantGuard {
         );
     }
 }
+
+/// A transient `nonReentrant` guard around a forwarded `(bool, bytes memory)` tuple whose
+/// private helper ends with a value-free external `CALL`: after the call only the modifier
+/// tail runs (the transient lock reset, and in `guardedPingPair` a persistent trace write),
+/// the post-CALL state access admitted by #2940 inside a forwarded tuple call tree (#2803).
+/// `guardedPair` is exactly that shape with a lock-only modifier; a re-entrant callback hits
+/// the lock in both, and `observeDuringCallback` records the lock as seen mid-call.
+contract TransientGuardForwardedTuple {
+    uint256 public trace;
+    uint256 public observed;
+    bool private transient _locked;
+
+    error Reentrant();
+
+    modifier lockOnly() {
+        require(!_locked);
+        _locked = true;
+        _;
+        _locked = false;
+    }
+
+    modifier nonReentrant() {
+        if (_locked) revert Reentrant();
+        _locked = true;
+        _;
+        trace = (trace % (1 << 200)) * 16 + 14;
+        _locked = false;
+    }
+
+    function _pingPair(address target, uint256 x) private returns (bool ok, bytes memory data) {
+        ok = x % 2 == 0;
+        data = abi.encode(x, trace);
+        ITransientReentrantHook(target).ping();
+    }
+
+    function guardedPair(address target, uint256 x) external lockOnly returns (bool, bytes memory) {
+        return _pingPair(target, x);
+    }
+
+    function guardedPingPair(address target, uint256 x)
+        external
+        nonReentrant
+        returns (bool, bytes memory)
+    {
+        trace = (trace % (1 << 200)) * 16 + 1;
+        return _pingPair(target, x);
+    }
+
+    function observeDuringCallback() external returns (bool) {
+        observed = _locked ? 2 : 1;
+        return _locked;
+    }
+
+    function read() external view returns (uint256, uint256, bool) {
+        return (trace, observed, _locked);
+    }
+}

@@ -38,6 +38,12 @@ checked arithmetic panics, and logs on all three routes (source EVM A, Denote B,
   transient active-caller field read across an internal helper; a re-entrant callback observes
   both transient fields and reverts on re-entry, and a revert leaves both cleared for the next
   transaction.
+- `TransientGuardForwardedTuple` (same file), via-IR and legacy (`...Legacy`: the same driver
+  imported with `viaIR := false`, solc without via-IR): a transient `nonReentrant` lock around a
+  forwarded `(bool, bytes memory)` tuple whose helper ends with the `CALL`, so only the
+  modifier tail (a trace write and the lock reset) runs after it; re-entry into either guarded
+  root hits the lock, a callback records the lock as held mid-call, and a hook revert rolls
+  back the guarded call.
 
 Negative control: each contract replays its witness prefix with every callback hook configured as
 an account that answers without calling back on the model route only, and asserts that the model
@@ -660,6 +666,90 @@ def transient_guard_check(caller, hooks, observations, negative_observations):
         raise HarnessError('negative control: transient lock re-entry without callback went undetected')
 
 
+GUARDED_PING_PAIR = selector('guardedPingPair(address,uint256)')
+GUARDED_PAIR = selector('guardedPair(address,uint256)')
+
+
+def forwarded_tuple_guard_hooks(accounts):
+    inert = int(accounts[0], 16)
+    # 0: inert callee; 1: failing inert; 2: re-entrant guardedPingPair(inert, 4) (Reentrant());
+    # 3: re-entrant guardedPair(inert, 3) (lock-only `require`, empty revert);
+    # 4: re-entrant observeDuringCallback() (records the held lock); 5: the same, then revert.
+    return [
+        (0, 0, 0, 0, 0, NO_CALLBACK),
+        (0, 0, 0, 0, 0, NO_CALLBACK | REVERT_AFTER),
+        (GUARDED_PING_PAIR, 2, inert, 4, 0, 0),
+        (GUARDED_PAIR, 2, inert, 3, 0, 0),
+        (OBSERVE_CALLBACK, 0, 0, 0, 0, 0),
+        (OBSERVE_CALLBACK, 0, 0, 0, 0, REVERT_AFTER),
+    ]
+
+
+def forwarded_tuple_guard_txs(count, seed, caller, hooks):
+    inert, failing, reenter_ping_pair, reenter_pair, observe, observe_revert = hooks
+    targets = [*hooks, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+    first_block = len(hooks) + 2
+
+    def add(function, types, values):
+        make_call(calls, caller, first_block, function, types, values)
+
+    pair_types = ['address', 'uint256']
+    # Tx 0 (negative-control witness): the callback records the lock held mid-call (observed = 2).
+    add('guardedPingPair(address,uint256)', pair_types, [observe, 6])
+    # Tx 1: re-entry into the traced root bubbles Reentrant() and rolls back the trace.
+    add('guardedPingPair(address,uint256)', pair_types, [reenter_ping_pair, 5])
+    # Tx 2: re-entry into the lock-only root fails its `require` (empty revert).
+    add('guardedPair(address,uint256)', pair_types, [reenter_pair, 2])
+    # Tx 3, 4: the next guarded calls succeed (odd and even `ok`).
+    add('guardedPair(address,uint256)', pair_types, [inert, 1])
+    add('guardedPingPair(address,uint256)', pair_types, [inert, 2])
+    # Tx 5: the hook reverts after the callback committed: everything rolls back.
+    add('guardedPingPair(address,uint256)', pair_types, [observe_revert, 8])
+    # Tx 6: lock-only root around the recording callback.
+    add('guardedPair(address,uint256)', pair_types, [observe, (1 << 256) - 1])
+    add('read()', [], [])
+    for target in targets:
+        add('guardedPingPair(address,uint256)', pair_types, [target, 10])
+        add('guardedPair(address,uint256)', pair_types, [target, 11])
+    add('observeDuringCallback()', [], [])
+    while len(calls) < count:
+        choice = rng.randrange(4)
+        target = rng.choice(targets)
+        if choice == 0:
+            add('guardedPingPair(address,uint256)', pair_types, [target, rng.randrange(1 << 64)])
+        elif choice == 1:
+            add('guardedPair(address,uint256)', pair_types, [target, rng.randrange(1 << 64)])
+        elif choice == 2:
+            add('observeDuringCallback()', [], [])
+        else:
+            add('read()', [], [])
+    return calls
+
+
+def forwarded_tuple_guard_check(caller, hooks, observations, negative_observations):
+    del hooks
+    # Slots: 0 trace, 1 observed. Return data: (bool ok, bytes data) with data = abi.encode(x, trace).
+    for route, rows in observations.items():
+        if rows[0]['status'] != 'ok' or slot_word(rows[0], caller, 1) != 2 or slot_word(rows[0], caller, 0) != 0x1e:
+            raise HarnessError(f'{route}: callback did not record the held lock, or the trace is wrong')
+        if rows[1]['status'] != 'revert' or rows[1]['data'] != REENTRANT_ERR:
+            raise HarnessError(f'{route}: re-entry into the traced root did not bubble Reentrant()')
+        if rows[2]['status'] != 'revert' or rows[2]['data'] != '0x':
+            raise HarnessError(f'{route}: re-entry into the lock-only root did not fail its require')
+        if rows[3]['status'] != 'ok' or rows[4]['status'] != 'ok':
+            raise HarnessError(f'{route}: the lock was not released after a reverted re-entry')
+        if rows[5]['status'] != 'revert' or slot_word(rows[5], caller, 1) != 2:
+            raise HarnessError(f'{route}: a reverting hook did not roll back the guarded call')
+        if rows[6]['status'] != 'ok' or slot_word(rows[6], caller, 1) != 2:
+            raise HarnessError(f'{route}: the lock-only root did not hold the lock during the call')
+    # Without the callback the model never records the held lock: `observed` stays unset.
+    if (slot_word(negative_observations['source'][0], caller, 1) != 2
+            or slot_word(negative_observations['model'][0], caller, 1) == 2):
+        raise HarnessError('negative control: forwarded-tuple guard without callback went undetected')
+
+
 CAN_CALL = selector('canCallWithDelay(address,address,bytes4)')
 SET_FEE = selector('setFee(uint256)')
 BUMP_FEE = selector('bumpFee(uint256)')
@@ -843,14 +933,41 @@ SPECS = {
         'negative_prefix': 1,
         'check': transient_guard_check,
     },
+    'TransientGuardForwardedTuple': {
+        'fixture': Path('Contracts/SolidityImportSmoke/TransientReentrantGuard.sol'),
+        'driver': Path('Contracts/SolidityImportSmoke/TransientGuardForwardedTupleModel.lean'),
+        'anchor': TRANSIENT_GUARD_ANCHOR,
+        'hooks': forwarded_tuple_guard_hooks,
+        'hook_count': 6,
+        'plan': forwarded_tuple_guard_txs,
+        'negative_prefix': 1,
+        'check': forwarded_tuple_guard_check,
+    },
+    # The same contract on solc's legacy pipeline, against the driver imported with
+    # `viaIR := false`.
+    'TransientGuardForwardedTupleLegacy': {
+        'contract': 'TransientGuardForwardedTuple',
+        'via_ir': False,
+        'fixture': Path('Contracts/SolidityImportSmoke/TransientReentrantGuard.sol'),
+        'driver': Path('Contracts/SolidityImportSmoke/TransientGuardForwardedTupleModel.lean'),
+        'anchor': TRANSIENT_GUARD_ANCHOR,
+        'hooks': forwarded_tuple_guard_hooks,
+        'hook_count': 6,
+        'plan': forwarded_tuple_guard_txs,
+        'negative_prefix': 1,
+        'check': forwarded_tuple_guard_check,
+    },
 }
 
 
 def campaign(directory, source, template, transactions, seed, shrink_attempts, solc=SOLC, *,
              contract=CONTRACT, anchor=ANCHOR, hook_configs=None, plan=transactions_for,
              negative_prefix=1, check=trailing_check, hook=HOOK, hook_contract=HOOK_CONTRACT,
-             program=PROGRAM, storage=hook_storage, inert_control=False):
-    """Run one imported variant and its negative control; returns (exit code, report)."""
+             program=PROGRAM, storage=hook_storage, inert_control=False, via_ir=True,
+             hook_count=None):
+    """Run one imported variant and its negative control; returns (exit code, report).
+    `via_ir=False` compiles the source without via-IR and imports the driver with
+    `viaIR := false`."""
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     root = Path.cwd()
@@ -858,12 +975,17 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
     if template.count(anchor) != 1:
         raise HarnessError('nonunique imported source anchor')
     driver = directory / 'Driver.lean'
-    driver.write_text(template.replace(anchor, f'from "{directory}" entry "Sequence.sol"'))
+    imported = template.replace(anchor, f'from "{directory}" entry "Sequence.sol"')
+    if not via_ir:
+        if imported.count('viaIR := true') != 1:
+            raise HarnessError('legacy variant needs exactly one `viaIR := true` profile')
+        imported = imported.replace('viaIR := true', 'viaIR := false')
+    driver.write_text(imported)
     compiled = solc_compile({
         'language': 'Solidity',
         'sources': {'Sequence.sol': {'content': source},
                     hook.name: {'content': (root / hook).read_text()}},
-        'settings': {**SETTINGS, 'outputSelection': {'*': {'*': [
+        'settings': {**SETTINGS, 'viaIR': via_ir, 'outputSelection': {'*': {'*': [
             'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}}},
     }, directory, directory / 'solc', solc=solc)['contracts']
     caller_contract = compiled['Sequence.sol'][contract]
@@ -886,7 +1008,7 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
     if hook_configs is None:
         hook_configs = HOOKS
     if callable(hook_configs):
-        count_hooks = SPECS[contract]['hook_count']
+        count_hooks = hook_count if hook_count is not None else SPECS[contract]['hook_count']
         accounts = [address(i + 1) for i in range(count_hooks)]
         configs = hook_configs(accounts)
     else:
@@ -966,7 +1088,9 @@ def main():
         target_dir = output if args.only else output / name
         code, _ = campaign(target_dir, spec['fixture'].read_text(), spec['driver'].read_text(),
                            args.transactions, args.seed, args.shrink_attempts,
-                           contract=name, anchor=spec['anchor'], hook_configs=spec['hooks'],
+                           contract=spec.get('contract', name), anchor=spec['anchor'],
+                           hook_configs=spec['hooks'], hook_count=spec.get('hook_count'),
+                           via_ir=spec.get('via_ir', True),
                            plan=spec['plan'], negative_prefix=spec['negative_prefix'],
                            check=spec['check'], hook=spec.get('hook', HOOK),
                            hook_contract=spec.get('hook_contract', HOOK_CONTRACT),
