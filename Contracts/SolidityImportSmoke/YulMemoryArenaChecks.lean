@@ -636,6 +636,69 @@ solidity_import rejBreakModeledBumpHighLevelMem from "Contracts/SolidityImportSm
   contract YulMemoryArenaRejections
   function breakModeledBumpLeakedToHighLevelMemory(uint256)
 
+/--
+error: YulMemoryArenaRejections.sol:423:9: InlineAssembly: [solidity-import:unsupported] inline assembly must restore the free-memory pointer at 0x40 before it ends
+closure: YulMemoryArenaRejections.continueDirtyFreePtrRestoreInPost
+assembly {
+            let fp := mload(0x40)
+            for { let i := 0 } lt(i, 4) {
+                mstore(0x40, fp)
+-/
+#guard_msgs in
+solidity_import rejContinueDirtyFreePtrPost from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function continueDirtyFreePtrRestoreInPost(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:447:20: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload
+closure: YulMemoryArenaRejections.continueLeavesArenaPtrUninitialized
+mload(ptr)
+-/
+#guard_msgs in
+solidity_import rejContinueArenaPtrUninitialized from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function continueLeavesArenaPtrUninitialized(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:459:33: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload
+closure: YulMemoryArenaRejections.continueSkipsPtrInitReadInPost
+mload(ptr)
+-/
+#guard_msgs in
+solidity_import rejContinuePtrInitReadInPost from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function continueSkipsPtrInitReadInPost(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:479:33: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload
+closure: YulMemoryArenaRejections.continueSkipsPtrSlotInitReadInPost
+mload(p)
+-/
+#guard_msgs in
+solidity_import rejContinuePtrSlotInitReadInPost from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function continueSkipsPtrSlotInitReadInPost(uint256)
+
+/--
+error: YulMemoryArenaRejections.sol:492:23: YulFunctionCall: [solidity-import:unsupported] inline-assembly scratch memory arena cannot be combined with high-level memory buffers or ABI allocations in the same root
+closure: YulMemoryArenaRejections.continueModeledBumpLeakedToHighLevelMemory
+mload(0x40)
+-/
+#guard_msgs in
+solidity_import rejContinueModeledBumpHighLevelMem from "Contracts/SolidityImportSmoke"
+  entry "YulMemoryArenaRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract YulMemoryArenaRejections
+  function continueModeledBumpLeakedToHighLevelMemory(uint256)
+
 -- 8. Universal provenance theorems over `exprIsArenaPtr`, `isArenaAlignMask`, and `computeArenaBindings`.
 
 /-- Reading the free-memory pointer `mload(0x40)` is universally an arena pointer for any binding set. -/
