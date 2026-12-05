@@ -36,6 +36,9 @@ import Contracts.Smoke.ConstructorExecutable
 import Contracts.Smoke.UnitReturnSmoke
 import Contracts.Smoke.InterfaceCompositeReturnSmoke
 import Contracts.Smoke.WholeCompositeValueSmoke
+import Contracts.Smoke.StorageStructPackedParitySmoke
+import Contracts.Smoke.ScalarBytePackingSmoke
+import Contracts.Smoke.ScalarByteSpillSmoke
 import Contracts.Smoke.MemoryHashSmoke
 import Contracts.Smoke.ExternalCallFramesSmoke
 import Contracts.Smoke.EventCompositeLiteralSmoke

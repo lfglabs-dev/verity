@@ -29,10 +29,48 @@ def parseStorageField (newtypes : Array NewtypeDecl) (structDecls : Array Struct
       }
   | _ => throwErrorAt stx "invalid storage field declaration"
 
+/-- Storage width of a scalar field that always takes part in automatic
+    packing (Solidity `bool`/`uint8` are one byte, `uintN` is `N` bits). -/
 private def narrowStorageWidth? : StorageType → Option Nat
+  | .scalar .bool => some 8
+  | .scalar .uint8 => some 8
   | .scalar .uint16 => some 16
   | .scalar (.uintN bits) => some bits
   | _ => none
+
+/-- Width of a scalar `Address` field (160 bits). An `Address` packs only when
+    it shares its anchor slot with a neighbouring narrow or `Address` field, so
+    a lone `Address` keeps its full-word layout. -/
+private def addressStorageWidth? : StorageType → Option Nat
+  | .scalar .address => some 160
+  | _ => none
+
+/-- Fields that take part in the automatic packing cursor. -/
+private def autoPackCandidate (field : StorageFieldDecl) : Bool :=
+  field.packedBits.isNone && field.emitDef
+
+/-- Whether the field at `idx` is an `Address` whose previous or next automatic
+    packing candidate in the same storage space shares its anchor slot and is
+    itself narrow or `Address`-typed (Solidity packs such neighbours, #3104). -/
+private def addressJoinsPackedRun (fields : Array StorageFieldDecl) (idx : Nat) : Bool :=
+  match fields[idx]? with
+  | none => false
+  | some field =>
+      let packable (other : StorageFieldDecl) : Bool :=
+        other.slotNum == field.slotNum &&
+          ((narrowStorageWidth? other.ty).isSome || (addressStorageWidth? other.ty).isSome)
+      let sameSpace := (List.range fields.size).filter fun j =>
+        match fields[j]? with
+        | some other => autoPackCandidate other && other.isTransient == field.isTransient
+        | none => false
+      match sameSpace.idxOf? idx with
+      | none => false
+      | some pos =>
+          let neighbour (p : Option Nat) : Bool :=
+            match p.bind (fun q => sameSpace[q]?) |>.bind (fun j => fields[j]?) with
+            | some other => packable other
+            | none => false
+          neighbour (if pos == 0 then none else some (pos - 1)) || neighbour (some (pos + 1))
 
 /-- Assign Solidity-compatible least-significant-first offsets to consecutive
     narrow declarations sharing the same explicit base-slot anchor. -/
@@ -40,14 +78,19 @@ def applyAutomaticPackedLayout (fields : Array StorageFieldDecl) : Array Storage
   let mut out := #[]
   let mut persistentCursor : Option (Nat × Nat × Nat) := none
   let mut transientCursor : Option (Nat × Nat × Nat) := none
-  for field in fields do
+  for (field, idx) in fields.zipIdx do
     -- Flattened struct members already carry their compatibility layout, and
     -- explicitly packed fields must retain the range written by the author.
     -- Neither kind participates in the top-level automatic packing cursor.
-    if field.packedBits.isSome || !field.emitDef then
+    if !autoPackCandidate field then
       out := out.push field
       continue
-    match narrowStorageWidth? field.ty with
+    let width? :=
+      match narrowStorageWidth? field.ty with
+      | some width => some width
+      | none =>
+          if addressJoinsPackedRun fields idx then addressStorageWidth? field.ty else none
+    match width? with
     | some width =>
         let cursor := if field.isTransient then transientCursor else persistentCursor
         let sameAnchor := cursor.any (fun (anchor, _, _) => anchor == field.slotNum)
@@ -84,6 +127,34 @@ def parseTransientStorageItem (newtypes : Array NewtypeDecl) (structDecls : Arra
       }
   | _ => pure none
 
+/-- Largest `packed(offset, width)` width whose bit slice the executable
+    `Contract` accessors and the compiled Yul decode identically for a
+    `StorageStruct` member of type `ty`; `none` for types that cannot be packed. -/
+partial def storageStructPackedMaxWidth? : StorageType → Option Nat
+  | .scalar .uint256 | .scalar (.enum _ _) | .scalar .bool => some 256
+  | .scalar .uint8 => some 8
+  | .scalar .uint16 => some 16
+  | .scalar (.uintN bits) => some bits
+  | .scalar .address => some 160
+  | .scalar (.newtype _ baseType) => storageStructPackedMaxWidth? (.scalar baseType)
+  | _ => none
+
+/-- Reject an invalid `packed(offset, width)` on a `StorageStruct` member at
+    elaboration time (#3103). -/
+def validateStorageStructPackedMember
+    (stx : Syntax) (memberName : String) (ty : StorageType) (offset width : Nat) :
+    CommandElabM Unit := do
+  if width == 0 then
+    throwErrorAt stx s!"StorageStruct member '{memberName}' has packed width 0; packed widths must be positive"
+  if offset + width > 256 then
+    throwErrorAt stx s!"StorageStruct member '{memberName}' has packed({offset},{width}) past the 256-bit word; require offset + width <= 256"
+  match storageStructPackedMaxWidth? ty with
+  | none =>
+      throwErrorAt stx s!"StorageStruct member '{memberName}' cannot be packed: only Uint256, Uint8/Uint16/UintN, Address, Bool, and enum members support packed(offset, width)"
+  | some maxWidth =>
+      if width > maxWidth then
+        throwErrorAt stx s!"StorageStruct member '{memberName}' has packed width {width}, wider than its {maxWidth}-bit type"
+
 def pathFieldName (parts : List String) : String :=
   String.intercalate "." parts
 
@@ -110,7 +181,11 @@ partial def parseStorageStructMember
     let packedBits ←
       match packed with
       | none => pure none
-      | some (offset, width) => pure (some (← natFromSyntax offset, ← natFromSyntax width))
+      | some (offset, width) => do
+          let offsetNat ← natFromSyntax offset
+          let widthNat ← natFromSyntax width
+          validateStorageStructPackedMember name (pathFieldName parts) parsedTy offsetNat widthNat
+          pure (some (offsetNat, widthNat))
     let slotNum := baseSlot + (← natFromSyntax wordOffset)
     let field : StorageFieldDecl := {
       ident := pathFieldIdent rootIdent parts

@@ -1024,8 +1024,12 @@ private def translateEffectStmt
               $(← translateAdtConstructForStorage fields constDecls immutableDecls externalDecls params locals adtName value))
       | none =>
           match f.ty with
-          | .scalar .uint256 | .scalar .int256 | .scalar .uint16 | .scalar (.uintN _)
+          | .scalar .uint256 | .scalar .int256 | .scalar .uint8 | .scalar .uint16 | .scalar (.uintN _)
           | .scalar (.newtype _ .uint256) | .scalar (.enum _ _) =>
+              `(Compiler.CompilationModel.Stmt.setStorage $(strTerm f.name) $(← translateDeclaredPureExpr fields constDecls immutableDecls externalDecls params locals value))
+          | .scalar .bool =>
+              requireBoolType value s!"setStorage {f.name}"
+                (← inferPureExprType fields constDecls immutableDecls externalDecls params locals value)
               `(Compiler.CompilationModel.Stmt.setStorage $(strTerm f.name) $(← translateDeclaredPureExpr fields constDecls immutableDecls externalDecls params locals value))
           | .scalar (.adt adtName _) =>
               `(Compiler.CompilationModel.Stmt.setStorage
@@ -2678,6 +2682,91 @@ private def mutateWrittenMemoryArrays (body : Term) : CommandElabM Term := do
     | _ => pure none
   pure ⟨out⟩
 
+/-- Resolve a storage reference (`a`, or a `StorageStruct` path `st.inner.a`)
+    to its flattened field declaration (#3103). -/
+private def findStorageFieldRef? (fields : Array StorageFieldDecl) (name : String) :
+    Option StorageFieldDecl :=
+  fields.find? (fun candidate => candidate.name == name || candidate.aliases.contains name)
+
+/-- Executable word slot of a storage reference, whatever its declared slot type. -/
+private def executableWordSlotTerm (field : Ident) : CommandElabM Term :=
+  `((_root_.Verity.StorageSlot.mk (_root_.Verity.StorageSlot.slot $field:ident) : _root_.Verity.StorageSlot Uint256))
+
+/-- Executable read of a field's storage word: the `packed(offset, width)` slice
+    when packed (matching the compiled `and(shr(offset, sload(slot)), mask)`),
+    otherwise the whole word. -/
+private def executableFieldWordRead (field : Ident) (isTransient : Bool)
+    (packedBits : Option (Nat × Nat)) : CommandElabM Term := do
+  let slotTerm ← executableWordSlotTerm field
+  match packedBits, isTransient with
+  | some (offset, width), false =>
+      `(_root_.Verity.getPackedStorage $slotTerm $(natTerm offset) $(natTerm width))
+  | some (offset, width), true =>
+      `(_root_.Verity.getPackedTransientStorage $slotTerm $(natTerm offset) $(natTerm width))
+  | none, false => `(_root_.Verity.getStorage $slotTerm)
+  | none, true => throwErrorAt field "unpacked transient Bool/Address fields have no executable word read"
+
+/-- Executable write of a field's storage word, preserving neighbouring bits
+    for packed fields (matching the compiled read-modify-write). -/
+private def executableFieldWordWrite (field : Ident) (isTransient : Bool)
+    (packedBits : Option (Nat × Nat)) (word : Term) : CommandElabM Term := do
+  let slotTerm ← executableWordSlotTerm field
+  match packedBits, isTransient with
+  | some (offset, width), false =>
+      `(_root_.Verity.setPackedStorage $slotTerm $(natTerm offset) $(natTerm width) $word)
+  | some (offset, width), true =>
+      `(_root_.Verity.setPackedTransientStorage $slotTerm $(natTerm offset) $(natTerm width) $word)
+  | none, false => `(_root_.Verity.setStorage $slotTerm $word)
+  | none, true => throwErrorAt field "unpacked transient Bool/Address fields have no executable word write"
+
+/-- Executable bind of a `Bool` field read or a packed `Address` field read.
+    `Bool` fields decode `word != 0` like the compilation model's `gt(word, 0)`
+    (#3104); packed `Address` slices read only their bit range, like the
+    compiled `and(shr(offset, sload(slot)), mask)` (#3103, #3104). -/
+private def executableStorageBindRewrite?
+    (fields : Array StorageFieldDecl) (name : Ident) (rhs : Term) :
+    CommandElabM (Option (TSyntax `doElem × Option ValueType)) := do
+  match stripParens rhs with
+  | `(term| getStorage $field:ident) =>
+      match findStorageFieldRef? fields (toString field.getId) with
+      | some { ty := .scalar .bool, isTransient, packedBits, .. } =>
+          let read ← executableFieldWordRead field isTransient packedBits
+          pure (some (← `(doElem| let $name:ident ← do
+            let word ← $read:term
+            pure (word != 0)), some .bool))
+      | _ => pure none
+  | `(term| getStorageAddr $field:ident) =>
+      match findStorageFieldRef? fields (toString field.getId) with
+      | some { isTransient, packedBits := packedBits@(some _), .. } =>
+          let read ← executableFieldWordRead field isTransient packedBits
+          pure (some (← `(doElem| let $name:ident ← do
+            let word ← $read:term
+            pure (_root_.Verity.wordToAddress word)), none))
+      | _ => pure none
+  | _ => pure none
+
+/-- Executable write of a `Bool` field (`boolToWord`) or a packed `Address`
+    field (`addressToWord` into its bit range), mirroring the compiled store. -/
+private def executableStorageWriteRewrite?
+    (fields : Array StorageFieldDecl) (stmt : Term) :
+    CommandElabM (Option (TSyntax `doElem)) := do
+  match stripParens stmt with
+  | `(term| setStorage $field:ident $value:term) =>
+      match findStorageFieldRef? fields (toString field.getId) with
+      | some { ty := .scalar .bool, isTransient, packedBits, .. } =>
+          let write ← executableFieldWordWrite field isTransient packedBits
+            (← `(_root_.Verity.boolToWord $value:term))
+          pure (some (← `(doElem| $write:term)))
+      | _ => pure none
+  | `(term| setStorageAddr $field:ident $value:term) =>
+      match findStorageFieldRef? fields (toString field.getId) with
+      | some { isTransient, packedBits := packedBits@(some _), .. } =>
+          let write ← executableFieldWordWrite field isTransient packedBits
+            (← `(_root_.Verity.addressToWord $value:term))
+          pure (some (← `(doElem| $write:term)))
+      | _ => pure none
+  | _ => pure none
+
 mutual
 
 private partial def rewriteForEachExecutableDoSeq
@@ -2748,16 +2837,21 @@ private partial def rewriteForEachExecutableDoElem
         | none => locals
       pure (#[elem], locals)
   | `(doElem| let $name:ident ← $rhs:term) =>
+      if let some (rewritten, ty?) ← executableStorageBindRewrite? fields name rhs then
+        let locals := match ty? with
+          | some ty => locals.push (mkTypedLocal (toString name.getId) ty)
+          | none => locals
+        return (#[rewritten], locals)
       match stripParens rhs with
       | `(term| getStorageArrayElement $field:ident $index:term) =>
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { ty := .scalar (.fixedArray (.uintN 128) size), .. } =>
               pure (#[← `(doElem| let $name:ident ←
                 _root_.Verity.getFixedStorageArrayElement $field:ident $(natTerm size) $index:term)],
                 locals.push (mkTypedLocal (toString name.getId) (.uintN 128)))
           | _ => pure (#[elem], locals)
       | `(term| getStorage $field:ident) =>
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { ty := .scalar .uint16, isTransient, packedBits := some (offset, width), .. } =>
               let read ← if isTransient then
                 `(_root_.Verity.getPackedTransientStorage $field:ident $(natTerm offset) $(natTerm width))
@@ -2799,7 +2893,7 @@ private partial def rewriteForEachExecutableDoElem
       | `(term| getMappingN $field:ident $keys:term) =>
           -- Transient mapping chains read the EIP-1153 channel in the
           -- executable plane, matching `readFieldWord` in the model plane.
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { isTransient := true, .. } =>
               pure (#[← `(doElem| let $name:ident ←
                 _root_.Contracts.getTransientMappingN $field:ident $keys:term)], locals)
@@ -2957,6 +3051,8 @@ private partial def rewriteForEachExecutableDoElem
       let args ← args.getElems.mapM (annotateExecutableLinkedCall? externalDecls)
       pure (#[← `(doElem| requireError $cond $errorName:ident($args,*))], locals)
   | `(doElem| $stmt:term) =>
+      if let some rewritten ← executableStorageWriteRewrite? fields stmt then
+        return (#[rewritten], locals)
       -- a void typed interface call in statement position is compiler-only;
       -- drop it from the executable wrapper (it returns nothing to bind).
       match stripParens stmt with
@@ -2964,13 +3060,13 @@ private partial def rewriteForEachExecutableDoElem
           pure (#[← `(doElem| $name:ident ←
             _root_.Contracts.setMemoryArrayElement $name:ident $index:term $value:term)], locals)
       | `(term| setStorageArrayElement $field:ident $index:term $value:term) =>
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { ty := .scalar (.fixedArray (.uintN 128) size), .. } =>
               pure (#[← `(doElem| _root_.Verity.setFixedStorageArrayElement
                 $field:ident $(natTerm size) $index:term $value:term)], locals)
           | _ => pure (#[elem], locals)
       | `(term| setStorage $field:ident $value:term) =>
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { ty := .scalar (.uintN _bits), isTransient, packedBits := some (offset, width), .. } =>
               let valueTy ← inferPureExprType fields #[] #[] externalDecls params locals value
               let encoded ← if match valueTy with | .uintN _ => true | _ => false then
@@ -2992,7 +3088,7 @@ private partial def rewriteForEachExecutableDoElem
                 $field:ident $(natTerm offset) $(natTerm width) $value:term)], locals)
           | _ => pure (#[elem], locals)
       | `(term| setMappingN $field:ident $keys:term $value:term) =>
-          match fields.find? (fun candidate => candidate.name == toString field.getId) with
+          match findStorageFieldRef? fields (toString field.getId) with
           | some { isTransient := true, .. } =>
               pure (#[← `(doElem| _root_.Contracts.setTransientMappingN
                 $field:ident $keys:term $value:term)], locals)
@@ -5290,14 +5386,15 @@ private def storageSlotInnerTypeTerm (ty : StorageType) : CommandElabM Term := d
   match ty with
     | .scalar .uint256 => `(Uint256)
     | .scalar .int256 => `(Uint256)
-    | .scalar .uint8 => throwError "storage field cannot be Uint8; use Uint256 encoding"
+    | .scalar .uint8 => `(Uint256)
     | .scalar .uint16 => `(Uint256)
     | .scalar (.uintN _) => `(Uint256)
     | .scalar (.intN _) => throwError "narrow integer storage is tracked separately in #2060"
     | .scalar (.bytesN _) => throwError "fixed-bytes storage is tracked separately in #2060"
     | .scalar .address => `(Address)
     | .scalar .bytes32 => throwError "storage field cannot be Bytes32; use Uint256 encoding"
-    | .scalar .bool => throwError "storage field cannot be Bool; use Uint256 (0/1) encoding"
+    -- Bool fields store a 0/1 word; executable reads decode `word != 0` (#3104).
+    | .scalar .bool => `(Uint256)
     | .scalar .string => throwError "storage field cannot be String; use Uint256 encoding"
     | .scalar .bytes => throwError "storage field cannot be Bytes; use Uint256 encoding"
     | .scalar (.array _) => throwError "storage field cannot be Array; use mapping encodings"
