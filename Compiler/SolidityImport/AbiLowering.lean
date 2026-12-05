@@ -7,6 +7,23 @@ namespace Compiler.CompilationModel.SolidityImport.AbiLowering
 after an external call has populated EIP-211's return-data buffer. -/
 def guard (condition : Expr) : Stmt := .ite condition [] [.revertEmpty]
 
+/-- `validator_revert_t_<scalar>`: a non-canonical calldata or memory word
+reverts with zero bytes. Covers unsigned widths, `address`, `bool`, `enum`,
+signed `int8`..`int248` (`word == signextend(width, word)`), and left-aligned
+`bytes1`..`bytes31` (zero low padding bytes). -/
+def scalarValidationChecks (kind : SolidityAbi.ScalarKind) (value : Expr) : List Stmt :=
+  match kind with
+  | .int width =>
+      if width.val < 31 then
+        [guard (.eq value (.signextend (.literal width.val) value))]
+      else []
+  | .fixedBytes width =>
+      let lowMask := 2 ^ (8 * (31 - width.val)) - 1
+      [guard (.eq (.bitAnd value (.literal lowMask)) (.literal 0))]
+  | _ =>
+      let bound := SolidityAbi.scalarBound kind
+      if bound < 2^256 then [guard (.lt value (.literal bound))] else []
+
 /-- Source-compatible calldata tuple-head checks as executable model code.
 The caller supplies a fresh binding name and a schema-checked head size/index.
 This is a building block; generic parameter loading must not run a conflicting
@@ -87,9 +104,7 @@ def materializeStaticStructArray (data length arrayPointer nextFree : Expr)
     Stmt.ite condition [] [.panicCode (.literal 0x41)]
   let fieldStores := fields.zipIdx.flatMap fun (kind, i) =>
     let value := Expr.calldataload (.add (.localVar source) (.literal (32*i)))
-    let bound := SolidityAbi.scalarBound kind
-    let checks := if bound = 2^256 then [] else [guard (.lt value (.literal bound))]
-    checks ++ [.mstore (.add (.localVar element) (.literal (32*i))) value]
+    scalarValidationChecks kind value ++ [.mstore (.add (.localVar element) (.literal (32*i))) value]
   [ .mstore arrayPointer length
   , .mstore (.literal 64) nextFree
   , .forEach index length (
@@ -114,6 +129,8 @@ def legacyCleanScalar (kind : SolidityAbi.ScalarKind) (rightPadMask : Nat) (valu
   else match kind with
     | .bool => .logicalNot (.logicalNot value)
     | .bytes32 => value
+    | .int width => if width.val < 31 then .signextend (.literal width.val) value else value
+    | .fixedBytes width => .bitAnd value (.literal (2^256 - 2^(8 * (31 - width.val))))
     | .enum _ => .bitAnd value (.literal 255)
     | kind =>
         let bound := SolidityAbi.scalarBound kind
@@ -123,6 +140,8 @@ def legacyCleanScalar (kind : SolidityAbi.ScalarKind) (rightPadMask : Nat) (valu
 def legacyCleanNarrows (kind : SolidityAbi.ScalarKind) (rightPadMask : Nat) : Bool :=
   rightPadMask != 0 || match kind with
     | .bytes32 => false
+    | .int width => width.val < 31
+    | .fixedBytes _ => true
     | kind => SolidityAbi.scalarBound kind < 2^256
 
 /-- Fill a validated scalar-array allocation. Unlike an array of structs,
@@ -136,13 +155,11 @@ def materializeStaticScalarArray (data length arrayPointer nextFree : Expr)
   let index := namePrefix ++ "_index"
   let value := Expr.calldataload (.add data (.mul (.localVar index) (.literal 32)))
   let value := if legacyClean then legacyCleanScalar kind rightPadMask value else value
-  let bound := SolidityAbi.scalarBound kind
   let checks :=
     if legacyClean then []
     else if rightPadMask != 0 then
       [guard (.eq (.bitAnd value (.literal rightPadMask)) (.literal 0))]
-    else if bound = 2^256 then []
-    else [guard (.lt value (.literal bound))]
+    else scalarValidationChecks kind value
   [.mstore arrayPointer length,
    .mstore (.literal 64) nextFree,
    .forEach index length (checks ++

@@ -769,10 +769,112 @@ def _fixed_bytes_width_calls():
     return calls
 
 
+def _struct_param_fields_calls():
+    """Root static/dynamic struct and `S[]` parameters with UDVT (`address`,
+    `uint128`, `uint24`, `int24`, `bytes4`, `bool`), file- and contract-scoped
+    `enum`, interface, `bytes`, and `string` fields (#2841): valid inputs
+    (including negative `int24` values), dirty words for every scalar/UDVT/enum
+    field (reverted on read in calldata, eagerly at entry in memory), truncated
+    heads, and malformed dynamic offsets."""
+    static_cd = 'readStaticCalldata((address,uint24,int24,address,bytes4,bool,uint8,uint8))'
+    static_mem = 'readStaticMemory((address,uint24,int24,address,bytes4,bool,uint8,uint8))'
+    static_fee = 'readStaticCalldataFee((address,uint24,int24,address,bytes4,bool,uint8,uint8))'
+    static_after = 'readStaticAfterHead(uint256,(address,uint24,int24,address,bytes4,bool,uint8,uint8),uint256)'
+    static_rec = 'recordStatic((address,uint24,int24,address,bytes4,bool,uint8,uint8))'
+    dyn_cd = 'readDynamicCalldata((address,uint128,int24,bytes4,uint8,bytes,string))'
+    dyn_mem = 'readDynamicMemory((address,uint128,int24,bytes4,uint8,bytes,string))'
+    dyn_amt = 'readDynamicCalldataAmount((address,uint128,int24,bytes4,uint8,bytes,string))'
+    entry_cd = 'entryAtCalldata((address,int24,bytes4,uint8)[],uint256)'
+    entry_mem = 'entryAtMemory((address,int24,bytes4,uint8)[],uint256)'
+
+    tag_ok = 0xdeadbeef << 224
+    neg60 = (1 << 256) - 60
+    min_i24 = (1 << 256) - (1 << 23)
+    max_i24 = (1 << 23) - 1
+
+    def static_words(acct=0x1111, fee=3000, delta=neg60, target=0x2222,
+                     tag=tag_ok, active=1, mode=2, level=1):
+        return [acct, fee, delta, target, tag, active, mode, level]
+
+    def dyn_words(acct=0x1111, amount=99, delta=neg60, tag=tag_ok, mode=1,
+                  proof_size=5, label_size=3, proof_off=None, label_off=None):
+        p_words = _bytes_words(_BYTE_PAYLOADS[proof_size])
+        l_words = _bytes_words(_BYTE_PAYLOADS[label_size])
+        p_off = 224 if proof_off is None else proof_off
+        l_off = 224 + 32 * len(p_words) if label_off is None else label_off
+        return [32, acct, amount, delta, tag, mode, p_off, l_off] + p_words + l_words
+
+    def entries(*specs):
+        words = [len(specs)]
+        for acct, delta, tag, mode in specs:
+            words += [acct, delta, tag, mode]
+        return words
+
+    calls = []
+    # Valid static structs (inline, no offset word) across boundary values.
+    for w in (static_words(), static_words(delta=0, active=0, mode=0, level=0),
+              static_words(delta=min_i24, fee=(1 << 24) - 1, mode=2, level=1),
+              static_words(delta=max_i24, acct=(1 << 160) - 1, tag=0)):
+        calls += [(static_cd, w), (static_mem, w), (static_fee, w), (static_rec, w)]
+    # Dirty static struct fields: memory rejects every dirty field eagerly;
+    # calldata rejects on read; `readStaticCalldataFee` rejects only dirty `fee`.
+    dirty_static = (
+        static_words(acct=1 << 160),
+        static_words(fee=1 << 24),
+        static_words(delta=1 << 23),
+        static_words(delta=(1 << 256) - (1 << 23) - 1),
+        static_words(target=1 << 160),
+        static_words(tag=tag_ok | 1),
+        static_words(active=2),
+        static_words(mode=3),
+        static_words(level=2),
+    )
+    for w in dirty_static:
+        calls += [(static_cd, w), (static_mem, w), (static_fee, w), (static_rec, w)]
+    # Truncated static struct head.
+    calls += [(static_cd, static_words()[:7]), (static_mem, static_words()[:7])]
+    # Static struct after a scalar head word and before a trailing scalar.
+    calls += [
+        (static_after, [7] + static_words() + [11]),
+        (static_after, [7] + static_words(delta=1 << 23) + [11]),
+        (static_after, [7] + static_words(tag=tag_ok | 1) + [11]),
+        (static_after, [7] + static_words(mode=3) + [11]),
+        (static_after, [7] + static_words(level=2) + [11]),
+    ]
+    # Valid dynamic structs with `bytes` and `string` fields.
+    for p_sz, l_sz, d in ((0, 0, 0), (5, 3, neg60), (32, 33, min_i24), (70, 1, max_i24)):
+        w = dyn_words(proof_size=p_sz, label_size=l_sz, delta=d)
+        calls += [(dyn_cd, w), (dyn_mem, w), (dyn_amt, w)]
+    # Dirty dynamic struct fields + malformed dynamic offsets/tails.
+    for w in (
+        dyn_words(acct=1 << 160),
+        dyn_words(amount=1 << 128),
+        dyn_words(delta=1 << 23),
+        dyn_words(tag=tag_ok | 1),
+        dyn_words(mode=3),
+        dyn_words(proof_off=1 << 64),
+        dyn_words(label_off=4096),
+        dyn_words()[:6],
+    ):
+        calls += [(dyn_cd, w), (dyn_mem, w), (dyn_amt, w)]
+    # Flat struct array `Entry[]` with UDVT + signed + bytes4 + enum fields.
+    good_arr = entries((0x1111, neg60, tag_ok, 1), (0x2222, max_i24, 0, 2))
+    for i in (0, 1, 2):
+        calls += [(entry_cd, [64, i] + good_arr), (entry_mem, [64, i] + good_arr)]
+    for bad_arr in (
+        entries((1 << 160, 0, tag_ok, 0)),
+        entries((0x1111, 1 << 23, tag_ok, 0)),
+        entries((0x1111, 0, tag_ok | 1, 0)),
+        entries((0x1111, 0, tag_ok, 3)),
+    ):
+        calls += [(entry_cd, [64, 0] + bad_arr), (entry_mem, [64, 0] + bad_arr)]
+    return calls
+
+
 ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _bytes_array_param_calls,
                     _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls,
                     _calldata_bytes_wrapped_offset_calls,
-                    _struct_bytes_array_param_calls)
+                    _struct_bytes_array_param_calls, _struct_param_fields_calls)
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 

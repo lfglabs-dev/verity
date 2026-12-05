@@ -4345,6 +4345,10 @@ ROOT_PARAM_RENAMES = {
     'struct-bytes-array-param': (
         {'nodes', 'labels', 'i', 'acc', 'total', 'parent', 'tag', 'size', 'h', 'a', 'b', 'x'},
         {'parent', 'kind', 'payload', 'name', 'weight', 'stored', 'storedPayload'}),
+    'struct-param-fields': (
+        {'c', 'p', 'xs', 'i', 'prefix', 'suffix', 'v', 'x', 'acct', 'd', 't', 'm'},
+        {'account', 'fee', 'delta', 'target', 'tag', 'active', 'mode', 'level', 'amount',
+         'proof', 'label', 'stored'}),
     # Not root parameters: the same two rename axes for a memory struct fixture.
     'nested-memory-struct-return': (
         {'r', 'x', 'k', 'narrow', 'res', 'box', 'dirty', 'tagCopy', 'rawTag'},

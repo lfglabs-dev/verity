@@ -96,28 +96,46 @@ def memoryStaticArrayView (selector : Nat) (calldata : List Nat)
   if finish > calldataSize calldata then throw .malformed
   pure (⟨start, length⟩, next)
 
-/-- Supported unsigned scalar ABI shapes. Widths are intrinsically multiples
-of eight in [8,256]; unsupported source types must be rejected while building
-this schema, not converted to a malformed-input EVM result. -/
+/-- Supported scalar ABI shapes. Integer widths are intrinsically multiples of
+eight in [8,256] and `fixedBytes` covers left-aligned `bytes1`..`bytes31`;
+unsupported source types must be rejected while building this schema, not
+converted to a malformed-input EVM result. -/
 inductive ScalarKind where
   | uint (byteWidthMinusOne : Fin 32)
+  | int (byteWidthMinusOne : Fin 32)
   | address
   | bool
   | bytes32
+  | fixedBytes (byteWidthMinusOne : Fin 31)
   | enum (variantCount : Nat)
   deriving Repr, DecidableEq
 
 def scalarBound : ScalarKind → Nat
   | .uint width => 2^(8*(width.val + 1))
+  | .int _ => modulus
   | .address => 2^160
   | .bool => 2
   | .bytes32 => modulus
+  | .fixedBytes _ => modulus
   | .enum variantCount => variantCount
+
+/-- Whether `value` is a canonical ABI word for `kind` under Solidity ABI coder v2. -/
+def isValidScalar (kind : ScalarKind) (value : Nat) : Bool :=
+  let w := word value
+  match kind with
+  | .int width =>
+      if width.val < 31 then
+        let half := 2 ^ (8 * (width.val + 1) - 1)
+        w < half || w ≥ modulus - half
+      else true
+  | .fixedBytes width =>
+      w % (2 ^ (8 * (31 - width.val))) == 0
+  | _ => w < scalarBound kind
 
 def readScalar (selector : Nat) (calldata : List Nat) (offset : Nat)
     (kind : ScalarKind) : Except DecodeFailure Nat :=
   let value := loadWord selector calldata offset
-  if value < scalarBound kind then .ok value else .error .malformed
+  if isValidScalar kind value then .ok value else .error .malformed
 
 /-- Read every member in declaration order. Used eagerly for memory tuples;
 calldata member access instead calls `readScalar` only at the source read. -/

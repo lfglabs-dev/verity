@@ -32,11 +32,8 @@ MUTANTS = {'import-nested-dynamic-struct-root-offset': ('Compiler/SolidityImport
                                          '(.mul (.localVar index) (.literal 32))) (.localVar element)',
                                          '(.mul (.localVar index) (.literal 64))) (.localVar element)'),
  'import-nested-dynamic-struct-struct-validation': ('Compiler/SolidityImport/AbiLowering.lean',
-                                     'let checks := if bound = 2^256 then [] else [guard (.lt value '
-                                     '(.literal bound))]\n'
-                                     '    checks ++',
-                                     'let checks := if bound = 2^256 then [] else [guard (.literal 1)]\n'
-                                     '    checks ++'),
+                                     '    scalarValidationChecks kind value ++ [.mstore (.add (.localVar element) (.literal (32*i))) value]',
+                                     '    [.mstore (.add (.localVar element) (.literal (32*i))) value]'),
  'import-nested-dynamic-struct-calldata-element-stride': ('Compiler/SolidityImport/Import.lean',
                                            '(.add (.localVar data) (.mul key.expr (.literal '
                                            '(32*fields.length)))) false pre)',
@@ -47,16 +44,13 @@ MUTANTS = {'import-nested-dynamic-struct-root-offset': ('Compiler/SolidityImport
                                          '(.mload (.add (.add array (.literal 32)) (.mul key.expr (.literal '
                                          '64)))) true pre)'),
  'import-nested-dynamic-struct-member-validation': ('Compiler/SolidityImport/Import.lean',
-                                     'let pre := if !inMemory && bound < 2^256 then\n'
-                                     '              pre.push (AbiLowering.guard (.lt value (.literal '
-                                     'bound))) else pre',
-                                     'let pre := if !inMemory && bound < 2^256 then\n'
-                                     '              pre.push (AbiLowering.guard (.literal 1)) else pre'),
+                                     '            let pre := if !inMemory then\n'
+                                     '              pre ++ (AbiLowering.scalarValidationChecks field.kind value).toArray else pre\n'
+                                     '            pure (.expr { pre, expr := value })',
+                                     '            let pre := pre\n'
+                                     '            pure (.expr { pre, expr := value })'),
  'import-nested-dynamic-struct-root-scalar-validation': ('Compiler/SolidityImport/AbiRootLowering.lean',
-                                          'if bound < 2^256 then body := body ++ [guard (.lt value (.literal '
-                                          'bound))]\n'
-                                          '        body := body ++ [.mstore destination value]',
-                                          'if bound < 2^256 then body := body ++ [guard (.literal 1)]\n'
+                                          '        body := body ++ scalarValidationChecks field.kind value ++ [.mstore destination value]',
                                           '        body := body ++ [.mstore destination value]'),
  'import-nested-dynamic-struct-memory-scalar-read': ('Compiler/SolidityImport/AbiRootLowering.lean',
                                       'if inMemory then ([], .mload (.add (.localVar plan.memoryPointer) '
@@ -69,9 +63,8 @@ MUTANTS = {'import-nested-dynamic-struct-root-offset': ('Compiler/SolidityImport
                                         'let value := Expr.calldataload (.add (.localVar '
                                         'plan.calldataPointer) (.literal (32*(index+1))))'),
  'import-nested-dynamic-struct-calldata-root-validation': ('Compiler/SolidityImport/AbiRootLowering.lean',
-                                            '(if bound < 2^256 then [guard (.lt value (.literal bound))] '
-                                            'else [], value)',
-                                            '(if bound < 2^256 then [guard (.literal 1)] else [], value)'),
+                                            '    (scalarValidationChecks kind value, value)',
+                                            '    ([], value)'),
  'import-nested-dynamic-struct-calldata-index-bounds': ('Compiler/SolidityImport/Import.lean',
                                          '            let checks := AbiLowering.staticArrayHead (.localVar (mem.abiStem ++ "_calldata"))\n'
                                          '              memberIndex fields.length header length data\n'

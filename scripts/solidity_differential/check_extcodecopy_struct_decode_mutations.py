@@ -44,8 +44,10 @@ MUTANTS = {
         'guard (.logicalNot (.gt (.add data (.mul length (.literal (32*elementWords - 32)))) dataEnd))',
         'runtime', None),
     'memory-decode-scalar-bound': (DECODE,
-        'if bound < 2^256 then [guard (.lt value (.literal bound))] else []',
-        'if bound < 2^256 then [guard (.lt value (.literal (2 * bound)))] else []', 'runtime', None),
+        'def scalarChecks (kind : SolidityAbi.ScalarKind) (value : Expr) : List Stmt :=\n'
+        '  scalarValidationChecks kind value',
+        'def scalarChecks (_kind : SolidityAbi.ScalarKind) (_value : Expr) : List Stmt :=\n'
+        '  []', 'runtime', None),
     'memory-decode-scalar-element': (DECODE,
         'scalarChecks kind value ++ [.mstore slot value]',
         'scalarChecks kind value ++ [.mstore slot (.add value (.literal 1))]', 'runtime', None),
