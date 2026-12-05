@@ -135,54 +135,6 @@ structure YulArenaRootState where
   /-- Block-scoped non-bumping `let m := mload(0x40)` scratch base for bounded write+keccak. -/
   yulScratchBase : Option YulScratchBase := none
 
-structure BytesStructEnv where
-  /-- Struct id of a memory-struct helper result with `bytes` members, consulted
-      only while `helperResult` carries `bytesStructResultMarker`. -/
-  helperStructSid : Nat := 0
-  allocatingBytesMember : Bool := false
-  headeredConcatAssign : Bool := false
-  bytesStructStoredSites : Array (Expr × Json × String × List Nat) := #[]
-  bytesStructLoadedPtrs : Array String := #[]
-  unheaderedByteDataBindings : Array String := #[]
-  unheaderedCopyEdges : Array (String × Expr) := #[]
-  zeroSlotByteDataBindings : Array String := #[]
-  usedBytesMemberStruct : Bool := false
-  firstInlineAssembly : Option (Json × String × List Nat) := none
-  newBytesLocals : Array Nat := #[]
-  suppressHeaderedBytes : Bool := false
-  /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime
-      length (or at `data` when empty) does not match solc's word-padded layout, such as
-      `extract_returndata` of a low-level `staticcall` (`checkYulByteWordLoads`). -/
-  unpaddedByteDataBindings : Array String := #[]
-  /-- `(pointer, mloadNode, file, stack)` of every inline-assembly word load from a
-      `bytes memory` buffer's payload (`yulByteBufferLoad?`), rechecked over the whole body. -/
-  yulByteWordLoadSites : Array (Expr × Json × String × List Nat) := #[]
-  /-- `(srcPtr, siteNode, file, stack, isLinkedCopy)` of every memory-to-memory
-      `copyLinkedBytesBuffer` (`true`) or memory-backed byte-index read `b[i]` (`false`)
-      in the current root, rechecked against `shortStringPtrVars`. -/
-  linkedBytesCopySites : Array (Expr × Json × String × List Nat × Bool) := #[]
-  /-- Data-pointer bindings of `bytes memory` buffers decoded from linked library returns
-      (empty returns point at `0x60` in `solc`, so raw Yul payload word loads fail closed). -/
-  linkedReturnByteDataBindings : Array String := #[]
-  /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
-  arenaState : YulArenaRootState := {}
-  /-- `returns (S[] memory)` (`functionStructArrayReturn?`): the element struct
-  id, its `string`/`bytes`-member schema (`none` for a flat scalar struct) and
-  the named result's declaration id. On `BytesStructEnv` because `Env` is at
-  Lean 4.31's small-constructor allocator limit (see `YulArenaRootState`). -/
-  rootStructArrayReturn : Option (Nat × Option (List AbiSchema.Member) × Option Nat) := none
-
-/-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
-so that what it records survives the `StateT` rollback of a failed statement. -/
-structure UnsupportedSink where
-  /-- The last `failAt` site: its rendered message, the construct, and the
-  declarations its node reads. -/
-  pending : IO.Ref (Option (String × UnsupportedConstruct × Array Nat))
-  /-- Constructs recorded for the current root, in lowering order. -/
-  recorded : IO.Ref (Array UnsupportedConstruct)
-  /-- Declarations (id, name) bound by statements skipped in the current root. -/
-  skippedDecls : IO.Ref (Array (Nat × String))
-
 /-- A user-defined Yul function declared in an inline-assembly block (`YulFunctionDefinition`).
 Its body is inlined at every call site: the importer has no Yul call stack, so `leave` exits the
 innermost *inlined* function. -/
@@ -222,6 +174,57 @@ structure YulFnEnv where
       sees the enclosing Solidity names (constants, `.slot`/`.offset` and locals) but never the
       caller's Yul `let` bindings, so inlining starts from this snapshot. -/
   asmEntryNames : RBMap String Expr compare := RBMap.empty
+
+structure BytesStructEnv where
+  /-- Struct id of a memory-struct helper result with `bytes` members, consulted
+      only while `helperResult` carries `bytesStructResultMarker`. -/
+  helperStructSid : Nat := 0
+  allocatingBytesMember : Bool := false
+  headeredConcatAssign : Bool := false
+  bytesStructStoredSites : Array (Expr × Json × String × List Nat) := #[]
+  bytesStructLoadedPtrs : Array String := #[]
+  unheaderedByteDataBindings : Array String := #[]
+  unheaderedCopyEdges : Array (String × Expr) := #[]
+  zeroSlotByteDataBindings : Array String := #[]
+  usedBytesMemberStruct : Bool := false
+  firstInlineAssembly : Option (Json × String × List Nat) := none
+  newBytesLocals : Array Nat := #[]
+  suppressHeaderedBytes : Bool := false
+  /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime
+      length (or at `data` when empty) does not match solc's word-padded layout, such as
+      `extract_returndata` of a low-level `staticcall` (`checkYulByteWordLoads`). -/
+  unpaddedByteDataBindings : Array String := #[]
+  /-- `(pointer, mloadNode, file, stack)` of every inline-assembly word load from a
+      `bytes memory` buffer's payload (`yulByteBufferLoad?`), rechecked over the whole body. -/
+  yulByteWordLoadSites : Array (Expr × Json × String × List Nat) := #[]
+  /-- `(srcPtr, siteNode, file, stack, isLinkedCopy)` of every memory-to-memory
+      `copyLinkedBytesBuffer` (`true`) or memory-backed byte-index read `b[i]` (`false`)
+      in the current root, rechecked against `shortStringPtrVars`. -/
+  linkedBytesCopySites : Array (Expr × Json × String × List Nat × Bool) := #[]
+  /-- Data-pointer bindings of `bytes memory` buffers decoded from linked library returns
+      (empty returns point at `0x60` in `solc`, so raw Yul payload word loads fail closed). -/
+  linkedReturnByteDataBindings : Array String := #[]
+  /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
+  arenaState : YulArenaRootState := {}
+  /-- Keep the Yul function context in this sub-record, so the outer `Env` constructor stays
+      within Lean 4.31's small-object allocator limit. -/
+  yulFns : Option YulFnEnv := none
+  /-- `returns (S[] memory)` (`functionStructArrayReturn?`): the element struct
+  id, its `string`/`bytes`-member schema (`none` for a flat scalar struct) and
+  the named result's declaration id. On `BytesStructEnv` because `Env` is at
+  Lean 4.31's small-constructor allocator limit (see `YulArenaRootState`). -/
+  rootStructArrayReturn : Option (Nat × Option (List AbiSchema.Member) × Option Nat) := none
+
+/-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
+so that what it records survives the `StateT` rollback of a failed statement. -/
+structure UnsupportedSink where
+  /-- The last `failAt` site: its rendered message, the construct, and the
+  declarations its node reads. -/
+  pending : IO.Ref (Option (String × UnsupportedConstruct × Array Nat))
+  /-- Constructs recorded for the current root, in lowering order. -/
+  recorded : IO.Ref (Array UnsupportedConstruct)
+  /-- Declarations (id, name) bound by statements skipped in the current root. -/
+  skippedDecls : IO.Ref (Array (Nat × String))
 
 /-- Scoped cursor/alias and fixed-size storage-array state bundled into a sub-record so
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
@@ -322,9 +325,6 @@ structure Env extends BytesStructEnv where
       `post` and the re-test). Tracked apart from `loopExit` because a Yul loop can sit inside an
       inlined helper loop, whose own flag a Yul `break` must never touch. -/
   yulLoopExit : Option String := none
-  /-- Yul function context of the inline-assembly block being lowered. It is one boxed field so
-      `Env` stays under Lean 4.31's small-object allocator limit, which the record is close to. -/
-  yulFns : Option YulFnEnv := none
   helperReturnId : Option Nat := none
   /-- Size binding of a named `bytes memory` helper result. It is consulted
       only while `helperResult` carries the `bytes memory` marker type, whose

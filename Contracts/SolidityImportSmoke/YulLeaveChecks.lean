@@ -57,6 +57,7 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "YulLeaveOn
   function cleanPtrBeforeLeave(uint256)
   function cleanBeforeLeave(uint256)
   function cleanZeroSlotBeforeLeave(uint256)
+  function leaveWithScratchBase(uint256)
 
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulLeaveOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -93,6 +94,7 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "YulLeaveOneSlo
   function cleanPtrBeforeLeave(uint256)
   function cleanBeforeLeave(uint256)
   function cleanZeroSlotBeforeLeave(uint256)
+  function leaveWithScratchBase(uint256)
 
 solidity_import fixedLegacy from "Contracts/SolidityImportSmoke" entry "YulLeaveFixedTrip.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
@@ -416,6 +418,7 @@ private def preLeaveGateShape (m : CompilationModel) (name : String) : Bool :=
 #guard everywhere siblingLoopAfterLeaveOk
 #guard everywhere leaveConditionReadsOk
 #guard everywhere cleanPtrBeforeLeaveOk
+#guard everywhere fun m => returns m "leaveWithScratchBase" [0] 7 && returns m "leaveWithScratchBase" [3] 13
 #guard everywhere (preLeaveGateShape · "leaveFromForPre")
 #guard everywhere (preLeaveGateShape · "leaveFromForPreStore")
 #guard bothFixed fixedTripLeaveOk

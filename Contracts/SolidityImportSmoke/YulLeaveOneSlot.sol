@@ -490,4 +490,21 @@ contract YulLeaveOneSlot {
             r := f(x)
         }
     }
+
+    /// The caller's scratch base and the callee's parameter have disjoint lexical scopes.
+    function leaveWithScratchBase(uint256 x) external pure returns (uint256 r) {
+        assembly {
+            function f(m) -> z {
+                z := 7
+                if iszero(m) { leave }
+                z := add(m, 10)
+            }
+            {
+                let m := mload(0x40)
+                mstore(m, 1)
+                r := f(x)
+                r := add(r, iszero(keccak256(m, 32)))
+            }
+        }
+    }
 }
