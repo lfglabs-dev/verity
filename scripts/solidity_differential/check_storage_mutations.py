@@ -1211,6 +1211,20 @@ MUTANTS.update({
     'import-root-param-dynamic-struct-field-signed-tail': (
         'let desc := { fieldDesc with signedTail := true }',
         'let desc := { fieldDesc with signedTail := false }'),
+    'import-abi-scalar-validation-signed': (
+        '      if width.val < 31 then\n'
+        '        [guard (.eq value (.signextend (.literal width.val) value))]\n'
+        '      else []',
+        '      if width.val < 31 then [] else []'),
+    'import-abi-scalar-validation-fixed-bytes': (
+        '      let lowMask := 2 ^ (8 * (31 - width.val)) - 1\n'
+        '      [guard (.eq (.bitAnd value (.literal lowMask)) (.literal 0))]',
+        '      []'),
+    'import-root-param-lowering-static-struct-inline': (
+        '    if schema.any AbiSchema.isDynamicMember then\n'
+        '      tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length',
+        '    if true then\n'
+        '      tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length'),
 })
 # Synthetic construct fixtures: a one-slot footprint for static-array struct members and the
 # nested struct mapping's member slot one word off each diverge on A/B/C. Storing the dirty
@@ -1271,6 +1285,9 @@ ROOT_PARAM_MUTANT_FIXTURES = {
     'import-root-param-dynamic-struct-tail-bound': 'StructBytesArrayParamSequence',
     'import-root-param-lowering-dynamic-struct-offset-bound': 'StructBytesArrayParamSequence',
     'import-root-param-dynamic-struct-field-signed-tail': 'StructBytesArrayParamSequence',
+    'import-abi-scalar-validation-signed': 'StructParamFieldsSequence',
+    'import-abi-scalar-validation-fixed-bytes': 'StructParamFieldsSequence',
+    'import-root-param-lowering-static-struct-inline': 'StructParamFieldsSequence',
 }
 
 
@@ -2841,7 +2858,7 @@ def mutation_source(directory, name):
     return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-'))
                                   else 'Compiler/SolidityImport/Quote.lean' if name == 'import-modulo-quote'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-empty-array-bytes-calldata-tail-bound'
-                                  else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith('import-narrow-copy-clean-')
+                                  else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith(('import-narrow-copy-clean-', 'import-abi-scalar-validation-'))
                                   else 'Compiler/SolidityImport/AbiRootLowering.lean' if name.startswith('import-root-param-lowering-')
                                   else 'Verity/Core/Model/Denote.lean' if name.startswith('denote-')
                                   else 'Compiler/SolidityImport/StorageLayout.lean' if name in ('import-namespaced-opaque-slot',

@@ -657,6 +657,38 @@ def _check_calldata_bytes_wrapped_offset_routes(root: Path, output: Path) -> Non
         raise RuntimeError('calldata-bytes-wrapped-offset negative control did not diverge')
 
 
+def _check_struct_param_fields_routes(root: Path, output: Path) -> None:
+    """Root static/dynamic struct and `S[]` parameters with UDVT, signed,
+    `bytesN`, `enum`, and `bytes`/`string` fields (#2841) on all four pipelines
+    (`_check_pipeline_routes`), plus a negative control."""
+    from .check_stateful import _struct_param_fields_calls
+    name = 'StructParamFieldsSequence'
+    run = _check_pipeline_routes(root, output, name, _struct_param_fields_calls())
+    for label, report in run['reports'].items():
+        statuses = {obs['status'] for obs in report['observations']['source']}
+        if statuses != {'ok', 'revert'}:
+            raise RuntimeError(f'struct-param-fields {label}: expected successes and reverts, got {statuses}')
+    source_text = (root / f'Contracts/SolidityImportSmoke/{name}.sol').read_text()
+    wrong = source_text.replace('return Fee24.unwrap(c.fee);', 'return Fee24.unwrap(c.fee) + 1;', 1)
+    if wrong == source_text:
+        raise RuntimeError('struct-param-fields negative control anchor missing')
+    wrong_code = '0x' + solc_compile({
+        'language': 'Solidity', 'sources': {'Sequence.sol': {'content': wrong}},
+        'settings': {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, run['sub'], run['sub'] / 'solc-negative', solc=root / '.lake/solidity-import/solc-0.8.34'
+    )['contracts']['Sequence.sol']['SequenceFixture']['evm']['bytecode']['object']
+    neg_dir = run['sub'] / 'negative-static-fee'
+    neg_report = replay_three_routes([tx for tx in run['txs'] if tx['function'] == 'readStaticCalldataFee'][:4], {
+        'source': EVMAdapter(neg_dir / 'source', [wrong_code]),
+        'model': DenoteAdapter(neg_dir / 'model', run['drivers'][True], run['address']),
+        'compiled': EVMAdapter(neg_dir / 'compiled', [run['verity'][True]]),
+    })
+    write_json(neg_dir / 'report.json', neg_report)
+    if not neg_report['divergences']:
+        raise RuntimeError('struct-param-fields negative control did not diverge')
+
+
 def _check_struct_bytes_array_routes(root: Path, output: Path) -> None:
     """Root arrays of dynamic structs (#2841) on all four pipelines
     (`_check_pipeline_routes`), then a negative control: a source whose `nodeAt`
@@ -1008,6 +1040,7 @@ FIXTURE_CONTRACTS = {
     'strings-hex-arrays-bitmaps': 'StringsHexArraysBitmapsSequence',
     'struct-array-param': 'StructArrayParamSequence',
     'struct-bytes-array-param': 'StructBytesArrayParamSequence',
+    'struct-param-fields': 'StructParamFieldsSequence',
     'struct-fixed-array-and-fixed-return': 'StructFixedArrayAndFixedReturnSequence',
     'struct-hash-and-domain-separator': 'StructHashAndDomainSeparatorSequence',
     'struct-mapping-and-bytes4-interface': 'StructMappingAndBytes4InterfaceSequence',
@@ -1580,6 +1613,8 @@ def main():
         _check_calldata_bytes_wrapped_offset_routes(Path.cwd(), output)
     if args.fixture == 'struct-bytes-array-param':
         _check_struct_bytes_array_routes(Path.cwd(), output)
+    if args.fixture == 'struct-param-fields':
+        _check_struct_param_fields_routes(Path.cwd(), output)
     if args.fixture == 'struct-array-param':
         _check_struct_array_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')

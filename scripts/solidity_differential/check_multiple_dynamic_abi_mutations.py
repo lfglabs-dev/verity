@@ -8,10 +8,10 @@ from .engine import MUTANT_BUILD_TIMEOUT, HarnessError, command, write_json
 from .mutations import snapshot
 
 MUTANTS = {'import-dynamic-root-parameter-offset': ('Compiler/SolidityImport/AbiRootLowering.lean',
-                                          'let body := tupleHead '
+                                          '      tupleHead '
                                           'calldataPointer rootHeadWords '
                                           'parameterHeadWord schema.length',
-                                          'let body := tupleHead '
+                                          '      tupleHead '
                                           'calldataPointer rootHeadWords 0 '
                                           'schema.length')}
 

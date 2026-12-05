@@ -79,6 +79,16 @@ def unsupportedUserTypeMessage (ty : Json) (id : Nat) : String :=
       else s!"ABI schema: unresolved struct declaration {id}"
   | _, _ => s!"ABI schema: unresolved struct declaration {id}"
 
+/-- The diagnostic for a non-user-defined struct field type outside this slice
+(e.g. a `function` pointer or `mapping`): names the field's actual Solidity type
+from `typeDescriptions.typeString`. -/
+def unsupportedFieldTypeMessage (ty : Json) : String :=
+  let typeString := (ty.getObjVal? "typeDescriptions").toOption.bind fun d =>
+    (d.getObjVal? "typeString").toOption.bind (·.getStr?.toOption)
+  match typeString with
+  | some name => s!"ABI schema: unsupported struct field type {name}"
+  | none => "ABI schema: expected an unsigned scalar type"
+
 private def isContractTypeName (node : Json) : Bool :=
   match node.getObjVal? "typeDescriptions" with
   | .ok td =>
@@ -87,11 +97,51 @@ private def isContractTypeName (node : Json) : Bool :=
       | _ => false
   | _ => false
 
-/-- Parse only supported unsigned scalar or enum syntax, with no fallback or coercion.
-Interface and contract types (`UserDefinedTypeName` with `contract ...` type
-string) have the exact Solidity ABI encoding and 160-bit validation of `address`.
-Signed/fixed-byte/user-defined types need their own semantics before admission. -/
-def scalarKind (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none) :
+private def isUdvtTypeName (node : Json) (resolveUdvt : Nat → Option String) : Bool :=
+  match node.getObjVal? "referencedDeclaration" with
+  | .ok ref =>
+      match ref.getNat? with
+      | .ok id => (resolveUdvt id).isSome
+      | _ => false
+  | _ => false
+
+/-- Parse a Solidity elementary scalar type name (`address`, `bool`, `bytes1`..`bytes32`,
+`uint8`..`uint256`, `int8`..`int256`) with no fallback or coercion. Used for both direct
+elementary fields and the underlying type of a user-defined value type. -/
+def elementaryScalarKind (node : Json) (name : String) :
+    Except Failure SolidityAbi.ScalarKind := do
+  if name == "address" || name == "address payable" then return .address
+  if name == "bool" then return .bool
+  if name == "bytes32" then return .bytes32
+  if name.startsWith "bytes" then
+    if let some w := (name.drop 5).toString.toNat? then
+      if 1 ≤ w && w < 32 then
+        if hw : w - 1 < 31 then return .fixedBytes ⟨w - 1, hw⟩
+        else fail node s!"ABI schema: invalid fixed bytes width {w}"
+  if name == "int" || name.startsWith "int" then
+    let width := if name == "int" then some 256 else (name.drop 3).toString.toNat?
+    if let some width := width then
+      if 8 ≤ width ∧ width ≤ 256 ∧ width % 8 = 0 then
+        let bytes := width / 8 - 1
+        if hb : bytes < 32 then return .int ⟨bytes, hb⟩
+        else fail node "ABI schema: signed width outside [8,256]"
+      else fail node s!"ABI schema: invalid signed width {width}"
+  let width := if name == "uint" then some 256 else
+    if name.startsWith "uint" then (name.drop 4).toString.toNat? else none
+  let some width := width | fail node s!"ABI schema: unsupported scalar {name}"
+  if 8 ≤ width ∧ width ≤ 256 ∧ width % 8 = 0 then
+    let bytes := width / 8 - 1
+    if hb : bytes < 32 then return .uint ⟨bytes, hb⟩
+    else fail node "ABI schema: unsigned width outside [8,256]"
+  else fail node s!"ABI schema: invalid unsigned width {width}"
+
+/-- Parse only supported scalar, enum, or user-defined value type syntax, with no
+fallback or coercion. Interface and contract types (`UserDefinedTypeName` with
+`contract ...` type string) have the exact Solidity ABI encoding and 160-bit
+validation of `address`. User-defined value types delegate to their underlying
+elementary scalar type. -/
+def scalarKind (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none)
+    (resolveUdvt : Nat → Option String := fun _ => none) :
     Except Failure SolidityAbi.ScalarKind := do
   let kind ← stringField node "nodeType"
   if kind == "UserDefinedTypeName" then
@@ -104,25 +154,17 @@ def scalarKind (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none)
             return .enum count
           else
             fail node s!"ABI schema: invalid enum member count {count}"
+        if let some underlying := resolveUdvt id then
+          return ← elementaryScalarKind node underlying
   unless kind == "ElementaryTypeName" do
     fail node "ABI schema: expected an unsigned scalar type"
-  let name ← stringField node "name"
-  if name == "address" then return .address
-  if name == "bool" then return .bool
-  if name == "bytes32" then return .bytes32
-  let width := if name == "uint" then some 256 else
-    if name.startsWith "uint" then (name.drop 4).toString.toNat? else none
-  let some width := width | fail node s!"ABI schema: unsupported scalar {name}"
-  if 8 ≤ width ∧ width ≤ 256 ∧ width % 8 = 0 then
-    let bytes := width / 8 - 1
-    if hb : bytes < 32 then return .uint ⟨bytes, hb⟩
-    else fail node "ABI schema: unsigned width outside [8,256]"
-  else fail node s!"ABI schema: invalid unsigned width {width}"
+  elementaryScalarKind node (← stringField node "name")
 
-def scalarField (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none) :
+def scalarField (node : Json) (resolveEnum : Nat → Option Nat := fun _ => none)
+    (resolveUdvt : Nat → Option String := fun _ => none) :
     Except Failure ScalarField := do
   return { name := ← stringField node "name",
-           kind := ← scalarKind (← field node "typeName") resolveEnum }
+           kind := ← scalarKind (← field node "typeName") resolveEnum resolveUdvt }
 
 /-- A struct member declared `bytes` or `string` (an elementary type name). -/
 private def isBytesFieldDecl (member : Json) : Bool :=
@@ -140,7 +182,8 @@ Resolves the declaration id, never the textual struct name. With
 `dynamicFields` (root parameters only), a struct with a `bytes` or `string`
 field gives a `dynamicStructArray`; its other fields stay unsigned scalars. -/
 def structArrayMember (resolve : Nat → Option Json) (name : String) (ty : Json)
-    (resolveEnum : Nat → Option Nat := fun _ => none) (dynamicFields : Bool := false) :
+    (resolveEnum : Nat → Option Nat := fun _ => none) (dynamicFields : Bool := false)
+    (resolveUdvt : Nat → Option String := fun _ => none) :
     Except Failure Member := do
   unless (← stringField ty "nodeType") == "ArrayTypeName" do
     fail ty "ABI schema: expected a dynamic array type"
@@ -159,16 +202,18 @@ def structArrayMember (resolve : Nat → Option Json) (name : String) (ty : Json
       if isBytesFieldDecl item then
         let fty ← field item "typeName"
         return .bytesField (← stringField item "name") ((← stringField fty "name") == "string")
-      else return .scalar (← scalarField item resolveEnum)
+      else return .scalar (← scalarField item resolveEnum resolveUdvt)
     return .dynamicStructArray name fields
-  let fields ← items.mapM (scalarField · resolveEnum)
+  let fields ← items.mapM (scalarField · resolveEnum resolveUdvt)
   return .structArray name fields
 
-/-- Schema for Market- and Offer-shaped roots: unsigned scalars, enums, dynamic bytes,
-nested dynamic structs, and dynamic arrays of unsigned scalars or flat scalar
-structs. Resolves declaration ids, never textual struct names. -/
+/-- Schema for Market- and Offer-shaped roots: scalars (including signed integers,
+fixed bytes, enums, and user-defined value types), dynamic bytes/strings,
+nested dynamic structs, and dynamic arrays of scalars or flat scalar structs.
+Resolves declaration ids, never textual struct names. -/
 def root (resolve : Nat → Option Json) (node : Json) (seen : List Nat := [])
-    (fuel : Nat := 16) (resolveEnum : Nat → Option Nat := fun _ => none) :
+    (fuel : Nat := 16) (resolveEnum : Nat → Option Nat := fun _ => none)
+    (resolveUdvt : Nat → Option String := fun _ => none) :
     Except Failure (List Member) :=
   match fuel with
   | 0 => fail node "ABI schema: struct nesting depth exceeded"
@@ -182,7 +227,7 @@ def root (resolve : Nat → Option Json) (node : Json) (seen : List Nat := [])
         if elementary == "bytes" || elementary == "string" then
           return .bytesField mname (elementary == "string")
         else
-          return .scalar (← scalarField member resolveEnum)
+          return .scalar (← scalarField member resolveEnum resolveUdvt)
       if tyKind == "UserDefinedTypeName" then
         if isContractTypeName ty then
           return .scalar { name := mname, kind := .address }
@@ -193,37 +238,42 @@ def root (resolve : Nat → Option Json) (node : Json) (seen : List Nat := [])
             return .scalar { name := mname, kind := .enum variantCount }
           else
             fail ty s!"ABI schema: invalid enum member count {variantCount}"
+        if let some underlying := resolveUdvt id then
+          return .scalar { name := mname, kind := ← elementaryScalarKind ty underlying }
         if seen.contains id then
           fail ty "ABI schema: recursive struct declaration"
         let some decl := resolve id | fail ty (unsupportedUserTypeMessage ty id)
         unless (← stringField decl "nodeType") == "StructDefinition" do
-          fail ty "ABI schema: expected an unsigned scalar type"
+          fail ty (unsupportedFieldTypeMessage ty)
         let sname ← stringField decl "name"
         let subMembers ← (← members decl).mapM fun sub => do
           let subName ← stringField sub "name"
           let subTyDesc ← field sub "typeDescriptions"
           let subTyStr ← stringField subTyDesc "typeString"
           return (subName, subTyStr)
-        let subSchema ← root resolve decl (id :: seen) fuel resolveEnum
+        let subSchema ← root resolve decl (id :: seen) fuel resolveEnum resolveUdvt
         unless subSchema.any isDynamicMember do
           fail ty "ABI schema: static nested structs inside dynamic structs are outside this slice"
         return .nestedStruct mname id sname subMembers subSchema
       if tyKind != "ArrayTypeName" then
-        return .scalar (← scalarField member resolveEnum)
+        fail ty (unsupportedFieldTypeMessage ty)
       -- solc omits `length` for dynamic arrays (some AST producers use null).
       if let .ok length := ty.getObjVal? "length" then
         unless length.isNull do fail ty "ABI schema: fixed arrays are unsupported"
       let base ← field ty "baseType"
       if (← stringField base "nodeType") == "ElementaryTypeName" ||
-          ((← stringField base "nodeType") == "UserDefinedTypeName" && isContractTypeName base) then
-        return .scalarArray { name := mname, kind := ← scalarKind base }
-      structArrayMember resolve mname ty resolveEnum
+          ((← stringField base "nodeType") == "UserDefinedTypeName" &&
+            (isContractTypeName base || isUdvtTypeName base resolveUdvt)) then
+        return .scalarArray { name := mname, kind := ← scalarKind base resolveEnum resolveUdvt }
+      structArrayMember resolve mname ty resolveEnum (resolveUdvt := resolveUdvt)
 
 def scalarType : SolidityAbi.ScalarKind → ParamType
   | .uint width => if width.val == 31 then .uint256 else .uintN (8*(width.val+1))
+  | .int width => if width.val == 31 then .int256 else .intN (8*(width.val+1))
   | .address => .address
   | .bool => .bool
   | .bytes32 => .bytes32
+  | .fixedBytes width => .bytesN (width.val + 1)
   | .enum _ => .uintN 8
 
 mutual

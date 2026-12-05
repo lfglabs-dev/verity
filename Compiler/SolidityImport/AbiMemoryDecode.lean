@@ -40,8 +40,7 @@ def allocate (pointer next : String) (size : Expr) : List Stmt :=
 
 /-- `validator_revert_t_<scalar>`: a non-canonical word reverts with no data. -/
 def scalarChecks (kind : SolidityAbi.ScalarKind) (value : Expr) : List Stmt :=
-  let bound := SolidityAbi.scalarBound kind
-  if bound < 2^256 then [guard (.lt value (.literal bound))] else []
+  scalarValidationChecks kind value
 
 /-- `abi_decode_t_struct_fromMemory` of a flat static struct at `head`: the
 remaining-size check, a fresh allocation bound to `pointer`, and every field

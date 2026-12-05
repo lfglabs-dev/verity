@@ -45,9 +45,7 @@ def materializeFromCalldata (calldataPointer stem : String)
       | .scalar field =>
         if !wrapper then continue
         let value := Expr.calldataload (.add (.localVar calldataPointer) (.literal (32*i)))
-        let bound := SolidityAbi.scalarBound field.kind
-        if bound < 2^256 then body := body ++ [guard (.lt value (.literal bound))]
-        body := body ++ [.mstore destination value]
+        body := body ++ scalarValidationChecks field.kind value ++ [.mstore destination value]
       | .bytesField _ _ =>
         let memberStem := stem ++ "_bytes" ++ toString i
         let bytesPointer := memberStem ++ "_memory"
@@ -145,9 +143,7 @@ def materializeFromCalldata (calldataPointer stem : String)
           match field with
           | .scalar f =>
             let value := Expr.calldataload (.add (.localVar source) (.literal (32*k)))
-            let bound := SolidityAbi.scalarBound f.kind
-            if bound < 2^256 then fieldBody := fieldBody ++ [guard (.lt value (.literal bound))]
-            fieldBody := fieldBody ++ [.mstore destination value]
+            fieldBody := fieldBody ++ scalarValidationChecks f.kind value ++ [.mstore destination value]
           | _ =>
             let fieldStem := elementStem ++ "_bytes" ++ toString k
             fieldNames := fieldNames ++ [fieldStem ++ "_memory", fieldStem ++ "_header",
@@ -213,20 +209,26 @@ def materializeElementFromCalldata (source : Expr) (stem : String)
     .mstore (.literal 64) (.localVar nextPointer)]
   for (field, i) in fields.zipIdx do
     let value := Expr.calldataload (.add (.localVar sourceBinding) (.literal (32*i)))
-    let bound := SolidityAbi.scalarBound field.kind
-    if bound < 2^256 then body := body ++ [guard (.lt value (.literal bound))]
-    body := body ++ [.mstore (.add (.localVar memoryPointer) (.literal (32*i))) value]
+    body := body ++ scalarValidationChecks field.kind value ++
+      [.mstore (.add (.localVar memoryPointer) (.literal (32*i))) value]
   return (memoryPointer, names, body)
 
 /-- Build the entry decoder in declaration order. Memory allocation begins at
 the current free pointer, initialized once by the function prelude. Calldata
-only validates the root head here; field checks remain at the actual reads. -/
+only validates the root head here; field checks remain at the actual reads.
+Dynamic structs indirect through a root head offset (`tupleHead`); static
+structs (no dynamic members) sit inline at `4 + 32 * parameterHeadWord`. -/
 def root (stem : String) (rootHeadWords parameterHeadWord : Nat)
     (schema : List Member) (inMemory : Bool) : Plan := Id.run do
   let calldataPointer := stem ++ "_calldata"
   let memoryPointer := stem ++ "_memory"
   let names := [calldataPointer]
-  let body := tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length
+  let body :=
+    if schema.any AbiSchema.isDynamicMember then
+      tupleHead calldataPointer rootHeadWords parameterHeadWord schema.length
+    else
+      [ guard (.logicalNot (.slt (.sub .calldatasize (.literal 4)) (.literal (32*rootHeadWords))))
+      , .letVar calldataPointer (.literal (4 + 32*parameterHeadWord)) ]
   if !inMemory then return { calldataPointer, memoryPointer, names, body }
   let mat := materializeFromCalldata calldataPointer stem schema
   return {
@@ -286,7 +288,6 @@ def scalarRead (plan : Plan) (inMemory : Bool) (index : Nat)
   if inMemory then ([], .mload (.add (.localVar plan.memoryPointer) (.literal (32*index))))
   else
     let value := Expr.calldataload (.add (.localVar plan.calldataPointer) (.literal (32*index)))
-    let bound := SolidityAbi.scalarBound kind
-    (if bound < 2^256 then [guard (.lt value (.literal bound))] else [], value)
+    (scalarValidationChecks kind value, value)
 
 end Compiler.CompilationModel.SolidityImport.AbiRootLowering

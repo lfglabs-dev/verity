@@ -177,6 +177,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('storage-struct-bytes-array-param', ['-m', 'solidity_differential.check_storage',
         '--fixture', 'struct-bytes-array-param', '--transactions', str(max(400, transactions)),
         '--seed', str(seed), '--output', str(output / 'storage-struct-bytes-array-param')]))
+    # Root struct and S[] parameters with UDVT, signed, bytesN, enum, and bytes/string fields (#2841).
+    checks.append(('storage-struct-param-fields', ['-m', 'solidity_differential.check_storage',
+        '--fixture', 'struct-param-fields', '--transactions', str(max(200, transactions)),
+        '--seed', str(seed), '--output', str(output / 'storage-struct-param-fields')]))
     for fixture in ('dynamic-array-root-returns', 'dynamic-array-root-returns-stateless'):
         checks.append(('storage-' + fixture, ['-m', 'solidity_differential.check_storage',
             '--fixture', fixture, '--transactions', str(max(64, transactions)),

@@ -6092,7 +6092,8 @@ private partial def bytesStructSchema? (sid : Nat) :
   let structs := env.structs
   let some decl := structs.find? sid | return none
   let resolveEnum := fun eid => (env.enums.find? eid).map Array.size
-  let .ok schema := AbiSchema.root (fun id => structs.find? id) decl [] 16 resolveEnum | return none
+  let resolveUdvt := fun uid => env.userValueTypeById.find? uid
+  let .ok schema := AbiSchema.root (fun id => structs.find? id) decl [] 16 resolveEnum resolveUdvt | return none
   unless schema.any (fun | .bytesField _ false => true | _ => false) do return none
   unless schema.all (fun | .bytesField _ false | .scalar _ => true | _ => false) do return none
   let sName ← mStr (← mField decl "name")
@@ -11483,9 +11484,7 @@ private partial def lowerRef (j : Json) : M Ref := do
               let pre := pre ++ checks.toArray ++ key.pre ++ #[.ite (.lt key.expr (.localVar length))
                 [] [.panicCode (.literal 0x32)]]
               let value := Expr.calldataload (.add (.localVar data) (.mul key.expr (.literal 32)))
-              let bound := SolidityAbi.scalarBound field.kind
-              let pre := if bound < 2^256 then
-                pre.push (AbiLowering.guard (.lt value (.literal bound))) else pre
+              let pre := pre ++ (AbiLowering.scalarValidationChecks field.kind value).toArray
               return .expr { pre, expr := value }
             else
               let array := mem.memoryMemberWord memberIndex
@@ -11986,9 +11985,8 @@ private partial def lowerRef (j : Json) : M Ref := do
               | some (.scalar field) =>
                   let offset := Expr.add pointer (.literal (32*k))
                   let value := if !inMemory then Expr.calldataload offset else Expr.mload offset
-                  let bound := SolidityAbi.scalarBound field.kind
-                  let pre := if !inMemory && bound < 2^256 then
-                    pre.push (AbiLowering.guard (.lt value (.literal bound))) else pre
+                  let pre := if !inMemory then
+                    pre ++ (AbiLowering.scalarValidationChecks field.kind value).toArray else pre
                   return .expr { pre, expr := value }
               | some (.bytesField _ false) =>
                   -- The field's `bytes` descriptor under a synthetic id (above
@@ -12027,9 +12025,8 @@ private partial def lowerRef (j : Json) : M Ref := do
             let some field := fields[i]? | failAt j "missing struct-array field"
             let offset := Expr.add pointer (.literal (32*i))
             let value := if !inMemory then Expr.calldataload offset else Expr.mload offset
-            let bound := SolidityAbi.scalarBound field.kind
-            let pre := if !inMemory && bound < 2^256 then
-              pre.push (AbiLowering.guard (.lt value (.literal bound))) else pre
+            let pre := if !inMemory then
+              pre ++ (AbiLowering.scalarValidationChecks field.kind value).toArray else pre
             pure (.expr { pre, expr := value })
         | .calldataBytes id pre =>
             unless member == "length" do failAt j s!"unsupported bytes member {member}"
@@ -13544,9 +13541,8 @@ private partial def lowerEncodedMemBody (id : Nat) (tuple : Expr) (arg : Json) :
         for (kind, fieldIndex) in kinds.zipIdx do
           let address := Expr.add (.localVar source) (.literal (32 * fieldIndex))
           let value := if mem.calldataLocation then Expr.calldataload address else Expr.mload address
-          let bound := SolidityAbi.scalarBound kind
-          if mem.calldataLocation && bound < 2^256 then
-            body := body ++ [AbiLowering.guard (.lt value (.literal bound))]
+          if mem.calldataLocation then
+            body := body ++ AbiLowering.scalarValidationChecks kind value
           let offset := Expr.add (.literal (32 * fieldIndex))
             (.mul (.localVar index) (.literal (32 * kinds.length)))
           body := body ++ [.mstore (.add (.add (.localVar tail) (.literal 32)) offset) value]
@@ -13560,14 +13556,19 @@ private partial def lowerEncodedMem (id : Nat) (effects : Array Stmt) (arg : Jso
   let pointer ← fresh
   let finish ← fresh
   modify fun env => { env with encodingMemory := true }
-  if let some types := mem.staticTypes then
+  let staticCount? : Option Nat :=
+    if let some types := mem.staticTypes then some types.length
+    else match mem.schema with
+      | some schema => if !schema.any AbiSchema.isDynamicMember then some schema.length else none
+      | none => none
+  if let some expectedCount := staticCount? then
     let mut pre := effects
     let mut values := []
     for (name, _) in mem.members do
       let value ← atom (← readAbiMember id #[] name arg)
       pre := pre ++ value.pre
       values := values ++ [value.expr]
-    unless values.length == types.length do failAt arg "static encoding schema mismatch"
+    unless values.length == expectedCount do failAt arg "static encoding schema mismatch"
     pre := pre ++ (AbiEncoding.staticWords pointer finish values).toArray
     return { pre, pointer := .localVar pointer, size := .literal (32 * values.length) }
   let some schema := mem.schema | failAt arg "missing full ABI encoding schema"
@@ -14670,8 +14671,10 @@ private partial def parseAbiDecodeItem (comp : Json) : M AbiDecodeTypeItem := do
     unless memberTypes.all fun mTy => !mTy.startsWith "enum " && (paramType mTy).isSome do
       let structs := (← get).structs
       let enums := (← get).enums
+      let udvts := (← get).userValueTypeById
       if let .ok schema := AbiSchema.root (fun id => structs.find? id) sDecl
-          (resolveEnum := fun id => (enums.find? id).map (·.size)) then
+          (resolveEnum := fun id => (enums.find? id).map (·.size))
+          (resolveUdvt := fun id => udvts.find? id) then
         if schema.all AbiMemoryDecode.supportedMember && schema.any AbiSchema.isDynamicMember then
           let members ← sMembers.mapM fun mNode => do
             return (← mStr (← mField mNode "name"), ← mType mNode)
@@ -15503,7 +15506,8 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
     if (← bytesStructSchema? sid).isSome then return true
     let env ← get
     let resolveEnum := fun eid => (env.enums.find? eid).map Array.size
-    let .ok schema := AbiSchema.root (fun id => env.structs.find? id) decl [] 16 resolveEnum
+    let resolveUdvt := fun uid => env.userValueTypeById.find? uid
+    let .ok schema := AbiSchema.root (fun id => env.structs.find? id) decl [] 16 resolveEnum resolveUdvt
       | return false
     return schema.any AbiSchema.isDynamicMember
   if optStr callee "memberName" == some "encodeWithSelector" then
@@ -24873,9 +24877,8 @@ private partial def lowerFlatStructValue (j : Json) (expectedSid? : Option Nat) 
           failAt mNode s!"struct-array field mismatch {mName}"
         let offset := Expr.add ptrAtom.expr (.literal (32 * idx))
         let rawExpr := if !inMemory then Expr.calldataload offset else Expr.mload offset
-        let bound := SolidityAbi.scalarBound field.kind
-        let readPre := if !inMemory && bound < 2 ^ 256 then
-          #[AbiLowering.guard (.lt rawExpr (.literal bound))] else #[]
+        let readPre := if !inMemory then
+          (AbiLowering.scalarValidationChecks field.kind rawExpr).toArray else #[]
         let readVal ← atom { pre := readPre, expr := rawExpr }
         pre := pre ++ readVal.pre
         memberVals := memberVals.push (mName, mTy, readVal.expr)
@@ -29132,9 +29135,11 @@ private def functionDynamicStructReturn? (fn : Json) :
   unless sid ≥ 0 do return none
   let structs := (← get).structs
   let enums := (← get).enums
+  let udvts := (← get).userValueTypeById
   let some decl := structs.find? sid.toNat | return none
   let .ok schema := AbiSchema.root (fun id => structs.find? id) decl
-      (resolveEnum := fun id => (enums.find? id).map (·.size)) | return none
+      (resolveEnum := fun id => (enums.find? id).map (·.size))
+      (resolveUdvt := fun id => udvts.find? id) | return none
   unless schema.all AbiMemoryDecode.supportedMember && schema.any AbiSchema.isDynamicMember do
     return none
   if (← bytesStructSchema? sid.toNat).isSome then
@@ -29729,7 +29734,9 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
         let env ← get
         let structs := env.structs
         let resolveEnum : Nat → Option Nat := fun eid => (env.enums.find? eid).map Array.size
-        match AbiSchema.root (fun id => structs.find? id) decl (resolveEnum := resolveEnum) with
+        let resolveUdvt : Nat → Option String := fun uid => env.userValueTypeById.find? uid
+        match AbiSchema.root (fun id => structs.find? id) decl
+            (resolveEnum := resolveEnum) (resolveUdvt := resolveUdvt) with
         | .ok schema =>
             if !env.viaIR && env.abiCoderV1 && AbiSchema.membersHaveEnum schema then
               failAt p "enum struct parameter under ABI coder v1 is outside this slice"
@@ -29769,9 +29776,11 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
       let env ← get
       let structs := env.structs
       let resolveEnum : Nat → Option Nat := fun eid => (env.enums.find? eid).map Array.size
+      let resolveUdvt : Nat → Option String := fun uid => env.userValueTypeById.find? uid
       let member ← if ty == "bytes[]" then pure (.bytesArray name) else
         match AbiSchema.structArrayMember (fun id => structs.find? id) name
-            (← mField p "typeName") (resolveEnum := resolveEnum) (dynamicFields := true) with
+            (← mField p "typeName") (resolveEnum := resolveEnum) (dynamicFields := true)
+            (resolveUdvt := resolveUdvt) with
         | .ok member =>
             if !env.viaIR && env.abiCoderV1 && AbiSchema.memberHasEnum member then
               failAt p "enum struct array parameter under ABI coder v1 is outside this slice"

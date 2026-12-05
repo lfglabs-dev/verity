@@ -1373,6 +1373,16 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'expected a struct-array element'),
+        ('struct-param-function-field-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; function(uint256) external f; }\n  function checked(S calldata s) external pure returns (uint256) { return s.a; }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionTypeName: [solidity-import:unsupported] ABI schema: unsupported struct field type function (uint256) external'),
+        ('struct-param-udvt-enum-bytes-accepted',
+         "pragma solidity 0.8.34;\ntype AccountId is address;\ntype Delta24 is int24;\ntype Tag4 is bytes4;\nenum Mode { Idle, Active }\ncontract C {\n  struct StaticS { AccountId a; Delta24 d; Tag4 t; Mode m; }\n  struct DynS { AccountId a; Delta24 d; Tag4 t; Mode m; bytes proof; string label; }\n  function checked(StaticS calldata s, DynS memory d) external pure returns (uint256) { return uint8(s.m) + d.proof.length + bytes(d.label).length; }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
         ('root-param-struct-array-dynamic-memory-helper-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; bytes b; }\n  function h(S[] memory ys) internal pure returns (uint256) { return ys.length; }\n  function checked(S[] memory xs, uint256 i) external pure returns (uint256) { return h(xs) + i; }\n}\n",
          None,
@@ -3322,7 +3332,8 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
             else 'echoMsgData()\n  function checked(Mode,uint256)' if name == 'msg-data-and-enum-positive'
             else 'checked(Mode,uint256)' if name == 'enum-flat-struct-abicoder-v1-param-rejected'
             else 'checked(Pack,uint256)' if name == 'while-clz-and-struct-loc-positive'
-            else 'checked(S)' if name in {'struct-local-reassigned-rejected', 'abi-encode-root-bytes-field-rejected', 'root-struct-return-calldata-location-rejected', 'root-struct-return-calldata-tuple-rejected', 'abi-encode-call-dynamic-struct-rejected'}
+            else 'checked(S)' if name in {'struct-local-reassigned-rejected', 'abi-encode-root-bytes-field-rejected', 'root-struct-return-calldata-location-rejected', 'root-struct-return-calldata-tuple-rejected', 'abi-encode-call-dynamic-struct-rejected', 'struct-param-function-field-rejected'}
+            else 'checked(StaticS,DynS)' if name == 'struct-param-udvt-enum-bytes-accepted'
             else 'checked(Outer)' if name == 'abi-schema-static-nested-struct-rejected'
             else 'checked(Bundle,uint256)' if name == 'abi-encode-struct-array-effectful-index-rejected'
             else 'checked(Envelope,uint256)' if name == 'struct-hash-and-domain-separator-positive'
