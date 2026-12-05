@@ -55,6 +55,15 @@ MUTANTS = {
     'import-interface-static-narrow-decode': (IMPORT,
         'let guard := if returnType == "bytes4" || isSupportedExtraReturn then',
         'let guard := if returnType == "bytes4" then', 'runtime', None),
+    # #2914: narrow signed words are admitted only under ABI coder v2, and the view route
+    # checks their sign extension (the campaign's `-129` and `128` words).
+    'import-interface-static-narrow-signed-coder-v1': (IMPORT,
+        'let isNarrowSignedReturn := returnTypes.size == 1 && !env.abiCoderV1 &&',
+        'let isNarrowSignedReturn := returnTypes.size == 1 &&', 'admission', 'int128-coder-v1'),
+    'import-interface-static-signed-decode': (IMPORT,
+        'let guard := if returnType == "bytes4" || isSupportedExtraReturn then',
+        'let guard := if returnType == "bytes4" || (isSupportedExtraReturn && !isNarrowSignedReturn) then',
+        'runtime', None),
 }
 
 
