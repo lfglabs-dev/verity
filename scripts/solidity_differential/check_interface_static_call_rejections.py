@@ -22,6 +22,8 @@ MESSAGES = {
     'return': 'typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address',
     'tuple-return': 'typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address',
     'tuple-narrow': 'typed interface tuple return elements int8..int248, bytes1..bytes31 and enum require a view callee under ABI coder v2',
+    'coder-v1-word': 'typed interface call returns other than uint256, int256 and bytes32 are '
+                     'unsupported under ABI coder v1: legacy code cleans the word instead of reverting',
     'receiver': 'typed interface call receiver must be an explicit interface conversion of an address',
     'external': 'external contract calls are outside this slice',
     'try-returns': 'external try/catch of a function with several return values is unsupported',
@@ -164,6 +166,104 @@ CASES = [
      'pragma abicoder v1;\ninterface IPriceOracle {\n    enum Kind { A, B }\n    function price() external view returns (Kind, bool);\n}\n',
      '', 'IPriceOracle(oracle).price(); return 1;',
      ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'tuple-narrow')),
+    # Under `pragma abicoder v1` solc 0.8.34's legacy pipeline cleans every return word that needs
+    # a check (`uint8`..`uint248`, `address`, contract, `bool`, `bytes1`..`bytes31`) instead of
+    # reverting, used or discarded, on the view, getter, tuple and `try` routes (#3095); only
+    # `uint256`, `int256` and `bytes32` keep these routes. Via-IR under a v1 pragma checks the
+    # word as ABI coder v2 does but takes the same restriction; `-legacy` cases import with
+    # `viaIR := false`.
+    ('uint16-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16);\n}\n', '',
+     'uint16 v = IPriceOracle(oracle).price(); return v;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('uint16-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16);\n}\n', '',
+     'uint16 v = IPriceOracle(oracle).price(); return v;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('uint248-discarded-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint248);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('address-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (address);\n}\n', '',
+     'address a = IPriceOracle(oracle).price(); return uint256(uint160(a));',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('contract-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (IPriceOracle);\n}\n', '',
+     'return uint256(uint160(address(IPriceOracle(oracle).price())));',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('bool-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bool);\n}\n', '',
+     'bool b = IPriceOracle(oracle).price(); return b ? 1 : 0;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('bool-discarded-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bool);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('bytes4-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bytes4);\n}\n', '',
+     'return uint256(uint32(IPriceOracle(oracle).price()));',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('uint16-getter-coder-v1', 'pragma abicoder v1;\ncontract Store {\n    uint16 public level;\n}\n', '',
+     'return Store(oracle).level();',
+     ('Store(oracle).level', 0, 'MemberAccess', 'coder-v1-word')),
+    ('address-getter-coder-v1', 'pragma abicoder v1;\ncontract Store {\n    address public owner;\n}\n', '',
+     'return uint256(uint160(Store(oracle).owner()));',
+     ('Store(oracle).owner', 0, 'MemberAccess', 'coder-v1-word')),
+    ('narrow-tuple-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16, bool);\n}\n', '',
+     '(uint16 a, bool b) = IPriceOracle(oracle).price(); return b ? a : 0;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('narrow-tuple-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16, bool);\n}\n', '',
+     '(uint16 a, bool b) = IPriceOracle(oracle).price(); return b ? a : 0;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('address-tuple-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256, address);\n}\n', '',
+     '(uint256 a, address b) = IPriceOracle(oracle).price(); return a + uint160(b);',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('bool-tuple-elided-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256, bool);\n}\n', '',
+     '(uint256 a, ) = IPriceOracle(oracle).price(); return a;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('bytes4-tuple-discarded-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bytes4, uint256);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;',
+     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'coder-v1-word')),
+    ('try-catch-uint16-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (uint16 v) { return v; } catch { return 0; }',
+     ('try', 0, 'TryStatement', 'coder-v1-word')),
+    ('try-catch-uint16-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint16);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (uint16 v) { return v; } catch { return 0; }',
+     ('try', 0, 'TryStatement', 'coder-v1-word')),
+    ('try-catch-bool-unnamed-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bool);\n}\n', '',
+     'try IPriceOracle(oracle).price() { return 1; } catch { return 0; }',
+     ('try', 0, 'TryStatement', 'coder-v1-word')),
+    ('try-catch-contract-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (IPriceOracle);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (IPriceOracle v) { return uint256(uint160(address(v))); } '
+     'catch { return 0; }',
+     ('try', 0, 'TryStatement', 'coder-v1-word')),
+    ('try-catch-nonpayable-bytes4-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external returns (bytes4);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (bytes4 v) { return uint256(uint32(v)); } '
+     'catch { return 0; }',
+     ('try', 0, 'TryStatement', 'coder-v1-word')),
+    # Words that need no check decode the same under both coders, short return data included.
+    ('uint256-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256);\n}\n', '',
+     'uint256 v = IPriceOracle(oracle).price(); return v;', None),
+    ('uint256-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256);\n}\n', '',
+     'uint256 v = IPriceOracle(oracle).price(); return v;', None),
+    ('int256-discarded-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (int256);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;', None),
+    ('bytes32-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (bytes32);\n}\n', '',
+     'return uint256(IPriceOracle(oracle).price());', None),
+    ('uint256-getter-coder-v1', 'pragma abicoder v1;\ncontract Store {\n    uint256 public level;\n}\n', '',
+     'return Store(oracle).level();', None),
+    ('word-tuple-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256, bytes32);\n}\n', '',
+     '(uint256 a, bytes32 b) = IPriceOracle(oracle).price(); return a + uint256(b);', None),
+    ('word-tuple-coder-v1-legacy', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (int256, uint256);\n}\n', '',
+     'IPriceOracle(oracle).price(); return 1;', None),
+    ('try-catch-uint256-coder-v1', 'pragma abicoder v1;\ninterface IPriceOracle {\n    function price() external view returns (uint256);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (uint256 v) { return v; } catch { return 0; }', None),
+    # The same guarded shapes under ABI coder v2 keep their routes.
+    ('contract-return',
+     'interface IPriceOracle {\n    function price() external view returns (IPriceOracle);\n}\n', '',
+     'return uint256(uint160(address(IPriceOracle(oracle).price())));', None),
+    ('uint16-getter', 'contract Store {\n    uint16 public level;\n}\n', '',
+     'return Store(oracle).level();', None),
+    ('address-tuple-return',
+     'interface IPriceOracle {\n    function price() external view returns (uint256, address);\n}\n', '',
+     '(uint256 a, address b) = IPriceOracle(oracle).price(); return a + uint160(b);', None),
+    ('try-catch-bool',
+     'interface IPriceOracle {\n    function price() external view returns (bool);\n}\n', '',
+     'try IPriceOracle(oracle).price() returns (bool v) { return v ? 1 : 0; } catch { return 0; }',
+     None),
     ('int16-tuple-nonpayable',
      'interface IPriceOracle {\n    function price() external returns (int16, bool);\n}\n', '',
      '(int16 a, bool b) = IPriceOracle(oracle).price(); return b ? uint256(int256(a)) : 0;',
@@ -440,9 +540,10 @@ def main():
         signature = result_type[3] if len(result_type) > 3 else 'address'
         (directory / 'Fixture.sol').write_text(text)
         driver = directory / 'Check.lean'
+        via_ir = 'false' if name.endswith('-legacy') else 'true'
         driver.write_text(f'''import Compiler.SolidityImport.Import
 solidity_import tested from "{directory}" entry "Fixture.sol"
-  using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
+  using {{ evmVersion := "osaka", viaIR := {via_ir}, optimizerRuns := some 466, bytecodeHash := "none" }}
   contract C
   function checked({signature})
 ''')

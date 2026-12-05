@@ -41,7 +41,10 @@ MESSAGES = {
     'encoding': 'effectful ABI encoding argument is unsupported',
     'non-view': 'typed interface calls to non-view functions are outside this slice',
     'external': 'external contract calls are outside this slice',
+    'coder-v1-word': 'typed interface call returns other than uint256, int256 and bytes32 are '
+                     'unsupported under ABI coder v1: legacy code cleans the word instead of reverting',
 }
+V1 = 'pragma abicoder v1;\n'
 
 
 def single(signature, returns='uint256'):
@@ -151,6 +154,27 @@ CASES = [
     # (`check_nonview_typed_call.py --case stateless`, `statelessFlag`).
     ('non-view-call', 'interface IWord {\n    function f(address a) external returns (bool);\n}\n', '',
      'bool b = IWord(oracle).f(oracle); return b ? 1 : 0;', None),
+    # Under `pragma abicoder v1` legacy cleans a `bool`, `address` or narrow return word instead
+    # of reverting (#3095): the word, converted-argument and dynamic-argument paths all reject
+    # it at the callee, while `uint256` and `bytes32` returns keep every path.
+    ('coder-v1-bool-address-argument', V1 + WORD, '',
+     'bool b = IWord(oracle).allowed(msg.sender); return b ? 1 : 0;',
+     ('IWord(oracle).allowed', 0, 'MemberAccess', 'coder-v1-word')),
+    ('coder-v1-bool-require-condition', V1 + WORD, ERROR,
+     'require(oracle == address(0) || IWord(oracle).allowed(msg.sender), Gated()); return x;',
+     ('IWord(oracle).allowed', 0, 'MemberAccess', 'coder-v1-word')),
+    ('coder-v1-address-checked-argument', V1 + single('uint256 amount', 'address'), '',
+     'address a = IWord(oracle).f(x + 1); return uint256(uint160(a));',
+     ('IWord(oracle).f', 0, 'MemberAccess', 'coder-v1-word')),
+    ('coder-v1-uint16-bytes-argument', V1 + single('bytes calldata data', 'uint16'), 'uint256 s;',
+     's = x; return IWord(oracle).f("");',
+     ('IWord(oracle).f', 0, 'MemberAccess', 'coder-v1-word')),
+    ('coder-v1-word-arguments', V1 + WORD, '',
+     'uint256 v = IWord(oracle).quote(x + 1, bytes32(x)); return v;', None),
+    ('coder-v1-bytes32-bool-argument', V1 + WORD, '',
+     'bytes32 t = IWord(oracle).tagOf(oracle, x > 1); return uint256(t);', None),
+    ('coder-v1-uint256-bytes-argument', V1 + single('bytes calldata data'), 'uint256 s;',
+     's = x; return IWord(oracle).f("");', None),
     ('value-option', 'interface IWord {\n    function f(address a) external payable returns (bool);\n}\n', '',
      'bool b = IWord(oracle).f{value: 1}(oracle); return b ? 1 : 0;',
      ('IWord(oracle).f{value: 1}', 0, 'FunctionCallOptions', 'external')),

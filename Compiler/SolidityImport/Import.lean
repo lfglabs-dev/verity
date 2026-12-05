@@ -5057,6 +5057,25 @@ private def callWordReturnGuard? (ty : String) (enumBound? : Option Nat) (word :
         else none
     | none => none
 
+/-- Whether the return word of a typed external call returning `ty` decodes the same under ABI
+coder v1 as under v2 (#3095): only the words that need no check (`uint256`, `int256`,
+`bytes32`). solc 0.8.34's legacy pipeline under `pragma abicoder v1` cleans every other word
+instead of reverting, on the staticcall, call, getter, tuple and `try` routes, used or
+discarded: `uint8`..`uint248` and `address`/contract words are masked, a `bool` word becomes
+`0`/`1`, `bytes1`..`bytes31` low bytes are cleared, `int8`..`int248` are sign-extended, and an
+`enum` panics with `0x21` only when the value is used. Via-IR under `pragma abicoder v1`
+behaves exactly like ABI coder v2 on every probed row, but like #3094 and #3098 the importer
+keys on `abiCoderV1` alone and fails closed on both pipelines. -/
+private def coderV1ReturnWordExact (ty : String) : Bool :=
+  match callWordReturnGuard? ty none (.literal 0) with
+  | some none => true
+  | _ => false
+
+/-- Located diagnostic for a typed external call whose return word ABI coder v1 cleans (#3095). -/
+private def coderV1ReturnWordMessage : String :=
+  "typed interface call returns other than uint256, int256 and bytes32 are unsupported " ++
+    "under ABI coder v1: legacy code cleans the word instead of reverting"
+
 private def isSupportedBytesTupleScalarReturnType (ty : String) : Bool :=
   ["uint256", "int256", "bytes32", "bytes4", "bytes1", "bool", "address"].contains ty ||
   ty.startsWith "enum " ||
@@ -17057,8 +17076,8 @@ private partial def isInterfaceMultiReturnCall (j : Json) : M Bool := do
 /-- `I(a).f(args...)` for a `view` interface function returning a tuple of two or
 more scalar words (`uint256`, `uint8..uint248`, `int256`, `bytes32`, `bytes4`,
 `bool`, `address` / `contract`, and under ABI coder v2 `int8..int248`, `bytes1..bytes31`
-or `enum`). Encodes the selector and arguments at the free
-pointer (hoisting reverting pure/view helper calls, checked arithmetic, and
+or `enum`; under ABI coder v1 only `uint256`, `int256` and `bytes32` elements, #3095).
+Encodes the selector and arguments at the free pointer (hoisting reverting pure/view helper calls, checked arithmetic, and
 fallible `Enum(x)` conversions in source order via `externalArgs := true`, while
 stateful, assignment, and memory-writing arguments stay rejected), executes
 `staticcall(gas(), target, inPtr, inSize, outPtr, 32 * N)` via
@@ -17135,6 +17154,9 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     -- Legacy code under ABI coder v1 cleans a narrow word instead of reverting (#2842).
     if isNonpayable && env.abiCoderV1 && (abiDecodeScalarGuard? rTy none (.literal 0)).isSome then
       failAt callee "typed interface calls to non-view functions are outside this slice"
+    -- The same holds on the `view` route (#3095): every guarded element rejects under coder v1.
+    if env.abiCoderV1 && !coderV1ReturnWordExact rTy then
+      failAt callee coderV1ReturnWordMessage
   let args ← mArr (← mField j "arguments")
   unless (← mArr (← mField j "names")).isEmpty do
     failAt j "named call arguments are outside this slice"
@@ -17223,7 +17245,8 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
 
 /-- `I(a).f(args...)` for a `view` interface function returning a single
 `uint256`, `int256`, `bytes32`, `bytes4`, `bool`, `address` or `uint8`..`uint248` (and, under
-ABI coder v2, `int8`..`int248`, `bytes1`..`bytes31` or an `enum`) over scalar,
+ABI coder v2, `int8`..`int248`, `bytes1`..`bytes31` or an `enum`; under ABI coder v1 only
+`uint256`, `int256` or `bytes32`, #3095) over scalar,
 struct or dynamic `bytes`/`string` arguments. solc 0.8.34 ABI-encodes the selector and
 arguments at the free pointer, emits `staticcall(gas(), a, p, len, p, 32)`, forwards a failed
 call's complete return data as the revert payload, reverts with no data on fewer
@@ -17322,6 +17345,11 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   unless isSupportedExtraReturn || isNonpayableCallback do
     unless returnTypes.size == 1 && ["uint256", "int256", "bytes32", "bytes4", "bool"].contains returnType do
       failAt callee "typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address"
+  -- Legacy code under ABI coder v1 cleans a `uint8`..`uint248`, `address`, contract, `bool` or
+  -- `bytes4` word instead of reverting (#3095), so the `view` and public getter routes admit
+  -- only `uint256`, `int256` and `bytes32` there, as the call route above does.
+  if env.abiCoderV1 && !isNonpayableCallback && !coderV1ReturnWordExact returnType then
+    failAt callee coderV1ReturnWordMessage
   -- All three transports deliver the first complete return word. solc's ABI decoder
   -- validates `bytes1`..`bytes31`, `address`, `uint8`..`uint248`, `int8`..`int248` and
   -- `enum` words (dirty padding, wrong sign extension or an ordinal out of range reverts
@@ -23924,6 +23952,10 @@ private partial def lowerInterfaceTryCall? (s : Json) : M (Option TryParts) := d
   let returnType ← mType returned
   unless tryReturnTypeSupported returnType do
     failAt s s!"external try/catch of a function returning {returnType} is unsupported"
+  -- The success clause decodes as a typed call does; legacy code under ABI coder v1 cleans a
+  -- guarded word instead of reverting (#3095).
+  if (← get).abiCoderV1 && !coderV1ReturnWordExact returnType then
+    failAt s coderV1ReturnWordMessage
   unless results.size ≤ 1 && results.all (!·.isNull) do
     failAt yes "the success clause binds at most the single return value"
   if let some result := results[0]? then
