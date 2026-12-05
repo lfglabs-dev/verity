@@ -25,6 +25,7 @@ MESSAGES = {
     'external': 'external contract calls are outside this slice',
     'try-returns': 'external try/catch of a function with several return values is unsupported',
     'try-return-type': 'external try/catch of a function returning int8 is unsupported',
+    'try-return-enum': 'external try/catch of a function returning enum IPriceOracle.Kind is unsupported',
     'try-reason-reassigned': 'reassigned catch Error reason locals are outside this slice',
     'try-returndata-reassigned': 'reassigned call return data locals are outside this slice',
     'try-shape': 'unsupported statement TryStatement',
@@ -119,6 +120,10 @@ CASES = [
      'pragma abicoder v1;\ninterface IPriceOracle {\n    enum Kind { A, B }\n    function price() external view returns (Kind);\n}\n',
      '', 'IPriceOracle(oracle).price(); return 1;',
      ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'return')),
+    # A public `bytes2` getter decodes like a `bytes2` function return.
+    ('bytes2-getter',
+     'contract Store {\n    bytes2 public tag;\n}\n', '',
+     'return uint256(uint16(Store(oracle).tag()));', None),
     # A public getter's `enum` leaf has no member count on this route.
     ('enum-getter',
      'contract Store {\n    enum Kind { A, B }\n    Kind public kind;\n}\n', '',
@@ -222,6 +227,11 @@ CASES = [
      'interface IPriceOracle {\n    function price() external view returns (int8);\n}\n',
      '', 'try IPriceOracle(oracle).price() returns (int8) { return 1; } catch { return 0; }',
      ('try', 0, 'TryStatement', 'try-return-type')),
+    ('try-catch-enum',
+     'interface IPriceOracle {\n    enum Kind { A, B }\n    function price() external view returns (Kind);\n}\n',
+     '', 'try IPriceOracle(oracle).price() returns (IPriceOracle.Kind k) { return uint256(k); } '
+     'catch { return 0; }',
+     ('try', 0, 'TryStatement', 'try-return-enum')),
     ('try-void', HOOK, '', 'try IHook(oracle).hook() { return 1; } catch { return 0; }', None),
     # The callee may re-enter. State written before the call is trailing; storage reads,
     # writes and logs after it (clauses or continuation) run against the committed world.
