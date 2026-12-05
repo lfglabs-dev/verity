@@ -722,6 +722,48 @@ def _check_struct_bytes_array_routes(root: Path, output: Path) -> None:
         raise RuntimeError('struct-bytes-array negative control did not diverge')
 
 
+def _check_bytes_concat_rebind_encode_call_routes(root: Path, output: Path) -> None:
+    """Root `bytes.concat` returns, tuple assignment into a `new bytes(n)` local
+    and `abi.encodeCall` with a static struct beside `bytes` / `string` on all
+    four pipelines (`_check_pipeline_routes`): every root must succeed and
+    revert somewhere on every pipeline (`concatWord` and the struct-beside-literal
+    call never revert, so they only need to succeed), then a negative control: a
+    source whose `concatWords` drops its trailing `tag` word must diverge from the
+    imported model."""
+    from .check_stateful import _bytes_concat_rebind_encode_call_calls
+    name = 'BytesConcatRebindEncodeCallSequence'
+    run = _check_pipeline_routes(root, output, name, _bytes_concat_rebind_encode_call_calls())
+    always_ok = {'concatWord', 'concatWords', 'concatHead', 'encodeStructBesideLiteral', 'read'}
+    for label, report in run['reports'].items():
+        seen = {}
+        for tx, obs in zip(run['txs'], report['observations']['source']):
+            seen.setdefault(tx['function'], set()).add(obs['status'])
+        for function, statuses in seen.items():
+            wanted = {'ok'} if function in always_ok else {'revert'} if function == 'fail' else {'ok', 'revert'}
+            if statuses != wanted:
+                raise RuntimeError(f'bytes-concat-rebind-encode-call {label}: {function} '
+                                   f'expected {sorted(wanted)}, got {sorted(statuses)}')
+    source_text = (root / f'Contracts/SolidityImportSmoke/{name}.sol').read_text()
+    wrong = source_text.replace('bytes.concat(bytes4(tag), bytes32(x), tag)', 'bytes.concat(bytes4(tag), bytes32(x))', 1)
+    if wrong == source_text:
+        raise RuntimeError('bytes-concat-rebind-encode-call negative control anchor missing')
+    wrong_code = '0x' + solc_compile({
+        'language': 'Solidity', 'sources': {'Sequence.sol': {'content': wrong}},
+        'settings': {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, run['sub'], run['sub'] / 'solc-negative', solc=root / '.lake/solidity-import/solc-0.8.34'
+    )['contracts']['Sequence.sol']['SequenceFixture']['evm']['bytecode']['object']
+    neg_dir = run['sub'] / 'negative-concatWords-tag'
+    neg_report = replay_three_routes([tx for tx in run['txs'] if tx['function'] == 'concatWords'][:4], {
+        'source': EVMAdapter(neg_dir / 'source', [wrong_code]),
+        'model': DenoteAdapter(neg_dir / 'model', run['drivers'][True], run['address']),
+        'compiled': EVMAdapter(neg_dir / 'compiled', [run['verity'][True]]),
+    })
+    write_json(neg_dir / 'report.json', neg_report)
+    if not neg_report['divergences']:
+        raise RuntimeError('bytes-concat-rebind-encode-call negative control did not diverge')
+
+
 def _check_struct_array_routes(root: Path, output: Path) -> None:
     """Root `S[]` arrays of flat structs (#2708) on all four pipelines
     (`_check_pipeline_routes`), beside the via-IR metamorphic variants: the
@@ -1042,6 +1084,7 @@ FIXTURE_CONTRACTS = {
     'struct-array-param': 'StructArrayParamSequence',
     'struct-bytes-array-param': 'StructBytesArrayParamSequence',
     'struct-param-fields': 'StructParamFieldsSequence',
+    'bytes-concat-rebind-encode-call': 'BytesConcatRebindEncodeCallSequence',
     'struct-fixed-array-and-fixed-return': 'StructFixedArrayAndFixedReturnSequence',
     'struct-hash-and-domain-separator': 'StructHashAndDomainSeparatorSequence',
     'struct-mapping-and-bytes4-interface': 'StructMappingAndBytes4InterfaceSequence',
@@ -1620,6 +1663,8 @@ def main():
         _check_struct_bytes_array_routes(Path.cwd(), output)
     if args.fixture == 'struct-param-fields':
         _check_struct_param_fields_routes(Path.cwd(), output)
+    if args.fixture == 'bytes-concat-rebind-encode-call':
+        _check_bytes_concat_rebind_encode_call_routes(Path.cwd(), output)
     if args.fixture == 'struct-array-param':
         _check_struct_array_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')
