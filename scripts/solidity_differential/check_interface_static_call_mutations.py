@@ -89,6 +89,21 @@ MUTANTS = {
     'import-interface-multi-narrow-view': (IMPORT,
         'unless mutability == some "view" && !env.abiCoderV1 do',
         'unless !env.abiCoderV1 do', 'admission', 'int16-tuple-nonpayable'),
+    # #3095: under ABI coder v1 legacy cleans every return word that needs a check, so the view
+    # and getter word route, the view tuple route and the `try` success clause admit only
+    # `uint256`, `int256` and `bytes32` there.
+    'import-interface-static-coder-v1-word': (IMPORT,
+        'if env.abiCoderV1 && !isNonpayableCallback && !coderV1ReturnWordExact returnType then',
+        'if false then', 'admission', 'uint16-coder-v1'),
+    'import-interface-multi-coder-v1-word': (IMPORT,
+        'if env.abiCoderV1 && !coderV1ReturnWordExact rTy then',
+        'if false then', 'admission', 'narrow-tuple-coder-v1'),
+    'import-interface-try-coder-v1-word': (IMPORT,
+        'if (← get).abiCoderV1 && !coderV1ReturnWordExact returnType then',
+        'if false then', 'admission', 'try-catch-uint16-coder-v1'),
+    'import-interface-coder-v1-exact-word': (IMPORT,
+        '  | some none => true\n  | _ => false',
+        '  | some none => true\n  | _ => true', 'admission', 'bool-coder-v1'),
 }
 
 
