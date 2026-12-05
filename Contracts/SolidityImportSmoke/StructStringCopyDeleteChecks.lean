@@ -8,7 +8,8 @@ and `delete` on structs with `string`/`bytes` members (#3028):
 - Packed scalar + multiple `string`/`bytes` members across 1-key mapping, 2-key mapping,
   top-level struct, dynamic-only struct, and ERC-7201 raw-slot struct on both `0.8.28` and `0.8.34`
 - Located rejections for structs combining `string`/`bytes` with mappings, dynamic arrays,
-  fixed arrays, opaque members, memory-literal assignment, and storage-to-memory copy.
+  fixed arrays, opaque members, and storage-to-memory copy (memory-literal assignment imports
+  since #3102).
 -/
 namespace SolidityImportSmoke.StructStringCopyDeleteChecks
 
@@ -152,13 +153,9 @@ solidity_import rejDeleteFixed from "Contracts/SolidityImportSmoke" entry "Struc
   contract StructStringCopyRejections
   function deleteWithFixedArray(uint256)
 
-/--
-error: StructStringCopyDeleteRejections.sol:85:9: IndexAccess: [solidity-import:unsupported] whole struct storage assignment requires a scalar-member struct layout
-closure: StructStringCopyRejections.assignMemoryLiteral
-plains[k]
--/
-#guard_msgs in
-solidity_import rejAssignMemory from "Contracts/SolidityImportSmoke" entry "StructStringCopyDeleteRejections.sol"
+-- Assigning a struct literal with a `string` member imports since #3102
+-- (`StructStringMemberWriteChecks`, `check_struct_string_member_write.py`).
+solidity_import assignMemoryLiteral from "Contracts/SolidityImportSmoke" entry "StructStringCopyDeleteRejections.sol"
   using solc0834ViaIR
   contract StructStringCopyRejections
   function assignMemoryLiteral(uint256)

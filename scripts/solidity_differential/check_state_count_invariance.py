@@ -403,6 +403,24 @@ contract C {
     }
 }
 ''', ['moveEntry(uint256,uint256)']),
+    inline('struct-string-member-write', '''contract C {
+    struct Entry {
+        address account;
+        string text;
+        uint64 tail;
+    }
+    mapping(uint256 => Entry) private entries;
+
+    function setEntry(uint256 id, uint256 to, string calldata text) external {
+        entries[id] = Entry({account: msg.sender, text: text, tail: 1});
+        entries[to].text = entries[id].text;
+    }
+
+    function text(uint256 id) external view returns (string memory) {
+        return entries[id].text;
+    }
+}
+''', ['setEntry(uint256,uint256,string)', 'text(uint256)']),
     # Contract creation and `try this.f()` reject at the construct in every contract: the
     # multi-slot lowerings were a staticcall to this contract and an oracle call success bit.
     inline('contract-creation', '''contract Child {
