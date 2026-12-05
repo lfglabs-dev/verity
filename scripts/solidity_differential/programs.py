@@ -4332,8 +4332,9 @@ ROOT_PARAM_RENAMES = {
         {'cfg', 't', 'o', 'x'},
         {'narrow', 'flag', 'label', 'name', 'weight', 'payload', 'stored', 'storedLabel', 'id', 'tag'}),
     'struct-array-param': (
-        {'items', 'i', 'total', 'acc', 'xs', 'ys', 'a', 'b', 'c', 'z', 'x'},
-        {'target', 'value', 'amount', 'active', 'tag', 'stored'}),
+        {'items', 'i', 'total', 'acc', 'xs', 'ys', 'a', 'b', 'c', 'z', 'x', 'k'},
+        {'target', 'value', 'amount', 'active', 'tag', 'stored', 'low', 'mid', 'flag', 'owner',
+         'kept', 'keptList'}),
     'bytes-array-param': (
         {'data', 'i', 'acc', 'total', 'part', 'a', 'b', 'x'},
         {'digest', 'stored'}),
