@@ -17052,14 +17052,15 @@ private partial def isInterfaceMultiReturnCall (j : Json) : M Bool := do
 
 /-- `I(a).f(args...)` for a `view` interface function returning a tuple of two or
 more scalar words (`uint256`, `uint8..uint248`, `int256`, `bytes32`, `bytes4`,
-`bool`, `address` / `contract`). Encodes the selector and arguments at the free
+`bool`, `address` / `contract`, and under ABI coder v2 `int8..int248`, `bytes1..bytes31`
+or `enum`). Encodes the selector and arguments at the free
 pointer (hoisting reverting pure/view helper calls, checked arithmetic, and
 fallible `Enum(x)` conversions in source order via `externalArgs := true`, while
 stateful, assignment, and memory-writing arguments stay rejected), executes
 `staticcall(gas(), target, inPtr, inSize, outPtr, 32 * N)` via
 the closed `YulMemoryCall` static transport, forwards revert data on failure,
 reverts with no data on `returndatasize < 32 * N`, and decodes every return word
-with `abiDecodeScalarGuard?`, also when the results are discarded, as solc 0.8.34 and
+with `abiDecodeScalarGuard?` (`callWordReturnGuard?` for the coder v2 elements), also when the results are discarded, as solc 0.8.34 and
 0.8.38 do on both pipelines. A `nonpayable` function issues the same sequence as a
 value-free `call` (`YulMemoryCall.module false`, #2842); return data is expected, so
 there is no code-existence check and an account without code takes the short-return
@@ -17110,9 +17111,23 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     if ty.startsWith "contract " then "address" else ty
   unless returnTypes.size ≥ 2 do
     failAt callee "typed interface multi-return staticcall requires at least two return values"
-  for rTy in returnTypes do
+  -- Under ABI coder v2 a `view` callee's tuple may also hold `int8`..`int248`,
+  -- `bytes1`..`bytes31` and `enum` elements (#2914): solc 0.8.34, via-IR and legacy alike,
+  -- reverts with no data when any word fails its `callWordReturnGuard?` check (sign extension,
+  -- zero low bytes, ordinal below the member count), whether the results are used, elided or
+  -- discarded. Legacy code under ABI coder v1 cleans such a word or panics with `0x21` only
+  -- when an `enum` component is used, so these elements stay rejected there, and on the
+  -- `nonpayable` route.
+  let mut enumBounds : Array (Option Nat) := #[]
+  for i in [:returnTypes.size] do
+    let rTy := returnTypes[i]!
+    let enumBound? ← validateEnumTypeIfNeeded rs[i]! rawReturnTypes[i]!
+    enumBounds := enumBounds.push enumBound?
     unless isSupportedStaticCallReturnType rTy do
-      failAt callee "typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, bytes32, bytes4, bool or address"
+      unless (callWordReturnGuard? rTy enumBound? (.literal 0)).any Option.isSome do
+        failAt callee "typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address"
+      unless mutability == some "view" && !env.abiCoderV1 do
+        failAt callee "typed interface tuple return elements int8..int248, bytes1..bytes31 and enum require a view callee under ABI coder v2"
     -- Legacy code under ABI coder v1 cleans a narrow word instead of reverting (#2842).
     if isNonpayable && env.abiCoderV1 && (abiDecodeScalarGuard? rTy none (.literal 0)).isSome then
       failAt callee "typed interface calls to non-view functions are outside this slice"
@@ -17194,7 +17209,10 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     let wordAddr := if i == 0 then Expr.localVar outPtr
       else Expr.add (.localVar outPtr) (.literal (32 * i))
     pre := pre.push (.letVar wordVar (.mload wordAddr))
-    if let some g := abiDecodeScalarGuard? rTy none (.localVar wordVar) then
+    let guard? := if isSupportedStaticCallReturnType rTy then
+        abiDecodeScalarGuard? rTy none (.localVar wordVar)
+      else (callWordReturnGuard? rTy enumBounds[i]! (.localVar wordVar)).getD none
+    if let some g := guard? then
       pre := pre.push g
     retExprs := retExprs.push (.localVar wordVar, rawRTy)
   return (pre, retExprs)

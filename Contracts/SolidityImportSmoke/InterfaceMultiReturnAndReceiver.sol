@@ -31,6 +31,13 @@ interface IStatusSource {
     function getTierStatus(Tier tier) external view returns (uint256, bool);
 }
 
+// Tuples with `int16`, `bytes2` and `enum` elements, admitted under ABI coder v2 (#2914).
+interface INarrowTupleSource {
+    function getSignedStatus() external view returns (int16, bool);
+    function getTaggedValue() external view returns (uint256, bytes2);
+    function getTierValue() external view returns (uint256, Tier);
+}
+
 interface ITarget {
     function probe(uint256 x) external view returns (uint256);
     function probeNamed(uint256 first, uint256 second, address user) external view returns (uint256);
@@ -226,5 +233,34 @@ contract InterfaceMultiReturnAndReceiver {
         return _checkSelect(mode)
             ? _checkedSource(idA).getAltCheckedQuote(a.toUint104(), CheckedArgLib.requireSmallTag(b))
             : _checkedSource(idB).getCheckedQuote(c.toUint104(), CheckedArgLib.requireSmallTag(d));
+    }
+
+    function readSignedStatus(address src) external view returns (int16, bool) {
+        return INarrowTupleSource(src).getSignedStatus();
+    }
+
+    function readSignedElided(address src) external view returns (int256) {
+        (int16 value, ) = INarrowTupleSource(src).getSignedStatus();
+        return value;
+    }
+
+    function readTaggedValue(address src) external view returns (uint256, bytes2) {
+        return INarrowTupleSource(src).getTaggedValue();
+    }
+
+    function readTaggedDiscarded(address src) external view returns (uint256) {
+        INarrowTupleSource(src).getTaggedValue();
+        return 7;
+    }
+
+    function readTierValue(address src) external returns (uint256, uint256) {
+        (uint256 value, Tier tier) = INarrowTupleSource(src).getTierValue();
+        lastValue = value + uint256(tier);
+        return (value, uint256(tier));
+    }
+
+    function readTierElided(address src) external view returns (uint256) {
+        (, Tier tier) = INarrowTupleSource(src).getTierValue();
+        return uint256(tier) + 1;
     }
 }

@@ -44,6 +44,12 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceMu
   function selectStatusStructAssign(bool,address,address)
   function selectStatusElided(bool,address,address)
   function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
+  function readSignedStatus(address)
+  function readSignedElided(address)
+  function readTaggedValue(address)
+  function readTaggedDiscarded(address)
+  function readTierValue(address)
+  function readTierElided(address)
 
 solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "InterfaceMultiReturnAndReceiver.sol"
   using callProfileLegacy
@@ -72,6 +78,12 @@ solidity_import importedLegacy from "Contracts/SolidityImportSmoke" entry "Inter
   function selectStatusStructAssign(bool,address,address)
   function selectStatusElided(bool,address,address)
   function selectCheckedQuoteOrder(uint256,uint256,uint256,uint256,uint256,uint256,uint256)
+  function readSignedStatus(address)
+  function readSignedElided(address)
+  function readTaggedValue(address)
+  function readTaggedDiscarded(address)
+  function readTierValue(address)
+  function readTierElided(address)
 
 example := imported.covered
 example := importedLegacy.covered
@@ -98,6 +110,11 @@ private def targetA : Nat := 0x2001
 private def targetB : Nat := 0x2002
 private def factoryGood : Nat := 0x3001
 private def factoryDirtyAddr : Nat := 0x3002
+private def srcSignedMin : Nat := 0x4001
+private def srcSignedDirty : Nat := 0x4002
+private def srcTagClean : Nat := 0x4003
+private def srcTagDirty : Nat := 0x4004
+private def srcTierOut : Nat := 0x4005
 
 private def customRevert : List UInt8 := [0xde, 0xad, 0xbe, 0xef]
 private def selGetAltStatus : List UInt8 := [0x2c, 0x05, 0x52, 0xcc]
@@ -162,6 +179,16 @@ private def mockCalls : ByteCallEnvironment :=
         (true, wordBytes (if id == 1 then targetA else targetB), [])
       else if req.target == factoryDirtyAddr then
         (true, wordBytes (2 ^ 160 + targetA), [])
+      else if req.target == srcSignedMin then
+        (true, wordBytes (2 ^ 256 - 0x8000) ++ wordBytes 1, [])
+      else if req.target == srcSignedDirty then
+        (true, wordBytes 0x8000 ++ wordBytes 1, [])
+      else if req.target == srcTagClean then
+        (true, wordBytes 7 ++ wordBytes (0xabcd * 2 ^ 240), [])
+      else if req.target == srcTagDirty then
+        (true, wordBytes 7 ++ wordBytes (0xabcd * 2 ^ 240 + 2 ^ 239), [])
+      else if req.target == srcTierOut then
+        (true, wordBytes 7 ++ wordBytes 2, [])
       else (true, [], [])) with
         accepts := fun req world =>
           req.kind == .staticcall && req.value == 0 && req.target != world.thisAddress.val } }
@@ -521,5 +548,22 @@ solidity_import rejCondReorderedRevertingNamedArgsLegacy from "Contracts/Solidit
   using callProfileLegacy
   contract InterfaceMultiReturnArgRejections
   function condReorderedRevertingNamedArgs(bool,address,address,uint256,uint256)
+
+-- Tuples with `int16`, `bytes2` and `enum` elements under ABI coder v2 (#2914), on both
+-- pipelines: each word is checked as solc checks it, used, elided or discarded.
+#guard runBoth "readSignedStatus" [srcSignedMin] (some (true, none, [2 ^ 256 - 0x8000, 1]))
+#guard runBoth "readSignedStatus" [srcGood] (some (true, none, [42, 1]))
+#guard runBoth "readSignedStatus" [srcSignedDirty] (some (false, some [], []))
+#guard runBoth "readSignedElided" [srcSignedDirty] (some (false, some [], []))
+#guard runBoth "readSignedElided" [srcDirtyBool] (some (false, some [], []))
+#guard runBoth "readTaggedValue" [srcTagClean] (some (true, none, [7, 0xabcd * 2 ^ 240]))
+#guard runBoth "readTaggedValue" [srcTagDirty] (some (false, some [], []))
+#guard runBoth "readTaggedDiscarded" [srcTagClean] (some (true, none, [7]))
+#guard runBoth "readTaggedDiscarded" [srcTagDirty] (some (false, some [], []))
+#guard runBoth "readTierValue" [srcGood] (some (true, none, [42, 1]))
+#guard runBoth "readTierValue" [srcTierOut] (some (false, some [], []))
+#guard runBoth "readTierElided" [srcGood] (some (true, none, [2]))
+#guard runBoth "readTierElided" [srcTierOut] (some (false, some [], []))
+#guard runBoth "readTierElided" [srcShort63] (some (false, some [], []))
 
 end SolidityImportSmoke.InterfaceMultiReturnAndReceiverChecks
