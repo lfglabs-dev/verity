@@ -29,7 +29,7 @@ MUTANTS = {
         'runtime', None),
     'import-interface-word-bytes4-validation': (IMPORT,
         '    let guard := if returnType == "bytes4" || isSupportedExtraReturn then\n'
-        '      (callWordReturnGuard? returnType none word).getD none else none',
+        '      (callWordReturnGuard? returnType callEnumBound? word).getD none else none',
         '    let guard : Option Stmt := none', 'runtime', None),
     'import-interface-word-bool-validation': (IMPORT,
         'pre := pre.push (.ite (.gt (.localVar result) (.literal 1)) [.revertEmpty] [])',

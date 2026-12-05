@@ -15,6 +15,18 @@ interface ISignedPriceOracle {
     function price() external view returns (int8);
 }
 
+// Same selector as `IPriceOracle.price`, decoded as one short fixed-bytes word (#2914).
+interface IFixedBytesPriceOracle {
+    function price() external view returns (bytes2);
+}
+
+enum PriceBand { Low, Mid, High }
+
+// Same selector as `IPriceOracle.price`, decoded as one `enum` word (#2914).
+interface IBandPriceOracle {
+    function price() external view returns (PriceBand);
+}
+
 contract InterfaceStaticCallFixture {
     uint256 private saved;
     uint256 private observed;
@@ -79,6 +91,30 @@ contract InterfaceStaticCallFixture {
     function checkSignedNarrow(address oracle, uint256 next) external returns (uint256) {
         saved = next;
         ISignedPriceOracle(oracle).price();
+        return next;
+    }
+
+    function fixedTag(address oracle) external returns (uint256) {
+        bytes2 tag = IFixedBytesPriceOracle(oracle).price();
+        observed = uint256(uint16(tag));
+        return uint256(bytes32(tag));
+    }
+
+    function checkFixedNarrow(address oracle, uint256 next) external returns (uint256) {
+        saved = next;
+        IFixedBytesPriceOracle(oracle).price();
+        return next;
+    }
+
+    function band(address oracle) external returns (uint256) {
+        PriceBand level = IBandPriceOracle(oracle).price();
+        observed = uint256(level);
+        return uint256(level) * 2 + 1;
+    }
+
+    function checkBandNarrow(address oracle, uint256 next) external returns (uint256) {
+        saved = next;
+        IBandPriceOracle(oracle).price();
         return next;
     }
 

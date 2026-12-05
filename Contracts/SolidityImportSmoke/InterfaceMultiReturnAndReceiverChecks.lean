@@ -451,7 +451,7 @@ solidity_import rejCondComputedKeyTargetLegacy from "Contracts/SolidityImportSmo
   function condComputedKeyTarget(bool,uint256,address,address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes32, bytes4, bool or address
+error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address
 closure: InterfaceMultiReturnArgRejections.condDiscardedTuple
 IMultiArgTarget(srcA).pair
 -/
@@ -463,7 +463,7 @@ solidity_import rejCondDiscardedTuple from "Contracts/SolidityImportSmoke"
   function condDiscardedTuple(bool,address,address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes32, bytes4, bool or address
+error: InterfaceMultiReturnArgRejections.sol:76:15: MemberAccess: [solidity-import:unsupported] typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address
 closure: InterfaceMultiReturnArgRejections.condDiscardedTuple
 IMultiArgTarget(srcA).pair
 -/
