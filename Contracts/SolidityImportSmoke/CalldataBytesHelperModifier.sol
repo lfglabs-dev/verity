@@ -256,3 +256,33 @@ contract ReceiverOrder {
         return Count.unwrap(Count.wrap(window(x, e).length) + Count.wrap(1 / z));
     }
 }
+
+// Helpers that take arguments and return `bytes calldata` (#2715), with the
+// result read through `.length`, `abi.decode`, a calldata local, indexing and
+// `abi.encode`.
+contract CalldataBytesHelperResultUses {
+    function unwrap(bytes calldata sig) internal pure returns (bytes calldata) {
+        return sig;
+    }
+
+    function tail(bytes calldata x, uint256 start) internal pure returns (bytes calldata) {
+        return x[start:];
+    }
+
+    function check(bytes calldata sig) external pure returns (uint256) {
+        return unwrap(sig).length;
+    }
+
+    function decodeWord(bytes calldata x, uint256 start) external pure returns (uint256) {
+        return abi.decode(tail(x, start), (uint256));
+    }
+
+    function localTail(bytes calldata x, uint256 start) external pure returns (uint256, bytes1) {
+        bytes calldata t = tail(x, start);
+        return (t.length, t[0]);
+    }
+
+    function encodeHash(bytes calldata x, uint256 start) external pure returns (bytes32) {
+        return keccak256(abi.encode(tail(x, start), start));
+    }
+}
