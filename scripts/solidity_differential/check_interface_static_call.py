@@ -65,7 +65,7 @@ ORACLES = [
     # mask would reject it). Zero and one are also the `PriceBand` members `Low` and `Mid`.
     (0, False, 32, EXPECTED, 4),
     (1, False, 32, EXPECTED, 4),
-    (0xab << 232, False, 32, EXPECTED, 4),
+    (0xab << 240, False, 32, EXPECTED, 4),
 ]
 EMPTY = '0x' + '00' * 19 + '77'
 SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
