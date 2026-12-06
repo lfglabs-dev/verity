@@ -932,11 +932,53 @@ def _bytes_concat_rebind_encode_call_calls():
     return calls
 
 
+
+def _memory_struct_array_signed_calls():
+    """`S[] memory` of structs with signed members (MemoryStructArraySignedSequence):
+    member writes of zero, small, negative and both int128 extremes (`Panic(0x11)`
+    one below the minimum, `Panic(0x41)` for a 2^64 length), an alias through another
+    element, narrowing `int128(int256)` of words around +-2^127 and with high bits
+    set, int8 / int64 / int256 members beside a uint16 (zeroed elements, out-of-range
+    `Panic(0x32)`), element-to-storage and storage-to-element copies, `delete`, and
+    the helper's negation (`Panic(0x11)` at the minimum). Dirty words for every
+    narrow signed parameter revert in solc's ABI decoder."""
+    M = 1 << 256
+    def s(v):
+        return v % M
+    lo128, hi128 = -(1 << 127), (1 << 127) - 1
+    calls = []
+    for x, n in ((0, 0), (5, 3), (-1, 1), (-7, 3), (hi128, 2), (lo128, 1), (lo128, 2),
+                 (lo128 + 2, 3), (3, 1 << 64)):
+        calls.append(('fillCells(int128,uint256)', [s(x), n]))
+    calls.append(('fillCells(int128,uint256)', [1 << 200, 1]))
+    calls.append(('fillCells(int128,uint256)', [1 << 127, 1]))
+    for x, y in ((0, 0), (5, -9), (lo128, hi128), (-1, 1)):
+        calls.append(('aliasCells(int128,int128)', [s(x), s(y)]))
+    for w in (0, -1, 1 << 127, (1 << 127) - 1, lo128, lo128 - 1, (1 << 200) + 5, -(1 << 255),
+              (1 << 255) - 1, (1 << 128) - 1):
+        calls.append(('narrowCell(int256)', [s(w)]))
+    sig = 'mixed(int8,int64,int256,uint256,uint256)'
+    for a8, m64, w256, n, i in ((-1, -1, -1, 1, 0), (-128, -(1 << 63), -(1 << 255), 1, 0),
+                                (127, (1 << 63) - 1, (1 << 255) - 1, 2, 1), (5, 6, 7, 0, 0),
+                                (5, -6, -7, 3, 0), (1, 2, 3, 2, 2)):
+        calls.append((sig, [s(a8), s(m64), s(w256), n, i]))
+    calls.append((sig, [128, 0, 0, 1, 0]))
+    calls.append((sig, [0, 1 << 63, 0, 1, 0]))
+    for x in (0, -3, hi128, lo128):
+        calls.append(('keepCell(int128)', [s(x)]))
+        calls.append(('loadCell()', []))
+    calls.append(('keepCell(int128)', [1 << 130]))
+    calls.append(('loadCell()', []))
+    for x, wipe in ((5, 0), (-5, 0), (lo128, 0), (lo128, 1), (hi128, 0), (0, 1)):
+        calls.append(('negCell(int128,bool)', [s(x), wipe]))
+    calls.append(('negCell(int128,bool)', [5, 2]))
+    return calls
+
 ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _bytes_array_param_calls,
                     _nested_struct_calls, _struct_memory_array_root_calls, _fixed_bytes_width_calls,
                     _calldata_bytes_wrapped_offset_calls,
                     _struct_bytes_array_param_calls, _struct_param_fields_calls,
-                    _bytes_concat_rebind_encode_call_calls)
+                    _bytes_concat_rebind_encode_call_calls, _memory_struct_array_signed_calls)
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 
