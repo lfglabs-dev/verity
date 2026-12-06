@@ -8222,7 +8222,8 @@ where exactly one top-level body statement steps `it.m` through a helper call
 (`matchHelperStructLinearStep`), no other statement may write `it.m` or pass `it` to a helper
 that may write any member, and an unchecked step cannot wrap before the bound. -/
 private def findCursorWhilePlan? (env : Env) (cond body : Json)
-    (flatStmts : Array (Json × Bool)) (bodyWrites : List Nat) (bodyUnchecked : Bool) :
+    (flatStmts : Array (Json × Bool)) (bodyWrites : List Nat) (bodyUnchecked : Bool)
+    (writesOnlyBeforeExit : (Json → Bool) → List Json → Bool := fun _ _ => false) :
     Option CursorWhilePlan := Id.run do
   for cmp in extractImpliedWhileComparisons env cond do
     if optStr cmp "nodeType" != some "BinaryOperation" then continue
@@ -8272,9 +8273,13 @@ private def findCursorWhilePlan? (env : Env) (cond body : Json)
         if idx != stepIdx then
           let st := flatStmts[idx]!.1
           let (calls, hasUnres) := collectCallsWithStructArgOut env sId st
-          if hasUnres || stmtWritesStructMember st sId mName ||
+          if hasUnres ||
               calls.any (fun (fnId, pid, _) => members.any (helperMayWriteStructMember env fnId pid ·)) then
             otherWrite := true
+          else if stmtWritesStructMember st sId mName then
+            let restFlat := (flatStmts.extract (idx + 1) flatStmts.size).toList.map (·.1)
+            if !writesOnlyBeforeExit (fun x => stmtWritesStructMember x sId mName) (st :: restFlat) then
+              otherWrite := true
       if otherWrite then continue
       let stepUnchecked := env.unchecked || bodyUnchecked || stepInUnchecked
       let boundConst? := parseNatConstOut env boundNode
@@ -8548,6 +8553,53 @@ private def stmtAlwaysExitsLoopGo : Nat → Env → Json → Bool
               | none => false
           else false
       | _ => false
+
+/-- Conservatively, whether statement list `stmts` unconditionally exits the enclosing loop or frame
+without first executing `continue`. -/
+private def stmtListAlwaysExitsLoopGo (fuel : Nat) (env : Env) : List Json → Bool
+  | [] => false
+  | child :: rest =>
+      if stmtAlwaysExitsLoopGo fuel env child then true
+      else if stmtContainsJumpGo 64 "Continue" child then false
+      else stmtListAlwaysExitsLoopGo fuel env rest
+
+/-- Conservatively, whether every write matching `stmtWritesTarget` inside `stmts` occurs only on
+paths that unconditionally exit the enclosing loop or frame (`break`, `return`, `revert`, etc.)
+without first executing `continue`. -/
+private def stmtsTargetWritesOnlyBeforeExitGo :
+    Nat → Env → (Json → Bool) → (Json → Bool) → List Json → Bool
+  | 0, _, _, _, _ => false
+  | _, _, _, _, [] => true
+  | fuel + 1, env, stmtWritesTarget, exprWritesTarget, st :: rest =>
+      if !stmtWritesTarget st then
+        stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget rest
+      else if !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env rest then
+        true
+      else
+        match optStr st "nodeType" with
+        | some "Block" | some "UncheckedBlock" =>
+            let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+            stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget inner &&
+              stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget rest
+        | some "IfStatement" =>
+            let cond := (field? st "condition").getD .null
+            if exprWritesTarget cond then
+              !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env (st :: rest)
+            else
+              let tBody := (field? st "trueBody").getD .null
+              let fBody := (field? st "falseBody").getD .null
+              let tList := if optStr tBody "nodeType" == some "Block" then
+                  ((field? tBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                else [tBody]
+              let fList := if fBody.isNull then []
+                else if optStr fBody "nodeType" == some "Block" then
+                  ((field? fBody "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+                else [fBody]
+              stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget tList &&
+                stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget fList &&
+                stmtsTargetWritesOnlyBeforeExitGo fuel env stmtWritesTarget exprWritesTarget rest
+        | _ =>
+            !stmtContainsJumpGo 64 "Continue" st && stmtAlwaysExitsLoopGo 16 env st
 
 /-- Dominating facts proven along the innermost acyclic block/branch path to a loop node. -/
 private structure DominatingLoopFacts where
@@ -9394,6 +9446,9 @@ private def verifyPathsGo :
                 hasUnchecked := ps.hasUnchecked || u,
                 varStrideNode? := nextVs
               }
+          if !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env rest then
+            (true, false, false, none, none)
+          else
           match optStr st "nodeType" with
           | some "Block" =>
               let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
@@ -9663,6 +9718,9 @@ private def verifyArrayIndexedBeforeStepGo :
       | some (indexed, stepped) =>
           let isIdx (x : Json) : Bool := isIdentRefOut x idxId
           let writes := countTargetWritesInNodeGo 64 isIdx (some idxId) st
+          if !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env rest then
+            (true, none, none)
+          else
           match optStr st "nodeType" with
           | some "Block" | some "UncheckedBlock" =>
               let inner := ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
@@ -10189,7 +10247,10 @@ private def findSeqWhileTruePlanOut? (env : Env) (facts : DominatingLoopFacts)
               stmtContainsJumpGo 64 "Continue" flat[j]!.1
             if continueBeforeGuard then continue
             let stepBeforeGuard := (List.range idx).any fun j =>
-              (bodyAssignedIds flat[j]!.1).contains curId
+              (bodyAssignedIds flat[j]!.1).contains curId &&
+                !stmtsTargetWritesOnlyBeforeExitGo 64 env
+                  (fun x => (bodyAssignedIds x).contains curId)
+                  (fun x => (bodyAssignedIds x).contains curId) [flat[j]!.1]
             let factsWithOverride := match initCurOverride? with
               | some (_, initExpr) =>
                   let c0? := parseNatConstOut env initExpr
@@ -10803,8 +10864,12 @@ private def lowerProvenWhilePlan (plan : ProvenWhilePlan) (cond body : Json) (bo
 /-- Lower a `ProvenWhileTruePlan` onto `Stmt.forEachWhile`. -/
 private def lowerProvenWhileTruePlan (plan : ProvenWhileTruePlan) (body : Json)
     (bodyWrites : List Nat) (earlyExitGuard : Option Expr)
-    (lowerExprFn : Json → M Val) (lowerBody : Json → M (Array Stmt)) : M (Option (Array Stmt)) := do
+    (lowerExprFn : Json → M Val) (lowerBody : Json → M (Array Stmt))
+    (cond? : Option Json := none) : M (Option (Array Stmt)) := do
   let emitTrueLoops (pre : Array Stmt) (countExpr : Expr) (extraIters : Nat) : M (Array Stmt) := do
+    if let some cond := cond? then
+      return ← emitBoundedWhileLoop cond body bodyWrites pre countExpr extraIters
+        earlyExitGuard lowerExprFn lowerBody
     let saved ← get
     let bodyOut ← lowerBody body
     restoreForBodyScope saved bodyWrites
@@ -22686,11 +22751,17 @@ private partial def lowerDivisionWhile? (s cond : Json) (lowerBody : Json → M 
   if ← listContainsReturn bodyStmts then
     unless allowReturn do
       return none
-  for st in bodyStmts do
+  let envDiv ← get
+  for idx in [:bodyStmts.size] do
+    let st := bodyStmts[idx]!
     if ← stmtContainsBreakOrContinue st then
       failAt st "break or continue inside a dividing while loop is unsupported"
     if !(← isStep st) && (bodyAssignedIds st).contains varId then
-      failAt st "a dividing while loop variable may only be updated by its division step"
+      let restStmts := (bodyStmts.extract (idx + 1) bodyStmts.size).toList
+      unless stmtsTargetWritesOnlyBeforeExitGo 64 envDiv
+          (fun x => (bodyAssignedIds x).contains varId)
+          (fun x => (bodyAssignedIds x).contains varId) (st :: restStmts) do
+        failAt st "a dividing while loop variable may only be updated by its division step"
   let condProbeSaved ← get
   let condVal ← lowerExpr cond
   unless condVal.pre.isEmpty do
@@ -23058,6 +23129,7 @@ private partial def lowerCursorWhile? (s cond : Json) (lowerBody : Json → M (A
   let bodyUnchecked ← loopBodyUsesUnchecked body
   let flatStmts := flattenStmtsOut bodyStmts bodyUnchecked
   let some plan := findCursorWhilePlan? env cond body flatStmts bodyWrites bodyUnchecked
+      (writesOnlyBeforeExit := fun p stmts => stmtsTargetWritesOnlyBeforeExitGo 64 env p p stmts)
     | return none
   if stmtTupleWritesStructGo 64 body plan.cursorId ||
       !exprIsLoopInvariantCleanOut env plan.boundNode body bodyWrites ||
@@ -23289,6 +23361,13 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
   if let some plan := findProvenWhilePlanOut? envForPlan s cond bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
     if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
       return stmts
+  if (← mKind cond) == "BinaryOperation" && (← stmtContainsLoopJump "Break" bodyForPlan) &&
+      !statefulCallIn cond envForPlan && !assignmentIn cond && !memoryWriteIn cond envForPlan then
+    let bodyStmtsForPlan ← unwrapLoopBodyStmts bodyForPlan
+    if allowReturn || !(← listContainsReturn bodyStmtsForPlan) then
+      if let some truePlan := findProvenWhileTruePlanOut? envForPlan s bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
+        if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
+          return stmts
   -- `while (!cond)` without a proven iteration bound is rejected in every contract.
   if (← mKind cond) == "UnaryOperation" && optStr cond "operator" == some "!" then
     if (← get).loopExit.isSome || earlyExitGuard.isSome then
@@ -23479,9 +23558,15 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
   unless flatBodyStmts.size ≥ 1 do
     failAt body "a while loop body must not be empty"
   let prefixStmts := flatBodyStmts.extract 0 (flatBodyStmts.size - 1)
-  for (preStmt, _) in prefixStmts do
+  let envPrefix ← get
+  for idx in [:prefixStmts.size] do
+    let (preStmt, _) := prefixStmts[idx]!
     if (bodyAssignedIds preStmt).contains varId then
-      failAt preStmt "a while loop variable may only be updated in the final loop statement"
+      let restPrefix := (prefixStmts.extract (idx + 1) prefixStmts.size).toList.map (·.1)
+      unless stmtsTargetWritesOnlyBeforeExitGo 64 envPrefix
+          (fun x => (bodyAssignedIds x).contains varId)
+          (fun x => (bodyAssignedIds x).contains varId) (preStmt :: restPrefix) do
+        failAt preStmt "a while loop variable may only be updated in the final loop statement"
   let lastStmt := flatBodyStmts.back!.1
   unless (← mKind lastStmt) == "ExpressionStatement" do
     failAt lastStmt "a while loop must end with a progress update to the loop variable"

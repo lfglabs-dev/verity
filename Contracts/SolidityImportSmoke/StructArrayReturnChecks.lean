@@ -150,4 +150,51 @@ solidity_import rejSignedFlatMember from "Contracts/SolidityImportSmoke" entry "
   contract StructArrayReturnRejections
   function signedFlatMember(uint256)
 
+solidity_import whileResetBreak0828Legacy from "Contracts/SolidityImportSmoke" entry "StructArrayReturnSequence.sol"
+  using hardhat0828Legacy
+  contract StructArrayReturnFixture
+  function whileResetBreakShift(uint256,uint256,uint256)
+  function whileResetBreakNested(uint256,uint256,uint256,bool)
+  function getLastMessages(uint256,uint256)
+  function walkLinks(uint256,uint256)
+
+/--
+error: StructArrayReturnRejections.sol:74:13: IfStatement: [solidity-import:unsupported] a while loop variable may only be updated in the final loop statement
+closure: StructArrayReturnRejections.whileResetWithoutBreak
+if (v == stopAt) {
+                v = 0;
+            }
+-/
+#guard_msgs in
+solidity_import rejWhileResetWithoutBreak from "Contracts/SolidityImportSmoke" entry "StructArrayReturnRejections.sol"
+  using solc0834ViaIR
+  contract StructArrayReturnRejections
+  function whileResetWithoutBreak(uint256,uint256)
+
+/--
+error: StructArrayReturnRejections.sol:85:13: IfStatement: [solidity-import:unsupported] a while loop variable may only be updated in the final loop statement
+closure: StructArrayReturnRejections.whileResetPartialBreak
+if (v == stopAt) {
+                v = 0;
+                if (flag) {
+                    break;
+                }
+-/
+#guard_msgs in
+solidity_import rejWhileResetPartialBreak from "Contracts/SolidityImportSmoke" entry "StructArrayReturnRejections.sol"
+  using solc0834ViaIR
+  contract StructArrayReturnRejections
+  function whileResetPartialBreak(uint256,uint256,bool)
+
+/--
+error: StructArrayReturnRejections.sol:110:13: Assignment: [solidity-import:unsupported] while loop update is not a recognized bounded bit-clearing or right-shift step
+closure: StructArrayReturnRejections.whileUnboundedLinkedList
+currentMessageId = message.previous
+-/
+#guard_msgs in
+solidity_import rejWhileUnboundedLinkedList from "Contracts/SolidityImportSmoke" entry "StructArrayReturnRejections.sol"
+  using solc0834ViaIR
+  contract StructArrayReturnRejections
+  function whileUnboundedLinkedList(uint256)
+
 end SolidityImportSmoke.StructArrayReturnChecks

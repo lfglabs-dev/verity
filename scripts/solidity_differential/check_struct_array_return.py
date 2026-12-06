@@ -169,6 +169,33 @@ def transactions_for(count, seed, target):
     add('setNote', [U, 'string'], [1, 'z'])
     add('firstNotesUnnamed', [U], [5])
     add('readWord', [U], [note_text_slot(1)])
+
+    # 8. `while` early exit resetting the loop variable before `break` (#3030), including
+    #    nested `if/else`, sentinel loops, and `GreetingsRegistry.getLastMessages`-shaped loops.
+    add('whileResetBreakShift', [U, U, U], [0, 0, 77])
+    add('whileResetBreakShift', [U, U, U], [10, 5, 99])
+    add('whileResetBreakShift', [U, U, U], [10, 99, 77])
+    add('whileResetBreakNested', [U, U, U, 'bool'], [5, 3, 42, True])
+    add('whileResetBreakNested', [U, U, U, 'bool'], [5, 3, 42, False])
+    add('whileResetBreakNested', [U, U, U, 'bool'], [0, 3, 42, True])
+    add('whileResetBreakSentinel', [U, U, U, U], [10, 2, 6, 123])
+    add('whileResetBreakSentinel', [U, U, U, U], [10, 2, 1, 123])
+    add('setMessageLink', [U, 'address', U, 'string'], [1, SENDER, 0, 'first'])
+    add('setMessageLink', [U, 'address', U, 'string'], [2, ADDR_A, 1, 'second-' + 'm' * 33])
+    add('setMessageLink', [U, 'address', U, 'string'], [3, SENDER, 2, 'third'])
+    add('setMessageLink', [U, 'address', U, 'string'], [4, '0x' + '00' * 20, 3, 'deleted'])
+    add('setMessageLink', [U, 'address', U, 'string'], [5, ADDR_A, 4, 'after-gap'])
+    add('getLastMessages', [U, U], [3, 2])
+    add('getLastMessages', [U, U], [3, 5])
+    add('getLastMessages', [U, U], [5, 4])
+    add('getLastMessages', [U, U], [4, 3])
+    add('getLastMessages', [U, U], [3, 0])
+    add('getLastMessages', [U, U], [0, 3])
+    add('walkLinks', [U, U], [3, 2])
+    add('walkLinks', [U, U], [3, 5])
+    add('walkLinks', [U, U], [5, 4])
+    add('walkLinks', [U, U], [4, 3])
+    add('walkLinks', [U, U], [3, 0])
     while len(calls) < MINIMUM_TRANSACTIONS:
         add('firstNotes', [U], [len(calls) % 7])
 
