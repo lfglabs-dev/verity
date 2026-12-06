@@ -1742,6 +1742,36 @@ private def yulCalldataOffsetKey (src : String) : String :=
 private def yulCalldataLengthKey (src : String) : String :=
   s!"calldata-length@{src}"
 
+/-- The `yulNames` key of a `<v>.offset` reference at Yul source position `src`, for a
+`bytes calldata` view `v` whose words inline assembly sets (`Env.calldataViews`, #3106). It
+is distinct from `yulCalldataOffsetKey`: the word is arbitrary, so `calldataload` never
+accepts it as a root payload offset. -/
+private def yulCalldataViewOffsetKey (src : String) : String :=
+  s!"calldata-view-offset@{src}"
+
+/-- The `yulNames` key of a `<v>.length` reference of a `bytes calldata` view (#3106). -/
+private def yulCalldataViewLengthKey (src : String) : String :=
+  s!"calldata-view-length@{src}"
+
+/-- Result-type tag of the offset word of a `bytes calldata` view returned by an inlined
+multi-return helper (#3106); the length word follows as `uint256`. No Solidity type has this
+name, so `convert` and every type comparison reject it outside the tuple declaration that
+binds the view. -/
+private def calldataViewResultTag : String := "bytes calldata view"
+
+/-- Rejection of a use that reads a view's bytes (#3106): its offset and length are arbitrary
+words, and for an out-of-range view via-IR reverts while legacy runs out of gas. -/
+private def calldataViewUseMessage : String :=
+  "a bytes calldata view set by inline assembly is limited to .length and Yul .offset/.length reads"
+
+/-- The `(offset, length)` bindings of `j` when it is an identifier naming a `bytes calldata`
+view set by inline assembly (`Env.calldataViews`, #3106). -/
+private def calldataViewOf? (env : Env) (j : Json) : Option (String × String) :=
+  if optStr j "nodeType" != some "Identifier" then none else
+  match (field? j "referencedDeclaration").bind (·.getInt?.toOption) with
+  | some id => if id < 0 then none else env.calldataViews.find? id.toNat
+  | none => none
+
 /-- `p.offset`, `add(p.offset, k)` or `add(k, p.offset)` for a root `bytes calldata` parameter
 `p` and a literal `k < 2^64`: the absolute calldata offset that `calldataload` reads. The payload
 starts at `4 + head offset + 32` with a head offset below `2^64`, so the sum neither wraps nor
@@ -1908,7 +1938,17 @@ private partial def lowerYul (j : Json) : M Val := do
           failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore/keccak256"
       -- A narrow named result holds the raw stack word, as solc's does: Yul reads see it and
       -- Solidity consumers clean it (#2912).
-      match env.yulNames.find? name with
+      -- `<p>.offset` / `<p>.length` of a root `bytes calldata` parameter and of a view set by
+      -- inline assembly (#3106) are bound to their reference's source position
+      -- (`bindYulExternalConstants`); read as a value, each is the exact stack word solc uses.
+      let src := optStr j "src" |>.getD ""
+      let bound := env.yulNames.find? name <|>
+        (if src == "" then none else
+          env.yulNames.find? (yulCalldataViewOffsetKey src) <|>
+          env.yulNames.find? (yulCalldataViewLengthKey src) <|>
+          env.yulNames.find? (yulCalldataOffsetKey src) <|>
+          env.yulNames.find? (yulCalldataLengthKey src))
+      match bound with
       | some expr =>
           if let .localVar binding := expr then
             modify fun e => { e with yulBindingReadSites := e.yulBindingReadSites.push (binding, j) }
@@ -2029,9 +2069,30 @@ private partial def lowerYul (j : Json) : M Val := do
                  expr := .bitAnd (.localVar result) (.literal 1) }
       if fname == "calldataload" then
         unless args.size == 1 do failAt j "Yul calldataload expects one argument"
-        let some offset ← yulCalldataBytesOffsetRead? args[0]!
-          | failAt args[0]! "Yul calldataload must read at p.offset or add(p.offset, k) of a root bytes calldata parameter p, with a literal k below 2^64"
-        return { pre := #[], expr := .calldataload offset }
+        if let some offset ← yulCalldataBytesOffsetRead? args[0]! then
+          return { pre := #[], expr := .calldataload offset }
+        -- Any other operand x: the EVM word is the 32 calldata bytes at x, zero past
+        -- `calldatasize()` (no wrap near 2^256). The model's words are byte-exact from offset 4
+        -- on, but hold only the selector at 0 and zero at 1..3, so below 4 the word is rebuilt
+        -- from the selector word shifted left and the first data word shifted right, as for
+        -- `msg.data` slices; the shifts stay below 32 bits inside the branch.
+        let v ← lowerYul args[0]!
+        match v.expr with
+        | .literal n =>
+            if 4 ≤ n then return { pre := v.pre, expr := .calldataload v.expr }
+        | _ => pure ()
+        let (pre, x) ← match v.expr with
+          | .literal _ | .localVar _ => pure (v.pre, v.expr)
+          | e => do
+              let b ← fresh
+              pure (v.pre.push (.letVar b e), Expr.localVar b)
+        let w ← fresh
+        let low := Expr.bitOr
+          (.shl (.mul (.literal 8) x) (.calldataload (.literal 0)))
+          (.shr (.mul (.literal 8) (.sub (.literal 4) x)) (.calldataload (.literal 4)))
+        return { pre := pre ++ #[.letVar w (.literal 0),
+                   .ite (.lt x (.literal 4)) [.assignVar w low] [.assignVar w (.calldataload x)]],
+                 expr := .localVar w }
       if fname == "extcodesize" then
         unless args.size == 1 do failAt j "Yul extcodesize expects one argument"
         let target ← lowerYul args[0]!
@@ -2597,6 +2658,17 @@ private def lowerYulDirectAssignmentTarget (j stmt varNode : Json) (refs : Array
     return .assignVar binding rhsVal.expr
   else
     let targetSrc ← mStr (← mField varNode "src")
+    -- `v.offset := e` / `v.length := e` on a `bytes calldata` view (#3106) stores the raw word,
+    -- as solc does: no cleaning and no bounds check.
+    for ref in refs do
+      if (← mStr (← mField ref "src")) == targetSrc then
+        let suffix := optStr ref "suffix"
+        if suffix == some "offset" || suffix == some "length" then
+          let declId ← mNat (← mField ref "declaration")
+          if let some (offB, lenB) := (← get).calldataViews.find? declId then
+            unless !(← mBool (← mField ref "isSlot")) && (← mNat (← mField ref "valueSize")) == 1 do
+              failAt stmt s!"unsupported Yul assignment target {vname}"
+            return .assignVar (if suffix == some "offset" then offB else lenB) rhsVal.expr
     let mut targetId? : Option Nat := none
     for ref in refs do
       if (← mStr (← mField ref "src")) == targetSrc then
@@ -4893,6 +4965,9 @@ private def argumentAt (call : Json) (i : Nat) : M Json := do
     pure args[i]!
 
 private def convert (paramTy argTy : String) (v : Val) (at_ : Json) : M Val := do
+  if argTy == calldataViewResultTag || paramTy == calldataViewResultTag then
+    failAt at_ ("a bytes calldata helper result set by inline assembly binds only a " ++
+      "`bytes calldata` local of a tuple declaration")
   let argTy := if argTy.endsWith " storage ref" then (argTy.dropEnd 12).toString else argTy
   if argTy == paramTy then return v
   let addressLike (ty : String) := ty == "address" || ty == "address payable" || ty.startsWith "contract "
@@ -11281,6 +11356,11 @@ private partial def lowerRef (j : Json) : M Ref := do
         failAt j "string locals and memory parameters are limited to hash, packed encoding, and bytes(s).length operands"
       else if env.calldataBytes.contains n then
         pure (.calldataBytes n #[])
+      else if env.calldataViews.contains n then
+        -- Its offset and length are arbitrary words (#3106): reading its bytes (hashing,
+        -- copying, indexing, slicing, decoding, passing it on) depends on how each pipeline
+        -- bounds them (via-IR reverts, legacy runs out of gas), so only `.length` is modeled.
+        failAt j calldataViewUseMessage
       else if env.scalarArrays.contains n then
         pure (.scalarArray n #[])
       else if let some (fieldName, slotExpr, isString) := env.storageBytesVars.find? n then
@@ -11890,6 +11970,10 @@ private partial def lowerRef (j : Json) : M Ref := do
         let some buf ← isByteBufferIdent base
           | failAt base "internal error: missing byte buffer"
         pure (.expr { pre := buf.pre, expr := buf.size })
+      else if member == "length" && (calldataViewOf? env base).isSome then
+        let some (_, lenB) := calldataViewOf? env base
+          | failAt base "internal error: missing bytes calldata view"
+        pure (.expr { pre := #[], expr := .localVar lenB })
       else if member == "length" && (← isMsgDataNode base) then
         pure (.expr { pre := #[], expr := .calldatasize })
       else if member == "length" && (← mKind (← stripParens base)) == "IndexRangeAccess" then
@@ -15524,6 +15608,8 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
         return ← calldataBytesBuffer cb toMemory
       if let some (name, slotExpr, _) := (← get).storageBytesVars.find? id.toNat then
         return ← lowerStorageBytesRead #[] name slotExpr j
+      if (← get).calldataViews.contains id.toNat then
+        failAt j calldataViewUseMessage
     let some decl := (← get).stateVars.find? id.toNat
       | failAt j "only literal constants are supported as named byte buffers"
     if (field? decl "constant").bind (fun value => value.getBool?.toOption) == some true then
@@ -19090,6 +19176,16 @@ private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots :
           let src ← mStr (← mField r "src")
           modify fun e =>
             { e with yulNames := e.yulNames.insert (yulCalldataLengthKey src) (.localVar cb.lengthBinding) }
+      else if let some (offB, lenB) := env.calldataViews.find? n then
+        -- `<v>.offset` / `<v>.length` of a view set by inline assembly (#3106): its raw words.
+        if !(← mBool (← mField r "isSlot")) && (← mNat (← mField r "valueSize")) == 1 then
+          let src ← mStr (← mField r "src")
+          if optStr r "suffix" == some "offset" then
+            modify fun e =>
+              { e with yulNames := e.yulNames.insert (yulCalldataViewOffsetKey src) (.localVar offB) }
+          else if optStr r "suffix" == some "length" then
+            modify fun e =>
+              { e with yulNames := e.yulNames.insert (yulCalldataViewLengthKey src) (.localVar lenB) }
   return pre
 
 private partial def lowerShortStringAllocAssembly? (declStmt asmStmt : Json) : M (Option (Array Stmt)) := do
@@ -20781,6 +20877,25 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
                                yulNames := e.yulNames.erase rname }
       results := results.push (ptr, rty, true)
       retExprs := retExprs ++ #[(buf.pointer, rty), (buf.size, "uint256")]
+    else if rloc == "calldata" && rty == "bytes" then
+      -- A named `bytes calldata` result set by the helper's inline assembly (#3106): two raw
+      -- words, offset then length, that start as solc's zero value (`calldatasize()`, 0) on
+      -- both pipelines. It takes two result slots: (offset, view tag) then (length, uint256).
+      if rname == "" then
+        failAt r "an unnamed bytes calldata result of a multi-return helper is outside this slice"
+      if linkedCall then
+        failAt r "a bytes calldata result of a linked library call is outside this slice"
+      let off ← freshFor s!"{rname}_offset"
+      let len ← freshFor s!"{rname}_length"
+      pre := pre ++ #[.letVar off .calldatasize, .letVar len (.literal 0)]
+      modify fun e =>
+        { e with cursorState := { e.cursorState with
+                   calldataViews := e.cursorState.calldataViews.insert rid (off, len) },
+                 yulNames := e.yulNames.erase rname,
+                 yulMemoryArrays := e.yulMemoryArrays.erase rname,
+                 yulMemoryStructs := e.yulMemoryStructs.erase rname }
+      results := results.push (off, calldataViewResultTag, true) |>.push (len, "uint256", true)
+      retExprs := retExprs ++ #[(.localVar off, calldataViewResultTag), (.localVar len, "uint256")]
     else if rloc == "memory" && (rty == "bytes" || rty == "string") then
       -- A `string` / `bytes memory` result owns its own pointer and length
       -- bindings, one buffer per tuple position, starting as solc's empty
@@ -20884,6 +20999,11 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
                    writableLocals := e.writableLocals.insert rid binding,
                    scalarTy := e.scalarTy.insert rid scalar,
                    yulNames := e.yulNames.insert rname expr }
+  if results.any (fun (_, rty, _) => rty == calldataViewResultTag) then
+    -- The views are set by assignments to their `.offset` / `.length` and returned by falling
+    -- through; a `return` would assign a view from a Solidity value.
+    if ← stmtContainsReturn body then
+      failAt fn "a multi-return helper with a bytes calldata result must fall through (no return statement)"
   modify fun e => { e with helperResult := none, helperReturnId := none, multiHelperResults := some results, flatStructHelperResult := none, fixedArrayHelperResult := none, dynArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
@@ -28688,6 +28808,12 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           unless (← mKind init) == "FunctionCall" do
             failAt init "a string/bytes tuple component requires a multi-return helper call initializer"
           expectedTypes := expectedTypes.push none |>.push none
+        else if loc == "calldata" && dTy == "bytes" then
+          -- A helper's `bytes calldata` result set by inline assembly is two raw words
+          -- (offset, length) (#3106); the binding below checks their tags.
+          unless (← mKind init) == "FunctionCall" do
+            failAt init "a bytes calldata tuple component requires a multi-return helper call initializer"
+          expectedTypes := expectedTypes.push none |>.push none
         else
           expectedTypes := expectedTypes.push (some dTy)
     -- A literal tuple initializer evaluates every component left to right, as
@@ -28695,6 +28821,9 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     let (callPre, retExprs) ← if (← mKind init) == "TupleExpression" then
         lowerMultiBranch init (some expectedTypes)
       else lowerMultiCall init (some expectedTypes)
+    -- An elided component takes one result slot, a `bytes calldata` view result two.
+    if decls.any (·.isNull) && retExprs.any (fun (_, ty) => ty == calldataViewResultTag) then
+      failAt s "an elided component of a tuple with a bytes calldata view result is outside this slice"
     unless expectedTypes.size == retExprs.size do
       -- A helper's string/bytes result takes two slots; an elided component
       -- takes one, so an elided string/bytes result cannot line up.
@@ -28803,6 +28932,25 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                      yulMemoryArrays := e.yulMemoryArrays.erase name, yulMemoryStructs := e.yulMemoryStructs.erase name }
           off := off + 1
           continue
+      if loc == "calldata" && ty == "bytes" then
+        -- The local binds the view's two words, copied, as solc copies the stack slots (#3106).
+        let (offExpr, offTy) := retExprs.getD off (.literal 0, "")
+        let (lenExpr, lenTy) := retExprs.getD (off + 1) (.literal 0, "")
+        unless offTy == calldataViewResultTag && lenTy == "uint256" do
+          failAt d s!"bytes calldata tuple component does not match the helper result type {offTy}"
+        if (← get).bodyAssigned.contains id then
+          failAt d "a reassigned bytes calldata view local is outside this slice"
+        let offB ← freshFor s!"{name}_offset"
+        let lenB ← freshFor s!"{name}_length"
+        out := out ++ #[.letVar offB offExpr, .letVar lenB lenExpr]
+        modify fun e =>
+          { e with cursorState := { e.cursorState with
+                     calldataViews := e.cursorState.calldataViews.insert id (offB, lenB) },
+                   yulNames := e.yulNames.erase name,
+                   yulMemoryArrays := e.yulMemoryArrays.erase name,
+                   yulMemoryStructs := e.yulMemoryStructs.erase name }
+        off := off + 2
+        continue
       unless loc == "default" do
         failAt d "tuple variable declaration only supports scalar locals"
       discard (validateEnumTypeIfNeeded d ty)

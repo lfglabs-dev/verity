@@ -38,6 +38,9 @@ ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
 SIGNATURE = ('solidity_differential.check_signature_calldata', '--transactions', '200', '--seed', '2920',
              'Contracts.SolidityImportSmoke.SignatureCalldataSequenceModel')
+CALLDATA_VIEW = ('solidity_differential.check_calldata_view_helper_results', '--legacy',
+                 '--transactions', '232', '--seed', '3106',
+                 'Contracts.SolidityImportSmoke.CalldataViewHelperResultsSequenceModel')
 SIGNATURE_CHECKER = ('solidity_differential.check_signature_checker_calldata',
                      '--cell', '0.8.34-via-ir', '--transactions', '64', '--seed', '2449',
                      'Contracts.SolidityImportSmoke.SignatureCheckerCalldataSequenceModel')
@@ -70,6 +73,12 @@ def rejection_case(case):
     """An admission-guard mutant's campaign: the pinned located rejection `case` of
     `check_signature_calldata_rejections.py` must pass unmodified and fail mutated."""
     return ('rejection', 'solidity_differential.check_signature_calldata_rejections', case)
+
+
+def calldata_view_case(case):
+    """An admission-guard mutant of #3106: the pinned located rejection `case` of
+    `check_calldata_view_helper_results_rejections.py` must pass unmodified and fail mutated."""
+    return ('rejection', 'solidity_differential.check_calldata_view_helper_results_rejections', case)
 
 
 def positive_case(module, case, expected_diagnostic):
@@ -199,6 +208,57 @@ MUTANTS = {
     'import-calldataload-root-guard': (IMPORT,
         '!cb.inMemory && cb.offsetBinding != "" && cb.dataBinding != "" then',
         '!cb.inMemory && cb.dataBinding != "" then', rejection_case('slice-argument')),
+    # `bytes calldata` views set by inline assembly in multi-return helpers (#3106): the zero
+    # value of an unassigned half and the word each Yul assignment writes (A/B/C), then each
+    # admission guard against its pinned located rejection.
+    'import-calldata-view-zero-offset': (IMPORT,
+        'pre := pre ++ #[.letVar off .calldatasize, .letVar len (.literal 0)]',
+        'pre := pre ++ #[.letVar off (.literal 0), .letVar len (.literal 0)]', CALLDATA_VIEW),
+    'import-calldata-view-assign-target': (IMPORT,
+        'return .assignVar (if suffix == some "offset" then offB else lenB) rhsVal.expr',
+        'return .assignVar (if suffix == some "length" then offB else lenB) rhsVal.expr',
+        CALLDATA_VIEW),
+    'import-calldata-view-use-guard': (IMPORT,
+        '      else if env.calldataViews.contains n then\n',
+        '      else if false then\n', calldata_view_case('index')),
+    'import-calldata-view-buffer-guard': (IMPORT,
+        '      if (← get).calldataViews.contains id.toNat then\n        failAt j calldataViewUseMessage',
+        '      if false then\n        failAt j calldataViewUseMessage', calldata_view_case('hash')),
+    # A view's offset taken as a root payload offset: `calldataload` at a view offset that
+    # wraps below 4 would skip the selector-byte rebuild (A/B/C, `loads`).
+    'import-calldata-view-calldataload-key': (IMPORT,
+        'e.yulNames.insert (yulCalldataViewOffsetKey src) (.localVar offB)',
+        'e.yulNames.insert (yulCalldataOffsetKey src) (.localVar offB)',
+        CALLDATA_VIEW),
+    # Yul `calldataload` at any other word (#3106): without the rebuild of the selector bytes
+    # below 4, or with it skipped for a literal below 4, the model's word differs (A/B/C).
+    'import-calldataload-low-word': (IMPORT,
+        '.ite (.lt x (.literal 4)) [.assignVar w low]',
+        '.ite (.literal 0) [.assignVar w low]', CALLDATA_VIEW),
+    'import-calldataload-literal-shortcut': (IMPORT,
+        'if 4 ≤ n then return { pre := v.pre, expr := .calldataload v.expr }',
+        'if 0 ≤ n then return { pre := v.pre, expr := .calldataload v.expr }', CALLDATA_VIEW),
+    'import-calldata-view-return-guard': (IMPORT,
+        '    if ← stmtContainsReturn body then\n'
+        '      failAt fn "a multi-return helper with a bytes calldata result',
+        '    if false then\n'
+        '      failAt fn "a multi-return helper with a bytes calldata result',
+        calldata_view_case('return-in-helper')),
+    'import-calldata-view-unnamed-guard': (IMPORT,
+        '      if rname == "" then\n'
+        '        failAt r "an unnamed bytes calldata result',
+        '      if false then\n'
+        '        failAt r "an unnamed bytes calldata result',
+        calldata_view_case('unnamed-result')),
+    'import-calldata-view-elided-guard': (IMPORT,
+        'if decls.any (·.isNull) && retExprs.any (fun (_, ty) => ty == calldataViewResultTag) then',
+        'if false then', calldata_view_case('elided')),
+    'import-calldata-view-reassigned-guard': (IMPORT,
+        'if (← get).bodyAssigned.contains id then\n'
+        '          failAt d "a reassigned bytes calldata view local',
+        'if false then\n'
+        '          failAt d "a reassigned bytes calldata view local',
+        calldata_view_case('reassigned')),
     # Low-level `staticcall` (#2948): the target, the payload range, the returndata copy and the
     # empty-returndata branch; `this` as a value (#2947) is the contract's own address.
     'import-staticcall-target': (IMPORT,
@@ -244,9 +304,10 @@ MUTANTS = {
         '  pure ()\n',
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-yul-mload')),
+    # A wide `add` literal taken as a root payload offset: `add(blob.offset, k)` wrapping to
+    # offset 1 would skip the selector-byte rebuild (A/B/C, `loads`).
     'import-calldataload-literal-bound': (IMPORT,
-        'unless k < 2^64 do return none', 'unless k < 2^256 do return none',
-        rejection_case('wide-literal')),
+        'unless k < 2^64 do return none', 'unless k < 2^256 do return none', CALLDATA_VIEW),
     # OZ 5 `SignatureChecker.isValidERC1271SignatureNowCalldata` (#2920):
     # 1. Allowing 32-byte length round-up without a trailing zero-word mstore must fail the
     #    pinned located rejection `rounded-without-trailing-zero`.
