@@ -294,6 +294,9 @@ structure FieldInfo where
   booleanMembers : Array String := #[]
   /-- Narrow signed (`int8`..`int248`) layout members with their bit width. -/
   signedMembers : Array (String × Nat) := #[]
+  /-- `bytesN` (N < 32) layout members with their byte width `N`: the packed lane holds the
+  value's `N` high bytes right-aligned (`fieldMemberLaneValue` / `memberRead` shift them). -/
+  fixedBytesMembers : Array (String × Nat) := #[]
   structFixedArrays : Array StructFixedArrayInfo := #[]
   structMappings : Array StructMappingInfo := #[]
   structDynamicArrays : Array StructDynamicArrayInfo := #[]

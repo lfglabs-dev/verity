@@ -229,7 +229,11 @@ def main():
         ('member-dynamic-array-delete', 'struct Box { uint8 low; uint256[] values; } mapping(uint256 => Box) private boxes;', 'delete boxes[1].values; return x;', 'uint256', None),
         ('member-opaque', 'struct Box { uint8 low; int128[] values; } mapping(uint256 => Box) private boxes;', 'delete boxes[1].values; return x;', 'uint256', 'member values is opaque'),
         ('member-address', 'struct Box { address owner; } mapping(uint256 => Box) private boxes;', 'boxes[1].owner = address(0); return x;', 'uint256', None),
-        ('member-bytes16', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag = bytes16(0); return x;', 'uint256', 'unsupported layout member'),
+        # `bytesN` (N < 32) struct members are read and written in their packed lane since #3105
+        # (storage-struct-bytesn-member, StructBytesNMemberSequence); compound assignment on a
+        # mapping struct member stays unsigned-only.
+        ('member-bytes16', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag = bytes16(0); return x;', 'uint256', None),
+        ('member-bytes16-compound', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag |= bytes16(bytes32(x)); return x;', 'uint256', 'member assignment requires an unsigned scalar member'),
         # Signed struct members import since e0375de09 (#2619); storage-signed-narrow-values (SignedNarrowValueSequence) checks the values on all three routes,
         # an int128 first member below an unsigned neighbour in one slot (#2831).
         ('member-signed', 'struct Box { int128 low; } mapping(uint256 => Box) private boxes;', 'boxes[1].low = 1; return x;', 'uint256', None),
