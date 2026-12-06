@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
-// User-defined Yul functions are inlined, so the importer refuses what inlining cannot represent:
-// recursion (direct or mutual), a `leave` in a `for` loop's initialization block (the loop would
-// still have to be fenced), and a `leave` whose skipped statements would have restored the zero slot
-// or the free-memory pointer. Everything after a `leave` is fenced but still lowered, so an
-// unsupported statement there fails closed at its own node instead of disappearing with the code.
-// `YulLeaveOneSlot.sol` carries the positive controls: `cleanBeforeLeave` restores the zero slot
-// first and imports.
+// The importer inlines non-recursive Yul functions. Direct and mutual recursion are rejected,
+// as is a `leave` that skips a required zero-slot or free-memory-pointer restore.
+// `YulLeaveOneSlot.sol` has the corresponding positive controls: `cleanZeroSlotBeforeLeave`
+// and `cleanPtrBeforeLeave` perform the restore before the conditional exit.
+// Code after a `leave` is guarded but still lowered, so unsupported statements there get
+// a diagnostic at their own source location. The loop-bound, loop-condition and operand-order
+// restrictions also apply inside an inlined function.
 
 contract DirectRecursionC {
     function run(uint256 x) external returns (uint256 r) {
