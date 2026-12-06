@@ -2772,8 +2772,9 @@ Trust boundary changes:
 - Code reads use the runtime code recorded in `ContractState.accountWorld`
   (`DenoteExternalCode.accountCode`). In the differential campaign every code
   account is created by the model's own checked CREATE2 transport, so no code is
-  supplied to Denote; the executing contract's own code is not modeled and
-  `address(this).code` rejects.
+  supplied to Denote; `address(this).code` reads the executing account's own
+  `selfCode` in `ContractState.accountWorld` (see the self-code section below),
+  while aliases of `address(this)` still fail closed via `lowerCodeReadTarget`.
 - The decoder mirrors solc 0.8.34's `abi_decode_*_fromMemory` checks as model
   statements, including their order relative to `Panic(0x41)` allocation
   failures. This mirroring is differential evidence over the A/B/C fixture and
@@ -2915,6 +2916,45 @@ Trust boundary changes:
 - Compilation keeps `proofStatus := .assumed`; agreement is differential
   evidence (`SelfCodeLengthSequence`: OpenZeppelin's guard admits `initialize`
   once at runtime and twice during construction), not a proof.
+
+### Imported `address(this).code` (EIP-7702 delegation designator check, #3107)
+
+`solidity_import` also admits `address(this).code` (and parenthesized / `payable`
+forms) as the initializer of a `bytes memory` local or the `bytes` operand of
+`abi.decode` (`lowerExtCodeCopy`), lowering to the existing closed
+`SolidityExtCodeCopy.module` transport on `Expr.contractAddress` (`address()`).
+Other `.code` uses (`address(this).code[0]` directly, `keccak256(address(this).code)`)
+and aliases of `address(this)` (`address self = address(this); self.code`) still
+fail closed with a located diagnostic through `lowerCodeReadTarget` /
+`checkCodeReadTargets`.
+
+Trust boundary changes:
+- Denote answers `address(this).code` from `(accountWorld thisAddress).code`
+  (`selfCode` input in `SequenceRunner`), the exact same code byte list read by
+  `address(this).code.length` zero tests (`SolidityExtCodeCopy` and
+  `SolidityExtCodeSize` both read `DenoteExternalCode.accountCode` at
+  `thisAddress`), so `bytes memory c = address(this).code; c.length == 0` and
+  `address(this).code.length == 0` can never disagree in Denote.
+- For EIP-7702 delegated EOAs (`0xef0100 || impl`, 23 bytes), ordinary
+  delegatecall proxies, and construction (`empty`), `selfCode` is identical
+  across `solc` and Verity deployments. For direct calls to an ordinary deployed
+  contract, `selfCode` equals that deployment's runtime bytecode — which never
+  starts with `0xef` per EIP-3541, but whose exact length and bytes differ
+  between `solc` and Verity compilations. Cross-compiler differential
+  equivalence therefore holds for EIP-7702 designator, emptiness, and EIP-3541
+  checks, and whenever Denote's `selfCode` is instantiated with the deployed
+  runtime code; exposing raw `address(this).code` bytes or length on a direct
+  call to an ordinary deployed contract observes the route's own runtime
+  bytecode.
+- As for `address(this).code.length` zero tests, runtime-only aliases of
+  `address(this)` remain outside the validated domain, and a post-`CALL` or
+  self-`DELEGATECALL` adversary in Denote may commit any `(accountWorld
+  thisAddress).code` unless framed by the proof.
+- Compilation keeps `proofStatus := .assumed`; agreement is differential
+  evidence (`SelfCode7702Sequence` via `check_self_code_7702.py` across direct
+  calls, real EIP-7702 `0xef0100 || impl` execution on Anvil `osaka`, ordinary
+  delegatecall proxy, and construction probe, on `solc` 0.8.28 and 0.8.34,
+  legacy and via-IR), not a proof.
 
 ### ABI memory proof integration
 

@@ -18272,18 +18272,20 @@ private partial def lowerExtCodeHash (member : Json) : M Val := do
   let read := Stmt.ecm (Compiler.ECM.SolidityExtCodeHash.module result) [target.expr]
   pure { pre := target.pre.push read, expr := .localVar result }
 
-/-- `<address>.code` of an address-typed account other than the executing
-contract, as a fresh `bytes memory` buffer: `EXTCODESIZE` and `EXTCODECOPY` through
-the closed code-copy transport, which Denote answers from the account world
-(`DenoteExternalCode.accountCode`). The buffer's data pointer and length are
-bound atoms. The executing contract's own code differs between the source and
-compiled routes and is not modeled, so `address(this).code` is rejected. -/
+/-- `<address>.code` of an address-typed account, as a fresh `bytes memory` buffer:
+`EXTCODESIZE` and `EXTCODECOPY` through the closed code-copy transport, which Denote
+answers from the account world (`DenoteExternalCode.accountCode`). The buffer's data
+pointer and length are bound atoms. `address(this).code` (and parenthesized / `payable`
+forms) reads the executing account's runtime code (`selfCode` in Denote, identical to
+`address(this).code.length` zero tests); aliases of `address(this)` still fail closed
+through `lowerCodeReadTarget`. -/
 private partial def lowerExtCodeCopy (code : Json) : M EncodedBytes := do
   let account ← mField code "expression"
-  if (← isThisAddressConv account) then
-    failAt code "code of the executing contract is unsupported"
-  let target ← lowerCodeReadTarget (← lowerExpr account) code
-    "code of an account that may be the executing contract is unsupported"
+  let target ← if ← isThisAddressConv (unparenJson account) then
+      pure { pre := #[], expr := .contractAddress }
+    else
+      lowerCodeReadTarget (← lowerExpr account) code
+        "code of an account that may be the executing contract is unsupported"
   let array ← fresh
   let data ← fresh
   let length ← fresh

@@ -309,6 +309,12 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('self-code-length-rejections', ['-m',
         'solidity_differential.check_self_code_length_rejections',
         '--output', str(output / 'self-code-length-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'self-code-7702{suffix}', ['-m', 'solidity_differential.check_self_code_7702',
+            *flags, '--transactions', str(max(24, min(transactions, 48))), '--seed', str(seed),
+            '--output', str(output / f'self-code-7702{suffix}')]))
     checks.append(('selector-responder', ['-m', 'solidity_differential.check_selector_responder',
         '--transactions', str(max(64, min(transactions, 96))), '--seed', str(seed),
         '--output', str(output / 'selector-responder')]))
