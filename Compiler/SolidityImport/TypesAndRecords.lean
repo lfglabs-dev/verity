@@ -227,6 +227,12 @@ structure ScalarArrayParam where
   so the scalar-element lowerings (conversions, encodings) reject it. -/
   elemStructId : Option Nat := none
   elemFields : List AbiSchema.ScalarField := []
+  /-- `S[] memory` whose struct `S` has `string`/`bytes` members (`elemStructId`
+  is set, `elemFields` empty): the element struct's ABI schema, every member a
+  `scalar` or a `bytesField` whose word points to a length-prefixed buffer.
+  Only allocation, whole-element copies from storage, `.length` and the root
+  ABI return read such an array; element views and member accesses reject. -/
+  elemDynMembers : Option (List AbiSchema.Member) := none
 
 structure MemParam where
   structId : Nat

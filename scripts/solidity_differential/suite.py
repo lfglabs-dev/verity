@@ -188,6 +188,11 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('storage-bytes-concat-rebind-encode-call', ['-m', 'solidity_differential.check_storage',
         '--fixture', 'bytes-concat-rebind-encode-call', '--transactions', str(max(96, transactions)),
         '--seed', str(seed), '--output', str(output / 'storage-bytes-concat-rebind-encode-call')]))
+    # `S[] memory` of structs with signed members (#3112) on solc 0.8.34 / 0.8.38,
+    # via-IR and legacy.
+    checks.append(('storage-memory-struct-array-signed', ['-m', 'solidity_differential.check_storage',
+        '--fixture', 'memory-struct-array-signed', '--transactions', str(max(96, transactions)),
+        '--seed', str(seed), '--output', str(output / 'storage-memory-struct-array-signed')]))
     for fixture in ('dynamic-array-root-returns', 'dynamic-array-root-returns-stateless'):
         checks.append(('storage-' + fixture, ['-m', 'solidity_differential.check_storage',
             '--fixture', fixture, '--transactions', str(max(64, transactions)),
@@ -752,6 +757,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--transactions', str(capped('check_struct_bytesn_member', transactions, 200)),
             '--seed', str(seed),
             '--output', str(output / f'struct-bytesn-member{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828-noopt', ['--legacy', '--solc', '0.8.28', '--no-optimizer']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'struct-array-return{suffix}', ['-m',
+            'solidity_differential.check_struct_array_return', *flags,
+            '--transactions', str(capped('check_struct_array_return', transactions, 120)),
+            '--seed', str(seed),
+            '--output', str(output / f'struct-array-return{suffix}')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
     # checks start at t=0 on a 6-wide pool instead of straggling past the step cap.
     heavy_first = (

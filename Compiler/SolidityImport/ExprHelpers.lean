@@ -166,6 +166,11 @@ structure BytesStructEnv where
   linkedReturnByteDataBindings : Array String := #[]
   /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
   arenaState : YulArenaRootState := {}
+  /-- `returns (S[] memory)` (`functionStructArrayReturn?`): the element struct
+  id, its `string`/`bytes`-member schema (`none` for a flat scalar struct) and
+  the named result's declaration id. On `BytesStructEnv` because `Env` is at
+  Lean 4.31's small-constructor allocator limit (see `YulArenaRootState`). -/
+  rootStructArrayReturn : Option (Nat × Option (List AbiSchema.Member) × Option Nat) := none
 
 /-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
 so that what it records survives the `StateT` rollback of a failed statement. -/
@@ -3808,6 +3813,7 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
     env.rootDynamicBytesReturn.isSome ||
     env.rootDynamicStructReturn.isSome ||
     env.rootDynamicTupleReturn.isSome ||
+    env.rootStructArrayReturn.isSome ||
     env.rootMsgDataReturn ||
     env.rootFixedArrayReturn.isSome ||
     stmtListRequiresFreePointerInit body.toList ||

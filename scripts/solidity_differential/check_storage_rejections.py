@@ -2634,8 +2634,17 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'IndexAccess: [solidity-import:unsupported] returning a memory struct array element (an alias) is outside this slice'),
-        ('memory-struct-array-signed-member-rejected',
+        # Signed members are admitted since #3112's scalar member kinds (A/B/C:
+        # `storage-memory-struct-array-signed`, four pipelines). A signed member beside a
+        # `string` member fits neither the flat nor the `string`/`bytes` layout (#3030) and
+        # keeps the original diagnostic.
+        ('memory-struct-array-signed-member-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  struct I { int128 v; }\n  function checked(uint256 x) external pure returns (uint256) {\n    I[] memory a = new I[](1);\n    return a.length + x;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('memory-struct-array-signed-string-member-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct I { int128 v; string s; }\n  function checked(uint256 x) external pure returns (uint256) {\n    I[] memory a = new I[](1);\n    return a.length + x;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'VariableDeclaration: [solidity-import:unsupported] memory struct arrays require a struct whose members are unsigned scalars, address, bool or bytes32'),

@@ -711,8 +711,8 @@ MUTANTS.update({
         '(.mstore (.add ptr.expr (.literal (32 * i))) (.localVar snap))',
         '(.mstore (.add ptr.expr (.literal (32 * i))) (.literal 0))'),
     'import-struct-memory-array-zeroed-elements': (
-        '          zeroedStructAlloc elemPtr elemEnd fields.length ++',
-        '          zeroedStructAlloc elemPtr elemEnd 0 ++'),
+        '            | none => zeroedStructAlloc elemPtr elemEnd fields.length\n',
+        '            | none => zeroedStructAlloc elemPtr elemEnd 0\n'),
     'import-dynamic-memory-array-result': (
         '            pure (valPre ++ #[.assignVar result.memoryPointer (.localVar value.memoryPointer),',
         '            pure (valPre ++ #[.assignVar result.memoryPointer (.literal 96),'),
@@ -1292,6 +1292,33 @@ MUTANTS.update({
         '    env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name))',
         'private def isMutableLocalBinding (env : Env) (name : String) : Bool :=\n'
         '  env.writableLocals.toList.any (fun (_, b) => b == name)'),
+    # `S[] memory` with `string`/`bytes` members (#3030): each guard rejects an exact control.
+    'import-struct-array-return-delete-guard': (
+        '              if deleting then\n'
+        '                failAt target ("delete of an element of a memory struct array whose struct has " ++\n'
+        '                  "string or bytes members is outside this slice")',
+        '              if deleting then\n'
+        '                return #[]'),
+    'import-struct-array-return-stateful-source-guard': (
+        '  if statefulCallIn right (← get) || assignmentIn right then\n'
+        '    failAt right "stateful or assignment storage struct source is unsupported"',
+        '  if false then\n'
+        '    failAt right "stateful or assignment storage struct source is unsupported"'),
+    'import-struct-array-return-new-only-guard': (
+        '      unless optStr j "kind" == some "functionCall" &&\n'
+        '          (← mKind (← mField j "expression")) == "NewExpression" do\n'
+        '        failAt j unsupported\n'
+        '      allocateNewScalarArray "" j (structMemArrayTag sid)',
+        '      unless optStr j "kind" == some "functionCall" &&\n'
+        '          true do\n'
+        '        failAt j unsupported\n'
+        '      allocateNewScalarArray "" j (structMemArrayTag sid)'),
+    'import-struct-array-return-member-kind-guard': (
+        'private def structArrayReturnScalarKind : SolidityAbi.ScalarKind → Bool\n'
+        '  | .uint _ | .address | .bool | .bytes32 => true\n'
+        '  | _ => false',
+        'private def structArrayReturnScalarKind : SolidityAbi.ScalarKind → Bool\n'
+        '  | _ => true'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
@@ -1347,6 +1374,19 @@ def run(directory, output, name):
     if name.startswith('import-general-while-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_general_while_and_helper_continue',
                 '--transactions', '45', '--seed', '2449', '--shrink-attempts', '60',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
+    if name.startswith('import-struct-array-return-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_struct_array_return',
+                '--transactions', '96', '--seed', '3030', '--shrink-attempts', '60',
                 '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
@@ -2847,6 +2887,59 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-struct-array-return-delete-guard':
+        diagnostic = ('delete of an element of a memory struct array whose struct has string or bytes '
+                      'members is outside this slice')
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct N { address a; string t; }
+ function checked(uint256 x) external pure returns (uint256) {
+  N[] memory r = new N[](1);
+  delete r[0];
+  return r.length + x;
+ }
+}
+''')
+    elif name == 'import-struct-array-return-stateful-source-guard':
+        diagnostic = 'stateful or assignment storage struct source is unsupported'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct N { address a; string t; }
+ mapping(uint256 => N) internal ns;
+ uint256 internal counter;
+ function bump() internal returns (uint256) { counter += 1; return counter; }
+ function checked(uint256 x) external returns (uint256) {
+  N[] memory r = new N[](1);
+  r[0] = ns[bump()];
+  return r.length + x;
+ }
+}
+''')
+    elif name == 'import-struct-array-return-new-only-guard':
+        diagnostic = ('a memory struct array whose struct has string or bytes members must be '
+                      'new S[](length) or a local or named result of that array type')
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct N { address a; string t; }
+ function make(uint256 n) internal pure returns (N[] memory r) { r = new N[](n); }
+ function checked(uint256 x) external pure returns (uint256) {
+  N[] memory r = make(x);
+  return r.length;
+ }
+}
+''')
+    elif name == 'import-struct-array-return-member-kind-guard':
+        diagnostic = 'unsupported named root return type struct C.N[]'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct N { int64 v; string t; }
+ mapping(uint256 => N) internal ns;
+ function checked(uint256 x) external view returns (N[] memory r) {
+  r = new N[](1);
+  r[0] = ns[x];
+ }
+}
+''')
     elif name == 'import-yul-array-length-shrink-bound-guard':
         diagnostic = 'Yul memory array length mstore requires a length provably at most the allocated array length'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3000,7 +3093,11 @@ def mutation_campaign(output, selected=None):
                                   'import-modifier-placeholder-parameter-write-guard',
                                   'import-modifier-placeholder-assembly-guard',
                                   'import-assignment-argument-hash-guard',
-                                  'import-yul-array-length-shrink-bound-guard'}
+                                  'import-yul-array-length-shrink-bound-guard',
+                                  'import-struct-array-return-delete-guard',
+                                  'import-struct-array-return-stateful-source-guard',
+                                  'import-struct-array-return-new-only-guard',
+                                  'import-struct-array-return-member-kind-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
