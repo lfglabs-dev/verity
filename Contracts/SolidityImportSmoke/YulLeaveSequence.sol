@@ -60,6 +60,24 @@ contract SequenceFixture {
             }
             d := pre(n)
         }
+        uint256 postSum;
+        assembly ("memory-safe") {
+            function fromPost(exitAt) -> out {
+                for { let j := 0 } lt(j, 2) {
+                    j := add(j, 1)
+                    if eq(j, exitAt) { leave }
+                    out := add(out, 10)
+                } {
+                    out := add(out, 1)
+                }
+                out := add(out, 100)
+            }
+            // `leave` skips the callee's post tail, not the next caller iteration.
+            for { let i := 0 } lt(i, 2) { i := add(i, 1) } {
+                let term := fromPost(add(n, i))
+                postSum := add(postSum, term)
+            }
+        }
         assembly ("memory-safe") {
             function bump(v) {
                 sstore(0, add(sload(0), 1))
@@ -69,7 +87,7 @@ contract SequenceFixture {
             bump(n)
         }
         last = n;
-        total = total + a + b + c + d;
+        total = total + a + b + c + d + postSum;
         return total;
     }
 
