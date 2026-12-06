@@ -193,6 +193,11 @@ structure CursorAndFixedArrayEnv where
   may be mutated in place through internal/library helper parameters. -/
   mutableByRefFlatStructs : List Nat := []
   storageFixedArrayVars : RBMap Nat (SPath × Option StructFixedArrayInfo) compare := RBMap.empty
+  /-- `bytes calldata` views whose words inline assembly sets (#3106): a named
+  multi-return helper result, or a caller local bound to one. Declaration id to the
+  `(offset, length)` bindings, which hold exactly the two words solc keeps on the stack
+  (no bounds are implied), so only `.length` and Yul `.offset` / `.length` read them. -/
+  calldataViews : RBMap Nat (String × String) compare := RBMap.empty
 
 /-- Lowered code-read target site awaiting whole-root self-address verification. -/
 structure CodeReadSite where
@@ -446,6 +451,9 @@ abbrev Env.byRefFlatStructs (e : Env) : List Nat :=
 
 abbrev Env.mutableByRefFlatStructs (e : Env) : List Nat :=
   e.cursorState.mutableByRefFlatStructs
+
+abbrev Env.calldataViews (e : Env) : RBMap Nat (String × String) compare :=
+  e.cursorState.calldataViews
 
 abbrev Env.storageFixedArrayVars (e : Env) :
     RBMap Nat (SPath × Option StructFixedArrayInfo) compare :=

@@ -765,6 +765,22 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--transactions', str(capped('check_struct_array_return', transactions, 120)),
             '--seed', str(seed),
             '--output', str(output / f'struct-array-return{suffix}')]))
+    for suffix, flags in (('', ['--legacy']), ('-via-ir-solc0834', ['--solc', '0.8.34']),
+                          ('-via-ir', []), ('-legacy-solc0834', ['--legacy', '--solc', '0.8.34']),
+                          ('-negative', ['--legacy', '--negative-control'])):
+        checks.append((f'calldata-view-helper-results{suffix}', ['-m',
+            'solidity_differential.check_calldata_view_helper_results', *flags,
+            '--transactions', str(capped('check_calldata_view_helper_results', transactions, 288)),
+            '--seed', str(seed),
+            '--output', str(output / f'calldata-view-helper-results{suffix}')]))
+        checks.append((f'slice-two-calldata-views{suffix}', ['-m',
+            'solidity_differential.check_slice_two_calldata_views', *flags,
+            '--transactions', str(capped('check_slice_two_calldata_views', transactions, 240)),
+            '--seed', str(seed),
+            '--output', str(output / f'slice-two-calldata-views{suffix}')]))
+    checks.append(('calldata-view-helper-results-rejections', ['-m',
+        'solidity_differential.check_calldata_view_helper_results_rejections',
+        '--output', str(output / 'calldata-view-helper-results-rejections')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
     # checks start at t=0 on a 6-wide pool instead of straggling past the step cap.
     heavy_first = (

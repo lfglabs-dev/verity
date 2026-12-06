@@ -4,10 +4,13 @@ Each case is imported on its own. A positive control (OpenZeppelin's `tryRecover
 split inside a helper, the same reads in a root function or a modifier, and either operand
 order of `add`) must elaborate and leave an olean; a rejection must fail with the exact
 `Fixture.sol:line:column` position, its construct and message, and leave no olean. A root
-`string calldata` parameter has the same payload layout. The rejections are the near misses
-of the admitted shape: a literal or computed offset, an offset literal at or above `2^64`, a
-calldata slice (whose payload offset is not a decoded root head), a memory-backed conditional
-argument, a `msg.data` slice, `.offset` outside `calldataload` and the Yul `.length` suffix.
+`string calldata` parameter has the same payload layout. The rejections are a calldata slice
+(whose payload offset is not a decoded root head), a memory-backed conditional argument and a
+`msg.data` slice, none of which binds a Yul `.offset`, and a Yul write to a root parameter's
+`.offset` or `.length`. Since #3106, reading `.offset` outside `calldataload` and `.length` are
+positive controls (each is the exact word solc keeps), as are `calldataload` at a literal or
+computed offset and an `add` literal at or above `2^64` (any word is exact: the selector bytes
+below 4 are rebuilt). A/B/C evidence: `check_calldata_view_helper_results.py`.
 """
 import argparse
 import hashlib
@@ -25,8 +28,9 @@ READS = ('            r := calldataload(signature.offset)\n'
 HELPER = ('    function split(bytes calldata signature) internal pure returns (bytes32 r, bytes32 s, uint8 v) {\n'
           '        assembly ("memory-safe") {\n' + READS + '        }\n    }\n\n')
 
-MESSAGE = ('Yul calldataload must read at p.offset or add(p.offset, k) of a root bytes calldata '
-           'parameter p, with a literal k below 2^64')
+# A calldata slice, a memory-backed value or a `msg.data` slice passed as `signature` binds no
+# Yul `.offset` (only a root parameter's decoded payload offset does).
+MESSAGE = 'unbound Yul identifier signature.offset'
 
 
 def root(body):
@@ -59,15 +63,16 @@ CASES = [
      + '        seen = r;\n        _;\n    }\n\n'
      '    function f(bytes calldata signature) external m(signature) returns (bytes32 r) {\n'
      '        r = seen;\n    }\n', None),
+    # `calldataload` at any other word is exact since #3106 (the selector bytes below 4 are
+    # rebuilt; A/B/C evidence: `check_calldata_view_helper_results.py`, `loads`).
     ('literal-offset', 'bytes',
-     root(asm('            r := calldataload(0x44)\n')),
-     ('0x44', 'YulLiteral', MESSAGE)),
+     root(asm('            r := calldataload(0x44)\n')), None),
     ('computed-offset', 'bytes',
      root(asm('            let k := 0x20\n            r := calldataload(add(signature.offset, k))\n')),
-     ('add(signature.offset, k)', 'YulFunctionCall', MESSAGE)),
+     None),
     ('wide-literal', 'bytes',
      root(asm('            r := calldataload(add(signature.offset, 0x10000000000000000))\n')),
-     ('add(signature.offset, 0x10000000000000000)', 'YulFunctionCall', MESSAGE)),
+     None),
     ('slice-argument', 'bytes',
      HELPER + root('        (r, s, v) = split(signature[1:]);\n'),
      ('signature.offset)\n            s', 'YulIdentifier', MESSAGE)),
@@ -80,12 +85,20 @@ CASES = [
      HELPER + '    function f() external pure returns (bytes32 r, bytes32 s, uint8 v) {\n'
      '        (r, s, v) = split(msg.data[4:]);\n    }\n',
      ('signature.offset)\n            s', 'YulIdentifier', MESSAGE)),
+    # Read as values, `.offset` and `.length` are the root head's exact words (#3106).
     ('offset-outside-calldataload', 'bytes',
-     root(asm('            r := signature.offset\n')),
-     ('signature.offset\n', 'YulIdentifier', 'unbound Yul identifier signature.offset')),
+     root(asm('            r := signature.offset\n')), None),
     ('yul-length', 'bytes',
-     root(asm('            r := signature.length\n')),
-     ('signature.length', 'YulIdentifier', 'unbound Yul identifier signature.length')),
+     root(asm('            r := signature.length\n')), None),
+    # Writing them would move the root view: still rejected, located at the assignment.
+    ('offset-assignment', 'bytes',
+     root(asm('            signature.offset := 0x20\n            r := signature.length\n')),
+     ('signature.offset := ', 'YulAssignment',
+      'Yul assignment to non-scalar reference signature.offset is unsupported')),
+    ('length-assignment', 'bytes',
+     root(asm('            signature.length := 0x20\n            r := signature.offset\n')),
+     ('signature.length := ', 'YulAssignment',
+      'Yul assignment to non-scalar reference signature.length is unsupported')),
 ]
 
 
