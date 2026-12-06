@@ -32,6 +32,12 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "StructArray
   function firstFlats(uint256)
   function firstFlatsUnnamed(uint256)
   function flatLiterals(uint256,uint256)
+  function whileResetBreakShift(uint256,uint256,uint256)
+  function whileResetBreakNested(uint256,uint256,uint256,bool)
+  function whileResetBreakSentinel(uint256,uint256,uint256,uint256)
+  function setMessageLink(uint256,address,uint256,string)
+  function getLastMessages(uint256,uint256)
+  function walkLinks(uint256,uint256)
 
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

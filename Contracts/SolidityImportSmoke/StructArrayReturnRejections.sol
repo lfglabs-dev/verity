@@ -67,4 +67,47 @@ contract StructArrayReturnRejections {
         r = new SignedFlat[](1);
         r[0] = signedFlats[k];
     }
+
+    function whileResetWithoutBreak(uint256 x, uint256 stopAt) external pure returns (uint256) {
+        uint256 v = x;
+        while (v != 0) {
+            if (v == stopAt) {
+                v = 0;
+            }
+            v >>= 1;
+        }
+        return v;
+    }
+
+    function whileResetPartialBreak(uint256 x, uint256 stopAt, bool flag) external pure returns (uint256) {
+        uint256 v = x;
+        while (v != 0) {
+            if (v == stopAt) {
+                v = 0;
+                if (flag) {
+                    break;
+                }
+            }
+            v >>= 1;
+        }
+        return v;
+    }
+
+    struct MsgLink {
+        address account;
+        uint256 previous;
+    }
+    mapping(uint256 => MsgLink) internal msgLinks;
+
+    function whileUnboundedLinkedList(uint256 currentMessageId) external view returns (uint256 n) {
+        while (currentMessageId != 0) {
+            MsgLink memory message = msgLinks[currentMessageId];
+            if (message.account == address(0)) {
+                currentMessageId = 0;
+                break;
+            }
+            n++;
+            currentMessageId = message.previous;
+        }
+    }
 }

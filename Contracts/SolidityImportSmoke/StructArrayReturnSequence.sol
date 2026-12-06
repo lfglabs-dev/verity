@@ -25,6 +25,11 @@ contract StructArrayReturnFixture {
     mapping(uint256 => Flat) internal flats;
     mapping(address => mapping(uint256 => Note)) internal inbox;
     Note internal pinned;
+    struct MsgLink {
+        uint256 previous;
+        address account;
+    }
+    mapping(uint256 => MsgLink) internal msgLinks;
 
     function seedWord(uint256 slot, uint256 value) external {
         assembly { sstore(slot, value) }
@@ -93,7 +98,7 @@ contract StructArrayReturnFixture {
 
     function empty() external pure returns (Note[] memory result) {}
 
-    // `Panic(0x32)` against a corrupt source: legacy copies before the bounds check, via-IR after.
+    // `Panic(0x32)` on an out-of-bounds index (both legacy and via-IR copy the RHS struct before the bounds check, so a corrupt source triggers `Panic(0x22)` first).
     function outOfBounds(uint256 count, uint256 at) external view returns (Note[] memory result) {
         result = new Note[](count);
         result[at] = notes[at];
@@ -155,5 +160,112 @@ contract StructArrayReturnFixture {
         result = new Flat[](2);
         result[0] = Flat(msg.sender, a, true);
         result[1] = Flat(address(0), b, false);
+    }
+
+    // `while` early exit resetting the loop variable before `break` (#3030):
+    // post-loop `v` must hold `resetVal` on break and `0` on normal exit.
+    function whileResetBreakShift(uint256 start, uint256 stopAt, uint256 resetVal)
+        external
+        pure
+        returns (uint256)
+    {
+        uint256 v = start;
+        while (v != 0) {
+            if (v == stopAt) {
+                v = resetVal;
+                break;
+            }
+            v >>= 1;
+        }
+        return v;
+    }
+
+    // Nested `if/else` where one arm updates the loop variable and `break`s.
+    function whileResetBreakNested(uint256 start, uint256 stopAt, uint256 resetVal, bool alt)
+        external
+        pure
+        returns (uint256, uint256)
+    {
+        uint256 v = start;
+        uint256 acc = 0;
+        while (v > 0) {
+            if (v == stopAt) {
+                if (alt) {
+                    v = resetVal;
+                    break;
+                } else {
+                    acc += 100;
+                }
+            }
+            acc += v;
+            v -= 1;
+        }
+        return (v, acc);
+    }
+
+    // Sentinel `while (v != sentinel)` resetting `v` before `break`.
+    function whileResetBreakSentinel(uint256 start, uint256 sentinel, uint256 stopAt, uint256 resetVal)
+        external
+        pure
+        returns (uint256)
+    {
+        uint256 v = start;
+        while (v != sentinel) {
+            if (v == stopAt) {
+                v = resetVal;
+                break;
+            }
+            v -= 1;
+        }
+        return v;
+    }
+
+    function setMessageLink(uint256 id, address account, uint256 previous, string calldata text) external {
+        msgLinks[id] = MsgLink(previous, account);
+        notes[id] = Note(account, text);
+    }
+
+    // `GreetingsRegistry.getLastMessages`-shaped loop: bounded by `numMessages++` + `if (numMessages == limit) break;`
+    // with early exit resetting `currentMessageId = 0; break;`.
+    function getLastMessages(uint256 startId, uint256 limit) external view returns (Note[] memory result) {
+        uint256 currentMessageId = startId;
+        if (currentMessageId != 0 && limit > 0) {
+            result = new Note[](limit);
+            uint256 numMessages = 0;
+            while (currentMessageId != 0) {
+                MsgLink memory message = msgLinks[currentMessageId];
+                if (message.account == address(0)) {
+                    currentMessageId = 0;
+                    break;
+                }
+                result[numMessages] = notes[currentMessageId];
+                numMessages++;
+                if (numMessages == limit) {
+                    break;
+                }
+                currentMessageId = message.previous;
+            }
+        }
+    }
+
+    // Observes post-loop `currentMessageId` and `numMessages` directly.
+    function walkLinks(uint256 startId, uint256 limit) external view returns (uint256, uint256) {
+        uint256 currentMessageId = startId;
+        uint256 numMessages = 0;
+        if (currentMessageId != 0 && limit > 0) {
+            while (currentMessageId != 0) {
+                MsgLink memory message = msgLinks[currentMessageId];
+                if (message.account == address(0)) {
+                    currentMessageId = 0;
+                    break;
+                }
+                numMessages++;
+                if (numMessages == limit) {
+                    break;
+                }
+                currentMessageId = message.previous;
+            }
+        }
+        return (currentMessageId, numMessages);
     }
 }

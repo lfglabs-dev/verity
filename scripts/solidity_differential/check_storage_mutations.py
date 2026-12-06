@@ -1335,6 +1335,13 @@ MUTANTS.update({
         '  | _ => false',
         'private def structArrayReturnScalarKind : SolidityAbi.ScalarKind → Bool\n'
         '  | _ => true'),
+    'import-while-prefix-exit-guard': (
+        '      unless stmtsTargetWritesOnlyBeforeExitGo 64 envPrefix\n'
+        '          (fun x => (bodyAssignedIds x).contains varId)\n'
+        '          (fun x => (bodyAssignedIds x).contains varId) (preStmt :: restPrefix) do\n'
+        '        failAt preStmt "a while loop variable may only be updated in the final loop statement"',
+        '      unless true do\n'
+        '        failAt preStmt "a while loop variable may only be updated in the final loop statement"'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
@@ -2965,6 +2972,22 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-while-prefix-exit-guard':
+        diagnostic = 'a while loop variable may only be updated in the final loop statement'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256) {
+  uint256 v = x;
+  while (v != 0) {
+   if (v == 3) {
+    v = 0;
+   }
+   v >>= 1;
+  }
+  return v;
+ }
+}
+''')
     elif name == 'import-yul-array-length-shrink-bound-guard':
         diagnostic = 'Yul memory array length mstore requires a length provably at most the allocated array length'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3122,7 +3145,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-return-delete-guard',
                                   'import-struct-array-return-stateful-source-guard',
                                   'import-struct-array-return-new-only-guard',
-                                  'import-struct-array-return-member-kind-guard'}
+                                  'import-struct-array-return-member-kind-guard',
+                                  'import-while-prefix-exit-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
