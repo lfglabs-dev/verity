@@ -50,6 +50,11 @@ MUTANTS = {
         'if (← isThisCodeLength left) && (← isZero right) then',
         'if (← isThisCodeLength left) then',
         'admission', 'equal-one'),
+    # `address(this).code` reads the caller's code instead of the executing account's.
+    'import-self-code-copy-target': (IMPORT,
+        '      pure { pre := #[], expr := .contractAddress }',
+        '      pure { pre := #[], expr := .caller }',
+        'runtime-7702', None),
 }
 
 
@@ -62,6 +67,20 @@ def environment(directory):
 def runtime(directory, output):
     argv = [sys.executable, '-m', 'solidity_differential.check_self_code_length',
             '--transactions', '48', '--seed', '2919', '--shrink-attempts', '40',
+            '--output', str(output)]
+    result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
+                            capture_output=True, timeout=10800)
+    output.with_suffix('.log').write_text(result.stdout + result.stderr)
+    if result.returncode == 0 and (output / 'summary.json').exists():
+        return 0
+    if result.returncode == 1 and (output / 'divergence.json').exists():
+        return 1
+    raise HarnessError(f'no differential verdict; tool failure is not detection: {output.with_suffix(".log")}')
+
+
+def runtime_7702(directory, output):
+    argv = [sys.executable, '-m', 'solidity_differential.check_self_code_7702',
+            '--transactions', '24', '--seed', '3107', '--shrink-attempts', '40',
             '--output', str(output)]
     result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
                             capture_output=True, timeout=10800)
@@ -102,6 +121,9 @@ def mutation_campaign(output, selected=None):
             if kind == 'runtime':
                 if runtime(directory, directory / '.lake/baseline'):
                     raise HarnessError(f'{name}: unmodified positive control failed')
+            elif kind == 'runtime-7702':
+                if runtime_7702(directory, directory / '.lake/baseline'):
+                    raise HarnessError(f'{name}: unmodified positive control failed')
             else:
                 code, log = rejection(directory, case, directory / '.lake/baseline-rejection')
                 if code:
@@ -115,6 +137,12 @@ def mutation_campaign(output, selected=None):
             if kind == 'runtime':
                 campaign = directory / '.lake/mutated'
                 if runtime(directory, campaign) == 0:
+                    raise HarnessError(f'{name}: mutation survived')
+                entry = {'divergence': json.loads((campaign / 'divergence.json').read_text()),
+                         'campaign': str(campaign)}
+            elif kind == 'runtime-7702':
+                campaign = directory / '.lake/mutated'
+                if runtime_7702(directory, campaign) == 0:
                     raise HarnessError(f'{name}: mutation survived')
                 entry = {'divergence': json.loads((campaign / 'divergence.json').read_text()),
                          'campaign': str(campaign)}

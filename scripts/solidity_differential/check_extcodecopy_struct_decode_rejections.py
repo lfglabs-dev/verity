@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 MESSAGES = {
-    'this-code': 'code of the executing contract is unsupported',
+    'self-alias-code': 'code of an account that may be the executing contract is unsupported',
     'code-read': 'external contract code reads are outside this slice',
     'calldata-source': 'abi.decode of a dynamic struct requires a bytes memory source',
     'only-target': 'abi.decode of a dynamic struct requires it as the only target type',
@@ -56,8 +56,10 @@ CASES = [
      '        return spec.tag;\n    }\n}\n',
      '(address pointer) external view returns (uint256)', 'return Reader.first(pointer);', None),
     ('this-code', '', f'() external view {RETURNS_SPEC}',
-     'return abi.decode(address(this).code, (Spec));',
-     ('address(this).code', 0, 'MemberAccess', 'this-code')),
+     'return abi.decode(address(this).code, (Spec));', None),
+    ('self-alias-code', '', f'() external view {RETURNS_SPEC}',
+     'address self = address(this);\n        return abi.decode(self.code, (Spec));',
+     ('self.code', 0, 'MemberAccess', 'self-alias-code')),
     ('code-index', '', '(address pointer) external view returns (uint256)',
      'return uint8(pointer.code[0]);', ('pointer.code', 0, 'MemberAccess', 'code-read')),
     ('calldata-source', '', f'(bytes calldata raw) external pure {RETURNS_SPEC}',
