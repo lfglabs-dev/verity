@@ -134,4 +134,16 @@ contract SequenceFixture {
     function read() external view returns (uint256) {
         return stored;
     }
+
+    // An element bound to an `S calldata` local (#3048): the same reads as `nodeAt`
+    // through the local, so the element head and `bytes` tail checks happen at the
+    // binding and at each field access exactly as solc does.
+    function nodeAtLocal(Node[] calldata nodes, uint256 i) external pure returns (bytes32) {
+        Node calldata node = nodes[i];
+        uint256 parent = node.parent;
+        uint256 tag = uint256(node.kind);
+        uint256 size = node.payload.length;
+        bytes32 h = keccak256(node.payload);
+        return keccak256(abi.encodePacked(parent, tag, size, h));
+    }
 }

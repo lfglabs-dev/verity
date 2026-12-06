@@ -29,6 +29,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "StructBytes
   function storePayload(«Node[]»,uint256)
   function storedPayloadHash()
   function recordFromMemory(«Node[]»,uint256)
+  function nodeAtLocal(«Node[]»,uint256)
 def model : CompilationModel := imported.model
 -- Mapping slots use the actual Keccak oracle shared with differential execution.
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

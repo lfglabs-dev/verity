@@ -592,6 +592,10 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-struct-string-copy-tail-cleanup',
                    'import-struct-string-delete-skip-bytes',
                    'import-struct-string-viair-delete-padding',
+                   'import-struct-bytesn-raw-store-lane',
+                   'import-struct-bytesn-field-load-lane',
+                   'import-struct-bytesn-field-store-lane',
+                   'import-struct-viair-delete-whole-words',
                    'import-nested-dynamic-struct-root-offset',
                    'import-nested-dynamic-struct-root-size',
                    'import-nested-dynamic-struct-calldata-array-size',
@@ -628,7 +632,9 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-mutable-nested-memory-structs-tuple-no-flat-snapshot')
 
 # Removing an order guard must change a located rejection to admission.
-GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard')
+GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
+                 'import-struct-array-return-delete-guard', 'import-struct-array-return-stateful-source-guard',
+                 'import-struct-array-return-new-only-guard', 'import-struct-array-return-member-kind-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of

@@ -382,6 +382,10 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           | none => failAt mNode s!"unsupported storage struct member {mName} : {mTy}"
         else if mTy == "bytes32" then
           pure (256, false)
+        else if let some n := fixedBytesWidth? mTy then
+          -- `bytesN` (N < 32) packs as `N` bytes; the read/write helpers move the value
+          -- between its left-aligned word and its right-aligned storage lane.
+          pure (8 * n, false)
         else if mTy == "address" || mTy == "address payable" || mTy.startsWith "contract " then
           pure (160, false)
         else if mTy == "bool" then
@@ -436,8 +440,17 @@ def structMappingScalarLeaf? (types : Json) (valKey : String) : M (Option (Nat �
   unless (← mNat (← mField leafTy "numberOfBytes")) * 8 == width do return none
   return some (width, leafLabel == "bool")
 
+/-- `N` for a solc storage-layout type `t_bytesN` with `1 ≤ N < 32`; `none` otherwise (including
+`t_bytes32` and the dynamic `t_bytes_storage`). -/
+def layoutFixedBytesWidth? (solcType : String) : Option Nat := do
+  guard (solcType.startsWith "t_bytes")
+  let n ← (solcType.drop 7).toString.toNat?
+  guard (1 ≤ n && n < 32)
+  some n
+
 partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat) (types structTy : Json) :
-    M (Array StructMember × Array String × Array String × Array String × Array StructFixedArrayInfo × Array StructMappingInfo × Array StructDynamicArrayInfo × Array RawStructBytesMemberInfo × Array (String × Nat) × Array (String × Nat)) := do
+    M (Array StructMember × Array String × Array String × Array String × Array StructFixedArrayInfo × Array StructMappingInfo × Array StructDynamicArrayInfo × Array RawStructBytesMemberInfo × Array (String × Nat) × Array (String × Nat) ×
+      Array (String × Nat)) := do
   let members ← mArr (← mField structTy "members")
   let mut members' : Array StructMember := #[]
   let mut names : Array String := #[]
@@ -449,6 +462,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
   let mut structBytesMembers : Array RawStructBytesMemberInfo := #[]
   let mut subStructs : Array (String × Nat) := #[]
   let mut signedMembers : Array (String × Nat) := #[]
+  let mut fixedBytesMembers : Array (String × Nat) := #[]
   for m in members do
     let rawLabel ← mStr (← mField m "label")
     let qualLabel := if prefixStr == "" then rawLabel else s!"{prefixStr}.{rawLabel}"
@@ -463,7 +477,8 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
       if byteOff == 0 && (← mStr (← mField subTy "encoding")) == "inplace" && (field? subTy "members").isSome then
         if let some sid := resolveStructIdFromSolcType? (← get) rawSolcType then
           subStructs := subStructs.push (qualLabel, sid)
-          let (subMembers, subNames, subSkipped, subBools, subFixed, subMaps, subDyns, subBytes, subSubs, subSigned) ←
+          let (subMembers, subNames, subSkipped, subBools, subFixed, subMaps, subDyns, subBytes, subSubs, subSigned,
+              subFixedBytes) ←
             decodeStructLayoutMembers name qualLabel word types subTy
           members' := members' ++ subMembers
           names := names ++ subNames
@@ -475,6 +490,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
           structBytesMembers := structBytesMembers ++ subBytes
           subStructs := subStructs ++ subSubs
           signedMembers := signedMembers ++ subSigned
+          fixedBytesMembers := fixedBytesMembers ++ subFixedBytes
         else
           let item : OpaqRec := ⟨name, qualLabel, rawSolcType, word, byteOff⟩
           modify fun e => { e with opaqueMembers := e.opaqueMembers.push item }
@@ -697,10 +713,19 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
         booleanMembers := booleanMembers.push qualLabel
       else if solcType.startsWith "t_int" && bits < 256 then
         signedMembers := signedMembers.push (qualLabel, bits)
+    else if let some n := layoutFixedBytesWidth? solcType then
+      -- `bytesN` (N < 32): an `N`-byte lane at solc's offset, holding the value's `N` high
+      -- bytes right-aligned; member reads and writes shift between lane and value.
+      unless byteOff * 8 + 8 * n ≤ 256 do throwError "packed field {qualLabel} does not fit in a word"
+      members' := members'.push
+        { name := qualLabel, ty := .uint256, wordOffset := word,
+          packed := some { offset := byteOff * 8, width := 8 * n } }
+      names := names.push qualLabel
+      fixedBytesMembers := fixedBytesMembers.push (qualLabel, n)
     else
       throwError "unsupported layout member {qualLabel} : {rawSolcType}"
   pure (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
-    structBytesMembers, subStructs, signedMembers)
+    structBytesMembers, subStructs, signedMembers, fixedBytesMembers)
 
 def rawStructMemberSlot (baseSlot : Expr) (wordOffset : Nat) : Expr :=
   if wordOffset == 0 then baseSlot else .add baseSlot (.literal wordOffset)

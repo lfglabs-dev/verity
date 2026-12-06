@@ -90,8 +90,10 @@ ROOT_PARAM_SIGNATURES = {
     'root-param-struct-array-dynamic-element-record-legacy-accepted': 'checked(«S[]»,uint256)',
     'root-param-struct-array-dynamic-member-in-struct-rejected': 'checked(W)',
     'root-param-struct-array-dynamic-nested-array-rejected': 'checked(«S[]»)',
-    'root-param-struct-array-dynamic-element-local-rejected': 'checked(«S[]»,uint256)',
-    'root-param-struct-array-dynamic-element-helper-rejected': 'checked(«S[]»,uint256)',
+    'root-param-struct-array-dynamic-element-local-accepted': 'checked(«S[]»,uint256)',
+    'root-param-struct-array-dynamic-element-helper-accepted': 'checked(«S[]»,uint256)',
+    'root-param-struct-array-dynamic-element-memory-local-rejected': 'checked(«S[]»,uint256)',
+    'root-param-struct-array-dynamic-element-memory-helper-rejected': 'checked(«S[]»,uint256)',
     'root-param-struct-array-dynamic-string-read-rejected': 'checked(«S[]»,uint256)',
     'root-param-struct-array-dynamic-memory-write-rejected': 'checked(«S[]»,uint256)',
     'root-param-struct-array-dynamic-memory-helper-rejected': 'checked(«S[]»,uint256)',
@@ -227,7 +229,11 @@ def main():
         ('member-dynamic-array-delete', 'struct Box { uint8 low; uint256[] values; } mapping(uint256 => Box) private boxes;', 'delete boxes[1].values; return x;', 'uint256', None),
         ('member-opaque', 'struct Box { uint8 low; int128[] values; } mapping(uint256 => Box) private boxes;', 'delete boxes[1].values; return x;', 'uint256', 'member values is opaque'),
         ('member-address', 'struct Box { address owner; } mapping(uint256 => Box) private boxes;', 'boxes[1].owner = address(0); return x;', 'uint256', None),
-        ('member-bytes16', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag = bytes16(0); return x;', 'uint256', 'unsupported layout member'),
+        # `bytesN` (N < 32) struct members are read and written in their packed lane since #3105
+        # (storage-struct-bytesn-member, StructBytesNMemberSequence); compound assignment on a
+        # mapping struct member stays unsigned-only.
+        ('member-bytes16', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag = bytes16(0); return x;', 'uint256', None),
+        ('member-bytes16-compound', 'struct Box { bytes16 tag; } mapping(uint256 => Box) private boxes;', 'boxes[1].tag |= bytes16(bytes32(x)); return x;', 'uint256', 'member assignment requires an unsigned scalar member'),
         # Signed struct members import since e0375de09 (#2619); storage-signed-narrow-values (SignedNarrowValueSequence) checks the values on all three routes,
         # an int128 first member below an unsigned neighbour in one slot (#2831).
         ('member-signed', 'struct Box { int128 low; } mapping(uint256 => Box) private boxes;', 'boxes[1].low = 1; return x;', 'uint256', None),
@@ -407,7 +413,11 @@ def main():
         ('logical-dead-remainder', '', 'return false && x % 2 == 0;', 'bool', None),
         ('logical-dead-rational-remainder', '', 'return false && x % (6 / 3) == 0;', 'bool', 'unsupported operand type'),
         ('logical-external', 'function probe() external pure returns (bool) { return true; }', 'return true || this.probe();', 'bool', 'external contract calls are outside this slice'),
-        ('logical-builtin', '', 'return true || this == this;', 'bool', 'unresolved builtin identifier'),
+        # `this` as a value is admitted since #2966 (A/B/C: ThisValueSequence compares `this` on
+        # both pipelines), so a `this` comparison in the dead operand imports; a `this` member in
+        # the dead operand is still lowered and rejected.
+        ('logical-this-compare', '', 'return true || this == this;', 'bool', None),
+        ('logical-this-member', 'function probe() external pure returns (bool) { return true; }', 'return true || this.probe.address == address(this);', 'bool', 'member probe of this is outside this slice'),
 
         ('effectful-helper', 'uint256 value; function bump() internal returns (uint256) { value = value + 1; return value; }', 'return bump() + bump();', 'uint256', None),
         ('effectful-helper-bitwise', 'uint256 value; function bump() internal returns (uint256) { value = value + 1; return value; }', 'return bump() | bump();', 'uint256', 'stateful helper operands require explicit evaluation-order support'),
@@ -921,7 +931,10 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'IfStatement: [solidity-import:unsupported] return before the last statement of a function whose modifier has _; in a branch or repeated is outside this slice'),
-        ('forwarded-bytes-post-call-modifier-storage-write-rejected',
+        # The transient lock reset after the helper's CALL is admitted since #2940 (post-CALL
+        # state access); A/B/C: check_reentrant_callback.py TransientGuardForwardedTuple, via-IR
+        # and legacy. A code-hash read in the same modifier tail after the CALL stays rejected.
+        ('forwarded-bytes-post-call-modifier-storage-write-accepted',
          'pragma solidity 0.8.34;\ninterface Ping { function ping() external; }\n'
          'contract C { bool transient locked; '
          'modifier nonReentrant() { require(!locked); locked = true; _; locked = false; } '
@@ -930,7 +943,17 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          'function checked(uint256 x) external nonReentrant returns (bool, bytes memory) { return pair(x); } }\n',
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'FunctionDefinition: [solidity-import:unsupported] storage reads, storage writes, logs and other interactions after an external CALL are unsupported: the call may re-enter this contract'),
+         None),
+        ('forwarded-bytes-post-call-modifier-codehash-rejected',
+         'pragma solidity 0.8.34;\ninterface Ping { function ping() external; }\n'
+         'contract C { bool transient locked; bytes32 seen; '
+         'modifier nonReentrant() { require(!locked); locked = true; _; seen = msg.sender.codehash; locked = false; } '
+         'function pair(uint256 x) private returns (bool ok, bytes memory data) { '
+         'ok = true; data = abi.encode(x); Ping(address(uint160(x))).ping(); } '
+         'function checked(uint256 x) external nonReentrant returns (bool, bytes memory) { return pair(x); } }\n',
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'MemberAccess: [solidity-import:unsupported] code hash read after an external call or create2 is unsupported'),
         ('forwarded-bytes-non-guard-modifier-assembly-rejected',
          'pragma solidity 0.8.34;\ncontract C { uint256 a; '
          'modifier badAsm() { assembly { mstore(0, 1) } _; } '
@@ -1355,16 +1378,30 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'ArrayTypeName: [solidity-import:unsupported] ABI schema: expected an unsigned scalar type'),
-        ('root-param-struct-array-dynamic-element-local-rejected',
+        # `S calldata` locals and helper parameters bound to a dynamic struct-array element are
+        # admitted since #3048 (A/B/C: BatchPermitApprovalSequence forwards `items[i]` to an
+        # `Item calldata` helper; StructBytesArrayParamSequence.nodeAtLocal binds the local, on
+        # four pipelines). Copying the element to memory stays rejected.
+        ('root-param-struct-array-dynamic-element-local-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; bytes b; }\n  function checked(S[] calldata xs, uint256 i) external pure returns (uint256) { S calldata s = xs[i]; return s.a; }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'expected a struct-array element'),
-        ('root-param-struct-array-dynamic-element-helper-rejected',
+         None),
+        ('root-param-struct-array-dynamic-element-helper-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; bytes b; }\n  function h(S calldata s) internal pure returns (uint256) { return s.a; }\n  function checked(S[] calldata xs, uint256 i) external pure returns (uint256) { return h(xs[i]); }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'expected a struct-array element'),
+         None),
+        ('root-param-struct-array-dynamic-element-memory-local-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; bytes b; }\n  function checked(S[] calldata xs, uint256 i) external pure returns (uint256) { S memory s = xs[i]; return s.a; }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'IndexAccess: [solidity-import:unsupported] a bytes-member struct value must be a constructor, abi.decode, a helper call, a conditional, or a struct reference'),
+        ('root-param-struct-array-dynamic-element-memory-helper-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint256 a; bytes b; }\n  function h(S memory s) internal pure returns (uint256) { return s.a; }\n  function checked(S[] calldata xs, uint256 i) external pure returns (uint256) { return h(xs[i]); }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'VariableDeclaration: [solidity-import:unsupported] calldata-to-memory conversion of a dynamic struct-array element is outside this slice'),
         ('root-param-struct-array-dynamic-string-read-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { string s; uint256 a; }\n  function checked(S[] calldata xs, uint256 i) external pure returns (uint256) { return bytes(xs[i].s).length; }\n}\n",
          None,
@@ -1715,11 +1752,19 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'MemberAccess: [solidity-import:unsupported] abi.encodeWithSignature is only supported as a byte buffer'),
-        ('bytes-concat-expr-rejected',
+        # A root `bytes memory` return of `bytes.concat` lowers as a byte buffer since #2477 (the
+        # unnamed root dynamic bytes return); A/B/C: BytesConcatRebindEncodeCallSequence on four
+        # pipelines. The return path still checks each argument type.
+        ('bytes-concat-root-return-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (bytes memory) {\n    return bytes.concat(bytes32(x));\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'MemberAccess: [solidity-import:unsupported] bytes.concat is only supported as a byte buffer'),
+         None),
+        ('bytes-concat-root-return-unsupported-arg-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (bytes memory) {\n    return bytes.concat(bytes32(x), bytes16(uint128(x)));\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] unsupported bytes.concat argument type bytes16'),
         ('bytes-concat-unsupported-arg-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256) external pure returns (bytes32) {\n    return keccak256(bytes.concat(bytes8(0)));\n  }\n}\n",
          None,
@@ -1961,8 +2006,16 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'Conditional: [solidity-import:unsupported] a string/bytes tuple component requires a multi-return helper call initializer'),
-        ('multi-return-bytes-assign-new-bytes-local-rejected',
+        # A `new bytes(n)` local is a rebindable buffer since #2985, so a tuple assignment may
+        # rebind it; A/B/C: BytesConcatRebindEncodeCallSequence on four pipelines. A literal
+        # initialised local is still not a rebindable target.
+        ('multi-return-bytes-assign-new-bytes-local-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pair(uint256 x) internal pure returns (bool, bytes memory) {\n    return (x > 1, abi.encode(x));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    bool ok;\n    bytes memory r = new bytes(x + 1);\n    (ok, r) = pair(x);\n    return r.length;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('multi-return-bytes-assign-literal-bytes-local-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pair(uint256 x) internal pure returns (bool, bytes memory) {\n    return (x > 1, abi.encode(x));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    bool ok;\n    bytes memory r = \"ab\";\n    (ok, r) = pair(x);\n    return r.length;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'Identifier: [solidity-import:unsupported] only a rebindable string/bytes local can be a tuple assignment target'),
@@ -2197,17 +2250,40 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'InlineAssembly: [solidity-import:unsupported] shortcut fingerprint mismatch: tail assembly of a bytes32[]-returning function is not a registered calldata-keyed batch slot read'),
         # `abi.encodeCall` with a `bytes` parameter and external `bytes` / `string` results
-        # (#2830): the same located rejections with one and two state variables.
-        ('encode-call-bytes-struct-sibling-rejected',
+        # (#2830): the same outcomes with one and two state variables. A static scalar struct
+        # beside a `bytes` parameter is admitted since #3065 (A/B/C:
+        # BytesConcatRebindEncodeCallSequence on four pipelines); a struct member outside the
+        # scalar ABI types, and a `bytesN` parameter outside them, stay rejected.
+        ('encode-call-bytes-struct-sibling-accepted',
          "pragma solidity 0.8.34;\nstruct P { uint256 a; uint256 b; }\ninterface ISink { function put(P calldata p, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (P(x, 1), \"ab\")));\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'FunctionCall: [solidity-import:unsupported] abi.encodeCall parameter type struct P beside a bytes parameter is outside this slice'),
-        ('encode-call-bytes-struct-sibling-two-slots-rejected',
+         None),
+        ('encode-call-bytes-struct-sibling-two-slots-accepted',
          "pragma solidity 0.8.34;\nstruct P { uint256 a; uint256 b; }\ninterface ISink { function put(P calldata p, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  uint256 internal other;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (P(x, 1), \"ab\")));\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'FunctionCall: [solidity-import:unsupported] abi.encodeCall parameter type struct P beside a bytes parameter is outside this slice'),
+         None),
+        ('encode-call-bytes-struct-array-member-sibling-rejected',
+         "pragma solidity 0.8.34;\nstruct P { uint256 a; uint256[2] b; }\ninterface ISink { function put(P calldata p, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (P(x, [uint256(1), 2]), \"ab\")));\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'VariableDeclaration: [solidity-import:unsupported] unsupported ABI encoding argument type struct P'),
+        ('encode-call-bytes-struct-array-member-sibling-two-slots-rejected',
+         "pragma solidity 0.8.34;\nstruct P { uint256 a; uint256[2] b; }\ninterface ISink { function put(P calldata p, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  uint256 internal other;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (P(x, [uint256(1), 2]), \"ab\")));\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'VariableDeclaration: [solidity-import:unsupported] unsupported ABI encoding argument type struct P'),
+        ('encode-call-bytes-bytes16-sibling-rejected',
+         "pragma solidity 0.8.34;\ninterface ISink { function put(bytes16 t, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (bytes16(uint128(x)), \"ab\")));\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] abi.encodeCall parameter type bytes16 beside a bytes parameter is outside this slice'),
+        ('encode-call-bytes-bytes16-sibling-two-slots-rejected',
+         "pragma solidity 0.8.34;\ninterface ISink { function put(bytes16 t, bytes calldata data) external; }\ncontract C {\n  uint256 internal total;\n  uint256 internal other;\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (bytes16(uint128(x)), \"ab\")));\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] abi.encodeCall parameter type bytes16 beside a bytes parameter is outside this slice'),
         ('encode-call-bytes-reverting-sibling-rejected',
          "pragma solidity 0.8.34;\ninterface ISink { function put(uint256 tag, bytes calldata data) external; }\ncontract C {\n  error Rejected(uint256 code);\n  uint256 internal total;\n  uint256 internal other;\n  function guarded(uint256 x) internal pure returns (uint256) {\n    if (x == 1) revert Rejected(1);\n    return x;\n  }\n  function checked(uint256 x) external returns (bytes32) {\n    total = x;\n    return keccak256(abi.encodeCall(ISink.put, (guarded(x), \"ab\")));\n  }\n}\n",
          None,
@@ -2558,8 +2634,17 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'IndexAccess: [solidity-import:unsupported] returning a memory struct array element (an alias) is outside this slice'),
-        ('memory-struct-array-signed-member-rejected',
+        # Signed members are admitted since #3112's scalar member kinds (A/B/C:
+        # `storage-memory-struct-array-signed`, four pipelines). A signed member beside a
+        # `string` member fits neither the flat nor the `string`/`bytes` layout (#3030) and
+        # keeps the original diagnostic.
+        ('memory-struct-array-signed-member-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  struct I { int128 v; }\n  function checked(uint256 x) external pure returns (uint256) {\n    I[] memory a = new I[](1);\n    return a.length + x;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('memory-struct-array-signed-string-member-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct I { int128 v; string s; }\n  function checked(uint256 x) external pure returns (uint256) {\n    I[] memory a = new I[](1);\n    return a.length + x;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'VariableDeclaration: [solidity-import:unsupported] memory struct arrays require a struct whose members are unsigned scalars, address, bool or bytes32'),

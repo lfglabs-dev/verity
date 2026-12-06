@@ -4399,6 +4399,12 @@ ROOT_PARAM_RENAMES = {
         {'c', 'p', 'xs', 'i', 'prefix', 'suffix', 'v', 'x', 'acct', 'd', 't', 'm'},
         {'account', 'fee', 'delta', 'target', 'tag', 'active', 'mode', 'level', 'amount',
          'proof', 'label', 'stored'}),
+    'bytes-concat-rebind-encode-call': (
+        {'x', 'y', 'n', 'ok', 'r', 'first', 's', 'data', 'who', 'i', 'v'},
+        {'a', 'b', 'tag', 'flag', 'stored', 'lastHash', 'lastLen', 'pair', 'packedPair'}),
+    'memory-struct-array-signed': (
+        {'x', 'y', 'n', 'i', 'w', 'total', 'cells', 'ms', 'm', 'c', 'a8', 'm64', 'w256', 'wipe'},
+        {'v', 'lo', 'tag', 'mid', 'wide', 'Cell', 'Mixed', 'kept', 'stored', 'lastSum', '_neg'}),
     # Not root parameters: the same two rename axes for a memory struct fixture.
     'nested-memory-struct-return': (
         {'r', 'x', 'k', 'narrow', 'res', 'box', 'dirty', 'tagCopy', 'rawTag'},
