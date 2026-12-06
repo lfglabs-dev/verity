@@ -744,6 +744,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--transactions', str(capped('check_struct_string_member_write', transactions, 204)),
             '--seed', str(seed),
             '--output', str(output / f'struct-string-member-write{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'struct-bytesn-member{suffix}', ['-m',
+            'solidity_differential.check_struct_bytesn_member', *flags,
+            '--transactions', str(capped('check_struct_bytesn_member', transactions, 200)),
+            '--seed', str(seed),
+            '--output', str(output / f'struct-bytesn-member{suffix}')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
     # checks start at t=0 on a 6-wide pool instead of straggling past the step cap.
     heavy_first = (

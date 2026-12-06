@@ -920,7 +920,7 @@ MUTANTS.update({
     'import-merkle-and-nonces-unwritten-scratch-guard': ('          unless validScratch do\n            failAt j "keccak256 requires scratch-space words 0x00..0x3f to be written in the same Yul block"', '          unless true do\n            failAt j "keccak256 requires scratch-space words 0x00..0x3f to be written in the same Yul block"'),
     'import-multiproof-verifiers-alloc-length-zero': ('      .letVar lenBinding lenVal.expr,', '      .letVar lenBinding (.literal 0),'),
     'import-multiproof-verifiers-array-write-zero': ('            (.mstore (.add (.add (.localVar arr.memoryPointer) (.literal 32)) (.mul key.expr (.literal 32))) stored)', '            (.mstore (.add (.add (.localVar arr.memoryPointer) (.literal 32)) (.mul key.expr (.literal 32))) (.literal 0))'),
-    'import-multiproof-verifiers-bool-member-read-invert': ('let expr := if info.booleanMembers.contains qualMember then Expr.logicalNot (.logicalNot read)\n    else match info.signedMembers', 'let expr := if info.booleanMembers.contains qualMember then Expr.logicalNot read\n    else match info.signedMembers'),
+    'import-multiproof-verifiers-bool-member-read-invert': ('let expr := if info.booleanMembers.contains qualMember then Expr.logicalNot (.logicalNot read)\n    else if let some shift', 'let expr := if info.booleanMembers.contains qualMember then Expr.logicalNot read\n    else if let some shift'),
     'import-multiproof-verifiers-root-named-ret-uncleaned': ('rootRetExprs := rootRetExprs.push (cleanHelperResultExpr rty { pre := #[], expr := rexpr })', 'rootRetExprs := rootRetExprs.push rexpr'),
     'import-multiproof-verifiers-stateful-array-index-guard': ('          if !key.pre.isEmpty && (statefulCallIn indexExpression (← get) || !pre.isEmpty) then', '          if false then'),
     'import-udvt-param-struct-hash-udvt-zero': ('            let conv ← convert uTy (← mType arg) (← lowerExpr arg) arg\n            return if (← get).viaIR then { conv with expr := cleanHelperResultExpr uTy conv } else conv', '            let conv ← convert uTy (← mType arg) (← lowerExpr arg) arg\n            return { conv with expr := .literal 0 }'),
@@ -933,7 +933,7 @@ MUTANTS.update({
     'import-struct-mapping-bytes4-interfaceid-uint32-shift-drop': ('    let shifted := Stmt.letVar dest (.shr (.literal 224) a.expr)', '    let shifted := Stmt.letVar dest a.expr'),
     'import-struct-mapping-bytes4-interfaceid-calldata-guard-drop': ('        if env.bytes4Params.contains p.id then', '        if false && env.bytes4Params.contains p.id then'),
     'import-struct-mapping-bytes4-interfaceid-int-const-cmp-guard': ('      unless op == "==" || op == "!=" do\n        failAt j "implicit constant conversion to bytes4 is outside this slice"', '      unless true do\n        failAt j "implicit constant conversion to bytes4 is outside this slice"'),
-    'import-erc2981-holders-arrays-msghash-whole-struct-write-zero': ('    let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot mExpr) else mExpr\n    out := out.push (writeMember mName stored)', '    let _ := mExpr\n    out := out.push (writeMember mName (.literal 0))'),
+    'import-erc2981-holders-arrays-msghash-whole-struct-write-zero': ('    let stored := fieldMemberLaneValue info mName mExpr\n    out := out.push (writeMember mName stored)', '    let _ := mExpr\n    out := out.push (writeMember mName (.literal 0))'),
     'import-erc2981-holders-arrays-msghash-selector-zero': ('      word := word * 16 + digit\n    return .expr { pre := #[], expr := .literal (word * 16 ^ 56) }', '      word := word * 16 + digit\n    let _ := word\n    return .expr { pre := #[], expr := .literal 0 }'),
     'import-erc2981-holders-arrays-msghash-yul-array-load-index-zero': ('  return some {\n    pre := posVal.pre,\n    expr := .mload (.add (.add (.localVar arrayPtr) (.literal 32)) (.mul posVal.expr (.literal 32)))\n  }', '  return some {\n    pre := posVal.pre,\n    expr := .mload (.add (.localVar arrayPtr) (.literal 32))\n  }'),
     'import-erc2981-holders-arrays-msghash-prefix-keccak-zero': ('    let keccakExpr := Expr.keccak256 (.literal 0) (.literal (prefixLen + 32))\n    let assignStmt ← lowerYulDirectAssignmentTarget j stmts[2]! varNode refs retName { pre := #[], expr := keccakExpr }', '    let _ := prefixLen\n    let assignStmt ← lowerYulDirectAssignmentTarget j stmts[2]! varNode refs retName { pre := #[], expr := .literal 0 }'),
@@ -1161,6 +1161,25 @@ MUTANTS.update({
         '        for _w in scalarWords do\n'
         '          pure ()'),
 })
+# `bytesN` (N < 32) storage struct members (#3105): the value's `N` high bytes move between the
+# left-aligned word and the right-aligned lane. Dropping either shift stores or loads the wrong
+# bytes; the first raw-slot / top-level write and read-back of `check_struct_bytesn_member` kill each.
+MUTANTS.update({
+    'import-struct-bytesn-raw-store-lane': (
+        'else if let some shift := fixedBytesLaneShift? mInfo.ty then Expr.shr (.literal shift) valExpr',
+        'else if let some _ := fixedBytesLaneShift? mInfo.ty then valExpr'),
+    'import-struct-bytesn-field-load-lane': (
+        '      Expr.shl (.literal shift) read',
+        '      read'),
+    'import-struct-bytesn-field-store-lane': (
+        '  | some shift => Expr.shr (.literal shift) value',
+        '  | some _ => value'),
+    # Whole-struct `delete` of a top-level / mapping struct under via-IR zeroes every struct word
+    # (padding included) for every packed scalar struct, not only those with string/bytes members.
+    'import-struct-viair-delete-whole-words': (
+        '    let zeroWords := (← get).viaIR\n',
+        '    let zeroWords := (← get).viaIR && !info.structBytesMembers.isEmpty\n'),
+})
 
 
 # Root ABI parameters (#2711, #2708, #2701): byte buffers of `string` struct
@@ -1302,6 +1321,19 @@ def run(directory, output, name):
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
                 '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
+    if name.startswith('import-struct-bytesn-') or name == 'import-struct-viair-delete-whole-words':
+        argv = [sys.executable, '-m', 'solidity_differential.check_struct_bytesn_member',
+                '--transactions', '160', '--seed', '3105', '--shrink-attempts', '60',
                 '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')

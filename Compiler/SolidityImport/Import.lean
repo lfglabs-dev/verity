@@ -283,10 +283,12 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
       unless (← mNat (← mField item "offset")) == 0 do
         throwError "top-level storage struct {name} must start at byte offset 0"
       let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
-          structBytesMembers, subStructs, signedMembers) ← decodeStructLayoutMembers name "" 0 types top
+          structBytesMembers, subStructs, signedMembers, fixedBytesMembers) ←
+        decodeStructLayoutMembers name "" 0 types top
       let field : Field := { name, ty := .uint256, slot := some slot }
       return { slot, field, keyCount := 0, memberNames := names, opaqueNames := skipped,
-               booleanMembers, signedMembers, structFixedArrays, structMappings, structDynamicArrays,
+               booleanMembers, signedMembers, fixedBytesMembers, structFixedArrays, structMappings,
+               structDynamicArrays,
                structBytesMembers, subStructs, structMembers := members' }
     if let some baseId := optStr top "base" then
       unless (← mNat (← mField item "offset")) == 0 do
@@ -543,7 +545,8 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
              memberNames := #[], opaqueNames := #[], scalarMapping := true,
              booleanMapping := leafType == "bool" }
   let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
-      structBytesMembers, subStructs, signedMembers) ← decodeStructLayoutMembers name "" 0 types structTy
+      structBytesMembers, subStructs, signedMembers, fixedBytesMembers) ←
+    decodeStructLayoutMembers name "" 0 types structTy
   let ty : FieldType :=
     match key2 with
     | some k2 => .mappingStruct2 key1 k2 members'.toList
@@ -551,7 +554,8 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
   let field : Field := { name, ty, slot := some slot }
   pure { slot, field, keyCount := if key2.isSome then 2 else 1,
          memberNames := names, opaqueNames := skipped, booleanMembers, structFixedArrays, structMappings,
-         structDynamicArrays, structBytesMembers, subStructs, signedMembers, structMembers := members' }
+         structDynamicArrays, structBytesMembers, subStructs, signedMembers, fixedBytesMembers,
+         structMembers := members' }
 
 /-- Marks a layout item that came from solc's `transientStorageLayout`. -/
 private def transientLayoutKey : String := "verityTransientLayout"
@@ -675,6 +679,33 @@ private partial def structValueRefIds (j : Json) : M (Array Nat) := do
       else pure #[]
   | _ => pure #[]
 
+/-- Bit distance between a `bytesN` (N < 32) value and its storage lane: solc keeps the `N`
+value bytes left-aligned in a stack word and right-aligned in the member's storage bytes, so a
+load shifts the lane left by `256 - 8N` and a store shifts the value right by it. `none` for
+every other type. -/
+private def fixedBytesLaneShift? (ty : String) : Option Nat :=
+  match fixedBytesWidth? ty with
+  | some n => if n < 32 then some (256 - 8 * n) else none
+  | none => none
+
+/-- The `bytesN` lane shift of layout member `member` of a top-level or mapping storage struct
+(`FieldInfo.fixedBytesMembers`). -/
+private def fieldFixedBytesLaneShift? (info : FieldInfo) (member : String) : Option Nat :=
+  (info.fixedBytesMembers.find? (·.1 == member)).map fun (_, n) => 256 - 8 * n
+
+/-- A `bytesN` (N < 32) layout member's value moved into its right-aligned storage lane; any
+other member's value unchanged. -/
+private def fieldMemberLane (info : FieldInfo) (member : String) (value : Expr) : Expr :=
+  match fieldFixedBytesLaneShift? info member with
+  | some shift => Expr.shr (.literal shift) value
+  | none => value
+
+/-- The value a layout member write stores into its packed lane: `bool` members are cleaned to
+`0`/`1`, `bytesN` members (N < 32) keep their `N` value bytes right-aligned. -/
+private def fieldMemberLaneValue (info : FieldInfo) (member : String) (value : Expr) : Expr :=
+  fieldMemberLane info member
+    (if info.booleanMembers.contains member then Expr.logicalNot (.logicalNot value) else value)
+
 private def readRawStructScalar (pre : Array Stmt) (baseSlot : Expr) (mInfo : RawStructMemberInfo) : M Val := do
   modify fun e => { e with usedRawStorage := true }
   let wordSlot := rawStructMemberSlot baseSlot mInfo.wordOffset
@@ -682,7 +713,9 @@ private def readRawStructScalar (pre : Array Stmt) (baseSlot : Expr) (mInfo : Ra
   let shifted := if mInfo.byteOffset == 0 then rawWord else Expr.shr (.literal (mInfo.byteOffset * 8)) rawWord
   let masked := if mInfo.bitWidth < 256 then Expr.bitAnd shifted (.literal (2 ^ mInfo.bitWidth - 1)) else shifted
   -- solc loads a narrow signed member sign-extended; every `intN` consumer expects that word.
+  -- A `bytesN` member moves from its right-aligned lane to its left-aligned value.
   let cleaned := if mInfo.isBool then Expr.logicalNot (.logicalNot masked)
+    else if let some shift := fixedBytesLaneShift? mInfo.ty then Expr.shl (.literal shift) masked
     else match signedBitsOf mInfo.ty with
       | some bits => if bits < 256 then Expr.signextend (.literal (bits / 8 - 1)) masked else masked
       | none => masked
@@ -695,6 +728,8 @@ private def writeRawStructScalar (pre : Array Stmt) (baseSlot : Expr) (mInfo : R
   let wordSlot := rawStructMemberSlot baseSlot mInfo.wordOffset
   let cleanVal :=
     if mInfo.isBool && !deleting then Expr.logicalNot (.logicalNot valExpr)
+    -- A `bytesN` value keeps its `N` high bytes, stored right-aligned in the lane.
+    else if let some shift := fixedBytesLaneShift? mInfo.ty then Expr.shr (.literal shift) valExpr
     else if mInfo.bitWidth < 256 then Expr.bitAnd valExpr (.literal (2 ^ mInfo.bitWidth - 1))
     else valExpr
   if mInfo.bitWidth == 256 && mInfo.byteOffset == 0 then
@@ -1148,7 +1183,10 @@ private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ 
     failAt at_ s!"member {qualMember} is not a layout member of {fieldName}"
   markField fieldName
   -- The packed member decodes zero-extended; solc loads narrow signed members sign-extended.
+  -- A `bytesN` member decodes as its right-aligned lane; solc's value is left-aligned.
   let expr := if info.booleanMembers.contains qualMember then Expr.logicalNot (.logicalNot read)
+    else if let some shift := fieldFixedBytesLaneShift? info qualMember then
+      Expr.shl (.literal shift) read
     else match info.signedMembers.find? (·.1 == qualMember) with
       | some (_, bits) => Expr.signextend (.literal (bits / 8 - 1)) read
       | none => read
@@ -25360,7 +25398,7 @@ private partial def copyWholeStorageStructWithBytes (pre : Array Stmt) (dstPath 
             unless info.memberNames.contains mName do
               failAt target s!"unknown struct layout member {mName}"
             let (enumPre, checkedExpr) ← validateEnumExpr target mTy readVal.expr
-            let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot checkedExpr) else checkedExpr
+            let stored := fieldMemberLaneValue info mName checkedExpr
             let wStmt ← match dstPath with
               | .zero field => pure (Stmt.setStorage (topStructMemberFieldName field mName) stored)
               | .one field key => pure (Stmt.setStructMember field key mName stored)
@@ -25472,7 +25510,7 @@ private partial def writeStorageStructLiteralWithBytes (pre : Array Stmt) (path 
       out := out ++ (← lowerStorageBytesWrite "" #[] target args[argOf[i]!]!
         (rawStructMemberSlot baseSlot bInfo.wordOffset) (some bInfo.isString) (some (ptr, len)))
     else if let some v := scalarVals[i]! then
-      let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot v) else v
+      let stored := fieldMemberLaneValue info mName v
       out := out.push (writeMember mName stored)
   return out
 
@@ -25576,14 +25614,18 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
       failAt target "cannot delete empty mapping struct layout"
     markField name
     let mut out := pre
-    let bytesBase? ← if info.structBytesMembers.isEmpty then pure none else do
+    -- solc's via-IR `delete` zeroes every word of the struct, padding bits included; legacy
+    -- clears each member's lane and keeps them (probed on 0.8.28 and 0.8.34, top-level,
+    -- mapping, 2-key mapping and nested sub-struct words).
+    let zeroWords := (← get).viaIR
+    let bytesBase? ← if info.structBytesMembers.isEmpty && !zeroWords then pure none else do
       let (baseStmts, baseSlot) ← computeSPathBaseSlot path info 0 target
       out := out ++ baseStmts
       pure (some baseSlot)
     for member in info.memberNames do
       out := out.push (writeMember member (.literal 0))
     if let some baseSlot := bytesBase? then
-      if (← get).viaIR then
+      if zeroWords then
         modify fun e => { e with usedRawStorage := true }
         let mut scalarWords : Array Nat := #[]
         for sm in info.structMembers do
@@ -25641,7 +25683,7 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
   out := slotPre ++ out
   out := out ++ enumChecks
   for (mName, mExpr) in values do
-    let stored := if info.booleanMembers.contains mName then Expr.logicalNot (.logicalNot mExpr) else mExpr
+    let stored := fieldMemberLaneValue info mName mExpr
     out := out.push (writeMember mName stored)
   return out
 
@@ -26021,12 +26063,12 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 failAt c "member write key prelude is unsupported"
               unless !info.scalarMapping && info.keyCount == count && info.memberNames.contains qualMember do
                 failAt c "member assignment requires a supported layout member"
-              unless (paramType cty).isSome do
+              unless (paramType cty).isSome || (fieldFixedBytesLaneShift? info qualMember).isSome do
                 failAt c "member assignment requires a supported scalar member"
               let (enumPre, checkedExpr) ← validateEnumExpr c cty converted.expr
               let converted : Val := { pre := converted.pre ++ enumPre, expr := checkedExpr }
               let write := fun (value : Expr) =>
-                write (cleanHelperResultExpr cty { pre := #[], expr := value })
+                write (fieldMemberLane info qualMember (cleanHelperResultExpr cty { pre := #[], expr := value }))
               markField name
               assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)
         | _ => failAt c "member assignment requires a mapping struct storage path"
@@ -26426,17 +26468,17 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let qualified := qualifySPathMember qualMember leaf
               unless info.memberNames.contains qualified do
                 failAt target s!"unsupported flat struct storage member {qualified}"
-              let stored := if info.booleanMembers.contains qualified then
-                Expr.logicalNot (.logicalNot v) else v
+              let stored := fieldMemberLaneValue info qualified v
               out := out.push (writeSubMember qualified stored)
             return out
         unless !info.scalarMapping && info.keyCount == count && info.memberNames.contains qualMember do
           failAt target "member assignment requires a supported layout member"
         let ty ← mType target
-        unless (paramType ty).isSome do
+        unless (paramType ty).isSome || (fieldFixedBytesLaneShift? info qualMember).isSome do
           failAt target "member assignment requires a supported scalar member"
         let write := if !deleting then
-          fun (value : Expr) => write (cleanHelperResultExpr ty { pre := #[], expr := value })
+          fun (value : Expr) =>
+            write (fieldMemberLane info qualMember (cleanHelperResultExpr ty { pre := #[], expr := value }))
         else write
         markField name
         let value ← if deleting then pure ({ pre := #[], expr := .literal 0 } : Val) else do
