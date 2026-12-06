@@ -135,6 +135,46 @@ structure YulArenaRootState where
   /-- Block-scoped non-bumping `let m := mload(0x40)` scratch base for bounded write+keccak. -/
   yulScratchBase : Option YulScratchBase := none
 
+/-- A user-defined Yul function declared in an inline-assembly block (`YulFunctionDefinition`).
+Its body is inlined at every call site: the importer has no Yul call stack, so `leave` exits the
+innermost *inlined* function. -/
+structure YulFunDef where
+  /-- The function's Yul name. -/
+  name : String
+  /-- Source location of the declaration, so a recursive call is reported at the call too. -/
+  src : String
+  /-- The `YulFunctionDefinition` AST node. -/
+  node : Json
+  /-- Number of enclosing function scopes at the declaration: the frame it lives in plus every
+      outer one, so a body sees its own siblings and the enclosing blocks, never an inner block. -/
+  scopeDepth : Nat
+  /-- Parameter names, in declaration order. -/
+  params : Array String
+  /-- Return variable names, in declaration order. -/
+  returns : Array String
+
+/-- Yul function context: what `leave` and the inlining of a user-defined Yul function need while
+the statements of one inline-assembly block are lowered. -/
+structure YulFnEnv where
+  /-- Exit flag of the innermost user-defined Yul function being inlined whose body may `leave`:
+      a `leave` sets it to `1`, and every statement after one that may `leave` (in whatever block,
+      `switch` arm or `for` loop it sits) runs only while it is still `0`. -/
+  leaveFlag : Option String := none
+  /-- Whether the statements being lowered are the body of a user-defined Yul function, where
+      `leave` is legal and an assignment may not target a declaration of the enclosing root. -/
+  inFunction : Bool := false
+  /-- Lexical scopes of the user-defined Yul functions visible here, innermost last: one frame per
+      enclosing Yul block that declares functions, so a body sees its own block's functions and the
+      enclosing blocks' ones. -/
+  funScopes : Array (RBMap String YulFunDef compare) := #[]
+  /-- The user-defined Yul functions currently being inlined (name, `src`), innermost first: a call
+      to one of them is recursion, which the importer refuses. -/
+  callStack : List (String × String) := []
+  /-- The name scope at the entry of the inline-assembly block. A user-defined Yul function body
+      sees the enclosing Solidity names (constants, `.slot`/`.offset` and locals) but never the
+      caller's Yul `let` bindings, so inlining starts from this snapshot. -/
+  asmEntryNames : RBMap String Expr compare := RBMap.empty
+
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted
       only while `helperResult` carries `bytesStructResultMarker`. -/
@@ -166,6 +206,9 @@ structure BytesStructEnv where
   linkedReturnByteDataBindings : Array String := #[]
   /-- Inline-assembly scratch-memory arena state in the current root (`checkYulArenaSites`). -/
   arenaState : YulArenaRootState := {}
+  /-- Keep the Yul function context in this sub-record, so the outer `Env` constructor stays
+      within Lean 4.31's small-object allocator limit. -/
+  yulFns : Option YulFnEnv := none
   /-- `returns (S[] memory)` (`functionStructArrayReturn?`): the element struct
   id, its `string`/`bytes`-member schema (`none` for a flat scalar struct) and
   the named result's declaration id. On `BytesStructEnv` because `Env` is at
@@ -440,6 +483,9 @@ structure Env extends BytesStructEnv where
   /-- Set only under `Profile.collectUnsupported`; `none` keeps the
   first-failure behavior. -/
   unsupportedSink : Option UnsupportedSink := none
+
+/-- The Yul function context of this root: empty until an inline-assembly block installs one. -/
+def Env.yulFnsGet (e : Env) : YulFnEnv := e.yulFns.getD {}
 
 abbrev Env.byRefFlatStructs (e : Env) : List Nat :=
   e.cursorState.byRefFlatStructs

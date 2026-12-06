@@ -618,6 +618,22 @@ MUTANTS.update({
     'import-yul-continue-skip-post': (
         '.lt (.localVar loopFlag) (.literal 2)',
         '.eq (.localVar loopFlag) (.literal 0)'),
+    # Drops the `leave` flag assignment: `leave` becomes a no-op, so `YulLeaveSequence.change`
+    # keeps running the statements after it — the post block of the loop and the `sstore` the
+    # `0`-return helper skips.
+    'import-yul-leave-no-op': (
+        '        let some flag := (\u2190 get).yulFnsGet.leaveFlag\n'
+        '          | failAt stmt "Yul leave outside a Yul function"\n'
+        '        out := out.push (.assignVar flag (.literal 1))\n',
+        '        let some flag := (\u2190 get).yulFnsGet.leaveFlag\n'
+        '          | failAt stmt "Yul leave outside a Yul function"\n'
+        '        out := out.push (.assignVar flag (.literal 0))\n'),
+    # Removes the leave-flag condition from the `post` fence of a loop that may `leave`: the post
+    # block and the condition re-test still run after a `leave`, so the accumulator the post block
+    # moves grows on the leaving iteration too.
+    'import-yul-leave-run-post': (
+        '              let leaveOpen : Expr := .eq (.localVar leaveFlag) (.literal 0)\n',
+        '              let leaveOpen : Expr := .eq (.localVar leaveFlag) (.localVar leaveFlag)\n'),
     # Reads the live word instead of the snapshot: wrong when a copy rewrites word 0 and then
     # needs its old bytes for word 0x20 (overlap).
     'import-yul-mcopy-snapshot': (
@@ -1595,6 +1611,8 @@ def run(directory, output, name):
         fixture = "YulForLoopSequence"
     if name.startswith("import-yul-continue-"):
         fixture = "YulContinueSequence"
+    if name.startswith("import-yul-leave-"):
+        fixture = "YulLeaveSequence"
     if name.startswith("import-yul-mcopy-"):
         fixture = "YulMcopySequence"
     if name.startswith("import-yul-buffer-mcopy-"):
@@ -1925,6 +1943,13 @@ def run(directory, output, name):
         # fills the 28 argument bytes of calldata word 0 that the msg.sig mask clears.
         argv[argv.index('--transactions') + 1] = '16'
         argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 10, 17, 999, 1000, (1 << 256) - 1])])
+    if fixture == 'YulLeaveSequence':
+        # Every `x % 4` arm: the nested block leaves at `x = 0`, the loop at `x = 0..2`, the inner
+        # loop at `0..3` and the `0`-return helper at `x = 0`, so a `leave` that does nothing (or
+        # that still runs the loop's `post` block) diverges on the first calls.
+        argv[argv.index('--transactions') + 1] = '24'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 1, 2, 3, 4, 5, 6, 7, (1 << 256) - 1])])
     if fixture == 'YulNumericSequence':
         argv = argv[:argv.index('--change-prefix')] + ['--change-prefix', *map(str, [0, 1, 2, 3, 19, 20, 21, 30, 31, 32, 33, 255, 256, (1 << 255) - 1, 1 << 255, (1 << 256) - 2, (1 << 256) - 1])]
     if fixture == 'NamedHelperReturnSequence':

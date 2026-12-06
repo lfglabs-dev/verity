@@ -200,9 +200,9 @@ solidity_import boolCase from "Contracts/SolidityImportSmoke" entry "YulSwitchRe
   function run(uint256)
 
 /--
-error: YulSwitchRejections.sol:41:17: YulFunctionDefinition: [solidity-import:unsupported] unsupported Yul statement YulFunctionDefinition
+error: YulSwitchRejections.sol:42:32: YulExpressionStatement: [solidity-import:unsupported] unsupported Yul expression statement invalid (unsupported statement InlineAssembly)
 closure: FunctionDefinitionArmC.run
-function double(v) -> d { d := add(v, v) }
+invalid()
 -/
 #guard_msgs in
 solidity_import functionDefinitionArm from "Contracts/SolidityImportSmoke"
