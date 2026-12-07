@@ -13,7 +13,9 @@ def main():
         ('unused', 'uint8 small;', 'Pair calldata pair', 'Pair', 'return 7;', True),
         # Signed narrow members are admitted since the int8 ABI support (#2577/#2609).
         ('signed', 'int8 small;', 'Pair calldata pair', 'Pair', 'return uint256(int256(pair.small));', True),
-        ('fixed-bytes', 'bytes16 small;', 'Pair calldata pair', 'Pair', 'return uint256(bytes32(pair.small));', False),
+        # bytes1..bytes31 struct members are supported since 8dafc9158; solc parity of a bytesN member read is
+        # checked by StructParamFieldsSequence (readStaticCalldata).
+        ('fixed-bytes', 'bytes16 small;', 'Pair calldata pair', 'Pair', 'return uint256(bytes32(pair.small));', True),
         ('array-read', 'uint8[2] small;', 'Pair calldata pair', 'Pair', 'return pair.small[0];', False),
         ('collision', 'uint8 small;', 'Pair calldata pair, uint256 pair_1', 'Pair,uint256', 'return pair.small + pair_1;', False),
         # Member writes to memory struct parameters are accepted since 103941f35.
