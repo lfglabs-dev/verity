@@ -25,7 +25,8 @@ def main():
     names = ['memoryUnused((uint256,uint8))', 'calldataUnused((uint256,uint8))',
              'memoryLate((uint256,uint8),uint256)', 'calldataLate((uint256,uint8),uint256)',
              'memoryKindsUnused((bool,address,uint128))', 'calldataKindsUnused((bool,address,uint128))',
-             'memoryKindsLate((bool,address,uint128),uint256)', 'calldataKindsLate((bool,address,uint128),uint256)']
+             'memoryKindsLate((bool,address,uint128),uint256)', 'calldataKindsLate((bool,address,uint128),uint256)',
+             'memoryWrite((uint256,uint8),uint256)']
     selectors = {name.split('(')[0]: int(source['methodIdentifiers'][name], 16) for name in names}
     write_json(output / 'selectors.json', list(selectors.values()))
     identity = ImplementationIdentity(driver, extra_inputs=[fixture])
@@ -72,7 +73,7 @@ def main():
                 add(name, values, not rejected, [small if late else 7])
                 expected_reverts.append(error_first if late and flag == 0 and not (memory and invalid) else '0x')
 
-    for signature in names[4:]:
+    for signature in names[4:8]:
         name = signature.split('(')[0]
         late = name.endswith('Late')
         for fields in ([1, 2**159 + 13, 2**127 + 5], [2, 13, 5], [1, 2**160, 5], [1, 13, 2**128]):
@@ -83,6 +84,16 @@ def main():
                 rejected = (memory and invalid) or (late and (flag == 0 or invalid))
                 add(name, values, not rejected, fields if late else [7])
                 expected_reverts.append(error_first if late and flag == 0 and not (memory and invalid) else '0x')
+
+    # memoryWrite: writes uint8(pad) into `small` and returns it; a pad above 255 truncates, a
+    # noncanonical `small` is rejected at entry (memory), flag 0 reverts after decoding.
+    for pad in (11, 2**64 + 7, 2**255 + 300):
+        for small in (255, 256):
+            for flag in (0, 1):
+                invalid = small >= 256
+                rejected = invalid or flag == 0
+                add('memoryWrite', [pad, small, flag], not rejected, [pad % 256])
+                expected_reverts.append(error_first if flag == 0 and not invalid else '0x')
 
     class PublicDenote:
         def __init__(self):
