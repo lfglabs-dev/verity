@@ -26850,9 +26850,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 failAt c s!"struct fixed array member {member} requires an element index"
               if info.structDynamicArrays.any (·.member == qualMember) then
                 failAt c s!"struct dynamic array member {member} requires an element index"
-              if !pre.isEmpty &&
-                  (assignmentIn c || statefulCallIn c (← get) || memoryWriteIn c (← get) ||
-                   !isSafeMemberWriteKeyPrelude pre) then
+              if !pre.isEmpty && !pre.all isStorageKeyCaptureStmt then
                 failAt c "member write key prelude is unsupported"
               unless !info.scalarMapping && info.keyCount == count && info.memberNames.contains qualMember do
                 failAt c "member assignment requires a supported layout member"
@@ -26863,7 +26861,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let write := fun (value : Expr) =>
                 write (fieldMemberLane info qualMember (cleanHelperResultExpr cty { pre := #[], expr := value }))
               markField name
-              assigns := assigns ++ converted.pre ++ pre |>.push (write converted.expr)
+              assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)
         | _ => failAt c "member assignment requires a mapping struct storage path"
       else do
         unless (← mKind c) == "Identifier" do

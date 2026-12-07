@@ -21,7 +21,7 @@ solidity_import viaIR0834 from "Contracts/SolidityImportSmoke" entry "ComputedKe
   function mintScaled(address,uint256)
 
 solidity_import legacy0828 from "Contracts/SolidityImportSmoke" entry "ComputedKeyMemberWriteSequence.sol"
-  using { evmVersion := "cancun", viaIR := false, optimizerRuns := some 200, bytecodeHash := "none" }
+  using { solc := "0.8.28+commit.7893614a", evmVersion := "cancun", viaIR := false, optimizerRuns := some 200, bytecodeHash := "none" }
   contract ComputedKeyMemberWriteFixture
   function writeCheckpoint(address,uint32,uint32,uint96)
   function overwriteVotes(address,uint32,uint96)
@@ -114,5 +114,16 @@ solidity_import rejSingleStatefulKey from "Contracts/SolidityImportSmoke" entry 
   using { evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
   contract ComputedKeyMemberWriteRejections
   function singleStatefulKeyWrite(uint96)
+
+/--
+error: ComputedKeyMemberWriteRejections.sol:57:13: MemberAccess: [solidity-import:unsupported] member write key prelude is unsupported
+closure: ComputedKeyMemberWriteRejections.tupleComputedKeyWrite
+checkpoints[d][n - 1].votes
+-/
+#guard_msgs in
+solidity_import rejTupleComputedKey from "Contracts/SolidityImportSmoke" entry "ComputedKeyMemberWriteRejections.sol"
+  using { evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
+  contract ComputedKeyMemberWriteRejections
+  function tupleComputedKeyWrite(address,uint32,uint96)
 
 end SolidityImportSmoke.ComputedKeyMemberWriteChecks

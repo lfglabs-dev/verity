@@ -48,4 +48,12 @@ contract ComputedKeyMemberWriteRejections {
     function singleStatefulKeyWrite(uint96 v) external {
         singleMap[_bump32()].votes = v;
     }
+
+    function _pair(uint96 v) internal pure returns (uint32, uint96) {
+        return (0, v);
+    }
+
+    function tupleComputedKeyWrite(address d, uint32 n, uint96 v) external {
+        (n, checkpoints[d][n - 1].votes) = _pair(v);
+    }
 }
