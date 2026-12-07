@@ -26850,7 +26850,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 failAt c s!"struct fixed array member {member} requires an element index"
               if info.structDynamicArrays.any (·.member == qualMember) then
                 failAt c s!"struct dynamic array member {member} requires an element index"
-              if !pre.isEmpty && !pre.all isStorageKeyCaptureStmt then
+              if !pre.isEmpty &&
+                  (assignmentIn c || statefulCallIn c (← get) || memoryWriteIn c (← get) ||
+                   !isSafeMemberWriteKeyPrelude pre) then
                 failAt c "member write key prelude is unsupported"
               unless !info.scalarMapping && info.keyCount == count && info.memberNames.contains qualMember do
                 failAt c "member assignment requires a supported layout member"
@@ -26861,7 +26863,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let write := fun (value : Expr) =>
                 write (fieldMemberLane info qualMember (cleanHelperResultExpr cty { pre := #[], expr := value }))
               markField name
-              assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)
+              assigns := assigns ++ converted.pre ++ pre |>.push (write converted.expr)
         | _ => failAt c "member assignment requires a mapping struct storage path"
       else do
         unless (← mKind c) == "Identifier" do
@@ -27132,7 +27134,10 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               return ← deleteStorageDynamicArray pre "" (rawStructMemberSlot baseSlot dynInfo.wordOffset) dynInfo.elemType dynInfo.elemStructId
             failAt target s!"struct dynamic array member {member} requires an element index"
           if let some subInfo := rawInfo.subStructs.find? (·.member == member) then
-            if !deleting && pre.all isStorageKeyCaptureStmt then
+            if !deleting &&
+                (pre.isEmpty ||
+                  (!assignmentIn target && !statefulCallIn target (← get) &&
+                   !memoryWriteIn target (← get) && isSafeMemberWriteKeyPrelude pre)) then
               let right ← mField expression "rightHandSide"
               let rhsTy ← mType right
               unless rhsTy.endsWith " memory" || rhsTy.endsWith " calldata" do
@@ -27198,7 +27203,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         if info.opaqueNames.contains qualMember then
           failAt target s!"member {member} is opaque in this slice"
         if let some (slotStmts, slotExpr, isString) ← structBytesMemberSlot? path member target then
-          if !pre.isEmpty && !pre.all isStorageKeyCaptureStmt then
+          if !pre.isEmpty &&
+              (assignmentIn target || statefulCallIn target (← get) || memoryWriteIn target (← get) ||
+               !isSafeMemberWriteKeyPrelude pre) then
             failAt target "member write key prelude is unsupported"
           if deleting then
             return ← lowerStorageBytesDelete (pre ++ slotStmts) "" slotExpr
@@ -27224,7 +27231,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           failAt target s!"struct dynamic array member {member} requires an element index"
         -- Ordering between effectful key and RHS evaluation needs a separate rule.
         let hasInvalidKeyPrelude ← if pre.isEmpty then pure false
-          else if !pre.all isStorageKeyCaptureStmt then pure true
+          else if assignmentIn target || statefulCallIn target (← get) ||
+              memoryWriteIn target (← get) || !isSafeMemberWriteKeyPrelude pre then pure true
           else if deleting then pure false
           else do
             let right ← mField expression "rightHandSide"
@@ -27252,7 +27260,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               | .two _ key1 key2 => pure (Stmt.setStructMember2 name key1 key2)
               | _ => failAt target "member assignment requires a mapping struct storage path"
             markField name
-            let mut out := pre ++ rhsPre
+            let mut out := rhsPre ++ pre
             for (leaf, mTy, v) in members do
               if mTy.startsWith "enum " then
                 failAt target "nested storage struct assignment with enum members is outside this slice"
@@ -27274,8 +27282,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         markField name
         let value ← if deleting then pure ({ pre := #[], expr := .literal 0 } : Val) else do
           let right ← mField expression "rightHandSide"
-          validateStoredEnumValue target right (← atom (← lowerConverted ty right))
-        return (pre ++ value.pre).push (write value.expr)
+          let captured ← captureAssignedValue (← atom (← lowerConverted ty right))
+          validateStoredEnumValue target right captured
+        return (value.pre ++ pre).push (write value.expr)
     | _ => failAt target "member assignment requires a mapping struct storage path"
   if (← mKind target) == "IndexAccess" then
     let baseNode ← mField target "baseExpression"
@@ -27947,8 +27956,9 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
         -- captures the keys first, which a memory-writing helper can observe.
         if memoryWriteOrderHazard target right (← get) then
           failAt target "memory-writing helper right-hand side with a memory-reading member key is unsupported"
-        if !pre.all isStorageKeyCaptureStmt ||
-            (!pre.isEmpty && (assignmentIn right || statefulCallIn right (← get))) then
+        if !pre.isEmpty &&
+            (assignmentIn target || statefulCallIn target (← get) || memoryWriteIn target (← get) ||
+             !isSafeMemberWriteKeyPrelude pre || assignmentIn right || statefulCallIn right (← get)) then
           failAt target "member write key prelude is unsupported"
         let (rawField, count, read, write) ← match path with
           | .zero rawField =>
@@ -27982,10 +27992,10 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
         unless ty.startsWith "uint" && (bitsOf ty).isSome do
           failAt target "member assignment requires an unsigned scalar member"
         markField name
-        let rhsVal ← lowerRhs ty
+        let rhsVal ← captureAssignedValue (← lowerRhs ty)
         let lhsVar ← fresh
         let combined ← combineCompound operator ty (.localVar lhsVar) rhsVal.expr expression
-        return (pre ++ rhsVal.pre).push (.letVar lhsVar read) ++ combined.pre |>.push (write combined.expr)
+        return (rhsVal.pre ++ pre).push (.letVar lhsVar read) ++ combined.pre |>.push (write combined.expr)
     | _ => failAt target "member assignment requires a mapping struct storage path"
   if (← mKind target) == "IndexAccess" then
     let reference ← lowerRef target
@@ -28205,7 +28215,10 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
           let stmts := (lhsVal.pre.push (.letVar oldVar lhsVal.expr) ++
             combined.pre).push (.letVar newVar combined.expr) ++ writeStmts
           return { pre := stmts, expr := storageResult ty oldVar newVar }
-        unless pre.all isStorageKeyCaptureStmt do failAt target "member write key prelude is unsupported"
+        if !pre.isEmpty &&
+            (assignmentIn target || statefulCallIn target (← get) || memoryWriteIn target (← get) ||
+             !isSafeMemberWriteKeyPrelude pre) then
+          failAt target "member write key prelude is unsupported"
         let (rawField, count, read, write) ← match path with
           | .zero rawField =>
               let (cField, subPrefix) := splitSPathField rawField

@@ -765,6 +765,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--seed', str(seed),
             '--output', str(output / f'struct-bytesn-member{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'computed-key-member-write{suffix}', ['-m',
+            'solidity_differential.check_computed_key_member_write', *flags,
+            '--transactions', str(capped('check_computed_key_member_write', transactions, 160)),
+            '--seed', str(seed),
+            '--output', str(output / f'computed-key-member-write{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828-noopt', ['--legacy', '--solc', '0.8.28', '--no-optimizer']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-array-return{suffix}', ['-m',
