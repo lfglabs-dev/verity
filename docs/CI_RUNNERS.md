@@ -41,14 +41,14 @@ The workflows route by capability, not by hostname:
 
 ```yaml
 runs-on: ubuntu-latest
-runs-on: lean-4vcpu-ubuntu-2604
 runs-on: lean-8vcpu-ubuntu-2604
 runs-on: lean-16vcpu-ubuntu-2604
 runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```
 
-Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
+`turbo-lean-cache.yml` routes dynamically to `lean-4vcpu-ubuntu-2604` on trusted
+same-repository runs (falling back to `ubuntu-latest` on forks). Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
 `compiler-audits`, `foundry-gas-calibration`, `foundry`, `foundry-patched`,
 `foundry-multi-seed`)
 are routed at run time instead of naming a pool, each through its own router
