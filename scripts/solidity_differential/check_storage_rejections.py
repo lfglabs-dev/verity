@@ -221,7 +221,11 @@ def main():
         ('helper-effect-external', 'function helper(uint256 n) internal returns (uint256) { this.checked(n); return n; }', 'return helper(x);', 'uint256', 'discarded helper calls require an internal or private'),
         ('member-write', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[1].low = uint8(x); return uint256(boxes[1].low);', 'uint256', None),
         ('member-delete', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'delete boxes[1].low; return uint256(boxes[1].low);', 'uint256', None),
-        ('member-key-prelude', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[x + 1].low = 7; return x;', 'uint256', 'member write key prelude'),
+        # Pure computed arithmetic key preludes import since #2839 (ComputedKeyMemberWriteSequence);
+        # effectful keys (++ / assignment / stateful helper) stay fail-closed.
+        ('member-key-prelude', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[x + 1].low = 7; return x;', 'uint256', None),
+        ('member-key-prelude-effectful-inc', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[++x].low = 7; return x;', 'uint256', 'member write key prelude'),
+        ('member-key-prelude-stateful-call', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes; uint256 private n; function _bump() internal returns (uint256) { n += 1; return n; }', 'boxes[_bump()].low = 7; return x;', 'uint256', 'member write key prelude'),
         ('member-compound', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[1].low += 1; return x;', 'uint256', None),
         ('member-increment', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[1].low++; return x;', 'uint256', None),
         ('member-whole-struct', 'struct Box { uint8 low; uint128 sibling; } mapping(uint256 => Box) private boxes;', 'boxes[1] = Box(1, 2); return x;', 'uint256', None),
@@ -3085,8 +3089,15 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'MemberAccess: [solidity-import:unsupported] member write key prelude is unsupported'),
+        # Pure computed arithmetic key preludes on ++/-- import since #2839 (ComputedKeyMemberWriteSequence);
+        # effectful keys (++ / stateful helper) stay fail-closed.
         ('member-incdec-non-storage-key-prelude-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  struct Box { uint256 low; }\n  mapping(uint256 => Box) private boxes;\n  function checked(uint256 x) external returns (uint256) {\n    return boxes[x + 1].low++;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('member-incdec-effectful-key-prelude-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  struct Box { uint256 low; }\n  mapping(uint256 => Box) private boxes;\n  function checked(uint256 x) external returns (uint256) {\n    return boxes[++x].low++;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'MemberAccess: [solidity-import:unsupported] member write key prelude is unsupported'),

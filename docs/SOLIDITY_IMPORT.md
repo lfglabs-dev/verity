@@ -907,7 +907,7 @@ No release validation or Midnight coverage improvement is claimed for this draft
 
 | Supported Solidity (development; native validation pending) | Lowering boundary |
 | --- | --- |
-| Assignment and `delete` of unsigned members in one/two-key mapping structs | Existing exact layout word offsets and packed masks; opaque/unsupported members reject; direct key preludes reject |
+| Assignment and `delete` of unsigned members in one/two-key mapping structs | Existing exact layout word offsets and packed masks; opaque/unsupported members reject; pure computed arithmetic/cast/mask key preludes (`isSafeMemberWriteKeyPrelude`, `#2839`) import with RHS-before-key evaluation order (`captureAssignedValue`) matching solc legacy and via-IR (e.g. `checkpoints[delegatee][nCheckpoints - 1].votes = newVotes`, `+=`/`-=`, `delete`, `++`/`--`); effectful keys (`++`/`--`, assignments, stateful/memory-writing calls) and stateful RHS with non-empty key preludes reject with `member write key prelude is unsupported` (`ComputedKeyMemberWriteChecks`, `check_computed_key_member_write.py`, `import-computed-key-member-write-rhs-order`) |
 | Storage aliases with mutable local keys | Keys are captured into fresh bindings at declaration, including the outer key of a nested mapping |
 
 `PackedMemberWriteSequence` exercises sibling fields, packed widths, full words, alias key changes, deletion, events and rollback. No native validation or Midnight coverage improvement is claimed yet.

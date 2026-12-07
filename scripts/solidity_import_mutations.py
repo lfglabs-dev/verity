@@ -596,6 +596,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-struct-bytesn-field-load-lane',
                    'import-struct-bytesn-field-store-lane',
                    'import-struct-viair-delete-whole-words',
+                   'import-computed-key-member-write-rhs-order',
                    'import-nested-dynamic-struct-root-offset',
                    'import-nested-dynamic-struct-root-size',
                    'import-nested-dynamic-struct-calldata-array-size',

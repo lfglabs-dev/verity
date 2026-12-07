@@ -1218,6 +1218,66 @@ def isStorageKeyCaptureStmt : Stmt → Bool
   | .letVar _ e => isStorageKeyCaptureExpr e
   | _ => false
 
+/-- Expressions allowed inside a member-write key prelude: pure scalar arithmetic,
+bitwise/shift/mask/cast, comparison/logical, environment builtins, locals/parameters,
+and existing storage-key capture expressions (no memory reads/writes, no calls, no
+storage-array reads). -/
+def isPureKeyPreludeExpr : Expr → Bool
+  | .literal _
+  | .param _
+  | .localVar _
+  | .immutable _
+  | .caller
+  | .contractAddress
+  | .blockTimestamp
+  | .blockNumber
+  | .chainid
+  | .txOrigin
+  | .baseFee
+  | .gasPrice
+  | .msgValue
+  | .selfBalance => true
+  | .bitNot a | .logicalNot a => isPureKeyPreludeExpr a
+  | .add a b | .sub a b | .mul a b | .div a b | .sdiv a b | .mod a b | .smod a b
+  | .bitAnd a b | .bitOr a b | .bitXor a b
+  | .shl a b | .shr a b | .sar a b | .byte a b | .signextend a b
+  | .eq a b | .lt a b | .gt a b | .le a b | .ge a b | .slt a b | .sgt a b
+  | .logicalAnd a b | .logicalOr a b =>
+      isPureKeyPreludeExpr a && isPureKeyPreludeExpr b
+  | .ite c t f =>
+      isPureKeyPreludeExpr c && isPureKeyPreludeExpr t && isPureKeyPreludeExpr f
+  | e => isStorageKeyCaptureExpr e
+
+mutual
+def isSafeMemberWriteKeyPreludeStmt (defined : List String) : Stmt → Option (List String)
+  | .letVar name e =>
+      if isPureKeyPreludeExpr e then some (name :: defined) else none
+  | .assignVar name e =>
+      if defined.contains name && isPureKeyPreludeExpr e then some defined else none
+  | .panic .arithmeticOverflow | .panic .divisionByZero => some defined
+  | .panicCode (.literal 0x11) | .panicCode (.literal 0x12) => some defined
+  | .ite cond yes no =>
+      if isPureKeyPreludeExpr cond &&
+          (isSafeMemberWriteKeyPreludeList defined yes).isSome &&
+          (isSafeMemberWriteKeyPreludeList defined no).isSome then
+        some defined
+      else
+        none
+  | _ => none
+
+def isSafeMemberWriteKeyPreludeList (defined : List String) : List Stmt → Option (List String)
+  | [] => some defined
+  | s :: rest =>
+      match isSafeMemberWriteKeyPreludeStmt defined s with
+      | some defined' => isSafeMemberWriteKeyPreludeList defined' rest
+      | none => none
+end
+
+/-- Whether `pre` is a safe member-write key prelude: only pure bindings, assignments
+to prelude-local temporaries, and arithmetic/division-by-zero panic guards (`0x11`/`0x12`). -/
+def isSafeMemberWriteKeyPrelude (pre : Array Stmt) : Bool :=
+  (isSafeMemberWriteKeyPreludeList [] pre.toList).isSome
+
 partial def assignmentIn (j : Json) : Bool :=
   match j with
   | .arr xs => xs.any assignmentIn
@@ -5043,6 +5103,19 @@ theorem witness_isOrderIndependentSibling_localVar_false :
 
 theorem witness_isStorageKeyCaptureExpr_storage :
     isStorageKeyCaptureExpr (.storage "slot0") = true := by decide
+
+theorem witness_isSafeMemberWriteKeyPrelude_checkedSub :
+    isSafeMemberWriteKeyPrelude #[
+      .letVar "_k" (.literal 0),
+      .ite (.lt (.localVar "n") (.literal 1))
+        [.panic .arithmeticOverflow]
+        [.assignVar "_k" (.sub (.localVar "n") (.literal 1))]
+    ] = true := by decide
+
+theorem witness_isSafeMemberWriteKeyPrelude_undeclaredAssign_false :
+    isSafeMemberWriteKeyPrelude #[
+      .assignVar "n" (.add (.localVar "n") (.literal 1))
+    ] = false := by decide
 
 theorem witness_isFullWordYulScalar_uint256 :
     isFullWordYulScalar .uint256 = true := by decide
