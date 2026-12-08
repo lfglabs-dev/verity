@@ -75,9 +75,25 @@ class PinnedSequenceInputs(unittest.TestCase):
         with self.assertRaisesRegex(HarnessError, 'argument pools'):
             instrument.transaction_sequence(self.config, 64, 7, '0x' + '12' * 20)
 
-    def test_dynamic_arguments_are_rejected(self):
-        with self.assertRaisesRegex(HarnessError, 'unsupported'):
-            instrument.argument_types('f(bytes,uint256)')
+    def test_unsupported_arguments_are_rejected(self):
+        for signature in ('f(string,uint256)', 'f(uint256[])', 'f((uint256,address))'):
+            with self.assertRaisesRegex(HarnessError, 'unsupported'):
+                instrument.argument_types(signature)
+
+    def test_fixed_bytes_and_dynamic_bytes_arguments_encode(self):
+        target = '0x' + '12' * 20
+        tx = instrument.transaction(0, 'f(bytes4,bytes)', ['0x01ffc9a7', '0x1234'], 0, target)
+        # word 0: bytes4 right-padded; word 1: offset 0x40; word 2: length 2; word 3: 0x1234 right-padded
+        self.assertEqual(tx['args'], [
+            0x01ffc9a7 << 224,
+            64,
+            2,
+            0x1234 << 240,
+        ])
+        with self.assertRaisesRegex(HarnessError, 'exactly 4 bytes'):
+            instrument.resolve_value('0x1234', 'bytes4')
+        with self.assertRaisesRegex(HarnessError, 'even-length'):
+            instrument.resolve_value('0x123', 'bytes')
 
     def test_driver_imports_every_root_and_mutant_only_alters_model(self):
         base = instrument.driver_source(self.root, self.config)

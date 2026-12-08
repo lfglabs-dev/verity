@@ -24,13 +24,13 @@ from pathlib import Path
 import re
 
 from .engine import ROOT, HarnessError, command, run_bounded, solc_compile, write_json
-from .pinned_sequence import (argument_types, campaign, compiler_checksum, import_command,
-                              load_config, pinned_sources)
+from .pinned_sequence import (argument_types, campaign, import_command,
+                              load_config, pinned_sources, source_solc)
 
 MANIFEST = ROOT / 'scripts/solidity_import_corpus/manifest.json'
 SEQUENCE_KEYS = {'entry', 'contract', 'settings', 'signatures', 'initialStorage',
                  'prefix', 'arguments'}
-OPTIONAL_KEYS = {'constructorArgs', 'dependencies', 'rejected'}
+OPTIONAL_KEYS = {'constructorArgs', 'dependencies', 'precompiles', 'rejected', 'solc'}
 DEPENDENCY_KEYS = {'contract', 'constructorArgs', 'initialStorage'}
 
 
@@ -63,7 +63,9 @@ def corpus_sequences(manifest, selected=None):
                 if row['contract'] == sequence['contract'] or len(validated) != 1:
                     raise HarnessError(f'{name}: dependency {row["contract"]} must be another '
                                        f'sequence of the project')
-                if validated[0]['settings'] != sequence['settings'] or validated[0].get('dependencies'):
+                if (validated[0]['settings'] != sequence['settings']
+                        or validated[0].get('solc') != sequence.get('solc')
+                        or validated[0].get('dependencies')):
                     raise HarnessError(f'{name}: dependency {row["contract"]} must share the settings '
                                        f'and deploy no dependency of its own')
             if len(set(sequence['signatures'])) != len(sequence['signatures']):
@@ -103,10 +105,11 @@ def compiled_entry_points(config_path, output):
     """solc-only compile of the pinned entry: ABI and method identifiers."""
     config = load_config(config_path)
     sources, _ = pinned_sources(config['project'], config['revision'], config['entry'])
-    compiler_checksum()
+    _, reference_solc, _ = source_solc(config)
     settings = {**config['settings'], 'outputSelection': {'*': {'*': ['abi', 'evm.methodIdentifiers']}}}
     return solc_compile({'language': 'Solidity', 'sources': {config['entry']: sources[config['entry']]},
-                         'settings': settings}, config['project'], output / 'entry-points')
+                         'settings': settings}, config['project'], output / 'entry-points',
+                        solc=reference_solc)
 
 
 ERROR_LINE = re.compile(r'^(?P<file>[^\n]*?):(?P<line>[0-9]+):[0-9]+: error: (?P<message>[^\n]*)$',

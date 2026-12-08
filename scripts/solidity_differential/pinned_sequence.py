@@ -23,21 +23,26 @@ retained.
 Configuration (JSON; `project` is relative to the configuration file):
 
     project, revision, entry, contract   pinned checkout and imported contract
-    settings                             solc settings (`evmVersion`, `viaIR`,
-                                         `optimizer`, `metadata.bytecodeHash`)
+    solc                                 pinned source compiler release (optional;
+                                         defaults to 0.8.34+commit.80d5c536)
+    settings                             solc settings (`evmVersion`: osaka or cancun,
+                                         `viaIR`, `optimizer`, `metadata.bytecodeHash`)
     signatures                           imported entry points, in model order
     initialStorage                       [{"label": <state variable>, "value": v,
-                                           "keys": [k, ...] (mapping entries only)}]
+                                           "keys": [k, ...] (mapping keys / struct members)}]
     constructorArgs                      source constructor arguments (optional)
     dependencies                         contracts deployed first (optional):
                                          [{entry, contract, signatures,
                                            constructorArgs, initialStorage}]
+    precompiles                          enabled model-route precompiles (optional;
+                                         currently `["ecrecover"]`, not with dependencies)
     prefix                               [{"signature": s, "args": [v], "sender": i,
                                            "expect": "ok" | "revert" (optional)}]
     arguments                            {<signature>: [[v, ...] per argument]}
 
 Values are integers, booleans, `sender:<i>`, `contract` (the tested contract),
-`dependency:<i>` addresses or 0x-prefixed hex (addresses and bytes32). Only static word-sized argument types are supported.
+`dependency:<i>` addresses or 0x-prefixed hex (addresses, fixed `bytes1`..`bytes32`,
+and dynamic `bytes`). Only static word-sized types and dynamic `bytes` are supported.
 A prefix row's optional `expect` is the documented source outcome: the source
 route must reproduce it, or the campaign fails before any A/B/C verdict.
 """
@@ -51,7 +56,7 @@ import sys
 
 from .anvil import Anvil, SequenceAdapter as EVM
 from .denote import SequenceAdapter as Denote
-from .engine import ROOT, HarnessError, SOLC, command, solc_compile, write_json
+from .engine import ROOT, HarnessError, SOLC, command, solc_compile, source_compiler, write_json
 from .identity import ImplementationIdentity
 from .stateful import replay_three_routes, shrink_sequence
 
@@ -59,17 +64,27 @@ try:
     from eth_abi import encode
 except ModuleNotFoundError:
     def encode(types, values):
-        words = []
+        head, tail = [], []
+        head_size = 32 * len(types)
+        tail_offset = head_size
         for ty, val in zip(types, values):
             if ty == 'bool':
-                words.append(int(bool(val)).to_bytes(32, 'big'))
-            elif ty == 'bytes32':
-                words.append(bytes(val))
+                head.append(int(bool(val)).to_bytes(32, 'big'))
+            elif ty == 'bytes':
+                raw = bytes(val)
+                head.append(tail_offset.to_bytes(32, 'big'))
+                pad = (-len(raw)) % 32
+                chunk = len(raw).to_bytes(32, 'big') + raw + b'\x00' * pad
+                tail.append(chunk)
+                tail_offset += len(chunk)
+            elif ty.startswith('bytes'):
+                raw = bytes(val)
+                head.append(raw + b'\x00' * (32 - len(raw)))
             elif ty == 'address':
-                words.append(int(val, 16).to_bytes(32, 'big'))
+                head.append(int(val, 16).to_bytes(32, 'big'))
             else:
-                words.append(int(val).to_bytes(32, 'big'))
-        return b''.join(words)
+                head.append(int(val).to_bytes(32, 'big'))
+        return b''.join(head + tail)
 
 try:
     from eth_utils import keccak
@@ -90,7 +105,12 @@ SENDERS = (
 MUTANTS = ('drop-events',)
 # Ample explicit gas for the model route's responder calls; gas equivalence is not claimed.
 RESPONDER_GAS = 10000000
-WORD_TYPES = ('address', 'bool', 'bytes32') + tuple(f'uint{n}' for n in range(8, 257, 8))
+WORD_TYPES = (('address', 'bool')
+              + tuple(f'bytes{n}' for n in range(1, 33))
+              + tuple(f'uint{n}' for n in range(8, 257, 8)))
+ARG_TYPES = WORD_TYPES + ('bytes',)
+EVM_VERSIONS = ('osaka', 'cancun')
+PRECOMPILES = ('ecrecover',)
 
 
 def pinned_sources(repository, revision, entry):
@@ -110,10 +130,10 @@ def pinned_sources(repository, revision, entry):
 
 
 def argument_types(signature):
-    """Static word-sized ABI parameter types of a canonical signature."""
+    """Supported ABI parameter types of a canonical signature."""
     inner = signature[signature.index('(') + 1:-1]
     types = inner.split(',') if inner else []
-    if any(ty not in WORD_TYPES for ty in types):
+    if any(ty not in ARG_TYPES for ty in types):
         raise HarnessError(f'unsupported pinned-sequence argument type: {signature}')
     return types
 
@@ -132,9 +152,22 @@ def resolve_value(value, ty, addresses=None):
         if type(value) is not bool:
             raise HarnessError('boolean argument requires a JSON boolean')
         return value
-    if ty == 'bytes32':
-        raw = int(value, 16) if isinstance(value, str) else value
-        return raw.to_bytes(32, 'big')
+    if ty == 'bytes':
+        if not isinstance(value, str) or not value.startswith('0x') or len(value) % 2 != 0:
+            raise HarnessError('bytes argument requires an even-length 0x-prefixed hex string')
+        return bytes.fromhex(value[2:])
+    if ty.startswith('bytes'):
+        size = int(ty[len('bytes'):])
+        if size == 32 and type(value) is int:
+            return value.to_bytes(32, 'big')
+        if not isinstance(value, str) or not value.startswith('0x'):
+            raise HarnessError(f'{ty} argument requires a 0x-prefixed hex string')
+        if size == 32:
+            return int(value, 16).to_bytes(32, 'big')
+        raw = bytes.fromhex(value[2:])
+        if len(raw) != size:
+            raise HarnessError(f'{ty} argument requires exactly {size} bytes')
+        return raw
     if ty == 'address':
         return value if isinstance(value, str) else '0x' + value.to_bytes(20, 'big').hex()
     if type(value) is not int:
@@ -188,12 +221,15 @@ def create_address(deployer, nonce=0):
     return '0x' + keccak(bytes([0xc0 + len(body)]) + body)[-20:].hex()
 
 
-def import_options(settings):
+def import_options(settings, solc=None):
     optimizer = settings.get('optimizer', {})
     runs = optimizer.get('runs') if optimizer.get('enabled') else None
-    fields = [f'evmVersion := {json.dumps(settings.get("evmVersion", "osaka"))}',
-              f'viaIR := {"true" if settings.get("viaIR") else "false"}',
-              f'optimizerRuns := {"none" if runs is None else f"some {runs}"}']
+    fields = []
+    if solc is not None:
+        fields.append(f'solc := {json.dumps(solc)}')
+    fields += [f'evmVersion := {json.dumps(settings.get("evmVersion", "osaka"))}',
+               f'viaIR := {"true" if settings.get("viaIR") else "false"}',
+               f'optimizerRuns := {"none" if runs is None else f"some {runs}"}']
     bytecode_hash = settings.get('metadata', {}).get('bytecodeHash')
     if bytecode_hash is not None:
         fields.append(f'bytecodeHash := {json.dumps(bytecode_hash)}')
@@ -204,7 +240,7 @@ def import_command(name, repository, config, entry, contract, signatures):
     """One `solidity_import` command over the pinned checkout with the config's settings."""
     roots = '\n'.join('  function ' + signature for signature in signatures)
     return (f'solidity_import {name} from {json.dumps(str(repository))} entry {json.dumps(entry)}\n'
-            f'  using {import_options(config["settings"])}\n  contract {contract}\n{roots}')
+            f'  using {import_options(config["settings"], config.get("solc"))}\n  contract {contract}\n{roots}')
 
 
 RUNNER = '''Compiler.CompilationModel.SolidityImport.SequenceRunner.run
@@ -212,6 +248,8 @@ RUNNER = '''Compiler.CompilationModel.SolidityImport.SequenceRunner.run
 RESPONDERS = '''
         (configure := Compiler.CompilationModel.SolidityImport.ModelResponders.configure
           Compiler.CompilationModel.SolidityImport.Differential.oracle [{models}])'''
+PRECOMPILE_RESPONDER = '''
+        (configure := Compiler.CompilationModel.SolidityImport.PrecompileResponderMocks.configure)'''
 
 
 def driver_source(repository, config, mutant=None):
@@ -221,6 +259,7 @@ def driver_source(repository, config, mutant=None):
     if mutant not in (None, *MUTANTS):
         raise HarnessError(f'unknown pinned-sequence mutant: {mutant}')
     dependencies = config.get('dependencies', [])
+    precompiles = config.get('precompiles', [])
     imports = [import_command('tested', repository, config, config['entry'], config['contract'],
                               config['signatures'])]
     imports += [import_command(f'dependency{index}', repository, config, row['entry'],
@@ -231,6 +270,9 @@ def driver_source(repository, config, mutant=None):
         header = 'import Compiler.SolidityImport.ModelResponders\n'
         runner += RESPONDERS.format(models=', '.join(
             f'dependency{index}.model' for index in range(len(dependencies))))
+    elif precompiles:
+        header = 'import Compiler.SolidityImport.PrecompileResponderMocks\n'
+        runner += PRECOMPILE_RESPONDER
     definition = 'def model : CompilationModel := tested.model'
     if mutant == 'drop-events':
         definition = '''def model : CompilationModel :=
@@ -291,16 +333,23 @@ def storage_slot(layout, row, addresses):
         raise HarnessError(f'{row["label"]}: mapping keys must be a list')
     for key in keys:
         entry = layout['types'][ty]
-        if entry.get('encoding') != 'mapping':
+        if entry.get('encoding') == 'mapping':
+            key_type = layout['types'][entry['key']]['label']
+            if key_type not in WORD_TYPES:
+                raise HarnessError(f'{row["label"]}: unsupported mapping key type {key_type}')
+            value = resolve_value(key, key_type, addresses)
+            payload = encode([key_type], [value])
+            slot, ty = int.from_bytes(keccak(payload + slot.to_bytes(32, 'big')), 'big'), entry['value']
+        elif 'members' in entry:
+            member = [m for m in entry['members'] if m['label'] == key]
+            if len(member) != 1 or member[0]['offset'] != 0:
+                raise HarnessError(f'{row["label"]}: unexpected struct member {key}')
+            slot += int(member[0]['slot'])
+            ty = member[0]['type']
+        else:
             raise HarnessError(f'{row["label"]}: more keys than mapping levels')
-        key_type = layout['types'][entry['key']]['label']
-        if key_type not in WORD_TYPES:
-            raise HarnessError(f'{row["label"]}: unsupported mapping key type {key_type}')
-        value = resolve_value(key, key_type, addresses)
-        payload = encode([key_type], [value])
-        slot, ty = int.from_bytes(keccak(payload + slot.to_bytes(32, 'big')), 'big'), entry['value']
     if keys and (layout['types'][ty].get('encoding') != 'inplace'
-                 or layout['types'][ty]['numberOfBytes'] != '32'):
+                 or not 1 <= int(layout['types'][ty]['numberOfBytes']) <= 32):
         raise HarnessError(f'{row["label"]}: mapping entry is not one full word')
     return slot
 
@@ -329,17 +378,25 @@ def load_config(path):
                 'initialStorage', 'prefix', 'arguments'}
     if not required <= config.keys():
         raise HarnessError(f'incomplete pinned-sequence configuration: {sorted(required - config.keys())}')
-    unknown = set(config) - required - {'constructorArgs', 'dependencies'}
+    unknown = set(config) - required - {'constructorArgs', 'dependencies', 'precompiles', 'solc'}
     if unknown:
         raise HarnessError(f'unknown pinned-sequence configuration keys: {sorted(unknown)}')
-    if config['settings'].get('evmVersion', 'osaka') != 'osaka':
-        raise HarnessError('only the osaka evmVersion is supported')
+    if config['settings'].get('evmVersion', 'osaka') not in EVM_VERSIONS:
+        raise HarnessError(f'unsupported evmVersion: expected one of {list(EVM_VERSIONS)}')
+    if 'solc' in config and (not isinstance(config['solc'], str) or not config['solc']):
+        raise HarnessError('solc must be a nonempty pinned compiler version string')
+    precompiles = config.setdefault('precompiles', [])
+    if (not isinstance(precompiles, list) or len(set(precompiles)) != len(precompiles)
+            or any(name not in PRECOMPILES for name in precompiles)):
+        raise HarnessError(f'precompiles must be distinct names from {list(PRECOMPILES)}')
     for index, row in enumerate(config['prefix']):
         if row.get('expect', 'ok') not in ('ok', 'revert'):
             raise HarnessError(f'prefix step {index}: expect must be "ok" or "revert"')
     config['project'] = (path.parent / config['project']).resolve()
     config.setdefault('constructorArgs', [])
     config.setdefault('dependencies', [])
+    if config['dependencies'] and precompiles:
+        raise HarnessError('dependencies and precompiles cannot be combined yet')
     for index, row in enumerate(config['dependencies']):
         if not isinstance(row, dict) or set(row) != DEPENDENCY_KEYS:
             raise HarnessError(f'dependency {index}: keys must be exactly {sorted(DEPENDENCY_KEYS)}')
@@ -364,6 +421,7 @@ def constructor_arguments(abi, values, addresses, name):
 def compile_routes(config, sources, output, mutant):
     """Compile the pinned sources and the Verity model; return route artifacts."""
     repository = config['project']
+    _, reference_solc, _ = source_solc(config)
     settings = {**config['settings'], 'outputSelection': {'*': {
         '*': ['abi', 'evm.bytecode.object', 'evm.methodIdentifiers', 'storageLayout',
               'evm.deployedBytecode.immutableReferences'], '': ['ast']}}}
@@ -371,7 +429,7 @@ def compile_routes(config, sources, output, mutant):
     entries = {config['entry'], *(row['entry'] for row in config['dependencies'])}
     contracts = solc_compile({'language': 'Solidity',
         'sources': {name: sources[name] for name in sorted(entries)}, 'settings': settings},
-        repository, output / 'source-solc')
+        repository, output / 'source-solc', solc=reference_solc)
     entry = contracts['contracts'][config['entry']][config['contract']]
     dependencies = [contracts['contracts'][row['entry']][row['contract']]
                     for row in config['dependencies']]
@@ -386,7 +444,7 @@ def compile_routes(config, sources, output, mutant):
     optimizer = config['settings'].get('optimizer', {'enabled': False})
     generated = solc_compile({'language': 'Yul',
         'sources': {'Model.yul': {'content': (output / 'model.yul').read_text()}},
-        'settings': {'evmVersion': config['settings'].get('evmVersion', 'osaka'),
+        'settings': {'evmVersion': 'osaka',
                      'optimizer': optimizer,
                      'outputSelection': {'*': {'*': ['evm.bytecode.object']}}}},
         output, output / 'model-solc')['contracts']['Model.yul']
@@ -475,13 +533,22 @@ def probe_deployment(directory, deployments, initial):
     return runtimes
 
 
-def compiler_checksum():
+def compiler_checksum(version='0.8.34', binary=SOLC):
     host = {'Linux': 'linux-amd64', 'Darwin': 'macosx-amd64'}.get(platform.system())
     manifest = json.loads((ROOT / 'scripts/solidity_import_corpus/manifest.json').read_text())
-    digest = hashlib.sha256(SOLC.read_bytes()).hexdigest()
-    if host is None or digest != manifest['compilers']['0.8.34'][host]['sha256']:
+    digest = hashlib.sha256(Path(binary).read_bytes()).hexdigest()
+    entry = manifest['compilers'].get(version, {}).get(host) if host is not None else None
+    if entry is None or digest != entry['sha256']:
         raise HarnessError('source compiler checksum differs from pinned corpus')
     return digest
+
+
+def source_solc(config):
+    """Resolve and verify the pinned source compiler (and default model compiler)."""
+    compiler_checksum()
+    selected, path = source_compiler(config)
+    digest = compiler_checksum(selected.split('+', 1)[0], path)
+    return selected, path, digest
 
 
 def check_prefix_expectations(prefix, source_rows):
@@ -547,6 +614,7 @@ def campaign(config_path, output, count, seed, shrink_attempts, mutant=None):
     sources, files = pinned_sources(config['project'], config['revision'], config['entry'])
     if any(row['entry'] not in sources for row in config['dependencies']):
         raise HarnessError('pinned dependency source is absent')
+    selected_solc, _, source_digest = source_solc(config)
     digest = compiler_checksum()
     entry, dependencies, driver, compiled, immutable_names = compile_routes(
         config, sources, output, mutant)
@@ -562,6 +630,9 @@ def campaign(config_path, output, count, seed, shrink_attempts, mutant=None):
             'program': 'imported-model-static-v1', 'gas': str(RESPONDER_GAS),
             'accounts': [str(int(account, 16)) for account, _ in world['dependencyCode']]},
             'account_code': world['dependencyCode']}
+    elif config['precompiles']:
+        responders = {'byte_call_environment': {
+            'program': 'ecrecover-precompile-v1', 'gas': str(RESPONDER_GAS)}}
     adapters = {
         'source': EVM(output / 'A', world['source'], initial, expected_code=world['sourceCode']),
         'model': Denote(output / 'B', driver, address, initial, identity=identity,
@@ -584,7 +655,8 @@ def campaign(config_path, output, count, seed, shrink_attempts, mutant=None):
         'constructorWorld': 'storage-changes-checked; model-route-immutables-copied-from-source',
         'addresses': world['addresses'],
         'immutables': world['immutables'], 'initialStorage': initial,
-        'compilerSha256': digest, 'implementation': identity.manifest,
+        'compilerSha256': digest, 'sourceCompiler': selected_solc,
+        'sourceCompilerSha256': source_digest, 'implementation': identity.manifest,
         'sourceSha256': {name: hashlib.sha256(row['content'].encode()).hexdigest()
                          for name, row in sources.items()}})
     if result['divergences']:

@@ -110,12 +110,18 @@ and revision drift are rejected before and after execution. All routes start
 from the same explicit storage world. The source route runs the source
 constructor with the configured `constructorArgs`; a probe deployment requires
 every storage word a constructor changes to equal the configured initial storage
-of its account (initial rows may also name word-valued mapping entries by
-`keys`; a write that leaves a word unchanged is not traced, and the configured
-world is set after deployment on every route), and rejects a constructor that
-changes any other account (storage, including a word set to zero, code, nonce
-or balance), except the deployer's nonce and balance and the fee recipient's
-balance. The tested contract's
+of its account (initial rows may also name mapping entries and struct-member
+mapping paths by `keys`; a write that leaves a word unchanged is not traced, and
+the configured world is set after deployment on every route), and rejects a
+constructor that changes any other account (storage, including a word set to
+zero, code, nonce or balance), except the deployer's nonce and balance and the
+fee recipient's balance. A configuration may also pin a non-default corpus `solc`
+release (with `osaka` or `cancun` `evmVersion`; the compiled model Yul still
+targets `osaka` with the default `0.8.34` compiler), pass fixed `bytes1`..`bytes32`
+or dynamic `bytes` arguments, or enable `precompiles: ["ecrecover"]` so the model
+route answers `STATICCALL`s to `address(1)` through `PrecompileResponderMocks`
+(`ecrecover-precompile-v1`, fail-closed outside `address(1)`). The tested
+contract's
 immutables are read back from its deployed runtime (`immutableReferences`) and
 installed by name on the model route; those the model binds to constructor
 arguments are passed in order to the compiled model's synthesized constructor,
