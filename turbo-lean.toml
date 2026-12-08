@@ -113,3 +113,30 @@ trust = [
   # Components `include_str` their git-tracked `widget/js/*.js` of the pinned checkout.
   "ProofWidgets.*",
 ]
+
+[cache]
+auto_pull = true
+repo = "lfglabs-dev/verity"
+tag = "turbo-lean-cache"
+
+[verify]
+max_mechanical_net_loc = 400
+max_mechanical_files = 12
+protected_paths = [
+  ".github/**",
+  "CODEOWNERS",
+  ".github/CODEOWNERS",
+  "turbo-lean.toml",
+  "lakefile.lean",
+  "lean-toolchain",
+  "lake-manifest.json",
+  "docs/AXIOMS.md",
+  "docs/TRUST_ASSUMPTIONS.md",
+  "Verity/Core.lean",
+  "Verity/Specs/**",
+  "Contracts/**/Spec.lean",
+  "Contracts/Specs.lean",
+  "Compiler/IR.lean",
+  "Compiler/Codegen.lean",
+  "scripts/**",
+]

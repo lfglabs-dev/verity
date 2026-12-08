@@ -26,3 +26,20 @@ Compiler/Codegen.lean @Th0rgal
 # CI pipeline — governs what gets checked
 .github/workflows/ @Th0rgal
 scripts/ @Th0rgal
+
+# --- Protected TCB, Specification & CI Governance ---
+/.github/CODEOWNERS                        @Th0rgal
+/.github/*                                 @Th0rgal
+/turbo-lean.toml                           @Th0rgal
+/lakefile.lean                             @Th0rgal
+/lean-toolchain                            @Th0rgal
+/lake-manifest.json                        @Th0rgal
+/docs/AXIOMS.md                            @Th0rgal
+/docs/TRUST_ASSUMPTIONS.md                 @Th0rgal
+/Verity/Core.lean                          @Th0rgal
+/Verity/Specs/*                            @Th0rgal
+/Contracts/*/Spec.lean                     @Th0rgal
+/Contracts/Specs.lean                      @Th0rgal
+/Compiler/IR.lean                          @Th0rgal
+/Compiler/Codegen.lean                     @Th0rgal
+/scripts/*                                 @Th0rgal

@@ -80,3 +80,14 @@ Verity uses `turbo-lean` for incremental Lean 4 theorem sharding and shares tool
 - **[`Th0rgal/lean-ledger-bitcoin`](https://github.com/Th0rgal/lean-ledger-bitcoin)** — Verified Bitcoin protocol and Ledger hardware-wallet logic in Lean 4.
 - **[`Th0rgal/leanvm-xmss-lean4`](https://github.com/Th0rgal/leanvm-xmss-lean4)** — Lean 4 formalization and native implementation of LeanVM / XMSS post-quantum signatures.
 - **[`Th0rgal/folio-photos`](https://github.com/Th0rgal/folio-photos)** — Native local-first photo library and viewer built on the verified Lean 4 stack.
+
+<!-- thin-repo-kit:contributing -->
+## Contributing
+
+Pull requests are mechanically triaged into `tier:docs-only`, `tier:mechanical-only` (fast-tracked), and `tier:spec-or-tcb-delta` (30-second Spec Brief + `CODEOWNERS` review):
+
+```bash
+turbo-lean cache pull && turbo-lean pr-verify
+```
+
+See [**`CONTRIBUTING.md`**](CONTRIBUTING.md) for the PR lanes & rules, and [**`ROADMAP.md`**](ROADMAP.md) for active tracks to avoid overlapping and self-contained targets ready to grab.
