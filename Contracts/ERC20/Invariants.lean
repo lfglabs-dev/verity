@@ -187,8 +187,7 @@ theorem transferFrom_preserves_wellFormedERC20State
     wf_bind (wf_getMapping _ _) fun _ =>
     wf_bind (wf_require _ _) fun _ => ?_
   split
-  · refine wf_bind (wf_pure ()) fun _ => ?_
-    split
+  · split
     · exact wf_pure ()
     · exact wf_setMapping2 _ _ _ _
   · refine wf_bind (wf_getMapping _ _) fun _ =>

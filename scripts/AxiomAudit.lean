@@ -375,11 +375,21 @@ def isAuditedProjectConstant (env : Environment) (projectPrefixes : Array Name) 
   let pfxSet := allPfxs.foldl (init := ({} : Std.HashSet Name)) (·.insert ·)
   isAuditedProjectConstantNormalized env pfxSet rootSet rootStrSet c
 
+/-- Since Lean 4.36 the elaborator gives every inductive `I` with several constructors a
+`I.ctorIdx` implemented by the core-generated `I.ctorIdx._impl` (the runtime object tag, which is
+the constructor index). That `@[implemented_by]` is produced by Lean, not written by the
+project, so it is not a project compiler override. Only this exact pair is recognized. -/
+def isCoreGeneratedCtorIdxOverride (env : Environment) (c : Name) : Bool :=
+  match c, Lean.Compiler.getImplementedBy? env c with
+  | .str ind "ctorIdx", some impl =>
+    impl == Name.mkStr c "_impl" && (env.find? ind matches some (.inductInfo _))
+  | _, _ => false
+
 /-- Return any compiler-override tags (`@[implemented_by]`, `@[extern]`, `@[csimp]`) attached
 to `c` in `env`. -/
 def projectCompilerOverrideTags (env : Environment) (c : Name) : Array String := Id.run do
   let mut tags : Array String := #[]
-  if (Lean.Compiler.getImplementedBy? env c).isSome then
+  if (Lean.Compiler.getImplementedBy? env c).isSome && !isCoreGeneratedCtorIdxOverride env c then
     tags := tags.push "@[implemented_by]"
   if Lean.isExtern env c then
     tags := tags.push "@[extern]"

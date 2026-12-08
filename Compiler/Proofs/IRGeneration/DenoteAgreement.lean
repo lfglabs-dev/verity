@@ -35,7 +35,7 @@ def sourceOracle : DenoteOracle :=
 theorem sourceOracle_eq_denoteOracle : sourceOracle = SourceSemantics.denoteOracle := rfl
 
 /-- The state conversion is field-for-field (the two structures coincide). -/
-def toRuntimeState (s : DenoteState) : SourceSemantics.RuntimeState :=
+@[reducible] def toRuntimeState (s : DenoteState) : SourceSemantics.RuntimeState :=
   { world := s.world, immutable := s.immutable, bindings := s.bindings, selector := s.selector,
     externalCallOracle := fun n =>
       ⟨s.externalCallSucceeded n, s.externalCallReturnValues n, s.externalCallPostWorld n,
@@ -677,6 +677,8 @@ macro "denote_stmt_arm" : tactic =>
              writeFixedUint128ArrayElementSlots_eq,
              SourceSemantics.eventFromResolvedArgs?,
              SourceSemantics.eventScratchWorldAfterEmit?]
+         -- Lean 4.36's `split` leaves `if packedBitsValid p = true then …` unsplit.
+         | (by_cases hpb : CompilationModel.packedBitsValid ‹PackedBits› = true <;> simp_all)
          | (simp_all only [Option.bind_eq_some_iff]; aesop)))
 
 end StatementTactics

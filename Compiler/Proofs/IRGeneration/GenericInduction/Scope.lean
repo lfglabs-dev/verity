@@ -816,7 +816,7 @@ private theorem exprBoundNamesInScope_ite_of_validate {cond thenVal elseVal : Ex
   simp only [validateScopedExprIdentifiers] at hvalidate
   split at hvalidate
   · cases hvalidate
-  · exact exprBoundNamesInScope_of_triple_ok (except_bind_ok_inv hvalidate).2 ihA ihB ihC
+  · exact exprBoundNamesInScope_of_triple_ok hvalidate ihA ihB ihC
       (by simp [FunctionBody.exprBoundNames])
 
 /-- Validated core expressions only mention in-scope names. Leaves and the
@@ -901,7 +901,7 @@ private theorem validateScopedStmtIdentifiers_assignVar_ok_inv {name : String} {
   simp only [validateScopedStmtIdentifiers] at h
   split at h
   · cases h
-  · exact except_bind_pure_ok_inv (except_bind_ok_inv h).2
+  · exact except_bind_pure_ok_inv h
 
 private theorem validateScopedStmtIdentifiers_setImmutable_ok_inv {name : String}
     {value : Expr} {next : List String}
@@ -913,7 +913,7 @@ private theorem validateScopedStmtIdentifiers_setImmutable_ok_inv {name : String
   simp only at h
   split at h
   · split at h
-    · exact except_bind_pure_ok_inv (except_bind_ok_inv h).2
+    · exact except_bind_pure_ok_inv h
     · cases h
   · cases h
 

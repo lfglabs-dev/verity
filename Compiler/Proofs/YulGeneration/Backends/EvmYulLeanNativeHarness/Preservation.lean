@@ -630,7 +630,7 @@ theorem nativeSwitchMatchedFlag_of_revived_body_final
       cases jump <;>
         simp [EvmYul.Yul.State.revive, GetElem?.getElem!, decidableGetElem?,
           GetElem.getElem, EvmYul.Yul.State.lookup!, EvmYul.Yul.State.store]
-          at hRevive ⊢
+          at hRevive ⊢ <;> rfl
   exact hRawRevived.trans (hPreserves fuel initial final hInitial hExec)
 
 /-- `_revived` `.Block` constructor wrapper — mirrors the OLD-form
@@ -9202,7 +9202,7 @@ theorem exec_if_lt_calldatasize_take_markedPrefix_lt_revert_fuel
       k hSize' hKSize hLt' using 1 ;
     simp [nativeSwitchStoreMarkedPrefixStateForId,
       nativeSwitchStorePrefixStateForId, nativeSwitchStoreInitialState,
-      EvmYul.Yul.State.insert] ; rfl
+      EvmYul.Yul.State.insert]
 
 /-- Payable switch-case prefix (no-op label, passing calldata guard) at any
 `Ok`-shaped state reduces to the lowered user body. -/
