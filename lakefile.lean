@@ -4,9 +4,9 @@ open Lake DSL
 package «verity» where
   version := v!"1.0.0"
 
--- Pinned at the merge of the Yul revert-data fixes and their tests (lfglabs-dev/EVMYulLean#13-#15).
+-- Pinned at the Lean 4.36.0 / Mathlib v4.36.0 upgrade of EVMYulLean.
 require evmyul from git
-  "https://github.com/lfglabs-dev/EVMYulLean.git"@"89cfc376f49f2b460c158cc8386d775ff93b4ca2"
+  "https://github.com/lfglabs-dev/EVMYulLean.git"@"2795dd1a0265bc7e838b8d3964fd14ae2d6fd550"
 
 @[default_target]
 lean_lib «Verity» where

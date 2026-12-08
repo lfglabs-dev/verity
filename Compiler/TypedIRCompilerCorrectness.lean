@@ -1823,7 +1823,7 @@ theorem compile_letCaller_letStorageAddr_reqEq_letMappingUint_reqEqLit_reqLt_set
       · have hNat : bound % Verity.Core.Uint256.modulus ≤ (init.vars.uint256 0).val :=
           Nat.not_lt.mp (by simpa [Verity.Core.Uint256.lt_def, Verity.Core.Uint256.val_ofNat] using hEq3)
         simp [letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState,
-            evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq1, hEq2, hEq3, hNat, TVars.set, TVars.get]
+            evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq1, hEq2, hEq3, Nat.not_lt.mpr hNat, TVars.set, TVars.get]
     · simp [letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState,
           evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq1, hEq2, TVars.set, TVars.get]
   · simp [letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState,
@@ -2309,7 +2309,7 @@ theorem compile_require_lt_literals_semantics
     simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hLt, hNat]
   · have hNat : m % Verity.Core.Uint256.modulus ≤ n % Verity.Core.Uint256.modulus := by
       exact Nat.not_lt.mp (by simpa [Verity.Core.Uint256.lt_def] using hLt)
-    simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hLt, hNat]
+    simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hLt, Nat.not_lt.mpr hNat]
 
 /-- Semantic-preservation theorem for a broader supported require subset:
 compiling and running `require (gt (literal n) (literal m)) message`
@@ -2326,7 +2326,7 @@ theorem compile_require_gt_literals_semantics
     simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hGt, hNat]
   · have hNat : n % Verity.Core.Uint256.modulus ≤ m % Verity.Core.Uint256.modulus := by
       exact Nat.not_lt.mp (by simpa [Verity.Core.Uint256.lt_def] using hGt)
-    simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hGt, hNat]
+    simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hGt, Nat.not_lt.mpr hNat]
 
 /-- Semantic-preservation theorem for a broader supported require subset:
 compiling and running `require (ge (literal n) (literal m)) message`
@@ -2379,7 +2379,7 @@ theorem compile_require_and_eq_lt_literals_semantics
       simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, hLtNat]
     · have hLtNat : q % Verity.Core.Uint256.modulus ≤ p % Verity.Core.Uint256.modulus := by
         exact Nat.not_lt.mp (by simpa [Verity.Core.Uint256.lt_def] using hLt)
-      simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, hLtNat]
+      simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, Nat.not_lt.mpr hLtNat]
   · simp_tir_eval; simp [hEq]
 
 /-- Semantic-preservation theorem for a broader supported require subset:
@@ -2400,7 +2400,7 @@ theorem compile_require_or_eq_lt_literals_semantics
       simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, hLtNat]
     · have hLtNat : q % Verity.Core.Uint256.modulus ≤ p % Verity.Core.Uint256.modulus := by
         exact Nat.not_lt.mp (by simpa [Verity.Core.Uint256.lt_def] using hLt)
-      simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, hLtNat]
+      simp [evalTStmtsFuel, evalTStmtFuel, evalTExpr, hEq, hLt, Nat.not_lt.mpr hLtNat]
 
 /-- Generalized semantic-preservation theorem for single-guard `require` over
 supported binary literal guards (`eq`, `notEq`, `lt`, `gt`, `ge`, `le`). -/

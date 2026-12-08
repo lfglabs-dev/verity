@@ -629,7 +629,7 @@ theorem compilerProofCoveredWithLayer3RevertGuard_unsafeYul_memoryguard
     compilerProofCoveredWithLayer3RevertGuard true allowed
       (stmtSurfaceMask (.unsafeYul fragment)) = true := by
   simp only [compilerProofCoveredWithLayer3RevertGuard, stmtSurfaceMask, maskSubset]
-  exact maskSubset_mono (by decide : ((bitInlineYul &&& layer3RevertGuardMask) == bitInlineYul) = true)
+  exact maskSubset_mono (by decide +kernel : ((bitInlineYul &&& layer3RevertGuardMask) == bitInlineYul) = true)
     (maskSubset_union_right layer3RevertGuardMask allowed)
 
 /-- **Layer II Corollary 4 (`compilerProofCoveredWithLayer3RevertGuard_revertError`)**:

@@ -198,7 +198,11 @@ private theorem slt_int256_eq_sltBool (a b : Nat)
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
     Verity.Core.Int256.signBit, Verity.Core.Int256.modulus,
     Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  split_ifs <;> simp_all [EvmYul.UInt256.size, Int.ofNat_eq_natCast] <;> omega
+  -- Lean 4.36's `split_ifs` no longer splits the nested sign-bit conditions: normalize
+  -- them to `2 ^ 255 ≤ _`, then case on the three atoms.
+  simp only [BitVec.toNat_ofFin, ← Nat.not_le (a := 2 ^ 255)]
+  by_cases hA : 2 ^ 255 ≤ a <;> by_cases hB : 2 ^ 255 ≤ b <;> by_cases hab : a < b <;>
+    simp_all [-not_lt, -Nat.not_lt, -not_le, -Nat.not_le] <;> omega
 
 @[simp] theorem evalPureBuiltinViaEvmYulLean_slt_native (a b : Nat) :
     evalPureBuiltinViaEvmYulLean "slt" [a, b] =
@@ -263,7 +267,11 @@ private theorem sgt_int256_eq_sgtBool (a b : Nat)
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
     Verity.Core.Int256.signBit, Verity.Core.Int256.modulus,
     Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  split_ifs <;> simp_all [EvmYul.UInt256.size, Int.ofNat_eq_natCast] <;> omega
+  -- Lean 4.36's `split_ifs` no longer splits the nested sign-bit conditions: normalize
+  -- them to `2 ^ 255 ≤ _`, then case on the three atoms.
+  simp only [BitVec.toNat_ofFin, ← Nat.not_le (a := 2 ^ 255)]
+  by_cases hA : 2 ^ 255 ≤ a <;> by_cases hB : 2 ^ 255 ≤ b <;> by_cases hab : a < b <;>
+    simp_all [-not_lt, -Nat.not_lt, -not_le, -Nat.not_le] <;> omega
 
 @[simp] theorem evalPureBuiltinViaEvmYulLean_sgt_native (a b : Nat) :
     evalPureBuiltinViaEvmYulLean "sgt" [a, b] =

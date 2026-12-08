@@ -1158,15 +1158,14 @@ private theorem compileExpr_structMember_bridged
   simp only [compileExpr, compileExprWithInternals] at hOk
   split at hOk
   · cases hOk
-  · simp only [pure_bind] at hOk
-    split at hOk
+  split at hOk
+  · simp at hOk
+  · split at hOk
     · simp at hOk
-    · split at hOk
-      · simp at hOk
-      · rename_i member hMember
-        cases hPacked : member.packed <;> simp only [hPacked] at hOk
-        · exact bridged_of_mappingSlotRead_ok ih hOk
-        · exact bridged_of_packedMappingSlotRead_ok ih hOk
+    · rename_i member hMember
+      cases hPacked : member.packed <;> simp only [hPacked] at hOk
+      · exact bridged_of_mappingSlotRead_ok ih hOk
+      · exact bridged_of_packedMappingSlotRead_ok ih hOk
 
 /-- Double-mapping struct-member reads compile to bridged (possibly packed)
     loads over nested `mappingSlot`s. -/

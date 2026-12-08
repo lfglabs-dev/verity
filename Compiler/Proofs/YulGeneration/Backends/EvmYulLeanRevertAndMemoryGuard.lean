@@ -99,7 +99,7 @@ theorem customErrorRevertSlice_isWellFormed
     (customErrorRevertSlice offset selector argWords).isWellFormed = true := by
   simp [RevertPayloadSlice.isWellFormed, customErrorRevertSlice,
     RevertPayloadSlice.expectedSize]
-  omega
+  exact decide_eq_true (by omega)
 
 /-- Canonical Solidity free-memory-pointer initial base (`0x80 = 128`). -/
 def solidityFreePointerInit : Nat := 0x80
