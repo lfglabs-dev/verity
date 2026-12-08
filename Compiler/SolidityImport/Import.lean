@@ -18578,7 +18578,8 @@ private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Ar
       failAt success "low-level call success must be bound to a bool local"
   let base ← mField member "expression"
   for operand in #[base, dataNode] do
-    if statefulCallIn operand (← get) || assignmentIn operand then
+    if statefulCallIn operand (← get) || assignmentIn operand ||
+        memoryWriteIn operand (← get) then
       failAt operand "low-level call operands require explicit evaluation-order support"
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
