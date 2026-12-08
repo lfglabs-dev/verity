@@ -202,6 +202,11 @@ class Dependencies(unittest.TestCase):
         with self.assertRaisesRegex(HarnessError, 'must share the settings'):
             corpus.corpus_sequences(self.mutated(settings))
 
+        def solc_mismatch(project, sequence):
+            sequence['solc'] = '0.8.28+commit.7893614a'
+        with self.assertRaisesRegex(HarnessError, 'must share the settings'):
+            corpus.corpus_sequences(self.mutated(solc_mismatch))
+
         def extra(project, sequence):
             sequence['dependencies'][0]['entry'] = 'x.sol'
         with self.assertRaisesRegex(HarnessError, 'dependency keys'):
@@ -319,6 +324,56 @@ class DeploymentWorld(unittest.TestCase):
             instrument.storage_slot(layout, {'label': 'balances', 'keys': [holder, holder]}, {})
         with self.assertRaisesRegex(HarnessError, 'unknown deployed address'):
             instrument.storage_slot(layout, {'label': 'balances', 'keys': ['dependency:0']}, {})
+
+    def test_struct_member_mapping_slot(self):
+        layout = {
+            'storage': [{'label': '_roles', 'slot': '5', 'offset': 0, 'type': 'm_roles'}],
+            'types': {
+                'm_roles': {'encoding': 'mapping', 'key': 'b32', 'value': 's_role'},
+                'b32': {'encoding': 'inplace', 'label': 'bytes32', 'numberOfBytes': '32'},
+                's_role': {'encoding': 'inplace', 'numberOfBytes': '64', 'members': [
+                    {'label': 'hasRole', 'slot': '0', 'offset': 0, 'type': 'm_addr_bool'},
+                    {'label': 'adminRole', 'slot': '1', 'offset': 0, 'type': 'b32'},
+                ]},
+                'm_addr_bool': {'encoding': 'mapping', 'key': 'addr', 'value': 'bool'},
+                'addr': {'encoding': 'inplace', 'label': 'address', 'numberOfBytes': '20'},
+                'bool': {'encoding': 'inplace', 'label': 'bool', 'numberOfBytes': '1'},
+            },
+        }
+        role = '0x' + 'aa' * 32
+        member = '0x' + '12' * 20
+        slot = instrument.storage_slot(layout, {'label': '_roles', 'keys': [role, 'hasRole', member]}, {})
+        outer = instrument.keccak(bytes.fromhex('aa' * 32) + (5).to_bytes(32, 'big'))
+        expected = instrument.keccak(bytes(12) + bytes.fromhex('12' * 20) + outer)
+        self.assertEqual(slot, int.from_bytes(expected, 'big'))
+        admin_slot = instrument.storage_slot(layout, {'label': '_roles', 'keys': [role, 'adminRole']}, {})
+        self.assertEqual(admin_slot, int.from_bytes(outer, 'big') + 1)
+        with self.assertRaisesRegex(HarnessError, 'unexpected struct member'):
+            instrument.storage_slot(layout, {'label': '_roles', 'keys': [role, 'missing']}, {})
+
+    def test_optional_solc_in_import_options(self):
+        opts = instrument.import_options({'evmVersion': 'cancun', 'viaIR': False,
+                                          'optimizer': {'enabled': True, 'runs': 44444444},
+                                          'metadata': {'bytecodeHash': 'none'}},
+                                         solc='0.8.28+commit.7893614a')
+        self.assertIn('solc := "0.8.28+commit.7893614a"', opts)
+        self.assertIn('evmVersion := "cancun"', opts)
+        self.assertIn('viaIR := false', opts)
+
+    def test_precompiles_driver_and_validation(self):
+        project, sequence = next((p, s) for p, s in corpus.corpus_sequences(manifest())
+                                 if s.get('precompiles'))
+        with tempfile.TemporaryDirectory() as temp:
+            path = corpus.materialize(project, sequence, temp, Path(temp))
+            config = instrument.load_config(path)
+            driver = instrument.driver_source(Path(temp), config)
+            self.assertIn('import Compiler.SolidityImport.PrecompileResponderMocks\n', driver)
+            self.assertIn('PrecompileResponderMocks.configure', driver)
+            bad = copy.deepcopy(sequence)
+            bad['precompiles'] = ['sha256']
+            bad_path = corpus.materialize(project, bad, temp, Path(temp))
+            with self.assertRaisesRegex(HarnessError, 'precompiles must be distinct'):
+                instrument.load_config(bad_path)
 
     def test_deployed_immutables_are_read_back_consistently(self):
         code = '0x' + '00' * 4 + (7).to_bytes(32, 'big').hex() + (7).to_bytes(32, 'big').hex()
