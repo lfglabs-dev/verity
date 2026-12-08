@@ -142,6 +142,21 @@ structure FixedMemArray where
   modelElementType : ParamType
   abiKind : SolidityAbi.ScalarKind
 
+/-- Root ABI decode bindings for a `T[][] memory` root parameter. -/
+structure NestedMemArrayRootDecode where
+  offsetBinding : String
+  headerBinding : String
+  dataBinding : String
+  nextFreeBinding : String
+  rowIndexBinding : String
+  rowOffsetBinding : String
+  rowHeaderBinding : String
+  rowLengthBinding : String
+  rowDataBinding : String
+  rowMemoryBinding : String
+  rowNextFreeBinding : String
+  elemPrefix : String
+
 /-- A nested memory array `T[][] memory` (scalar `T`): mutable bindings holding
 the outer pointer and its length. Each element is the pointer of a `T[]
 memory` array; `new T[][](k)` points every element at the zero-length array
@@ -152,6 +167,7 @@ structure NestedMemArray where
   elementType : String
   modelElementType : ParamType
   abiKind : SolidityAbi.ScalarKind
+  rootDecode : Option NestedMemArrayRootDecode := none
 
 structure FlatStructLocal where
   structId : Nat

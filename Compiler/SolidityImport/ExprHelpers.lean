@@ -214,6 +214,12 @@ structure BytesStructEnv where
   the named result's declaration id. On `BytesStructEnv` because `Env` is at
   Lean 4.31's small-constructor allocator limit (see `YulArenaRootState`). -/
   rootStructArrayReturn : Option (Nat × Option (List AbiSchema.Member) × Option Nat) := none
+  /-- Active single-return `T[][] memory` internal helper result (`inlineNestedArrayFn`).
+  Kept on `BytesStructEnv` so `structure Env` stays below Lean 4.31's 1024-byte limit. -/
+  nestedArrayHelperResult : Option NestedMemArray := none
+  /-- `returns (T[][] memory)` (`functionNestedArrayReturn?`): scalar element type string,
+  model element type, ABI scalar kind, and optional named result declaration id. -/
+  rootNestedArrayReturn : Option (String × ParamType × SolidityAbi.ScalarKind × Option Nat) := none
 
 /-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
 so that what it records survives the `StateT` rollback of a failed statement. -/
@@ -3928,6 +3934,7 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
     env.rootDynamicStructReturn.isSome ||
     env.rootDynamicTupleReturn.isSome ||
     env.rootStructArrayReturn.isSome ||
+    env.rootNestedArrayReturn.isSome ||
     env.rootMsgDataReturn ||
     env.rootFixedArrayReturn.isSome ||
     stmtListRequiresFreePointerInit body.toList ||
@@ -4147,12 +4154,26 @@ def fixedMemArrayType? (ty : String) :
   some (elem, pty, kind, length)
 
 /-- `T[][]` / `T[] memory[] memory` with a scalar inner element `T` accepted by
-`scalarArrayElement?`. -/
+`scalarArrayElement?` or a narrow signed integer (`int8`..`int248`). -/
 def nestedMemArrayType? (ty : String) : Option (String × ParamType × SolidityAbi.ScalarKind) := do
   -- solc spells the memory type `T[] memory[] memory`.
   let ty := ty.replace " memory" ""
   unless ty.endsWith "[][]" do none
-  scalarArrayElement? (ty.dropEnd 2).toString
+  let inner := (ty.dropEnd 2).toString
+  if let some res := scalarArrayElement? inner then
+    some res
+  else
+    let elemStr := (inner.dropEnd 2).toString
+    if elemStr.startsWith "int" && elemStr != "int" && elemStr != "int256" then
+      let width ← (elemStr.drop 3).toString.toNat?
+      if 8 ≤ width && width < 256 && width % 8 == 0 then
+        let bytes := width / 8 - 1
+        if hb : bytes < 32 then
+          let pty ← paramType elemStr
+          some (elemStr, pty, .int ⟨bytes, hb⟩)
+        else none
+      else none
+    else none
 
 def resolveEnumMembers (j : Json) (ty : String) : M (Array String) := do
   let env ← get

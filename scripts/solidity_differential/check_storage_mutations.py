@@ -835,7 +835,7 @@ MUTANTS.update({
     'import-named-helper-assembly': ('pure ((extPre ++ v.pre).push (.assignVar binding v.expr) ++ tail, result)', 'pure ((extPre ++ v.pre).push (.assignVar binding (.literal 0)) ++ tail, result)'),
     'import-named-helper-width': ('                  | .literal n => .literal (n % 2 ^ width)\n                  | _ => Expr.bitAnd v.expr (.literal (2^width-1))', '                  | _ => v.expr'),
     'import-named-helper-bool': ('    | .literal n => .literal (if n == 0 then 0 else 1)\n    | _ => Expr.logicalNot (.logicalNot v.expr)', '    | _ => v.expr'),
-    'import-named-helper-frame': ('helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }\n  pure finalResult', 'helperResult := e.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }\n  pure finalResult'),
+    'import-named-helper-frame': ('helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }\n  pure finalResult', 'helperResult := e.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }\n  pure finalResult'),
     'import-named-helper-branch': ('| "InlineAssembly" => pure (← get).helperResult.isNone', '| "InlineAssembly" => pure true'),
 })
 
@@ -1341,6 +1341,16 @@ MUTANTS.update({
         '  | _ => false',
         'private def structArrayReturnScalarKind : SolidityAbi.ScalarKind → Bool\n'
         '  | _ => true'),
+    'import-nested-memory-array-return-offset': (
+        '    [ .mstore (.add (.localVar heads) (.mul (.localVar idx) (.literal 32)))\n'
+        '        (.sub (.localVar rowDst) (.localVar heads))',
+        '    [ .mstore (.add (.localVar heads) (.mul (.localVar idx) (.literal 32)))\n'
+        '        (.sub (.localVar rowDst) (.localVar base))'),
+    'import-nested-memory-array-helper-result': (
+        '            pure (valPre ++ #[.assignVar result.pointer (.localVar value.pointer),\n'
+        '              .assignVar result.lengthBinding (.localVar value.lengthBinding)] ++ (← get).helperPost)',
+        '            pure (valPre ++ #[.assignVar result.pointer (.literal 96),\n'
+        '              .assignVar result.lengthBinding (.literal 0)] ++ (← get).helperPost)'),
     'import-while-prefix-exit-guard': (
         '      unless stmtsTargetWritesOnlyBeforeExitGo 64 envPrefix\n'
         '          (fun x => (bodyAssignedIds x).contains varId)\n'
@@ -1429,6 +1439,19 @@ def run(directory, output, name):
     if name.startswith('import-struct-array-return-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_array_return',
                 '--transactions', '96', '--seed', '3030', '--shrink-attempts', '60',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
+    if name.startswith('import-nested-memory-array-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_nested_memory_arrays',
+                '--transactions', '64', '--seed', '2622', '--shrink-attempts', '60',
                 '--output', str(output)]
         environment = dict(os.environ)
         environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')

@@ -786,6 +786,14 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             '--transactions', str(capped('check_struct_array_return', transactions, 120)),
             '--seed', str(seed),
             '--output', str(output / f'struct-array-return{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'nested-memory-arrays{suffix}', ['-m',
+            'solidity_differential.check_nested_memory_arrays', *flags,
+            '--transactions', str(capped('check_nested_memory_arrays', transactions, 64)),
+            '--seed', str(seed),
+            '--output', str(output / f'nested-memory-arrays{suffix}')]))
     for suffix, flags in (('', ['--legacy']), ('-via-ir-solc0834', ['--solc', '0.8.34']),
                           ('-via-ir', []), ('-legacy-solc0834', ['--legacy', '--solc', '0.8.34']),
                           ('-negative', ['--legacy', '--negative-control'])):

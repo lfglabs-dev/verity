@@ -208,6 +208,57 @@ def scalarArrayMemoryHead
   materializeStaticScalarArray (.localVar dataBinding) (.localVar lengthBinding)
     freePointer (.localVar nextFreeBinding) namePrefix kind rightPadMask
 
+/-- Source-compatible `T[][] memory` root parameter header checks and materialization,
+matching `solc`'s `abi_decode_t_array$_t_array$_t_<T>_$dyn_memory_ptr_$dyn_memory_ptr`.
+Matches both `via-IR` and `legacy` pipelines (`0.8.28` and `0.8.34`): eager outer and
+per-row allocation (`Panic(0x41)` on length or free-pointer overflow before payload
+truncation checks), 64-bit relative row offsets from the outer array data start,
+per-row distinct memory materialization, and canonical scalar element validation. -/
+def nestedScalarArrayMemoryHead
+    (memoryPointer offsetBinding headerBinding lengthBinding dataBinding nextFreeBinding
+      rowIndexBinding rowOffsetBinding rowHeaderBinding rowLengthBinding rowDataBinding
+      rowMemoryBinding rowNextFreeBinding elemPrefix : String)
+    (rootHeadWords headOffset : Nat) (kind : SolidityAbi.ScalarKind) (rightPadMask : Nat := 0) :
+    List Stmt :=
+  let freePointer := Expr.localVar memoryPointer
+  let allocationGuard := fun condition =>
+    Stmt.ite condition [] [.panicCode (.literal 0x41)]
+  let rowPtr := Expr.localVar rowMemoryBinding
+  [ guard (.logicalNot (.slt (.sub .calldatasize (.literal 4)) (.literal (32*rootHeadWords))))
+  , .letVar offsetBinding (.calldataload (.literal headOffset))
+  , guard (.le (.localVar offsetBinding) (.literal (2^64-1)))
+  , .letVar headerBinding (.add (.literal 4) (.localVar offsetBinding))
+  , guard (.slt (.add (.localVar headerBinding) (.literal 31)) .calldatasize)
+  , .letVar lengthBinding (.calldataload (.localVar headerBinding))
+  , allocationGuard (.le (.localVar lengthBinding) (.literal (2^64-1)))
+  , .letVar memoryPointer (.mload (.literal 64))
+  , .letVar nextFreeBinding
+      (.add freePointer (.mul (.literal 32) (.add (.localVar lengthBinding) (.literal 1))))
+  , allocationGuard (.le (.localVar nextFreeBinding) (.literal (2^64-1)))
+  , allocationGuard (.ge (.localVar nextFreeBinding) freePointer)
+  , .mstore freePointer (.localVar lengthBinding)
+  , .mstore (.literal 64) (.localVar nextFreeBinding)
+  , .letVar dataBinding (.add (.localVar headerBinding) (.literal 32))
+  , guard (.le (.add (.localVar dataBinding) (.mul (.localVar lengthBinding) (.literal 32))) .calldatasize)
+  , .forEach rowIndexBinding (.localVar lengthBinding) (
+      [ .letVar rowOffsetBinding (.calldataload (.add (.localVar dataBinding) (.mul (.localVar rowIndexBinding) (.literal 32))))
+      , guard (.le (.localVar rowOffsetBinding) (.literal (2^64-1)))
+      , .letVar rowHeaderBinding (.add (.localVar dataBinding) (.localVar rowOffsetBinding))
+      , guard (.slt (.add (.localVar rowHeaderBinding) (.literal 31)) .calldatasize)
+      , .letVar rowLengthBinding (.calldataload (.localVar rowHeaderBinding))
+      , allocationGuard (.le (.localVar rowLengthBinding) (.literal (2^64-1)))
+      , .letVar rowMemoryBinding (.mload (.literal 64))
+      , .letVar rowNextFreeBinding
+          (.add rowPtr (.mul (.literal 32) (.add (.localVar rowLengthBinding) (.literal 1))))
+      , allocationGuard (.le (.localVar rowNextFreeBinding) (.literal (2^64-1)))
+      , allocationGuard (.ge (.localVar rowNextFreeBinding) rowPtr)
+      , .letVar rowDataBinding (.add (.localVar rowHeaderBinding) (.literal 32))
+      , guard (.le (.add (.localVar rowDataBinding) (.mul (.localVar rowLengthBinding) (.literal 32))) .calldatasize)
+      ] ++
+      materializeStaticScalarArray (.localVar rowDataBinding) (.localVar rowLengthBinding)
+        rowPtr (.localVar rowNextFreeBinding) elemPrefix kind rightPadMask ++
+      [ .mstore (.add (.add freePointer (.literal 32)) (.mul (.localVar rowIndexBinding) (.literal 32))) rowPtr ]) ]
+
 /-- Source-compatible `bytes memory` / `string memory` root parameter checks as
 executable model code, matching `solc`'s `abi_decode_t_bytes_memory_ptr`. -/
 def bytesMemoryHead

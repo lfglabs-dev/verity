@@ -12850,6 +12850,11 @@ private partial def lowerRef (j : Json) : M Ref := do
         let rootId := 1000000000 + (← get).next
         modify fun e => { e with next := e.next + 1, mems := e.mems.insert rootId desc }
         pure (.mem rootId boundPre)
+      else if kind == "functionCall" && ty.endsWith " memory" && (nestedMemArrayType? ty).isSome then
+        let (valPre, arr) ← lowerNestedMemArrayValue j
+        let sid := 2 ^ 62 + (← get).next
+        modify fun e => { e with next := e.next + 1, nestedMemArrays := e.nestedMemArrays.insert sid arr }
+        pure (.nestedMemArray sid valPre)
       else
         failAt j s!"unsupported reference FunctionCall ({kind} : {ty})"
   | "Conditional" =>
@@ -20023,7 +20028,7 @@ private partial def inlineStringFn (fnId : Nat) (args : Array CallArg) (at_ : Js
   let resBuf ← lowerStringHelperStmts stmts.toList
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, yulBufCursors := saved.yulBufCursors, yulDeclaredNames := saved.yulDeclaredNames, yulCursorOnlyNames := saved.yulCursorOnlyNames, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   if rty == "string" && !resBuf.hasHeader then
     let rec ptrVars : Expr → List String
       | .localVar p => [p]
@@ -20279,33 +20284,108 @@ private partial def lowerNestedMemArrayValue (j : Json) : M (Array Stmt × Neste
       unless arr.elementType == elem do failAt j "nested memory array element type differs"
       pure (#[.letVar ptr (.localVar arr.pointer), .letVar len (.localVar arr.lengthBinding)], result)
   | "FunctionCall" =>
-      unless optStr j "kind" == some "functionCall" &&
-          (← mKind (← mField j "expression")) == "NewExpression" do
-        failAt j "nested memory array helper results are outside this slice"
-      let args ← mArr (← mField j "arguments")
-      unless args.size == 1 do failAt j "new array allocation requires a single length argument"
-      let lenArg := args[0]!
-      let lenTy ← mType lenArg
-      unless (lenTy.startsWith "uint" && (bitsOf lenTy).isSome) ||
-          (lenTy.startsWith "int_const" && !lenTy.startsWith "int_const -") do
-        failAt lenArg s!"nested memory array length must be unsigned, found {lenTy}"
-      let lenVal ← atom (← lowerConverted "uint256" lenArg)
-      let next ← fresh
-      let index ← fresh
-      modify fun e => { e with encodingMemory := true }
-      pure (lenVal.pre ++ #[
-        .letVar len lenVal.expr,
-        .ite (.le (.localVar len) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
-        .letVar ptr (.mload (.literal 64)),
-        .letVar next (.add (.localVar ptr) (.mul (.literal 32) (.add (.localVar len) (.literal 1)))),
-        .ite (.le (.localVar next) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
-        .ite (.ge (.localVar next) (.localVar ptr)) [] [.panicCode (.literal 0x41)],
-        .mstore (.localVar ptr) (.localVar len),
-        .mstore (.literal 64) (.localVar next),
-        .forEach index (.localVar len) [
-          .mstore (.add (.add (.localVar ptr) (.literal 32)) (.mul (.localVar index) (.literal 32))) (.literal 96)]],
-        result)
+      unless optStr j "kind" == some "functionCall" && !(← isAbiDecodeCall j) do
+        failAt j "unsupported nested memory array call"
+      if (← mKind (← mField j "expression")) == "NewExpression" then
+        let args ← mArr (← mField j "arguments")
+        unless args.size == 1 do failAt j "new array allocation requires a single length argument"
+        let lenArg := args[0]!
+        let lenTy ← mType lenArg
+        unless (lenTy.startsWith "uint" && (bitsOf lenTy).isSome) ||
+            (lenTy.startsWith "int_const" && !lenTy.startsWith "int_const -") do
+          failAt lenArg s!"nested memory array length must be unsigned, found {lenTy}"
+        let lenVal ← atom (← lowerConverted "uint256" lenArg)
+        let next ← fresh
+        let index ← fresh
+        modify fun e => { e with encodingMemory := true }
+        pure (lenVal.pre ++ #[
+          .letVar len lenVal.expr,
+          .ite (.le (.localVar len) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
+          .letVar ptr (.mload (.literal 64)),
+          .letVar next (.add (.localVar ptr) (.mul (.literal 32) (.add (.localVar len) (.literal 1)))),
+          .ite (.le (.localVar next) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
+          .ite (.ge (.localVar next) (.localVar ptr)) [] [.panicCode (.literal 0x41)],
+          .mstore (.localVar ptr) (.localVar len),
+          .mstore (.literal 64) (.localVar next),
+          .forEach index (.localVar len) [
+            .mstore (.add (.add (.localVar ptr) (.literal 32)) (.mul (.localVar index) (.literal 32))) (.literal 96)]],
+          result)
+      else
+        let (fnId, vals) ← resolveCallTargetAndArgs j
+        let (callPre, retArr) ← inlineNestedArrayFn fnId vals elem j
+        pure (callPre ++ #[.letVar ptr (.localVar retArr.pointer), .letVar len (.localVar retArr.lengthBinding)],
+          result)
   | _ => failAt j "unsupported nested memory array expression"
+
+/-- Inline a single-return `T[][] memory` internal helper (named or unnamed,
+with control flow / early returns). Starts with solc's zero value at `0x60` and
+returns the callee's pointer by reference (no copy). -/
+private partial def inlineNestedArrayFn (fnId : Nat) (args : Array CallArg) (expectedElemTy : String)
+    (at_ : Json) : M (Array Stmt × NestedMemArray) := do
+  if (← get).stack.contains fnId then failAt at_ s!"recursive call {fnId}"
+  let some fn := (← get).funs.find? fnId | failAt at_ s!"unresolved function {fnId}"
+  let visibility := optStr fn "visibility" |>.getD ""
+  unless visibility == "internal" || visibility == "private" || visibility == "public" do
+    failAt at_ "nested memory array helper calls require an internal, private, or public declaration"
+  let saved ← get
+  let savedYul := saved.yulNames
+  let frameFile := saved.nodeFile.find? fnId |>.getD saved.currentFile
+  let implemented := (field? fn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
+  let some body := (field? fn "body").filter (!·.isNull)
+    | failNoBody fn at_
+  unless implemented do failNoBody fn at_
+  modify fun e =>
+    { e with stack := fnId :: saved.stack, currentFile := frameFile, unchecked := e.legacyWrapping,
+             bodyAssigned := bodyAssignedIds body, zeroInitLocals := #[] }
+  let mods ← mArr (← mField fn "modifiers")
+  unless mods.isEmpty do failAt fn "modifiers on nested memory array helpers are outside this slice"
+  let params ← mArr (← mField (← mField fn "parameters") "parameters")
+  unless params.size == args.size do
+    failAt at_ s!"call arity {args.size} does not match declaration {params.size}"
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size == 1 do failAt fn "nested memory array helper must have one return parameter"
+  let r := rets[0]!
+  let some (retElemTy, elemPty, abiKind) := nestedMemArrayType? (← mType r)
+    | failAt r "nested memory array helper return must be a scalar T[][] memory"
+  unless (optStr r "storageLocation" |>.getD "default") == "memory" && retElemTy == expectedElemTy do
+    failAt r "nested memory array helper return type or location mismatch"
+  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let rname ← mStr (← mField r "name")
+  let rid ← mNat (← mField r "id")
+  let ptr ← freshFor (if rname == "" then "array" else rname)
+  let len ← fresh
+  let initPre : Array Stmt := #[.letVar ptr (.literal 96), .letVar len (.literal 0)]
+  let result : NestedMemArray :=
+    { pointer := ptr, lengthBinding := len, elementType := retElemTy, modelElementType := elemPty, abiKind }
+  modify fun e =>
+    { e with yulNames := (if rname == "" then yul else yul.erase rname),
+             yulMemoryArrays := (if rname == "" then e.yulMemoryArrays else e.yulMemoryArrays.erase rname),
+             yulMemoryStructs := (if rname == "" then e.yulMemoryStructs else e.yulMemoryStructs.erase rname),
+             helperResult := none, helperReturnId := none, multiHelperResults := none,
+             flatStructHelperResult := none, fixedArrayHelperResult := none,
+             dynArrayHelperResult := none, nestedArrayHelperResult := some result,
+             helperPost := #[], encodingMemory := true,
+             nestedMemArrays := if rname == "" then e.nestedMemArrays else e.nestedMemArrays.insert rid result }
+  noteProfiledFn fn
+  let stmts ← mArr (← mField body "statements")
+  let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure #[])
+  modify fun e =>
+    { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays,
+             yulMemoryStructs := saved.yulMemoryStructs, currentFile := saved.currentFile,
+             unchecked := saved.unchecked, values := saved.values, writableLocals := saved.writableLocals,
+             zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots,
+             mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs,
+             calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays,
+             fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays,
+             byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers,
+             storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars,
+             fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned,
+             helperResult := saved.helperResult, helperReturnId := saved.helperReturnId,
+             multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult,
+             fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult,
+             nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost,
+             scalarTy := saved.scalarTy }
+  pure (boundPre ++ initPre ++ bodyStmts, result)
 
 /-- An `S[] memory` value whose struct `S` has `string`/`bytes` members
 (`dynStructMemArrayOf?`): a binding of such an array (an alias, no copy) or
@@ -20413,14 +20493,14 @@ private partial def inlineArrayFnGeneral (saved : Env) (fn : Json) (body : Json)
              yulMemoryStructs := (if rname == "" then e.yulMemoryStructs else e.yulMemoryStructs.erase rname),
              helperResult := none, helperReturnId := none, multiHelperResults := none,
              flatStructHelperResult := none, fixedArrayHelperResult := none,
-             dynArrayHelperResult := some result, helperPost := #[],
+             dynArrayHelperResult := some result, nestedArrayHelperResult := none, helperPost := #[],
              scalarArrays := if rname == "" then e.scalarArrays else e.scalarArrays.insert rid result }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
   let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure #[])
   modify fun e =>
     { e with stack := saved.stack, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := saved.currentFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure (boundPre ++ initPre ++ bodyStmts, { result with param := "" })
 
 private partial def inlineArrayFn (fnId : Nat) (args : Array CallArg) (expectedElemTy : String) (at_ : Json) :
@@ -20466,7 +20546,7 @@ private partial def inlineArrayFn (fnId : Nat) (args : Array CallArg) (expectedE
   let (resPre, resDesc) ← lowerArrayHelperStmts retElemTy stmts.toList
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, yulBufCursors := saved.yulBufCursors, yulDeclaredNames := saved.yulDeclaredNames, yulCursorOnlyNames := saved.yulCursorOnlyNames, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   return (boundPre ++ resPre, resDesc)
 
 /-- Whether `j` is a `T[N] memory` value accepted by `lowerFixedMemArrayValue`. -/
@@ -20582,14 +20662,14 @@ private partial def inlineFixedArrayFn (fnId : Nat) (args : Array CallArg) (at_ 
              yulMemoryArrays := (if rname == "" then e.yulMemoryArrays else e.yulMemoryArrays.erase rname),
              yulMemoryStructs := (if rname == "" then e.yulMemoryStructs else e.yulMemoryStructs.erase rname),
              helperResult := none, helperReturnId := none, multiHelperResults := none,
-             flatStructHelperResult := none, fixedArrayHelperResult := some result, helperPost := #[],
+             flatStructHelperResult := none, fixedArrayHelperResult := some result, dynArrayHelperResult := none, nestedArrayHelperResult := none, helperPost := #[],
              fixedMemArrays := if rname == "" then e.fixedMemArrays else e.fixedMemArrays.insert rid result }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
   let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure #[])
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := saved.currentFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure (boundPre ++ allocPre ++ bodyStmts, result)
 
 private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : M (Array Stmt × SPath) := do
@@ -20818,7 +20898,7 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
     | failAt fn "storage pointer helper did not assign or return a storage slot"
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, yulBufCursors := saved.yulBufCursors, yulDeclaredNames := saved.yulDeclaredNames, yulCursorOnlyNames := saved.yulCursorOnlyNames, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   return (pre, finalPath)
 
 private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ : Json) :
@@ -20879,7 +20959,7 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
   modify fun e =>
     { e with helperResult := none, helperReturnId := none, multiHelperResults := none,
              flatStructHelperResult := some (retSid, retStructName, memberBindings, rname != ""),
-             fixedArrayHelperResult := none }
+             fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with helperPost := modPost }
@@ -20895,7 +20975,7 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
   let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure modPost)
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   return (retSid, retStructName, pre ++ modStmts ++ bodyStmts, memberExprs)
 
 private partial def unwrapSignFlipStmts (j : Json) (unchecked : Bool) : M (Array Json × Bool) := do
@@ -21004,7 +21084,7 @@ private partial def trySignFlipSelfCall? (fnId : Nat) (args : Array CallArg) (at
   let mut pre := boundPre
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := some retId,
-             multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none }
+             multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   let some boundParamExpr := (← get).values.find? pid
     | failAt at_ "unbound sign-flip parameter"
   pre := pre.push (.ite (.slt boundParamExpr (.literal 0)) [.revertEmpty] [])
@@ -21028,7 +21108,7 @@ private partial def trySignFlipSelfCall? (fnId : Nat) (args : Array CallArg) (at
   let finalResult : Val := { pre := pre ++ result.pre, expr := result.expr }
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   return some finalResult
 
 private partial def inlineFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : M Val := do
@@ -21071,7 +21151,7 @@ private partial def inlineFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : 
   let isSingleYulAssign := isTerminalReturnYulAssign stmts retName
   let terminalAssembly := isSingleYulAssign && mods.isEmpty &&
       (resultType == "uint256" || resultType == "uint" || resultType == "bytes32")
-  modify fun e => { e with helperResult := none, helperReturnId := some retId, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none }
+  modify fun e => { e with helperResult := none, helperReturnId := some retId, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   if retName != "" && !terminalAssembly then
     let declaration := rets[0]!
     let id ← mNat (← mField declaration "id")
@@ -21108,7 +21188,7 @@ private partial def inlineFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : 
   else pure finalResult
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure finalResult
 
 private partial def inlineVoidFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : M (Array Stmt) := do
@@ -21137,7 +21217,7 @@ private partial def inlineVoidFn (fnId : Nat) (args : Array CallArg) (at_ : Json
   let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
   unless rets.isEmpty do failAt fn "expected void helper"
   let (pre, yul) ← bindHelperParams params args body at_ savedYul
-  modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none }
+  modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with helperPost := modPost }
@@ -21145,7 +21225,7 @@ private partial def inlineVoidFn (fnId : Nat) (args : Array CallArg) (at_ : Json
   let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure modPost)
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, zeroInitLocals := saved.zeroInitLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure (pre ++ modStmts ++ bodyStmts)
 
 private partial def lowerMsgDataExpr (j : Json) : M (Array Stmt) := do
@@ -21200,7 +21280,7 @@ private partial def inlineMsgDataFn (fnId : Nat) (args : Array CallArg) (at_ : J
   let bodyPre ← lowerMsgDataExpr retExpr
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, yulBufCursors := saved.yulBufCursors, yulDeclaredNames := saved.yulDeclaredNames, yulCursorOnlyNames := saved.yulCursorOnlyNames, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure (modStmts ++ bodyPre ++ modPost)
 
 /-- Keep calldata-backed bytes as an offset and length, including the bounds checks
@@ -21271,7 +21351,7 @@ private partial def inlineCalldataBytesFn (fnId : Nat) (args : Array CallArg) (a
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := none,
              multiHelperResults := none, flatStructHelperResult := none,
-             fixedArrayHelperResult := none, dynArrayHelperResult := none, helperPost := #[] }
+             fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, helperPost := #[] }
   noteFn fn
   let stmts ← mArr (← mField body "statements")
   unless stmts.size == 1 && optStr stmts[0]! "nodeType" == some "Return" do
@@ -21298,6 +21378,7 @@ private partial def inlineCalldataBytesFn (fnId : Nat) (args : Array CallArg) (a
              flatStructHelperResult := saved.flatStructHelperResult,
              fixedArrayHelperResult := saved.fixedArrayHelperResult,
              dynArrayHelperResult := saved.dynArrayHelperResult,
+             nestedArrayHelperResult := saved.nestedArrayHelperResult,
              helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   return (boundPre ++ resPre, resCb)
 
@@ -21460,6 +21541,22 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
         modify fun e =>
           { e with scalarArrays := e.scalarArrays.insert rid owned, yulNames := e.yulNames.erase rname,
                    yulMemoryArrays := e.yulMemoryArrays.erase rname, yulMemoryStructs := e.yulMemoryStructs.erase rname }
+    else if rloc == "memory" && (nestedMemArrayType? rty).isSome then
+      -- A `T[][] memory` result starts as the zero-length array at `0x60`; its
+      -- pointer is the result word.
+      let some (elemStr, elemPty, abiKind) := nestedMemArrayType? rty | failAt r "unsupported nested array result"
+      let ptr ← if rname != "" then freshFor rname else fresh
+      let len ← fresh
+      pre := pre ++ #[.letVar ptr (.literal 96), .letVar len (.literal 0)]
+      let arr : NestedMemArray :=
+        { pointer := ptr, lengthBinding := len, elementType := elemStr, modelElementType := elemPty, abiKind }
+      results := results.push (ptr, rty, rname != "")
+      retExprs := retExprs.push (.localVar ptr, rty)
+      if rname != "" then
+        modify fun e =>
+          { e with nestedMemArrays := e.nestedMemArrays.insert rid arr, encodingMemory := true,
+                   yulNames := e.yulNames.erase rname,
+                   yulMemoryArrays := e.yulMemoryArrays.erase rname, yulMemoryStructs := e.yulMemoryStructs.erase rname }
     else
       discard (validateEnumTypeIfNeeded r rty)
       let some scalar := localParamType rty
@@ -21480,7 +21577,7 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
     -- through; a `return` would assign a view from a Solidity value.
     if ← stmtContainsReturn body then
       failAt fn "a multi-return helper with a bytes calldata result must fall through (no return statement)"
-  modify fun e => { e with helperResult := none, helperReturnId := none, multiHelperResults := some results, flatStructHelperResult := none, fixedArrayHelperResult := none, dynArrayHelperResult := none }
+  modify fun e => { e with helperResult := none, helperReturnId := none, multiHelperResults := some results, flatStructHelperResult := none, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with helperPost := modPost }
@@ -21495,7 +21592,7 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
   let bodyStmts ← lowerVoidHelperFrom stmts.toList (pure modPost)
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
-             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths, snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned, helperResult := saved.helperResult, helperReturnId := saved.helperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, dynArrayHelperResult := saved.dynArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   let cleanPost ← if linkedCall then do
     let mut post : Array Stmt := #[]
     let mut idx : Nat := 0
@@ -21819,7 +21916,7 @@ private partial def lowerModifier (modInv : Json) (marker? : Option String := no
       modify fun e => { e with values := e.values.insert pid expr }
     if pname != "" then
       yul := yul.insert pname expr
-  modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, helperPost := #[] }
+  modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none, helperPost := #[] }
   noteProfiledFn modDecl
   let savedMarker := saved.placeholderMarker
   let savedMarkers := saved.placeholderMarkers
@@ -21831,8 +21928,8 @@ private partial def lowerModifier (modInv : Json) (marker? : Option String := no
   modify fun e =>
     { e with stack := saved.stack, yulNames := savedYul, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, currentFile := savedFile, unchecked := saved.unchecked,
              values := saved.values, writableLocals := saved.writableLocals, paths := saved.paths,
-             snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned,
-             helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
+             snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, flatStructs := saved.flatStructs, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, fnPtrs := saved.fnPtrs, bodyAssigned := saved.bodyAssigned,
+             helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, multiHelperResults := saved.multiHelperResults, flatStructHelperResult := saved.flatStructHelperResult, fixedArrayHelperResult := saved.fixedArrayHelperResult, nestedArrayHelperResult := saved.nestedArrayHelperResult, helperPost := saved.helperPost, scalarTy := saved.scalarTy }
   pure (pre ++ preBodyStmts, postBodyStmts, markerCount)
 
 private partial def lowerModifiers (mods : Array Json) : M (Array Stmt × Array Stmt) := do
@@ -24360,7 +24457,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
         let saved ← get
         let restore : M Unit := modify fun e =>
           { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
+                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
                    scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
         if isUnchecked then
           modify fun e => { e with unchecked := true }
@@ -24841,7 +24938,7 @@ private partial def listContainsReturn (stmts : Array Json) : M Bool :=
 private partial def plainVoidHelperContext : M Bool := do
   let e ← get
   pure (e.helperResult.isNone && e.multiHelperResults.isNone && e.flatStructHelperResult.isNone &&
-    e.fixedArrayHelperResult.isNone && e.dynArrayHelperResult.isNone)
+    e.fixedArrayHelperResult.isNone && e.dynArrayHelperResult.isNone && e.nestedArrayHelperResult.isNone)
 
 private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt)) : M (Array Stmt) := do
   match stmts with
@@ -24854,7 +24951,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
         let saved ← get
         let restore : M Unit := modify fun e =>
           { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
+                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
                    scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
         if isUnchecked then
           modify fun e => { e with unchecked := true }
@@ -25013,6 +25110,10 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                     let (arrPre, arr) ← lowerDynArrayValue c elemStr
                     let snap ← fresh
                     pure ({ pre := arrPre.push (.letVar snap (.localVar arr.memoryPointer)), expr := .localVar snap } : Val)
+                  else if (nestedMemArrayType? rty).isSome then do
+                    let (arrPre, arr) ← lowerNestedMemArrayValue c
+                    let snap ← fresh
+                    pure ({ pre := arrPre.push (.letVar snap (.localVar arr.pointer)), expr := .localVar snap } : Val)
                   else atom (← convert rty cTy (← lowerExpr c) c)
                 pre := pre ++ v.pre
                 let finalExpr ← match v.expr with
@@ -25042,7 +25143,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
               let prevTy := if i == 0 then "" else (results.getD (i - 1) ("", "", false)).2.1
               rty == "bytes" || rty == "string" || prevTy == "bytes" || prevTy == "string" ||
                 (rty.startsWith "struct " && !rty.contains "[") ||
-                (fixedMemArrayType? rty).isSome || (scalarArrayElement? rty).isSome
+                (fixedMemArrayType? rty).isSome || (scalarArrayElement? rty).isSome || (nestedMemArrayType? rty).isSome
             let isBufferSlot : Nat → Bool := fun i =>
               let rty := (results.getD i ("", "", false)).2.1
               let prevTy := if i == 0 then "" else (results.getD (i - 1) ("", "", false)).2.1
@@ -25105,6 +25206,15 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             let (valPre, value) ← lowerDynArrayValue expression result.elementType
             pure (valPre ++ #[.assignVar result.memoryPointer (.localVar value.memoryPointer),
               .assignVar result.lengthBinding (.localVar value.lengthBinding)] ++ (← get).helperPost)
+        else if let some result := (← get).nestedArrayHelperResult then
+          if expression.isNull then
+            pure (← get).helperPost
+          else
+            let (valPre, value) ← lowerNestedMemArrayValue expression
+            unless value.elementType == result.elementType do
+              failAt expression "returned nested memory array element type differs"
+            pure (valPre ++ #[.assignVar result.pointer (.localVar value.pointer),
+              .assignVar result.lengthBinding (.localVar value.lengthBinding)] ++ (← get).helperPost)
         else
           unless expression.isNull do failAt s "void helper cannot return a value"
           pure (← get).helperPost
@@ -25139,7 +25249,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
         let saved ← get
         let restore : M Unit := modify fun e =>
           { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
+                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
                    scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
         if !yesAny && !noAny then
           let yesSetup ← parts.yesSetup
@@ -29439,6 +29549,20 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                      yulMemoryArrays := e.yulMemoryArrays.erase name, yulMemoryStructs := e.yulMemoryStructs.erase name }
           off := off + 1
           continue
+        if let some (elemStr, elemPty, abiKind) := nestedMemArrayType? ty then
+          unless (nestedMemArrayType? retTy).map (·.1) == some elemStr do
+            failAt d "nested memory array tuple component type differs"
+          let ptr ← freshFor name
+          let len ← fresh
+          out := out ++ #[.letVar ptr retExpr, .letVar len (.mload (.localVar ptr))]
+          let arr : NestedMemArray :=
+            { pointer := ptr, lengthBinding := len, elementType := elemStr, modelElementType := elemPty, abiKind }
+          modify fun e =>
+            { e with nestedMemArrays := e.nestedMemArrays.insert id arr, encodingMemory := true,
+                     yulNames := e.yulNames.erase name,
+                     yulMemoryArrays := e.yulMemoryArrays.erase name, yulMemoryStructs := e.yulMemoryStructs.erase name }
+          off := off + 1
+          continue
       if loc == "calldata" && ty == "bytes" then
         -- The local binds the view's two words, copied, as solc copies the stack slots (#3106).
         let (offExpr, offTy) := retExprs.getD off (.literal 0, "")
@@ -30330,6 +30454,19 @@ private def functionDynamicTupleReturn? (fn : Json) : M (Option (Array ParamType
       types := types.push pty
   return if dynamic then some types else none
 
+/-- `returns (T[][] memory)` or `returns (T[][] memory r)` for a supported scalar
+element type `T` (`nestedMemArrayType?`). `return` ABI-encodes the nested array
+in memory (`lowerNestedArrayReturn`). -/
+private def functionNestedArrayReturn? (fn : Json) :
+    M (Option (String × ParamType × SolidityAbi.ScalarKind × Option Nat)) := do
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size == 1 do return none
+  let r := rets[0]!
+  unless optStr r "storageLocation" == some "memory" do return none
+  let some (elemStr, elemPty, abiKind) := nestedMemArrayType? (← mType r) | return none
+  let rid? ← if (← mStr (← mField r "name")) == "" then pure none else some <$> mNat (← mField r "id")
+  return some (elemStr, elemPty, abiKind, rid?)
+
 /-- `returns (S[] memory)` or `returns (S[] memory r)` of a struct `S` that is
 flat (`structMemArrayOf?`) or has `string`/`bytes` members (`dynStructMemArrayOf?`): the element struct
 id, the latter's schema, and the named result's declaration id. `return`
@@ -30908,6 +31045,39 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
             namePrefix }
         { e with scalarArrays := e.scalarArrays.insert id bound,
                  yulMemoryArrays := if loc == "memory" && rawName != "" then e.yulMemoryArrays.insert rawName memoryPointer else e.yulMemoryArrays }
+    else if let some (elemStr, elemPty, abiKind) := nestedMemArrayType? ty then
+      unless loc == "memory" do
+        failAt p s!"unsupported location {loc} for {ty}"
+      let ptr ← freshFor (if rawName == "" then "array" else rawName)
+      let len ← fresh
+      let offsetBinding ← fresh
+      let headerBinding ← fresh
+      let dataBinding ← fresh
+      let nextFreeBinding ← fresh
+      let rowIndexBinding ← fresh
+      let rowOffsetBinding ← fresh
+      let rowHeaderBinding ← fresh
+      let rowLengthBinding ← fresh
+      let rowDataBinding ← fresh
+      let rowMemoryBinding ← fresh
+      let rowNextFreeBinding ← fresh
+      let elemPrefix ← fresh
+      for reserved in [s!"{elemPrefix}_index"] do
+        if (← get).sourceNames.contains reserved then
+          failAt p s!"generated ABI helper name {reserved} collides with a source identifier"
+        modify fun e => { e with bound := reserved :: e.bound }
+      let decode : NestedMemArrayRootDecode :=
+        { offsetBinding, headerBinding, dataBinding, nextFreeBinding, rowIndexBinding,
+          rowOffsetBinding, rowHeaderBinding, rowLengthBinding, rowDataBinding,
+          rowMemoryBinding, rowNextFreeBinding, elemPrefix }
+      let bound : NestedMemArray :=
+        { pointer := ptr, lengthBinding := len, elementType := elemStr,
+          modelElementType := elemPty, abiKind, rootDecode := some decode }
+      modify fun e =>
+        { e with nestedMemArrays := e.nestedMemArrays.insert id bound, encodingMemory := true,
+                 yulNames := if rawName == "" then e.yulNames else e.yulNames.erase rawName,
+                 yulMemoryArrays := if rawName == "" then e.yulMemoryArrays else e.yulMemoryArrays.erase rawName,
+                 yulMemoryStructs := if rawName == "" then e.yulMemoryStructs else e.yulMemoryStructs.erase rawName }
     else if ty.startsWith "struct " && !ty.contains "[" && (loc == "memory" || loc == "calldata") then
       let typeName ← mField p "typeName"
       let sid ← refInt typeName
@@ -31016,7 +31186,7 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
       | _, _ => 1
   -- A `T[N] memory` root parameter has no Denote/compiler parameter loader,
   -- so its function decodes its whole ABI head explicitly.
-  let explicitAbi := (← get).explicitAbi || (← get).mems.toList.any (fun (_, mem) => mem.schema.isSome) || !(← get).calldataBytes.isEmpty || !(← get).scalarArrays.isEmpty || !(← get).fixedMemArrays.isEmpty
+  let explicitAbi := (← get).explicitAbi || (← get).mems.toList.any (fun (_, mem) => mem.schema.isSome) || !(← get).calldataBytes.isEmpty || !(← get).scalarArrays.isEmpty || !(← get).fixedMemArrays.isEmpty || !(← get).nestedMemArrays.isEmpty
   modify fun e => { e with explicitAbi }
   if explicitAbi then
     for p in params do
@@ -31025,7 +31195,7 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
         if mem.staticTypes.isSome && (← get).mems.toList.any (fun (_, m) => m.schema.isSome) then
           failAt p "mixed static and dynamic struct parameters require explicit static-root lowering"
       else if !(← get).calldataBytes.contains id && !(← get).scalarArrays.contains id &&
-          !(← get).fixedMemArrays.contains id then
+          !(← get).fixedMemArrays.contains id && !(← get).nestedMemArrays.contains id then
         let rawName ← mStr (← mField p "name")
         let binding ← fresh
         modify fun e =>
@@ -31116,6 +31286,48 @@ private def lowerStructArrayReturn (arr : ScalarArrayParam) (sid : Nat) (at_ : J
     (AbiEncoding.reserve base baseEnd (.literal 64)).toArray ++
     #[.mstore (.localVar base) (.literal 32), .mstore (.add (.localVar base) (.literal 32)) (.localVar len)] ++
     headStmts.toArray ++
+    #[.forEach idx (.localVar len) loopBody,
+      .letVar size (.sub (.mload (.literal 64)) (.localVar base))]
+  return pre ++ (← get).rootPost ++
+    #[.ecm Compiler.ECM.SolidityReturnMemory.module [.localVar base, .localVar size], .revertEmpty]
+
+/-- Return the `T[][] memory` array `arr` (`functionNestedArrayReturn?`) with
+solc's ABI encoding: top-level offset `0x20`, outer length, `outerLen` relative
+row offsets, then each row's length and cleaned scalar elements (handles jagged
+rows, empty outer/inner arrays, and aliased rows in memory). -/
+private def lowerNestedArrayReturn (arr : NestedMemArray) : M (Array Stmt) := do
+  modify fun e => { e with encodingMemory := true }
+  let ptr ← fresh
+  let len ← fresh
+  let base ← fresh
+  let baseEnd ← fresh
+  let heads ← fresh
+  let headsEnd ← fresh
+  let idx ← fresh
+  let rowPtr ← fresh
+  let rowLen ← fresh
+  let rowDst ← fresh
+  let rowDstEnd ← fresh
+  let jIdx ← fresh
+  let size ← fresh
+  let elemLoad := Expr.mload (.add (.add (.localVar rowPtr) (.literal 32)) (.mul (.localVar jIdx) (.literal 32)))
+  let rightPadMask := if arr.elementType == "bytes4" then 2 ^ 224 - 1 else 0
+  let cleanedElem := AbiLowering.legacyCleanScalar arr.abiKind rightPadMask elemLoad
+  let loopBody : List Stmt :=
+    [ .letVar rowPtr (.mload (.add (.add (.localVar ptr) (.literal 32)) (.mul (.localVar idx) (.literal 32))))
+    , .letVar rowLen (.mload (.localVar rowPtr)) ] ++
+    AbiEncoding.reserve rowDst rowDstEnd (.mul (.literal 32) (.add (.localVar rowLen) (.literal 1))) ++
+    [ .mstore (.add (.localVar heads) (.mul (.localVar idx) (.literal 32)))
+        (.sub (.localVar rowDst) (.localVar heads))
+    , .mstore (.localVar rowDst) (.localVar rowLen)
+    , .forEach jIdx (.localVar rowLen) [
+        .mstore (.add (.add (.localVar rowDst) (.literal 32)) (.mul (.localVar jIdx) (.literal 32))) cleanedElem ] ]
+  let pre : Array Stmt :=
+    #[.letVar ptr (.localVar arr.pointer), .letVar len (.mload (.localVar ptr))] ++
+    (AbiEncoding.reserve base baseEnd (.literal 64)).toArray ++
+    #[.mstore (.localVar base) (.literal 32),
+      .mstore (.add (.localVar base) (.literal 32)) (.localVar len)] ++
+    (AbiEncoding.reserve heads headsEnd (.mul (.localVar len) (.literal 32))).toArray ++
     #[.forEach idx (.localVar len) loopBody,
       .letVar size (.sub (.mload (.literal 64)) (.localVar base))]
   return pre ++ (← get).rootPost ++
@@ -31244,7 +31456,7 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
           -- Restore lexical lookup maps, but retain fresh names and discovered dependencies.
           modify fun e =>
             { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                     snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
+                     snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
           out := out ++ nested
           returned := nestedReturned
       | "UncheckedBlock" =>
@@ -31253,7 +31465,7 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
           let (uncheckedNested, uncheckedReturned) ← lowerRootStatements (← mArr (← mField s "statements")) stmtIsTail
           modify fun e =>
             { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                     snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
+                     snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs, scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
           out := out ++ uncheckedNested
           returned := uncheckedReturned
       | "VariableDeclarationStatement" =>
@@ -31426,6 +31638,9 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             else if let some (sid, _, some rid) := env.rootStructArrayReturn then
               let some arr := env.scalarArrays.find? rid | failAt s "missing named struct array result"
               out := out ++ (← lowerStructArrayReturn arr sid s)
+            else if let some (_, _, _, some rid) := env.rootNestedArrayReturn then
+              let some arr := env.nestedMemArrays.find? rid | failAt s "missing named nested array result"
+              out := out ++ (← lowerNestedArrayReturn arr)
             else if let some (_, _, some rid) := env.rootDynamicStructReturn then
               let retBuf ← lowerEncodedMem rid #[] s
               let retPtr ← atom { pre := retBuf.pre, expr := retBuf.pointer }
@@ -31440,6 +31655,11 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               | some schema => lowerDynStructArrayValue expr sid schema
               | none => lowerDynArrayValue expr (structMemArrayTag sid)
             out := out ++ valPre ++ (← lowerStructArrayReturn arr sid expr)
+          else if let some (elemStr, _, _, _) := env.rootNestedArrayReturn then
+            let (valPre, arr) ← lowerNestedMemArrayValue expr
+            unless arr.elementType == elemStr do
+              failAt expr "nested array return value differs from the return type"
+            out := out ++ valPre ++ (← lowerNestedArrayReturn arr)
           else if let some retDecls := env.rootDynamicTupleReturn then
             let isTuple ← if (← mKind expr) == "TupleExpression" then
                 pure !(← mBool (← mField expr "isInlineArray"))
@@ -32225,6 +32445,7 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   let dynamicStructRet? ← functionDynamicStructReturn? fn
   let dynamicTupleRet? ← functionDynamicTupleReturn? fn
   let structArrayRet? ← functionStructArrayReturn? fn
+  let nestedArrayRet? ← functionNestedArrayReturn? fn
   let rootReturnTypes ← returns.mapM mType
   let mut rootRetExprs : Array Expr := #[]
   let mut rootNamedReturn? : Option (Nat × String × String × String) := none
@@ -32236,7 +32457,10 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     if (scalarArrayElement? (← mType r)).isSome &&
         (optStr r "storageLocation" |>.getD "default") != "memory" then
       failAt r "calldata array root return values are outside this slice"
-  let mut allNamedScalar := !returns.isEmpty && emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && flatStructRet?.isNone && !msgDataRet && dynamicBytesRet?.isNone && dynamicStructRet?.isNone && structArrayRet?.isNone
+    if (nestedMemArrayType? (← mType r)).isSome &&
+        (optStr r "storageLocation" |>.getD "default") != "memory" then
+      failAt r "calldata nested array root return values are outside this slice"
+  let mut allNamedScalar := !returns.isEmpty && emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && flatStructRet?.isNone && !msgDataRet && dynamicBytesRet?.isNone && dynamicStructRet?.isNone && structArrayRet?.isNone && nestedArrayRet?.isNone
   if let some (retSid, retStructName, rname, rid, memberSpecs) := flatStructRet? then
     let mut memberBindings : Array (String × String × String) := #[]
     for (mName, mTy, _) in memberSpecs do
@@ -32283,6 +32507,22 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       modify fun e =>
         { e with scalarArrays := e.scalarArrays.insert rid owned, encodingMemory := true,
                  yulNames := e.yulNames.erase rname }
+  else if let some (elemStr, elemPty, abiKind, rid?) := nestedArrayRet? then
+    if let some rid := rid? then
+      -- A named `T[][] memory` result starts as solc's zero value, the zero-length
+      -- array at `0x60`.
+      let r := returns[0]!
+      let rname ← mStr (← mField r "name")
+      let ptr ← freshFor rname
+      let len ← fresh
+      rootInit := rootInit ++ #[.letVar ptr (.literal 96), .letVar len (.literal 0)]
+      let arr : NestedMemArray :=
+        { pointer := ptr, lengthBinding := len, elementType := elemStr, modelElementType := elemPty, abiKind }
+      modify fun e =>
+        { e with nestedMemArrays := e.nestedMemArrays.insert rid arr, encodingMemory := true,
+                 yulNames := e.yulNames.erase rname,
+                 yulMemoryArrays := e.yulMemoryArrays.erase rname,
+                 yulMemoryStructs := e.yulMemoryStructs.erase rname }
   else if dynamicBytesRet?.isSome && returns.size == 1 then
     let r := returns[0]!
     let rname ← mStr (← mField r "name")
@@ -32347,14 +32587,15 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
              forwardingBytesTuple := dynamicTupleRet?.isSome && rootReturnTypes.size == 2 &&
                rootReturnTypes[1]? == some "bytes" && containsForwardedReturn body,
              rootDynamicTupleReturn := dynamicTupleRet?.map fun _ => returns,
-             rootStructArrayReturn := structArrayRet? }
+             rootStructArrayReturn := structArrayRet?,
+             rootNestedArrayReturn := nestedArrayRet? }
   rejectForwardedAssembly fn
   if ← mods.anyM (fun m => do pure !(← modifierPlaceholderSimple m)) then
     -- #2846: substitute the remaining modifiers and the body at each `_;`.
     let forwardingTuple := (← get).forwardingBytesTuple
     unless (emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && flatStructRet?.isNone &&
         !msgDataRet && dynamicBytesRet?.isNone && dynamicStructRet?.isNone &&
-        dynamicTupleRet?.isNone) || forwardingTuple do
+        dynamicTupleRet?.isNone && structArrayRet?.isNone && nestedArrayRet?.isNone) || forwardingTuple do
       failAt fn "a function whose modifier has _; in a branch or repeated must return scalar values"
     if containsNodeKind "InlineAssembly" body then
       failAt fn "inline assembly in a function whose modifier has _; in a branch or repeated is outside this slice"
@@ -32447,6 +32688,16 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       let some rid := rid? | failAt fn "an explicit root return is required"
       let some arr := (← get).scalarArrays.find? rid | failAt fn "missing named struct array result"
       out := out ++ (← lowerStructArrayReturn arr sid fn)
+    else if let some (_, _, _, rid?) := nestedArrayRet? then
+      match rid? with
+      | some rid =>
+          let some arr := (← get).nestedMemArrays.find? rid | failAt fn "missing named nested array result"
+          out := out ++ (← lowerNestedArrayReturn arr)
+      | none =>
+          if stmts.isEmpty then
+            out := out ++ #[.returnValues [.literal 32, .literal 0]]
+          else
+            failAt fn "an explicit root return is required"
     else if let some (_, _, rid?) := dynamicStructRet? then
       if let some rid := rid? then
         let retBuf ← lowerEncodedMem rid #[] fn
@@ -33545,8 +33796,8 @@ def importSlice
       -- Each root is lowered on its own: bindings, generated names and projections
       -- do not leak between functions. Field layouts and the closure are shared.
       env := { env with currentFile := rootFile, next := 0, bound := [], values := RBMap.empty, paths := RBMap.empty,
-                        snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
-                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
+                        snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
+                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
@@ -33600,6 +33851,11 @@ def importSlice
             (failAt fn s!"parameter name collision: {p.name}").run' env
           modelParamNames := modelParamNames.push p.name
           modelParams := modelParams.push { name := p.name, ty := .fixedArray arr.modelElementType arr.length }
+        else if let some arr := env.nestedMemArrays.find? p.id then
+          if modelParamNames.contains p.name then
+            (failAt fn s!"parameter name collision: {p.name}").run' env
+          modelParamNames := modelParamNames.push p.name
+          modelParams := modelParams.push { name := p.name, ty := .array (.array arr.modelElementType) }
         else
           let some pty := env.scalarTy.find? p.id | throwError "missing parameter type"
           if modelParamNames.contains p.name then (failAt fn s!"projected parameter name collision: {p.name}").run' env
@@ -33696,6 +33952,18 @@ def importSlice
             else
               AbiLowering.scalarArrayCalldataHead arr.offsetBinding arr.headerBinding arr.lengthBinding arr.dataBinding rootHeadWords headOffset
           abiGuards := abiGuards ++ checks.toArray
+        if let some arr := env.nestedMemArrays.find? p.id then
+          if let some dec := arr.rootDecode then
+            let some i := modelParamNames.findIdx? (· == p.name)
+              | throwError "missing nested memory array model parameter {p.name}"
+            let headOffset := 4 + (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0
+            let checks := AbiLowering.nestedScalarArrayMemoryHead
+              arr.pointer dec.offsetBinding dec.headerBinding arr.lengthBinding dec.dataBinding
+              dec.nextFreeBinding dec.rowIndexBinding dec.rowOffsetBinding dec.rowHeaderBinding
+              dec.rowLengthBinding dec.rowDataBinding dec.rowMemoryBinding dec.rowNextFreeBinding
+              dec.elemPrefix rootHeadWords headOffset arr.abiKind
+              (if arr.elementType == "bytes4" then 2 ^ 224 - 1 else 0)
+            abiGuards := abiGuards ++ checks.toArray
         if let some ty := env.scalarTy.find? p.id then
           -- Static tuples occupy their complete inline head; dynamic tuples
           -- occupy one offset word. Compute scalar offsets from the full ABI.
@@ -33804,6 +34072,8 @@ def importSlice
           return tys
         if let some (sid, schema?, _) ← functionStructArrayReturn? fn then
           return #[← structArrayReturnType sid schema? fn]
+        if let some (_, elemPty, _, _) ← functionNestedArrayReturn? fn then
+          return #[.array (.array elemPty)]
         let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
         let mut out : Array ParamType := #[]
         for r in rets do
