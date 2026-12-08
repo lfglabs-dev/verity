@@ -14,6 +14,7 @@ on:
       - 'lakefile.lean'
       - 'lake-manifest.json'
       - 'lean-toolchain'
+      - 'turbo-lean.toml'
       - '.github/workflows/turbo-lean-cache.yml'
   pull_request:
     paths:
@@ -27,6 +28,7 @@ on:
       - 'lakefile.lean'
       - 'lake-manifest.json'
       - 'lean-toolchain'
+      - 'turbo-lean.toml'
       - '.github/workflows/turbo-lean-cache.yml'
   workflow_dispatch:
     inputs:
@@ -51,13 +53,74 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 497e85696e254a48490f6da941fe72575d4fcbfe # main (#660+#662+#663+#665+#664)
+  TURBO_LEAN_COMMIT: 4d0c16cdc6c4aeba2f2ff5e4a24361e68cefd07a # main (#682 rolling cache pull/push + #692 3-tier pr-verify + #684)
 
 jobs:
+  # Routes turbo-lean-verify right before GitHub creates it (modeled on
+  # verify.yml's route-build): scripts/ci_route_pools.py walks an ordered pool
+  # list (the TURBO_LEAN_ROUTE_POOLS repository variable, else the default
+  # below) and picks Verity's self-hosted build-medium pool (8 vCPU / 64 GiB,
+  # cgroup-capped) while it has a free slot, else lean-8vcpu-ubuntu-2604. A
+  # GitHub API error falls back to the first pool. Fork PRs and
+  # VERITY_TURBO_LEAN_RUNNERS == 'false' never touch self-hosted runners and
+  # stay on ephemeral ubuntu-latest.
+  route-turbo-lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      TURBO_LEAN_SELF_HOSTED_ELIGIBLE: ${{ vars.VERITY_TURBO_LEAN_RUNNERS != 'false' && github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'workflow_dispatch') }}
+    outputs:
+      turbo_lean_runs_on: ${{ steps.result.outputs.turbo_lean_runs_on }}
+      turbo_lean_on_self_hosted: ${{ steps.result.outputs.turbo_lean_on_self_hosted }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: env.TURBO_LEAN_SELF_HOSTED_ELIGIBLE == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci_route_pools.py
+          sparse-checkout-cone-mode: false
+
+      - name: Choose runner pool
+        id: route
+        if: env.TURBO_LEAN_SELF_HOSTED_ELIGIBLE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUNNER_ROUTE: auto
+          ROUTE_POOLS: ${{ vars.TURBO_LEAN_ROUTE_POOLS || '[{"name":"build-medium-64g","labels":["self-hosted","linux","x64","verity","build","build-medium","mem-64g"],"slots":2},{"name":"build-medium","labels":["self-hosted","linux","x64","verity","build","build-medium"],"slots":3},{"name":"lean-8","labels":["lean-8vcpu-ubuntu-2604"]}]' }}
+          VERIFY_ROUTE_POOLS_DEFAULT: '[{"name":"build-medium-64g","labels":["self-hosted","linux","x64","verity","build","build-medium","mem-64g"],"slots":2},{"name":"build-medium","labels":["self-hosted","linux","x64","verity","build","build-medium"],"slots":3},{"name":"lean-8","labels":["lean-8vcpu-ubuntu-2604"]}]'
+        run: python3 scripts/ci_route_pools.py --title "turbo-lean" --group turbo-lean=1
+
+      - name: Forward runner pool
+        id: result
+        shell: bash
+        env:
+          ELIGIBLE: ${{ env.TURBO_LEAN_SELF_HOSTED_ELIGIBLE }}
+          ROUTED_RUNS_ON: ${{ steps.route.outputs.turbo_lean_runs_on }}
+          ROUTED_ON_LEAN: ${{ steps.route.outputs.turbo_lean_on_lean }}
+        run: |
+          set -euo pipefail
+          if [ "$ELIGIBLE" = "true" ] && [ -n "$ROUTED_RUNS_ON" ]; then
+            echo "turbo_lean_runs_on=${ROUTED_RUNS_ON}" >> "$GITHUB_OUTPUT"
+            if [ "$ROUTED_ON_LEAN" != "true" ]; then
+              echo "turbo_lean_on_self_hosted=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "turbo_lean_on_self_hosted=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo 'turbo_lean_runs_on=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+            echo "turbo_lean_on_self_hosted=false" >> "$GITHUB_OUTPUT"
+          fi
+
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
-    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-8vcpu-ubuntu-2604' || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    needs: [route-turbo-lean]
+    runs-on: ${{ fromJSON(needs.route-turbo-lean.outputs.turbo_lean_runs_on) }}
+    timeout-minutes: 180
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
@@ -89,6 +152,24 @@ jobs:
         run: |
           git sparse-checkout disable
           git reset --hard HEAD
+
+      # Same stale local artifact cleanup as verify.yml on persistent
+      # self-hosted (build-medium) runners, then rematerialize the checkout.
+      - name: Cleanup stale local artifacts
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup_script="${RUNNER_TEMP}/ci-local-persistence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sh"
+          git show HEAD:scripts/ci_local_persistence.sh > "${cleanup_script}"
+          chmod +x "${cleanup_script}"
+          "${cleanup_script}" cleanup --max-age-hours 24
+          git reset --hard HEAD
+
+      # Bound Lake parallelism by VM memory (lean.ci can boot lean-8vcpu-ubuntu-2604
+      # with ~11-16 GiB swapless RAM and up to 16-32 burst vCPUs).
+      - name: Bound Lean threads by VM memory
+        run: scripts/ci_lean_threads.sh
 
       - name: Setup Lean
         uses: ./.github/actions/setup-lean
@@ -175,6 +256,7 @@ jobs:
             cargo build --release --manifest-path "$SRC_DIR/Cargo.toml"
             cp "$SRC_DIR/target/release/turbo-lean" "$BIN_DIR/turbo-lean"
             echo "$TURBO_LEAN_COMMIT" > "$BIN_DIR/.commit"
+            rm -rf "$SRC_DIR"
           fi
           echo "$BIN_DIR" >> "$GITHUB_PATH"
           "$BIN_DIR/turbo-lean" --version
@@ -183,7 +265,7 @@ jobs:
         id: cache-tlpack
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: /tmp/verity-turbo-lean-cache.tlpack
+          path: ${{ runner.temp }}/verity-turbo-lean-cache.tlpack
           key: verity-turbo-lean-cas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
           restore-keys: |
             verity-turbo-lean-cas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-
@@ -206,17 +288,31 @@ jobs:
           mkdir -p "$HOME_DIR"
           echo "TURBO_LEAN_HOME=$HOME_DIR" >> "$GITHUB_ENV"
 
+      - name: Pull rolling turbo-lean-cache Pre-Release (read-only)
+        shell: bash
+        env:
+          TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
+        run: |
+          set -euo pipefail
+          TRUST_DOMAIN="untrusted"
+          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
+            TRUST_DOMAIN="trusted"
+          fi
+          turbo-lean --json cache pull --project-dir . --repo lfglabs-dev/verity --tag turbo-lean-cache --trust-domain "$TRUST_DOMAIN" \
+            || echo "::warning::turbo-lean cache pull skipped (no published cache pack yet or offline)"
+          echo "TURBO_LEAN_NO_AUTO_PULL=1" >> "$GITHUB_ENV"
+
       - name: Import restored .tlpack CAS bundle
         shell: bash
         env:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
           set -euo pipefail
-          if [ -f /tmp/verity-turbo-lean-cache.tlpack ]; then
+          if [ -f "${RUNNER_TEMP}/verity-turbo-lean-cache.tlpack" ]; then
             if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-              turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --allow-unattested-trusted
+              turbo-lean --json import "${RUNNER_TEMP}/verity-turbo-lean-cache.tlpack" --allow-unattested-trusted
             else
-              turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --trust-domain untrusted
+              turbo-lean --json import "${RUNNER_TEMP}/verity-turbo-lean-cache.tlpack" --trust-domain untrusted
             fi
           fi
 
@@ -230,6 +326,59 @@ jobs:
           CHECK_DECL: ${{ inputs.check_decl || 'Verity.Core.Uint256.add_comm' }}
         run: |
           set -euo pipefail
+          # Bound turbo-lean's overlapped compile, kernel-replay, and Zygote worker pools
+          # from the VM-memory-derived LEAN_NUM_THREADS budget (3 GiB/worker) instead of
+          # `nproc` (which bursts to 16-32 vCPUs on 11-16 GiB swapless lean.ci VMs).
+          # Low-RAM safety clamp: on a swapless VM with < 8 GiB, ci_lean_threads.sh's
+          # floor of 2 still runs two `lean` processes into ENOMEM; drop to 1.
+          MEM_TOTAL_MIB="$(awk '$1 == "MemTotal:" { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || echo 8192)"
+          # Self-hosted build-medium hosts run jobs under a cgroup memory cap
+          # (50 GiB on ashur/old-agent, 28 GiB on nippur) below MemTotal: clamp
+          # to the cgroup limit and keep LEAN_NUM_THREADS within 3 GiB/worker.
+          CGROUP_MEM_MAX="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+          if [[ "$CGROUP_MEM_MAX" =~ ^[0-9]+$ ]]; then
+            CGROUP_MEM_MIB=$(( CGROUP_MEM_MAX / 1048576 ))
+            if [ "$CGROUP_MEM_MIB" -lt "${MEM_TOTAL_MIB:-8192}" ]; then
+              MEM_TOTAL_MIB="$CGROUP_MEM_MIB"
+              CGROUP_THREADS=$(( MEM_TOTAL_MIB / 3072 ))
+              CURRENT_THREADS="${LEAN_NUM_THREADS:-2}"
+              [ "$CGROUP_THREADS" -gt "$CURRENT_THREADS" ] && CGROUP_THREADS="$CURRENT_THREADS"
+              [ "$CGROUP_THREADS" -lt 1 ] && CGROUP_THREADS=1
+              export LEAN_NUM_THREADS="$CGROUP_THREADS"
+              echo "cgroup memory.max=${CGROUP_MEM_MIB} MiB < MemTotal: LEAN_NUM_THREADS=${LEAN_NUM_THREADS}"
+            fi
+          fi
+          if [ "${MEM_TOTAL_MIB:-8192}" -lt 8192 ]; then
+            export LEAN_NUM_THREADS=1
+          fi
+          BOUNDED_THREADS="${LEAN_NUM_THREADS:-2}"
+          export TURBO_LEAN_REPLAY_JOBS=$(( BOUNDED_THREADS >= 6 ? 2 : 1 ))
+          # `publish.rs` blocks external-dep modules (`ext_blocked_mods`) until `ext_replay`
+          # completes, so heavy compile workers do not overlap with `ext_replay`; preserve
+          # 2 compile workers on 8-11 GiB VMs (`BOUNDED_THREADS=2..3`, <8 GiB stays 1).
+          if [ "$BOUNDED_THREADS" -eq 2 ]; then
+            TURBO_COMPILE_JOBS=2
+          else
+            TURBO_COMPILE_JOBS=$(( BOUNDED_THREADS - TURBO_LEAN_REPLAY_JOBS ))
+          fi
+          if [ "$BOUNDED_THREADS" -le 5 ] && [ "$TURBO_COMPILE_JOBS" -gt 3 ]; then
+            TURBO_COMPILE_JOBS=3
+          elif [ "$TURBO_COMPILE_JOBS" -gt 5 ]; then
+            TURBO_COMPILE_JOBS=5
+          elif [ "$TURBO_COMPILE_JOBS" -lt 1 ]; then
+            TURBO_COMPILE_JOBS=1
+          fi
+          export TURBO_LEAN_JOBS="$TURBO_COMPILE_JOBS"
+          export TURBO_LEAN_REPLAY_CLOSURE_BATCH_SIZE=8
+          # Cap retained Zygotes at 2 (4096 MiB) on < 24 GiB VMs (e.g. 16 GiB ubuntu-latest,
+          # BOUNDED_THREADS=4 -> TURBO_LEAN_JOBS=3) so Zygote RSS does not crowd compile workers.
+          MAX_ZYGOTES="$BOUNDED_THREADS"
+          if [ "$BOUNDED_THREADS" -le 5 ] && [ "$MAX_ZYGOTES" -gt 2 ]; then
+            MAX_ZYGOTES=2
+          fi
+          export TURBO_LEAN_MAX_ZYGOTE_PROCESSES="$MAX_ZYGOTES"
+          export TURBO_LEAN_MAX_TOTAL_ZYGOTE_RSS_MB=$(( MAX_ZYGOTES * 2048 ))
+          echo "Bounded turbo-lean pools from LEAN_NUM_THREADS=${BOUNDED_THREADS}: TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS}, TURBO_LEAN_REPLAY_JOBS=${TURBO_LEAN_REPLAY_JOBS}, TURBO_LEAN_MAX_ZYGOTE_PROCESSES=${TURBO_LEAN_MAX_ZYGOTE_PROCESSES}, TURBO_LEAN_MAX_TOTAL_ZYGOTE_RSS_MB=${TURBO_LEAN_MAX_TOTAL_ZYGOTE_RSS_MB}"
           if [ -n "${PR_BASE_SHA:-}" ]; then
             if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
               BASE_REF="$(git rev-parse HEAD^1)"
@@ -312,8 +461,8 @@ jobs:
             --exclude PrintAxioms.lean \
             --exclude scripts \
             --exclude experiments \
-            --receipt /tmp/verity-ci-receipt.json
-          turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
+            --receipt "${RUNNER_TEMP}/verity-ci-receipt.json"
+          turbo-lean --json verify-receipt "${RUNNER_TEMP}/verity-ci-receipt.json"
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
@@ -321,7 +470,22 @@ jobs:
         run: |
           set -euo pipefail
           turbo-lean --json gc --max-reclaimable-bytes 10737418240 || true
-          turbo-lean --json export -o /tmp/verity-turbo-lean-cache.tlpack
+          turbo-lean --json export -o "${RUNNER_TEMP}/verity-turbo-lean-cache.tlpack"
+          STAGE_DIR="${RUNNER_TEMP}/verity-cas-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp "${RUNNER_TEMP}/verity-turbo-lean-cache.tlpack" "$STAGE_DIR/cache.tlpack"
+          cp "$(command -v turbo-lean)" "$STAGE_DIR/turbo-lean"
+          (cd "$STAGE_DIR" && sha256sum cache.tlpack turbo-lean > sha256sums.txt)
+
+      - name: Upload SHA-256-staged CAS bundle for publish-cache (default-branch push only)
+        if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verity-cas-pack
+          path: ${{ runner.temp }}/verity-cas-stage/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Save cached turbo-lean CLI binary (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-turbo-bin.outputs.cache-hit != 'true' }}
@@ -334,5 +498,41 @@ jobs:
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-tlpack.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: /tmp/verity-turbo-lean-cache.tlpack
+          path: ${{ runner.temp }}/verity-turbo-lean-cache.tlpack
           key: verity-turbo-lean-cas-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+
+  publish-cache:
+    name: Push Rolling turbo-lean-cache Pre-Release (main push only)
+    needs: [turbo-lean-verify]
+    if: github.repository == 'lfglabs-dev/verity' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download SHA-256-verified CAS bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verity-cas-pack
+          path: ${{ runner.temp }}/verity-cas-stage
+
+      - name: Verify SHA-256, import CAS & push rolling turbo-lean-cache Pre-Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TURBO_LEAN_TELEMETRY: "off"
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/verity-cas-stage"
+          (cd "$STAGE_DIR" && sha256sum -c sha256sums.txt)
+          chmod +x "$STAGE_DIR/turbo-lean"
+          export TURBO_LEAN_HOME="${RUNNER_TEMP}/turbo-lean-home"
+          rm -rf "$TURBO_LEAN_HOME"
+          mkdir -p "$TURBO_LEAN_HOME"
+          "$STAGE_DIR/turbo-lean" --json import "$STAGE_DIR/cache.tlpack" --allow-unattested-trusted
+          "$STAGE_DIR/turbo-lean" --json cache push --project-dir . --repo lfglabs-dev/verity --tag turbo-lean-cache --keep 5
