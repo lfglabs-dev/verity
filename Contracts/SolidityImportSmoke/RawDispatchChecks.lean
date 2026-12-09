@@ -139,6 +139,28 @@ private def runFallback (b : List UInt8) : Option (List UInt8) :=
   == Verity.Core.Uint256.ofNat 2
 #guard (rawFrame Verity.defaultState [] 0 [0x80] model.errors (fun _ => 0) {}).selector == 0
 
+-- The physical `calldatacopy` on a raw frame: `Stmt.calldatacopy` copies the payload's own bytes,
+-- zero-filling past EOF, and `SolidityReturnRawMemory` returns exactly the copied window.
+private def calldataCopyReturn (src : Nat) (bytes : List UInt8) : Option (List UInt8) :=
+  let state := rawFrame Verity.defaultState [] 0 bytes model.errors (fun _ => 0) {}
+  match execStmtList SolidityImport.Differential.oracle (effectiveFields model) state
+      [ .calldatacopy (.literal 0) (.literal src) (.literal 32)
+      , .ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .literal 32] ] with
+  | .stop st => st.observedReturnBytes
+  | _ => none
+
+-- Bytes 1-3 of `aabbccddab`, then byte 4, then EOF: the copy reads the payload and zero-fills.
+#guard calldataCopyReturn 1 [0xaa, 0xbb, 0xcc, 0xdd, 0xab]
+  == some ([0xbb, 0xcc, 0xdd, 0xab] ++ List.replicate 28 0)
+#guard calldataCopyReturn 3 [0xaa, 0xbb, 0xcc, 0xdd, 0xab]
+  == some ([0xdd, 0xab] ++ List.replicate 30 0)
+#guard calldataCopyReturn 4 [0xaa, 0xbb, 0xcc, 0xdd, 0xab]
+  == some ([0xab] ++ List.replicate 31 0)
+#guard calldataCopyReturn 1 [0xaa, 0xbb, 0xcc, 0xdd]
+  == some ([0xbb, 0xcc, 0xdd] ++ List.replicate 29 0)
+#guard calldataCopyReturn 0 []
+  == some (List.replicate 32 0)
+
 -- The traced route must run the same frame: the tracer is what the runner compares against.
 private def tracedFallback (b : List UInt8) : Except String TracedFrameResult :=
   match planRaw SolidityImport.Differential.oracle model table b tx Verity.defaultState with
