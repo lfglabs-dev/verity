@@ -90,8 +90,11 @@ allow = [
 # Clean git-pinned dependency modules whose host reads cannot change their `.olean`
 # (`[host_effects] trust`, Th0rgal/turbo-lean#532). Without this, turbo-lean refuses every module
 # importing Mathlib (Th0rgal/turbo-lean#531). Each read runs only when its syntax is invoked, and
-# nothing in Verity or its Mathlib closure invokes `#leansearch`, `#loogle`, `#test` or
-# `#clear_deprecations`; re-check this list when bumping Mathlib.
+# nothing in Verity or its Mathlib closure invokes `#leansearch`, `#loogle`, `#test`,
+# `#clear_deprecations`, `#lint` or `#list_linters`. The `says` tactic *is* invoked inside Mathlib
+# proofs (`simp? … says …`) and the `include_str` / `#eval` entries are trusted on other grounds;
+# each entry states its own reason below. Re-check this list when bumping Mathlib, Batteries or
+# EVMYulLean.
 [host_effects]
 trust = [
   # `#leansearch` / `#loogle`: read an API-URL env var and call `curl`; emit messages only.
@@ -112,6 +115,19 @@ trust = [
   "Plausible.Testable",
   # Components `include_str` their git-tracked `widget/js/*.js` of the pinned checkout.
   "ProofWidgets.*",
+  # `#lint` / `#list_linters` command elaborators: `IO.getEnv "LEAN_NUM_THREADS"` and
+  # `System.Platform.Internal.getHardwareConcurrency` are read inside `lintCore`, which only the
+  # `#lint` command elaborator calls, and the only import-time effect is
+  # `initialize registerTraceClass` (a pure registration). No `#eval`, `run_cmd`, `include_str` or
+  # `unsafe*`, so its `.olean` cannot depend on host state. `Batteries` imports this module, so
+  # without the entry every module importing `Batteries` (the whole Mathlib and EVMYulLean closure)
+  # inherits the taint and turbo-lean fails closed on the dependency checkout. Nothing in Verity or
+  # its closure invokes `#lint` / `#list_linters`.
+  # The entry is name-based, so it only vouches for the pinned batteries `b4b25a3`: on every
+  # Batteries bump, re-read `Batteries/Tactic/Lint/Frontend.lean` at the exact new pinned commit and
+  # re-assert the two properties above (no `#eval` / `run_cmd` / `include_str` / `unsafe*`, and
+  # `initialize registerTraceClass` as the only import-time effect) before keeping this line.
+  "Batteries.Tactic.Lint.Frontend",
 ]
 
 [cache]
