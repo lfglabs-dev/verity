@@ -403,20 +403,26 @@ that same index. That `@[implemented_by]` is produced by Lean, not written by th
 is not a project compiler override. A name match alone is spoofable (a project can supply its own
 `I.ctorIdx._impl`, or a hand-written `ctorIdx` on a `Prop` inductive), so the pair is recognized
 only when all of these hold; any other `ctorIdx` override is still reported:
-* `I` is an inductive with more than one constructor;
+* `I` is an inductive with more than one constructor and is not a runtime-builtin type (core
+  generates no `_impl` for those: their runtime value is not a constructor-tagged object);
 * `I.ctorIdx` is core's `casesOn`-to-index definition (`isCoreCtorIdxValue`);
-* `I.ctorIdx._impl` is an unsafe definition whose body is `getObjTagNat` of the last binder. -/
+* `I.ctorIdx._impl` is an unsafe definition whose body is `getObjTagNat` of the last binder and
+  carries no compiler override of its own (nothing kernel-references `_impl`, so the cone walk
+  would never visit an `@[implemented_by]`, `@[extern]` or `@[csimp]` chained onto it). -/
 def isCoreGeneratedCtorIdxOverride (env : Environment) (c : Name) : Bool :=
   match c, Lean.Compiler.getImplementedBy? env c with
   | .str ind "ctorIdx", some impl =>
     impl == Name.mkStr c "_impl" &&
     (match env.find? ind, env.find? c with
      | some (.inductInfo iv), some (.defnInfo cdef) =>
-       iv.numCtors > 1 && isCoreCtorIdxValue ind iv.numCtors cdef.value
+       iv.numCtors > 1 && !Lean.Compiler.LCNF.isRuntimeBuiltinType ind &&
+         isCoreCtorIdxValue ind iv.numCtors cdef.value
      | _, _ => false) &&
     (match env.find? impl with
      | some (.defnInfo d) =>
        d.safety == .unsafe &&
+       (Lean.Compiler.getImplementedBy? env impl).isNone && !Lean.isExtern env impl &&
+       !(Lean.Compiler.CSimp.ext.getState env).map.contains impl &&
        (match lambdaTelescopeBody d.value with
         | .app (.app (.const ``getObjTagNat _) _) (.bvar 0) => true
         | _ => false)

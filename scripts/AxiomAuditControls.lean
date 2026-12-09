@@ -99,6 +99,9 @@ def nativeAndAttrs : CommandElabM Unit := do
   unless (projectCompilerOverrideTags env
       `UnionAxiomsFixture.NativeAndAttrs.ConstMajor.ctorIdx).contains "@[implemented_by]" do
     throwError "control: constant-major ConstMajor.ctorIdx override was not reported"
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.ChainedTag.ctorIdx).contains "@[implemented_by]" do
+    throwError "control: ChainedTag.ctorIdx with an override chained onto _impl was not reported"
   -- Reverse-reachability equivalence against `walk` on every fixture constant (cycles included).
   let allRoots := (moduleRootsOf env #[
     `UnionAxiomsFixture.Good,

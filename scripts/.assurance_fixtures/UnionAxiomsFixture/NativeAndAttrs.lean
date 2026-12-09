@@ -154,4 +154,12 @@ declare_const_major_ctorIdx
 unsafe def ConstMajor.ctorIdx._impl (x : ConstMajor) : Nat := getObjTagNat x
 attribute [implemented_by ConstMajor.ctorIdx._impl] ConstMajor.ctorIdx
 
+-- A genuine core pair whose `_impl` gets an override of its own chained onto it. Nothing
+-- kernel-references `_impl`, so the cone walk would never see that override: still reported.
+inductive ChainedTag where
+  | a | b | c
+
+unsafe def chainedTagEvil (_ : ChainedTag) : Nat := 0
+attribute [implemented_by chainedTagEvil] ChainedTag.ctorIdx._impl
+
 end UnionAxiomsFixture.NativeAndAttrs
