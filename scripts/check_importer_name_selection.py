@@ -171,7 +171,7 @@ DRIVER_COMMANDS = {"status", "describe", "run"}
 # Keys of solc's AST and storage-layout JSON read as data, and of solc's standard JSON input.
 SOLC_JSON_FIELDS = {
     "AST", "Solidity", "arguments", "ast", "baseType", "body", "bytecode", "bytecodeHash", "cases", "components",
-    "condition", "content", "declarations", "enabled", "evm", "evmVersion", "expression", "falseBody",
+    "condition", "content", "declarations", "enabled", "evm", "evmVersion", "methodIdentifiers", "inputs", "expression", "falseBody",
     "indexed", "initialValue", "initializationExpression", "isInlineArray", "label", "language",
     "leftHandSide", "members", "metadata", "names", "object", "optimizer", "options", "outputSelection",
     "parameterTypes",

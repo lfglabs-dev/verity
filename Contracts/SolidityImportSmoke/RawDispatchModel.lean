@@ -31,3 +31,4 @@ def main (args : List String) : IO UInt32 := do
       Compiler.CompilationModel.SolidityImport.SequenceRunner.run
         SolidityImportSmoke.RawDispatchModel.model
         SolidityImportSmoke.RawDispatchModel.oracle args
+        (certifiedDispatch := SolidityImportSmoke.RawDispatchModel.imported.report.certifiedDispatch)

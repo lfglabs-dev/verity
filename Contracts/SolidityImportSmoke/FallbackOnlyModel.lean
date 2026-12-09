@@ -30,3 +30,4 @@ def main (args : List String) : IO UInt32 := do
       Compiler.CompilationModel.SolidityImport.SequenceRunner.run
         SolidityImportSmoke.FallbackOnlyModel.model
         SolidityImportSmoke.FallbackOnlyModel.oracle args
+        (certifiedDispatch := SolidityImportSmoke.FallbackOnlyModel.imported.report.certifiedDispatch)

@@ -373,6 +373,17 @@ def quoteReport (r : ImportReport) : m Term := do
          headWord := $(quote p.headWord), modelParam := $(quote p.modelParam),
          ignoredMembers := $(← strings p.ignoredMembers) } :
         Compiler.CompilationModel.SolidityImport.ParamProjection))
+  let cert (c : CertifiedDispatch) : m Term := do
+    let pairs ← c.ordinary.mapM fun (name, selector) =>
+      `(Prod.mk $(quote name) $(quote selector))
+    let pay ← match c.fallbackPayable with
+      | some p => `(some $(quote p))
+      | none => `(none)
+    `(({ ordinary := $(← list pairs), fallbackPayable := $pay } :
+        Compiler.CompilationModel.SolidityImport.CertifiedDispatch))
+  let certified ← match r.certifiedDispatch with
+    | some c => `(some $(← cert c))
+    | none => `(none)
   let opq (o : OpaqueMember) : m Term := do
     `(({ field := $(quote o.field), name := $(quote o.name), solcType := $(quote o.solcType),
          wordOffset := $(quote o.wordOffset), byteOffset := $(quote o.byteOffset) } :
@@ -414,7 +425,7 @@ def quoteReport (r : ImportReport) : m Term := do
        opaqueMembers := $(← list (← r.opaqueMembers.mapM opq)),
        observesPanicPayload := $(quote r.observesPanicPayload),
        inferredRemappings := $(← strings r.inferredRemappings),
-       remappingScan := $(quote r.remappingScan) } :
+       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified } :
       Compiler.CompilationModel.SolidityImport.ImportReport))
 
 end Compiler.CompilationModel.SolidityImport

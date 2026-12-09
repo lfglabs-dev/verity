@@ -1,4 +1,5 @@
 import Compiler.SolidityImport.TransactionAccess
+import Compiler.SolidityImport.Report
 import Verity.Core.Model.DenoteRawDispatch
 import Compiler.Hex
 import Compiler.Keccak.Sponge
@@ -124,21 +125,40 @@ private def hexToBytes (s : String) : Except String (List UInt8) := do
     | _ => throw "raw payload must have an even number of hex digits"
   go digits
 
-/-- The source dispatch surface a raw sequence runs against: ordinary entries keyed by their real
-selectors, and the fallback selected by declaration kind. -/
-private def sourceDispatchOf (model : CompilationModel) : Except String Denote.SourceDispatch := do
+/-- Build the raw dispatch surface from the *certified* table, refusing anything that does not
+match the model: an unresolved or duplicated name, a selector the model does not compute, a fallback
+whose presence or payability differs. Raw mode never falls back to `model.functions`. -/
+def certifiedSourceDispatch (model : CompilationModel)
+    (cert : CertifiedDispatch) : Except String Denote.SourceDispatch := do
   let externalFns := model.functions.filter fun fn =>
     !fn.isInternal && !isInteropEntrypointName fn.name
-  let dispatch := externalFns.map fun fn =>
-    (fn, (KeccakEngine.keccak256_selector (functionSignature fn)).toNat)
-  unless (dispatch.map Prod.snd).eraseDups.length == dispatch.length do
-    throw "ambiguous model function selectors"
-  return { entries := dispatch.map (fun entry => (entry.2, entry.1))
-           fallback := model.functions.find? fun fn =>
-             !fn.isInternal && fn.name == "fallback" }
+  let mut entries : List (Nat × FunctionSpec) := []
+  let mut seen : List Nat := []
+  for (name, selector) in cert.ordinary do
+    let candidates := externalFns.filter fun fn => fn.name == name
+    let [fn] := candidates | throw s!"certified entrypoint {name} does not resolve uniquely"
+    let computed := (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
+    unless computed == selector do
+      throw s!"certified selector for {name} differs from the model's"
+    if seen.contains selector then throw s!"certified selector for {name} is duplicated"
+    seen := selector :: seen
+    entries := entries ++ [(selector, fn)]
+  let modelOrdinary := externalFns.filter fun fn => fn.name != "fallback"
+  unless modelOrdinary.length == cert.ordinary.length do
+    throw "certified surface omits an ordinary entrypoint"
+  let modelFallback := model.functions.find? fun fn => !fn.isInternal && fn.name == "fallback"
+  match cert.fallbackPayable, modelFallback with
+  | none, none => pure ()
+  | some payable, some fn =>
+      unless fn.isPayable == payable do
+        throw "certified fallback payability differs from the model's"
+  | none, some _ => throw "certified surface omits the model's fallback"
+  | some _, none => throw "certified surface claims a fallback the model does not have"
+  return { entries := entries, fallback := modelFallback }
 
 def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
-    (byteCalls : ByteCallEnvironment := {}) : Except String Json := do
+    (byteCalls : ByteCallEnvironment := {})
+    (certifiedDispatch : Option CertifiedDispatch := none) : Except String Json := do
   let account ← getWord input "account"
   unless account < 2^160 do throw "model account exceeds address width"
   let storage ← (← (← input.getObjVal? "storage").getArr?).toList.mapM pair
@@ -265,7 +285,11 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
   unless (dispatch.map Prod.snd).eraseDups.length == dispatch.length do
     throw "ambiguous model function selectors"
   let dispatchTable := dispatch.map fun (fn, sel) => (sel, fn)
-  let sourceDispatch ← sourceDispatchOf model
+  -- A certified surface is the only dispatch table raw mode will use; without one it refuses
+  -- rather than fabricating a table from `model.functions`.
+  let certifiedSource ← match certifiedDispatch with
+    | some cert => some <$> certifiedSourceDispatch model cert
+    | none => pure none
   let publicByteCalls : ByteCallEnvironment :=
     match byteCalls.selfDelegate with
     | some _ => byteCalls
@@ -307,6 +331,8 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
         -- Raw: the payload's own bytes select and decode the entrypoint.
         if transaction.getObjVal? "function" |>.isOk then
           throw "raw transactions take their entrypoint from the payload"
+        let some sourceDispatch := certifiedSource
+          | throw "raw mode requires a certified dispatch surface"
         let bytes ← hexToBytes (← transaction.getObjValAs? String "data")
         let tx : DenoteTransaction :=
           { sender, txOrigin := sender, thisAddress := account, msgValue := value,
@@ -435,11 +461,12 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
 
 /-- The generated model driver supplies the actual model and hash oracle. -/
 def run (model : CompilationModel) (oracle : DenoteOracle) (args : List String)
-    (configure : Json → Except String ByteCallEnvironment := fun _ => pure {}) : IO UInt32 := do
+    (configure : Json → Except String ByteCallEnvironment := fun _ => pure {})
+    (certifiedDispatch : Option CertifiedDispatch := none) : IO UInt32 := do
   let [input, output] := args | throw (IO.userError "expected INPUT OUTPUT")
   let parsed ← IO.ofExcept (Json.parse (← IO.FS.readFile input))
   let byteCalls ← IO.ofExcept (configure parsed)
-  let result ← IO.ofExcept (execute model oracle parsed byteCalls)
+  let result ← IO.ofExcept (execute model oracle parsed byteCalls certifiedDispatch)
   IO.FS.writeFile output (Json.compress result)
   return 0
 end Compiler.CompilationModel.SolidityImport.SequenceRunner
