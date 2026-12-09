@@ -33,6 +33,10 @@ VALUE_FIXTURE = Path('Contracts/SolidityImportSmoke/ValueCallSequence.sol')
 VALUE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueCallSequenceModel.lean')
 VALUE_FREE_FIXTURE = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSequence.sol')
 VALUE_FREE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSequenceModel.lean')
+ASSIGN_FIXTURE = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequence.sol')
+ASSIGN_DRIVER = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequenceModel.lean')
+# `ping(uint256)` of the assignment fixture: the selector its `delegatecall` roots dispatch to.
+PING = keccak(text='ping(uint256)')[:4]
 RESPONDER = Path('Contracts/SolidityImportSmoke/ExternalCodeAndLowLevelCallResponder.sol')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 RECEIVER = '0x' + '00' * 19 + '99'
@@ -59,6 +63,8 @@ ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "YulMemoryCallSequence.sol"
 VALUE_ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "ValueCallSequence.sol"'
 VALUE_FREE_ANCHOR = ('from "Contracts/SolidityImportSmoke" '
                      'entry "ValueFreeLowLevelCallSequence.sol"')
+ASSIGN_ANCHOR = ('from "Contracts/SolidityImportSmoke" '
+                'entry "LowLevelCallAssignmentSequence.sol"')
 
 
 def address(nonce):
@@ -251,6 +257,81 @@ def value_free_transactions_for(count, seed, caller, responders):
     return calls
 
 
+def assignment_transactions_for(count, seed, caller, responders):
+    """Every pre-declared `(bool ok, bytes memory ret) = <low-level call>;` assignment shape
+    against every responder answer: the value-free `call`, the success-only and
+    returndata-only forms, the value-carrying `call{value: v}`, `staticcall`, a buffer
+    rebound by two calls and the `address(this).delegatecall` form, plus an account without
+    code and the sender EOA."""
+    targets = [*responders, EMPTY, SENDER]
+    rng = random.Random(seed)
+    calls = []
+
+    def add(function, types, values):
+        index = len(calls)
+        selector = keccak(text=function)[:4].hex()
+        name = function[:function.index('(')]
+        encoded = encode(types, values)
+        # The model's argument words are the calldata words after the selector, tails included.
+        words = [int.from_bytes(encoded[i:i + 32], 'big') for i in range(0, len(encoded), 32)]
+        calls.append({'id': str(index), 'function': name, 'args': words, 'sender': SENDER,
+                      'target': caller, 'data': '0x' + selector + encoded.hex(),
+                      'value': '0x0', 'timestamp': 1000000100 + index,
+                      'blockNumber': len(responders) + 2 + index})
+
+    def ping_payload(a):
+        return PING + a.to_bytes(32, 'big')
+
+    # Every target through every assignment shape. The whole answer matrix is covered by a
+    # deterministic prefix; the seeded random calls then widen the calldata and the values.
+    for index, target in enumerate(targets):
+        a = 10 + index
+        add('forward(address,uint256)', ['address', 'uint256'], [target, a])
+        add('forwarded(address,uint256)', ['address', 'uint256'], [target, a])
+        add('successOnly(address,uint256)', ['address', 'uint256'], [target, a])
+        add('dataOnly(address,uint256)', ['address', 'uint256'], [target, a])
+        add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
+            [target, index % 2, a])
+        add('probeStatic(address,uint256)', ['address', 'uint256'], [target, a])
+        add('reuse(address,address,uint256)', ['address', 'address', 'uint256'],
+            [target, targets[(index + 1) % len(targets)], a])
+        add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
+        add('delegated(bytes)', ['bytes'], [ping_payload(a)])
+    # An underfunded `call{value: v}`: the transfer fails before the target runs.
+    add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
+        [targets[0], VALUE_INITIAL_BALANCE + 1, 7])
+    add('calls()', [], [])
+    add('lastWord()', [], [])
+    add('lastLength()', [], [])
+    while len(calls) < count:
+        choice = rng.randrange(10)
+        target = rng.choice(targets)
+        a = rng.getrandbits(16)
+        if choice == 0:
+            add('forward(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 1:
+            add('forwarded(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 2:
+            add('successOnly(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 3:
+            add('dataOnly(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 4:
+            add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
+                [target, rng.choice([0, 1, 25]), a])
+        elif choice == 5:
+            add('probeStatic(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 6:
+            add('reuse(address,address,uint256)', ['address', 'address', 'uint256'],
+                [target, rng.choice(targets), a])
+        elif choice == 7:
+            add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
+        elif choice == 8:
+            add('delegated(bytes)', ['bytes'], [ping_payload(a)])
+        else:
+            add('lastLength()', [], [])
+    return calls
+
+
 def campaign(directory, source, template, transactions, seed, shrink_attempts, solc=SOLC, *,
              contract='YulMemoryCallFixture', anchor=ANCHOR, plan=transactions_for,
              responder=RESPONDER, responder_contract='RecordingCallResponder',
@@ -342,7 +423,7 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=('memory', 'value', 'value-free'),
+    parser.add_argument('--variant', choices=('memory', 'value', 'value-free', 'assignment'),
                         default='memory')
     parser.add_argument('--transactions', type=int, default=None)
     parser.add_argument('--seed', type=int, default=2531)
@@ -368,6 +449,29 @@ def main():
             'scope': 'imported value-free low-level call(payload) declarations: '
                      'source EVM / Denote / compiled model'})
         print(f'Yul memory value-free call A/B/C agree: {output}')
+        return 0
+    if args.variant == 'assignment':
+        minimum = 9 * (len(RESPONDERS) + 2) + 4
+        transactions = args.transactions if args.transactions is not None else 128
+        if transactions < minimum:
+            parser.error(f'at least {minimum} transactions cover every account and assignment shape')
+        output = (args.output.resolve() if args.output else
+                  Path(tempfile.mkdtemp(prefix='low-level-call-assignment-', dir='.lake')).resolve())
+        output.mkdir(parents=True, exist_ok=args.output is None)
+        code, _ = campaign(output, ASSIGN_FIXTURE.read_text(), ASSIGN_DRIVER.read_text(),
+                           transactions, args.seed, args.shrink_attempts,
+                           contract='LowLevelCallAssignmentFixture', anchor=ASSIGN_ANCHOR,
+                           plan=assignment_transactions_for,
+                           responder_contract='RecordingValueCallResponder',
+                           program='recording-value-call-responder-v1',
+                           self_balance=VALUE_INITIAL_BALANCE)
+        if code:
+            raise SystemExit(f'low-level call assignment divergence: {output}')
+        write_json(output / 'summary.json', {'passed': True, 'variant': 'assignment',
+            'transactions': transactions, 'seed': args.seed,
+            'scope': 'imported pre-declared low-level call assignment statements: '
+                     'source EVM / Denote / compiled model'})
+        print(f'low-level call assignment A/B/C agree: {output}')
         return 0
     if args.variant == 'value':
         minimum = 7 * (len(RESPONDERS) + 2) + 4

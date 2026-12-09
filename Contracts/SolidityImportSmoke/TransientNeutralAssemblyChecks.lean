@@ -273,11 +273,13 @@ solidity_import staticcallInAssembly from "Contracts/SolidityImportSmoke"
   contract TransientNeutralAssemblySequence
   function staticcallInAssembly(uint256)
 
--- `callcode`, `delegatecall`, `create`, a `create2` outside the checked-initcode shape and a
--- storage pointer's `.offset` fail closed in the Yul lowering, at their own node, before the
--- transient gate. The gate also bans them, so a later lowering of one of them still fails
--- closed here (the checked `create2` shape names a `bytes memory` local, which the
--- narrow-reference rule rejects).
+-- `callcode`, `create`, a `create2` outside the checked-initcode shape and a storage pointer's
+-- `.offset` fail closed in the Yul lowering, at their own node, before the transient gate.
+-- `delegatecall` lowers (it is a supported transport), so it now reaches the gate itself: the
+-- gate bans every external call in a closure that touches transient state, which is what this
+-- case pins. The gate also bans the constructs that still fail in the lowering, so a later
+-- lowering of one of them still fails closed here (the checked `create2` shape names a
+-- `bytes memory` local, which the narrow-reference rule rejects).
 /--
 error: TransientNeutralAssemblySequence.sol:132:26: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin callcode
 closure: TransientNeutralAssemblySequence.callcodeInAssembly
@@ -291,9 +293,9 @@ solidity_import callcodeInAssembly from "Contracts/SolidityImportSmoke"
   function callcodeInAssembly(uint256)
 
 /--
-error: TransientNeutralAssemblySequence.sol:137:26: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin delegatecall
+error: TransientNeutralAssemblySequence.sol:137:9: InlineAssembly: [solidity-import:unsupported] inline assembly in a closure that accesses transient state variable deferred is unsupported
 closure: TransientNeutralAssemblySequence.delegatecallInAssembly
-delegatecall(gas(), target, 0, 0, 0, 0)
+assembly { ok := delegatecall(gas(), target, 0, 0, 0, 0) }
 -/
 #guard_msgs in
 solidity_import delegatecallInAssembly from "Contracts/SolidityImportSmoke"

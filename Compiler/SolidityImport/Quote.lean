@@ -184,6 +184,10 @@ partial def quoteStmt : Stmt → m Term
           unless module == Compiler.ECM.SolidityReturnMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityReturnMemory.module $quotedArgs)
+      | some .returnRawMemory =>
+          unless module == Compiler.ECM.SolidityReturnRawMemory.module do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityReturnRawMemory.module $quotedArgs)
       | some .revertMemory =>
           unless module == Compiler.ECM.SolidityRevertMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
@@ -320,6 +324,7 @@ def quoteFunction (f : FunctionSpec) : m Term := do
          proofStatus := $status } : Compiler.CompilationModel.LocalObligation))
   `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
        returns := $(← list (← f.returns.mapM quoteParamType)), isView := $(quote f.isView),
+       isPayable := $(quote f.isPayable),
        allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
        reentrancyTrusted := $(quote f.reentrancyTrusted),
        reentrancyAdversarial := $(quote f.reentrancyAdversarial),

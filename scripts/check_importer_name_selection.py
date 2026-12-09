@@ -92,6 +92,8 @@ SOLC_AST_NODE_TYPES = {
 # `mutability`, `contractKind`, literal kinds, ...).
 SOLC_AST_FIELD_VALUES = {
     "baseConstructorSpecifier", "bool", "calldata", "constant", "constructor", "contract",
+    # `FunctionDefinition.kind`: `fallback` and `receive` are declaration kinds, not names.
+    "fallback", "receive",
     "default", "error", "external", "function", "functionCall", "hexString", "immutable",
     "interface", "internal", "library", "memory", "modifierInvocation", "nonpayable", "number",
     "payable", "private", "public", "pure", "storage", "string", "structConstructorCall",
@@ -124,7 +126,8 @@ SOLIDITY_BUILTINS = {
 # EVM dialect builtins of Yul.
 YUL_BUILTINS = {
     "add", "addmod", "address", "and", "balance", "basefee", "byte", "call", "callcode",
-    "calldatacopy", "calldataload", "calldatasize", "caller", "chainid", "clz", "codecopy", "create", "create2",
+    "calldatacopy", "calldataload", "calldatasize", "caller", "callvalue", "chainid", "clz", "codecopy",
+    "create", "create2",
     "delegatecall", "div", "eq", "exp", "extcodecopy", "extcodesize", "gas", "gasprice", "gt",
     "invalid", "iszero", "keccak256", "lt", "mcopy", "mload", "mod", "mstore", "mstore8", "mul",
     "mulmod", "not", "number", "or", "origin", "pop", "return", "returndatacopy", "returndatasize",
@@ -228,7 +231,7 @@ IMPORTER_JSON_KEYS = {
     # Differential driver and sequence-runner input (`args`, `observe`, account setup, mocks).
     "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
-    "selfBalance", "selfCode", "transactions",
+    "raw", "selfBalance", "selfCode", "transactions",
 }
 
 ALLOWED_IDENTIFIERS = (

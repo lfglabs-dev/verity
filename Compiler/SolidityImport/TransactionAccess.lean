@@ -35,7 +35,7 @@ def expressionAccesses (oracle : DenoteOracle) (fields : List Field)
   | .literal _ | .param _ | .localVar _ => .ok []
   -- A deployment's immutable is code, not storage.
   | .immutable _ => .ok []
-  | .caller | .contractAddress | .selfBalance | .txOrigin | .baseFee | .gasPrice | .blockTimestamp | .blockNumber | .chainid | .calldatasize | .returndataSize => .ok []
+  | .caller | .contractAddress | .selfBalance | .txOrigin | .baseFee | .gasPrice | .blockTimestamp | .blockNumber | .chainid | .calldatasize | .returndataSize | .msgValue => .ok []
   | .storage name => do
       let some (field, slot) := findFieldWithResolvedSlot fields name
         | throw s!"unknown observed field {name}"
@@ -95,7 +95,8 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
   | .ecm mod args => do
       match mod.byteTransport with
       | some (.create2 _) | some (.log _ _) | some (.extCodeSize _) | some (.extCodeHash _)
-      | some (.extCodeCopy _) | some .returnMemory | some .revertMemory =>
+      | some (.extCodeCopy _) | some .returnMemory | some .returnRawMemory
+      | some .revertMemory =>
           -- CREATE2, LOG, EXTCODESIZE, EXTCODEHASH, EXTCODECOPY, RETURN and REVERT touch no
           -- persistent slot of any account here: the created account's storage is empty and
           -- only its code is committed; code reads see only the account's code.
@@ -414,6 +415,16 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
       byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
       selfDelegate := byteCalls.selfDelegate } body events
   let frame ← finishFrame initial traced.outcome
+  return ⟨frame, traced.touched⟩
+
+/-- Trace a body from an already-prepared frame state. Unlike `executeTracedBody`, the frame's own
+fields — the raw calldata view and the selector the dispatcher chose — survive into the trace: only
+the world is finished. -/
+def executeTracedBodyFrom (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (body : List Stmt) (events : List EventDef := []) :
+    Except String TracedFrameResult := do
+  let traced ← traceStraightLine oracle fields state body events
+  let frame ← finishFrame state.world traced.outcome
   return ⟨frame, traced.touched⟩
 
 /-- A successful access trace preserves the complete Denote outcome, including

@@ -37,6 +37,9 @@ VOID = ('solidity_differential.check_interface_void_call', '--transactions', '32
 VALUE_FREE = ('solidity_differential.check_yul_memory_call', '--variant', 'value-free',
               '--transactions', '96', '--seed', '2531',
               'Contracts.SolidityImportSmoke.ValueFreeLowLevelCallSequenceModel')
+ASSIGNMENT = ('solidity_differential.check_yul_memory_call', '--variant', 'assignment',
+              '--transactions', '112', '--seed', '2531',
+              'Contracts.SolidityImportSmoke.LowLevelCallAssignmentSequenceModel')
 ECRECOVER = ('solidity_differential.check_ecrecover', '--transactions', '200', '--seed', '2698',
              'Contracts.SolidityImportSmoke.EcrecoverSequenceModel')
 SIGNATURE = ('solidity_differential.check_signature_calldata', '--transactions', '200', '--seed', '2920',
@@ -302,6 +305,62 @@ MUTANTS = {
         '            failAt d "reassigned low-level staticcall',
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
          'staticcall-reassigned-data')),
+    # Low-level call results assigned to pre-declared locals (`CallResultBinding.assign`):
+    # The block rule of the definite-revert analysis: dropping the sequential stop at a
+    # `return`/`break`/`continue` restores `stmts.anyM`, so a helper that returns on one path
+    # and reverts on another is treated as always reverting and the caller's next statement is
+    # rejected. The `early-return-helper-caller` positive control must fail with that
+    # diagnostic.
+    # `callvalue()` must be the frame's value, not a constant.
+    'import-yul-callvalue-zero': (IMPORT,
+        '      | "callvalue", #[] => pure { pre, expr := .msgValue }\n',
+        '      | "callvalue", #[] => pure { pre, expr := .literal 0 }\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/TerminalForwardChecks.lean',
+         'runAt "valueOf" [] 5')),
+    # The raw slice return must send exactly `size` bytes, not one fewer.
+    'import-raw-return-length': (DENOTE,
+        '  let bytes := (List.range size).map fun index =>\n',
+        '  let bytes := (List.range (size - 1)).map fun index =>\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/ByteExactReturnChecks.lean',
+         'runAt "slice"')),
+    # The self-only exceptions must require `address(this)` as the delegate target.
+    'import-self-delegate-target': (TRANSPORT,
+        '  isClosedSelfDelegateCall mod &&\n'
+        '    (match args with\n'
+        '     | .contractAddress :: _ => true\n'
+        '     | _ => false)\n',
+        '  isClosedSelfDelegateCall mod\n',
+        ('guard_check', 'Contracts/SolidityImportSmoke/TerminalForwardChecks.lean',
+         'isClosedSelfDelegateCallTo')),
+    'import-stmt-always-reverts-order': (IMPORT,
+        '    if (← stmtContainsReturnM child) || (← stmtContainsJumpM "Break" child) ||\n'
+        '        (← stmtContainsJumpM "Continue" child) then\n'
+        '      return false\n',
+        '    if false then\n'
+        '      return false\n',
+        ('positive_control', 'solidity_differential.check_early_return_helper_rejections',
+         'early-return-helper-caller', 'statement after root return')),
+    # The returndata sequence itself (`extractReturndataInto`) is shared by every call form
+    # after the refactor, so it is mutated on the declaration campaigns that already own it
+    # (`import-value-free-call-returndata-size`, `import-staticcall-returndata-copy`); a
+    # duplicate assignment-path mutant of the same lines would only repeat them. An
+    # allocation-advance mutant (`roundUp(size)` -> `(size + 30) / 32`, observable in solc
+    # only when `size % 32 == 1`) was measured against `payloadAfterAllocation` and survives
+    # the A/B/C campaign, so it is not registered as a guard.
+    # 1. Binding a constant success bit instead of the transport's answer hides every failure.
+    'import-assignment-success-bit': (IMPORT,
+        '        | failAt d "low-level call success must be assigned to a bool local declared earlier"\n'
+        '      pure #[.assignVar binding value]',
+        '        | failAt d "low-level call success must be assigned to a bool local declared earlier"\n'
+        '      pure #[.assignVar binding (.literal 1)]', ASSIGNMENT),
+    # 3. Dropping the declaration/assignment exclusivity admits a buffer bound twice.
+    'import-assignment-reassigned-guard': (IMPORT,
+        '  if (← get).bodyAssigned.contains id then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        '  if false then\n'
+        '    failAt d "reassigned call return data locals are outside this slice"',
+        ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
+         'assignment-reassigned-declaration')),
     'import-staticcall-yul-mload-guard': (IMPORT,
         '  checkYulByteWordLoads lowered.1\n',
         '  pure ()\n',
@@ -408,9 +467,9 @@ MUTANTS = {
         '      [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)), .literal 0,'
         ' .literal 0])', VALUE_FREE),
     'import-value-free-call-returndata-size': (IMPORT,
-        '  return #[\n    .letVar size .returndataSize,\n    .letVar pointer (.literal 0x80),',
-        '  return #[\n    .letVar size (.add .returndataSize (.literal 1)),\n'
-        '    .letVar pointer (.literal 0x80),', VALUE_FREE),
+        '  return #[\n    bindValue size .returndataSize,\n    bindValue pointer (.literal 0x80),',
+        '  return #[\n    bindValue size (.add .returndataSize (.literal 1)),\n'
+        '    bindValue pointer (.literal 0x80),', VALUE_FREE),
     'import-value-free-call-validation-guard': (IMPORT,
         'unless ← isOptionalBoolValidation validation dataId do',
         'unless true do', VALUE_FREE),
@@ -500,7 +559,8 @@ MUTANTS = {
          'clobbered-creation-code-loop-mcopy')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
-           'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.CallResponderMocks',
+           'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
+           'Compiler.SolidityImport.CallResponderMocks',
            'Compiler.SolidityImport.ReentrantCallResponderMocks',
            'Compiler.SolidityImport.StaticOracleMocks',
            'Compiler.Codegen', 'Compiler.Yul.PrettyPrint']

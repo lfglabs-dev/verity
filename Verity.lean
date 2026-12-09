@@ -12,6 +12,8 @@ import Verity.Core.Model.DenoteExternalCode
 import Verity.Core.Model.DenoteLowLevelCall
 import Verity.Core.Model.DenoteStaticCall
 import Verity.Core.Model.DenoteExternalCodeCopy
+import Verity.Core.Model.DenoteReturnRawMemory
+import Verity.Core.Model.DenoteRawDispatch
 import Verity.EVM.Int256
 import Verity.EVM.Uint256
 import Verity.Stdlib.Math

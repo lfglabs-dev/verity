@@ -863,6 +863,9 @@ structure RuntimeState where
   immutable : String → Verity.Core.Uint256 := fun _ => 0
   bindings : List (String × Nat)
   selector : Nat := 0
+  /-- The transaction's exact calldata bytes when the frame was entered through the raw byte path.
+      Mirrors `DenoteState.rawCalldata`; `none` keeps the word-shaped calldata. -/
+  rawCalldata : Option (List UInt8) := none
   externalCallOracle : Nat → ExternalCallOutcome := fun _ => ⟨false, [], none, []⟩
   externalCallIndex : Nat := 0
   /-- Words produced by `Stmt.returnValues`, in source order.
@@ -1607,7 +1610,10 @@ def evalExpr (fields : List Field) (state : RuntimeState) : Expr → Option Nat
       some (state.world.transientStorage resolvedOffset).val
   | .calldataload offset => do
       let resolvedOffset ← evalExpr fields state offset
-      some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
+      match state.rawCalldata with
+      | some bytes => some (Denote.rawCalldataloadWord bytes resolvedOffset)
+      | none =>
+          some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
   | .extcodesize addr => do
       let resolvedAddr ← evalExpr fields state addr
       some (state.world.codeSize (resolvedAddr % addressModulus)).val
@@ -1942,7 +1948,10 @@ mutual
         | some dst, some src, some sz =>
             .continue { state with
               world := state.world.copyPhysicalMemory
-                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+                (match state.rawCalldata with
+                 | some bytes => Denote.rawPhysicalByte bytes
+                 | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+                dst src sz }
         | _, _, _ => .revert .empty
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
@@ -2374,7 +2383,10 @@ mutual
         | some dst, some src, some sz =>
             .continue { state with
               world := state.world.copyPhysicalMemory
-                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+                (match state.rawCalldata with
+                 | some bytes => Denote.rawPhysicalByte bytes
+                 | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+                dst src sz }
         | _, _, _ => .revert .empty
     | state, .returndataCopy destOffset sourceOffset size =>
         match evalExpr fields state destOffset, evalExpr fields state sourceOffset,
@@ -3841,7 +3853,10 @@ mutual
         some (state.world.transientStorage resolvedOffset).val
     | .calldataload offset => do
         let resolvedOffset ← evalExprWithHelpers spec fields fuel state offset
-        some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
+        match state.rawCalldata with
+        | some bytes => some (Denote.rawCalldataloadWord bytes resolvedOffset)
+        | none =>
+            some (Compiler.Proofs.YulGeneration.calldataloadWord state.selector state.world.calldata resolvedOffset)
     | .extcodesize addr => do
         let resolvedAddr ← evalExprWithHelpers spec fields fuel state addr
         some (state.world.codeSize (resolvedAddr % addressModulus)).val
@@ -4168,7 +4183,10 @@ mutual
         | some dst, some src, some sz =>
             .continue { state with
               world := state.world.copyPhysicalMemory
-                (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+                (match state.rawCalldata with
+                 | some bytes => Denote.rawPhysicalByte bytes
+                 | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+                dst src sz }
         | _, _, _ => .revert .empty
     | .returndataCopy destOffset sourceOffset size =>
         match evalExprWithHelpers spec fields fuel state destOffset,
