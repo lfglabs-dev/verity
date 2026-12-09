@@ -1,0 +1,34 @@
+import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.SequenceRunner
+
+namespace SolidityImportSmoke.TerminalInputWindowChecks
+open Compiler.CompilationModel Denote SolidityImport
+
+solidity_import imported from "Contracts/SolidityImportSmoke" entry "TerminalInputWindow.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract TerminalInputWindow
+
+private def echoBytes (bytes : List UInt8) : Option (List UInt8) := do
+  let cert ← imported.report.certifiedDispatch
+  let table ← (SequenceRunner.certifiedSourceDispatch imported.model cert).toOption
+  let tx : DenoteTransaction :=
+    { sender := 42, thisAddress := 123, blockTimestamp := 100, functionSelector := 0, args := [] }
+  let result ← (denoteRaw Differential.oracle imported.model table bytes tx Verity.defaultState).toOption
+  guard result.success
+  result.returnData
+
+#guard echoBytes [] == some []
+#guard echoBytes [0xaa, 0, 0xbb, 0, 0xcc] == some [0xaa, 0, 0xbb, 0, 0xcc]
+
+-- A word-shaped frame has no physical payload, even when its argument list happens to be empty.
+#guard (executeRawCalldataCopy Differential.oracle [] { world := Verity.defaultState, bindings := [] }
+  Compiler.ECM.RawCalldataCopy.module [.literal 0]).isOk == false
+
+#guard match imported.model.functions.find? (·.name == "window") with
+  | some fn => fn.body.any fun
+    | .ecm mod [.caller, .msgValue, .literal 100, .literal 36, .literal 0, .literal 0] =>
+      match mod.byteTransport with | some (.yulMemoryValueCall _) => true | _ => false
+    | _ => false
+  | _ => false
+
+end SolidityImportSmoke.TerminalInputWindowChecks

@@ -148,6 +148,8 @@ inductive ByteTransport where
   | returnMemory
   /-- `return(offset, size)` of a raw memory slice: the exact bytes, whatever their length. -/
   | returnRawMemory
+  /-- Copy the complete physical calldata of this frame (never a reconstructed ABI head). -/
+  | rawCalldataCopy
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
@@ -1135,6 +1137,29 @@ def module : ExternalCallModule where
 
 end SolidityReturnRawMemory
 
+namespace RawCalldataCopy
+
+/-- Source and size are not parameters: neither can be changed by a model caller. -/
+def compile : List YulExpr → Except String (List YulStmt)
+  | [dst] => pure [.exprStmt (.call "calldatacopy" [dst, .lit 0, .call "calldatasize" []])]
+  | _ => throw "whole calldata copy expects a destination"
+
+/-- A closed physical-memory operation; it never invokes another account. -/
+def module : ExternalCallModule where
+  name := "rawCalldataCopy"
+  numArgs := 1
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .rawCalldataCopy
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "raw_calldata_copy"
+  summaryMutability := .staticcall
+
+end RawCalldataCopy
+
 namespace SolidityRevertMemory
 
 /-- `revert(offset, size)` of an ABI-encoded buffer in memory, such as
@@ -1233,6 +1258,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityReturnRawMemory.module do
         throw "closed Solidity raw memory return transport metadata differs"
       SolidityReturnRawMemory.compile args
+  | some .rawCalldataCopy =>
+      unless module == RawCalldataCopy.module do
+        throw "closed whole calldata copy metadata differs"
+      RawCalldataCopy.compile args
   | some .revertMemory =>
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"
