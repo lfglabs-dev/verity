@@ -151,7 +151,8 @@ private def unaryIRWitness
     (_ : UnaryWordBuiltin) (state ir value finalState : Bool) : Prop :=
   value = ir ∧ finalState = state
 
-/-- Executable, inhabited binary Meta-Spec 8 model. -/
+/-- Inhabited binary Meta-Spec 8 model. The spec is a `Prop`, so this witness is
+a proof: it is erased and was never executable. -/
 theorem binaryBuiltinHelperMetaSpecWitness :
     BinaryBuiltinHelperMetaSpec BinaryWordBuiltin Bool Bool Bool Bool Bool
       binaryCompileWitness binarySourceWitness binaryIRWitness (· = ·) where
@@ -159,7 +160,8 @@ theorem binaryBuiltinHelperMetaSpecWitness :
     rcases hir with ⟨_, rfl⟩
     exact hstate
 
-/-- Executable, inhabited unary Meta-Spec 8 model. -/
+/-- Inhabited unary Meta-Spec 8 model. The spec is a `Prop`, so this witness is
+a proof: it is erased and was never executable. -/
 theorem unaryBuiltinHelperMetaSpecWitness :
     UnaryBuiltinHelperMetaSpec UnaryWordBuiltin Bool Bool Bool Bool Bool
       unaryCompileWitness unarySourceWitness unaryIRWitness (· = ·) where

@@ -51,7 +51,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 497e85696e254a48490f6da941fe72575d4fcbfe # main (#660+#662+#663+#665+#664)
+  TURBO_LEAN_COMMIT: 59afe2567434a5fb02e42c3aad83d75003b61164 # main (#697: a dependency's needs on a sibling lean_lib)
 
 jobs:
   turbo-lean-verify:
@@ -243,7 +243,9 @@ jobs:
           fi
           git checkout -- lake-manifest.json
           # Worktree-only cleanup (without touching the git index or HEAD) for two
-          # `turbo-lean@497e8569` `make_head_snapshot` / `overlay_statement_sources` quirks:
+          # `make_head_snapshot` / `overlay_statement_sources` quirks observed in
+          # `turbo-lean@497e8569` and kept in place for the current pin (both are
+          # no-ops when the quirks are gone):
           # 1. `lib/forge-std` (Foundry gitlink, mode 160000): `materialize_statement_tree`
           #    skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
           #    absent submodule directories as clean, whereas `overlay_statement_sources`
