@@ -5333,6 +5333,26 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
   let stmts ← mArr (← mField ast "statements")
   let refs ← mArr (← mField j "externalReferences")
   let savedYulNames := (← get).yulNames
+  -- Match the complete assembly block, never a slice of a larger statement list.
+  -- The epilogue exits the EVM frame even when this Solidity helper was inlined.
+  if let some (sel, trailerNode, targetNode) := paddedCallBlock? stmts then
+    let trailer ← lowerYul trailerNode
+    unless trailer.pre.isEmpty && (match trailer.expr with | .literal 64 => true | _ => false) do
+      failAt trailerNode "padded calldata input requires a constant 64-byte trailer"
+    let target ← lowerYul targetNode
+    unless target.pre.isEmpty && (match target.expr with
+      | .param _ | .localVar _ | .caller | .literal _ => true
+      | _ => false) do failAt targetNode "padded calldata call requires a bound scalar target"
+    let sizeVar ← fresh
+    let result ← fresh
+    modify fun e => { e with encodingMemory := true }
+    return #[.ecm (Compiler.ECM.PaddedCalldataInput.module sizeVar) [.literal sel],
+      .ecm (Compiler.ECM.YulMemoryValueCall.module result)
+        [target.expr, .msgValue, .literal 0, .localVar sizeVar, .literal 0, .literal 0],
+      .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+      .ite (.localVar result)
+        [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 64, .sub .returndataSize (.literal 64)]]
+        [.revertReturndata]]
   let savedScratch0 := (← get).yulScratch0
   let savedScratch32 := (← get).yulScratch32
   let savedWritten := (← get).yulWrittenBytes

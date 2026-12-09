@@ -50,6 +50,12 @@ def main():
                 raise SystemExit(f'{name}: missing located refusal {message!r}\n{log}')
             print(f'{name}: rejected')
 
+    # Unlike a syntax near miss, a short physical frame must import successfully and
+    # halt at runtime. Replay the imported-body controls, not a second Solidity fixture.
+    subprocess.run(['lake', 'env', 'lean', 'Contracts/SolidityImportSmoke/PaddedCalldataInputChecks.lean'],
+                   check=True, timeout=180, cwd=root)
+    print('short-frame: halted before the call')
+
 
 if __name__ == '__main__':
     main()
