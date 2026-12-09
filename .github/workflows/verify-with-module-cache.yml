@@ -143,7 +143,7 @@ jobs:
 
       - name: Install pinned CAS transport client
         id: cas-client
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@087cde5ec7db9d75be3067a0c88d9d12aeb7f31b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@8b9ba3006cd2c6ebc7571bc4274d254ee0d52362
 
       - name: Restore verified modules from lean.ci
         id: cas-pull
@@ -318,7 +318,7 @@ jobs:
           scope="$RUNNER_TEMP/verity-main-cache-scope.json"
           "$CLIENT" --no-daemon cache scope --repo "$GITHUB_REPOSITORY" --project-dir . --out "$scope"
           "$CLIENT" --no-daemon --json cache push "${endpoint[@]}" --scope "$scope" | tee "$RUNNER_TEMP/verity-cas-push.json"
-          jq -e '.transport == "cas" and .cas.modules > 0' "$RUNNER_TEMP/verity-cas-push.json" >/dev/null
+          jq -e '.transport == "cas" and .cas.modules > 0 and (.cas.already_published | not)' "$RUNNER_TEMP/verity-cas-push.json" >/dev/null
           export TURBO_LEAN_HOME="$(mktemp -d "$RUNNER_TEMP/verity-cas-readback-XXXXXX")"
           "$CLIENT" --no-daemon --json cache pull "${endpoint[@]}" --trust-domain untrusted --cone Verity/Core/Uint256.lean | tee "$RUNNER_TEMP/verity-cas-readback.json"
           jq -e --arg tree "$(git rev-parse HEAD^{tree})" '.source == "cas" and .tree == $tree and .cas.downloaded_blobs > 0' "$RUNNER_TEMP/verity-cas-readback.json" >/dev/null
