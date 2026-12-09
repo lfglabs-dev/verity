@@ -60,7 +60,7 @@ theorem transferOwnership_meets_spec_when_owner (s : ContractState) (newOwner : 
 theorem getOwner_meets_spec (s : ContractState) :
     getOwner_spec ((getOwner).run s).fst s := by
   simp [getOwner, getOwner_spec, owner, getStorageAddr, ContractState.readAddrSlot,
-    Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run]
+    Contract.run]
 
 theorem constructor_sets_owner (s : ContractState) (initialOwner : Address) :
     ((«constructor» initialOwner).run s).snd.storageAddr (StorageSlot.slot owner)

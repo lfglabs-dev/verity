@@ -26,10 +26,10 @@ theorem calldatacopyMemoryPadded_eq_denote (selector : Nat) (calldata : List Nat
         selector calldata dst src size memory offset := by
   by_cases hw : calldatacopyWritesAt dst size offset
   · have hw' : Compiler.CompilationModel.Denote.calldatacopyWritesAt dst size offset := hw
-    simp only [calldatacopyMemoryPadded, calldatacopyMemory, hw, if_true,
+    simp only [calldatacopyMemoryPadded, calldatacopyMemory, hw, ite_true,
       Compiler.CompilationModel.Denote.calldatacopyMemoryPadded, hw', calldataloadWord_eq_denote]
   · have hw' : ¬Compiler.CompilationModel.Denote.calldatacopyWritesAt dst size offset := hw
-    simp only [calldatacopyMemoryPadded, calldatacopyMemory, hw, if_false,
+    simp only [calldatacopyMemoryPadded, calldatacopyMemory, hw, ite_false,
       Compiler.CompilationModel.Denote.calldatacopyMemoryPadded, hw', calldataloadWord_eq_denote]
 
 end Compiler.Proofs.YulGeneration

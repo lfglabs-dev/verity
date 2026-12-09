@@ -39,7 +39,7 @@ theorem applyWrites_not_written (k : Nat) :
       rw [show applyWrites mem ((o, w) :: rest) k =
         applyWrites (fun x => if x = o then w else mem x) rest k from rfl,
         applyWrites_not_written k rest _ (fun ow hw => hall ow (by simp [hw])),
-        if_neg (fun h => hkey h.symm)]
+        ite_eq_right (fun h => hkey h.symm)]
 
 /-- Syntactic characterization: each statement is a literal `mstore` of the
 paired write (value given as `lit` or `hex` — both evaluate to the word). -/
@@ -238,8 +238,8 @@ private theorem ecm_chunker_eq (bytes : List UInt8) :
     Compiler.ECM.chunkBytes32 bytes = Compiler.CompilationModel.chunkBytes32 bytes := by
   rw [Compiler.ECM.chunkBytes32, Compiler.CompilationModel.chunkBytes32]
   by_cases empty : bytes.isEmpty = true
-  · rw [if_pos empty, if_pos empty]
-  · rw [if_neg empty, if_neg empty, ecm_chunker_eq (bytes.drop 32)]
+  · rw [ite_eq_left empty, ite_eq_left empty]
+  · rw [ite_eq_right empty, ite_eq_right empty, ecm_chunker_eq (bytes.drop 32)]
 termination_by bytes.length
 decreasing_by
   simp_wf

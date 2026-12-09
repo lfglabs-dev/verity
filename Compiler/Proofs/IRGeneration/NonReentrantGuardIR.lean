@@ -171,7 +171,7 @@ theorem applyLockReleaseOnExits_fallthrough (slot : Nat) (body : List YulStmt)
         transientStorage := fun o => if o = slot then 0 else s'.transientStorage o } := by
   unfold applyLockReleaseOnExits
   rw [hnosplice, hnohalt]
-  simp only [Bool.false_eq_true, if_false]
+  simp only [Bool.false_eq_true, ite_false]
   rw [execIRStmts_append_continue [lockReleaseStmt slot] body fuel state s' hexec]
   obtain ⟨k, hk⟩ : ∃ k, fuel - body.length = k + 2 :=
     ⟨fuel - body.length - 2, by omega⟩
@@ -226,7 +226,7 @@ theorem applyLockReleaseOnExits_stop (slot : Nat) (xs : List YulStmt)
       .stop { s' with
         transientStorage := fun o => if o = slot then 0 else s'.transientStorage o } := by
   unfold applyLockReleaseOnExits
-  rw [yulFrameHaltsList_append_halting _ (by rfl) xs, if_pos rfl,
+  rw [yulFrameHaltsList_append_halting _ (by rfl) xs, ite_eq_left rfl,
     spliceLockReleaseList_append, hnosplice,
     show spliceLockReleaseList (lockReleaseStmt slot)
         [YulStmt.exprStmt (.call "stop" [])] =
@@ -504,7 +504,7 @@ theorem execIRStmts_spliced_if_stop (slot : Nat) (cond : YulExpr)
     | .stop s => .stop s
     | .revert s => .revert s) = _
   by_cases hc : c ≠ 0
-  · rw [if_pos hc, if_pos hc,
+  · rw [ite_eq_left hc, ite_eq_left hc,
       show execIRStmts (fuel + 3) state
           [lockReleaseStmt slot, .exprStmt (.call "stop" [])] =
         (match execIRStmt (fuel + 2) state (lockReleaseStmt slot) with
@@ -515,7 +515,7 @@ theorem execIRStmts_spliced_if_stop (slot : Nat) (cond : YulExpr)
           | .revert s => .revert s) from rfl,
       execIRStmt_lockRelease (fuel + 1) state slot hslot]
     rfl
-  · rw [if_neg hc, if_neg hc]
+  · rw [ite_eq_right hc, ite_eq_right hc]
     rfl
 
 end Compiler.Proofs.IRGeneration

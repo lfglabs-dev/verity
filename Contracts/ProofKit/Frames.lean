@@ -91,7 +91,7 @@ theorem keepsStorage_after_call (adv : Compiler.CompilationModel.DenoteExternalC
   have hkind : (ecmSite mod args siteId).kind = ecmKind mod := rfl
   simp only [Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCall, hres, hkind]
-  rcases hk : ecmKind mod with _ | _ | _ <;> simp only [reduceCtorEq, if_true, if_false] <;>
+  rcases hk : ecmKind mod with _ | _ | _ <;> simp only [reduceCtorEq, ite_true, ite_false] <;>
     exact ⟨rfl, rfl, rfl⟩
 
 /-- A successful ECM crossing returns the adversary's answer at `ecmSite`, decoded, from a state
@@ -156,7 +156,7 @@ theorem ecmCallTypedWords_keepsStorage_of_staticcall {α : Type} [ExternalResult
     (h : Contracts.ecmCallTypedWords mod adv args siteId s = .success x s') :
     KeepsStorage s s' := by
   obtain ⟨paid, _, hpaid, _, _, _, hpost⟩ := ecmCallTypedWords_success h
-  rw [if_pos hk] at hpost
+  rw [ite_eq_left hk] at hpost
   exact hpaid.trans hpost
 
 end Contracts.ProofKit

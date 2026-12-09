@@ -488,7 +488,7 @@ theorem step_returndatacopy_eq
       .ok (state.setMachineState
         (state.toSharedState.toMachineState.returndatacopy mstart rstart size),
         none) := by
-  rw [step_returndatacopy_eq, if_neg (by omega)]
+  rw [step_returndatacopy_eq, ite_eq_right (by omega)]
 
 /-- EIP-211: a `RETURNDATACOPY` that reads past the end of the return-data buffer is an
 exceptional halt, as on the EVM. -/
@@ -500,7 +500,7 @@ theorem step_returndatacopy_out_of_bounds
     EvmYul.step (τ := .Yul) EvmYul.Operation.RETURNDATACOPY none state
         [mstart, rstart, size] =
       .error EvmYul.Yul.Exception.InvalidMemoryAccess := by
-  rw [step_returndatacopy_eq, if_pos hOutOfBounds]
+  rw [step_returndatacopy_eq, ite_eq_left hOutOfBounds]
 
 theorem step_returndatacopy_nil_invalid
     (state : EvmYul.Yul.State) :

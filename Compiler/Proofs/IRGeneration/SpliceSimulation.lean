@@ -116,9 +116,6 @@ theorem execIRStmt_exprStmt_no_halt (e : YulExpr) (fuel : Nat) (state : IRState)
   · rw [execIRStmt.eq_def] at hcontra
     repeat' split at hcontra
     all_goals first
-      | exact absurd rfl (hret _)
-      | exact absurd rfl (hstop _)
-      | exact absurd rfl (hsd _)
       | (cases hcontra; done)
       | contradiction
       | (injections; subst_vars
@@ -387,9 +384,9 @@ private theorem headSim_if (slot : Nat) (cond : YulExpr) (body : List YulStmt)
   | none => simp only [execIRStmt, heval, releasedResult]
   | some c =>
       by_cases hc : c ≠ 0
-      · simp only [execIRStmt, heval, if_pos hc]
+      · simp only [execIRStmt, heval, ite_eq_left hc]
         exact IHbody F' G' state (by omega) (by omega)
-      · simp only [execIRStmt, heval, if_neg hc, releasedResult]
+      · simp only [execIRStmt, heval, ite_eq_right hc, releasedResult]
 
 /-- Cons step for an `if` head: the condition evaluates identically, the
 spliced branch relates by the body IH, and the outcome propagates through the
@@ -684,7 +681,6 @@ theorem execIRStmts_spliced (slot : Nat)
       case exprStmt e => exact spliced_cons_exprStmt slot hslot e rest hSS.1 IHrest
       all_goals exact spliced_cons_leaf slot _ rest (by simp [AtomicNonExit, LoopFree]) IHrest
 termination_by xs _ => sizeOf xs
-decreasing_by all_goals (simp_wf; (try simp [*, Option.some.sizeOf_spec]); try omega)
 
 /-- Companion recursion over switch cases: pointwise simulation for every
 member body, with structurally static termination. -/
@@ -706,7 +702,7 @@ theorem execIRStmts_splicedCases (slot : Nat)
 termination_by cs _ _ _ _ _ _ _ _ => sizeOf cs
 decreasing_by
   all_goals simp_wf
-  all_goals omega
+  omega
 
 /-- Companion recursion for the default branch. -/
 theorem execIRStmts_splicedDflt (slot : Nat)
@@ -724,7 +720,7 @@ theorem execIRStmts_splicedDflt (slot : Nat)
         (by simpa [SpliceSimDflt] using hd) F G st hF hG
 termination_by d _ _ _ _ _ _ _ _ => sizeOf d
 decreasing_by
-  all_goals simp_wf
+  simp_wf
 
 end
 
@@ -805,7 +801,7 @@ theorem execIRStmts_applyLockReleaseOnExits_fallthrough (slot : Nat)
         | .stop s => .stop (releaseState slot s)
         | .revert s => .revert s) := by
   have hbound := stmtsFuelBound_pos (spliceLockReleaseList (lockReleaseStmt slot) xs)
-  simp only [applyLockReleaseOnExits, hH, Bool.false_eq_true, if_false]
+  simp only [applyLockReleaseOnExits, hH, Bool.false_eq_true, ite_false]
   have hsim := execIRStmts_spliced slot hslot xs hSS F G state (by omega) hG
   cases hres : execIRStmts G state xs
   case «continue» s =>
@@ -907,7 +903,7 @@ theorem execIRStmts_applyLockReleaseOnExits_halting (slot : Nat)
         | .stop s => .stop (releaseState slot s)
         | .revert s => .revert s) := by
   unfold applyLockReleaseOnExits
-  rw [yulFrameHaltsList_append_halting h hmh.frameHalts ys, if_pos rfl]
+  rw [yulFrameHaltsList_append_halting h hmh.frameHalts ys, ite_eq_left rfl]
   rw [execIRStmts_spliced slot hslot (ys ++ [h]) hSS F G state hF hG]
   cases hres : execIRStmts G state (ys ++ [h]) with
   | «continue» s =>
@@ -941,11 +937,11 @@ theorem execIRStmts_guardedUnit_fallthrough (slot : Nat)
           | .stop s => .stop (releaseState slot s)
           | .revert s => .revert s) := by
   rcases hlock01 with hfree | hlocked
-  · rw [if_neg (by rw [hfree]; decide)]
+  · rw [ite_eq_right (by rw [hfree]; decide)]
     rw [guardedBody_free_runs_suffix slot _ F state hslot hfree (by omega)]
     exact execIRStmts_applyLockReleaseOnExits_fallthrough slot hslot xs hSS hH
       (F - 2) G _ (by omega) hG
-  · rw [if_pos hlocked]
+  · rw [ite_eq_left hlocked]
     exact guardedBody_locked_reverts slot _ F state hslot hlocked (by omega)
 
 /-- End-to-end guarded unit, modeled-halt endings. -/
@@ -972,11 +968,11 @@ theorem execIRStmts_guardedUnit_halting (slot : Nat)
   have hpos := stmtsFuelBound_pos
     (spliceLockReleaseList (lockReleaseStmt slot) (ys ++ [h]))
   rcases hlock01 with hfree | hlocked
-  · rw [if_neg (by rw [hfree]; decide)]
+  · rw [ite_eq_right (by rw [hfree]; decide)]
     rw [guardedBody_free_runs_suffix slot _ F state hslot hfree (by omega)]
     exact execIRStmts_applyLockReleaseOnExits_halting slot hslot ys h hSS hmh
       (F - 2) G _ (by omega) hG
-  · rw [if_pos hlocked]
+  · rw [ite_eq_left hlocked]
     exact guardedBody_locked_reverts slot _ F state hslot hlocked (by omega)
 
 /-- Parameter binding never touches transient storage. -/

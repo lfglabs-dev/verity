@@ -89,7 +89,7 @@ theorem respond_staticcall_valid (accounts : List Nat) (request : Request)
   by_cases hvalue : (request.value != 0) = true
   · simp [hvalue, Response.valid]
   · by_cases haccount : request.target ∈ accounts
-    · simp only [hvalue, haccount, List.contains_iff_mem, if_true, if_false, Bool.false_eq_true]
+    · simp only [hvalue, haccount, List.contains_iff_mem, ite_true, ite_false, Bool.false_eq_true]
       split
       · simp [Response.valid]
       · split <;> (try split) <;> (try split) <;>

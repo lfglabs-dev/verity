@@ -557,10 +557,10 @@ private theorem sub_val_eq_mod (a b : Uint256) :
   show (sub a b).val = _
   by_cases h : b.val ≤ a.val
   · have hsum : a.val + (modulus - b.val) = (a.val - b.val) + modulus := by omega
-    simp only [sub, h, if_true, ofNat]
+    simp only [sub, h, ite_true, ofNat]
     rw [hsum, Nat.add_mod_right]
   · have hsum : a.val + (modulus - b.val) = modulus - (b.val - a.val) := by omega
-    simp only [sub, h, if_false, ofNat]
+    simp only [sub, h, ite_false, ofNat]
     rw [hsum]
 
 @[simp] theorem sub_add_cancel_left (a b : Uint256) : (a - b) + b = a := by

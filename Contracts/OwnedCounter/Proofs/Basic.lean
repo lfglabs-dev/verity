@@ -280,10 +280,10 @@ theorem constructor_increment_getCount (s : ContractState) (initialOwner : Addre
   -- Fully unfold constructor → increment → getCount in one go
   simp only [setStorageAddr, increment, owner, count,
     getCount, getStorage, getStorageAddr, setStorage, setStorageAddr,
-    msgSender, Verity.require, Verity.pure, Verity.bind,
+    msgSender, Verity.require, Verity.bind,
     ContractState.writeAddrSlot, ContractState.readAddrSlot,
     ContractState.writeSlot, ContractState.readSlot,
-    Bind.bind, Pure.pure, Contract.run, ContractResult.snd, ContractResult.fst]
+    Bind.bind, Contract.run, ContractResult.snd, ContractResult.fst]
   simp [h_sender, ContractState.storageAddr, ContractState.storage]
 
 end CompositionSequence

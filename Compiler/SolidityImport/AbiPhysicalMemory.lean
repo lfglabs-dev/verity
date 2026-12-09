@@ -59,7 +59,7 @@ theorem abiClearPhysicalWorld_prefix (world : Verity.ContractState) (base count 
   | zero =>
       intro query
       have empty : ¬ (base ≤ query ∧ query < base + 32 * 0) := by omega
-      simp only [abiClearPhysicalWorld, if_neg empty]
+      simp only [abiClearPhysicalWorld, ite_eq_right empty]
   | succ count ih => exact physicalZeroPrefix_step world _ base count ih
 
 theorem abiClearPhysicalWorld_byte (world : Verity.ContractState) (base count query : Nat) :
@@ -422,10 +422,10 @@ theorem execStmt_clearPackedBytes_physical (oracle : DenoteOracle) (fields : Lis
   refine ⟨after, executed, result.2, result.1, ?_, ?_⟩
   · intro index inside
     have rounded := (abiPhysicalRoundedSize_bounds size).1
-    rw [result.2, abiClearPhysicalWorld_byte, if_pos (by omega)]
+    rw [result.2, abiClearPhysicalWorld_byte, ite_eq_left (by omega)]
     rfl
   · intro address outside
-    rw [result.2, abiClearPhysicalWorld_byte, if_neg (by omega)]
+    rw [result.2, abiClearPhysicalWorld_byte, ite_eq_right (by omega)]
 
 end Compiler.CompilationModel.Denote
 

@@ -499,7 +499,7 @@ theorem abiCopyPrefix_source (initial memory : Nat → Verity.Core.Uint256)
     (progressBound : count ≤ size) (inside : index < size)
     (disjoint : source + size ≤ destination ∨ destination + size ≤ source) :
     abiMemoryByte memory (source + index) = abiMemoryByte initial (source + index) := by
-  rw [copied, if_neg]
+  rw [copied, ite_eq_right]
   rcases disjoint with before | after <;> omega
 
 /-- A copy step reading the CURRENT source memory advances the invariant
@@ -609,7 +609,7 @@ theorem abiCopyLoopInvariant_step (oracle : DenoteOracle) (fields : List Field)
         indexName byteName addressName) = .continue after ∧
       AbiCopyLoopInvariant inputs initial (count + 1) after := by
   have empty : abiMemoryByte state.world.memory (inputs.destination + (inputs.start + count)) = 0 := by
-    rw [← Nat.add_assoc, held.2.1, if_neg (by omega)]
+    rw [← Nat.add_assoc, held.2.1, ite_eq_right (by omega)]
     exact zero
   have executed := execStmtList_generatedCopyBody oracle fields state
     inputs.sourceName inputs.destinationName inputs.startName indexName byteName addressName
@@ -743,7 +743,7 @@ theorem abiZeroWords_frame (memory : Nat → Verity.Core.Uint256) (base count ad
     abiMemoryByte (abiZeroWords memory base count) address = abiMemoryByte memory address := by
   have cell : ¬ (base ≤ address / 32 * 32 ∧ address / 32 * 32 < base + 32 * count ∧
       (address / 32 * 32) % 32 = 0) := by omega
-  simp only [abiMemoryByte, abiZeroWords, if_neg cell]
+  simp only [abiMemoryByte, abiZeroWords, ite_eq_right cell]
 
 theorem abiZeroWords_zero (memory : Nat → Verity.Core.Uint256) (base : Nat) :
     abiZeroWords memory base 0 = memory := by
@@ -761,10 +761,10 @@ theorem abiZeroWords_succ (memory : Nat → Verity.Core.Uint256) (base count : N
   · subst cell
     have inside : base ≤ base + 32 * count ∧
         base + 32 * count < base + 32 * (count + 1) ∧ (base + 32 * count) % 32 = 0 := by omega
-    simp only [abiZeroWords, if_pos inside, if_true]
+    simp only [abiZeroWords, ite_eq_left inside, ite_true]
   · have same : (base ≤ cell ∧ cell < base + 32 * count ∧ cell % 32 = 0) ↔
         (base ≤ cell ∧ cell < base + 32 * (count + 1) ∧ cell % 32 = 0) := by omega
-    simp only [if_neg current, abiZeroWords, same]
+    simp only [ite_eq_right current, abiZeroWords, same]
 
 /-- Actual MSTORE zero at the next word realizes the clearing specification. -/
 theorem execStmt_zeroWord (oracle : DenoteOracle) (fields : List Field)
@@ -887,10 +887,10 @@ theorem execStmt_clearPackedBytes (oracle : DenoteOracle) (fields : List Field)
   refine ⟨after, executed, result.1, ?_, ?_⟩
   · intro index inside
     have rounded := (abiRoundedSize_bounds size).1
-    rw [result.2, abiClearPhysicalWorld_byte, if_pos (by omega)]
+    rw [result.2, abiClearPhysicalWorld_byte, ite_eq_left (by omega)]
     rfl
   · intro address outside
-    rw [result.2, abiClearPhysicalWorld_byte, if_neg (by omega)]
+    rw [result.2, abiClearPhysicalWorld_byte, ite_eq_right (by omega)]
 
 /-- Exact successful reserve prefix. The size is evaluated after the base
 binding, so callers must prove freshness rather than assuming unchanged locals. -/

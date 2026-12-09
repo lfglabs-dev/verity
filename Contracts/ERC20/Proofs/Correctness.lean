@@ -14,26 +14,24 @@ open Contracts.ERC20.Invariants
 /-- Read-only `balanceOf` preserves state. -/
 theorem balanceOf_preserves_state (s : ContractState) (addr : Address) :
     ((Contracts.ERC20.balanceOf addr).runState s) = s := by
-  simp [Contracts.ERC20.balanceOf, getMapping, Contract.runState, Verity.bind, Bind.bind,
-    Verity.pure, Pure.pure]
+  simp [Contracts.ERC20.balanceOf, getMapping, Contract.runState]
 
 /-- Read-only `allowanceOf` preserves state. -/
 theorem allowanceOf_preserves_state (s : ContractState) (ownerAddr spender : Address) :
     ((Contracts.ERC20.allowanceOf ownerAddr spender).runState s) = s := by
-  simp [Contracts.ERC20.allowanceOf, getMapping2, Contract.runState, Verity.bind, Bind.bind,
-    Verity.pure, Pure.pure]
+  simp [Contracts.ERC20.allowanceOf, getMapping2, Contract.runState]
 
 /-- Read-only `getTotalSupply` preserves state. -/
 theorem getTotalSupply_preserves_state (s : ContractState) :
     ((Contracts.ERC20.getTotalSupply).runState s) = s := by
   simp [Contracts.ERC20.getTotalSupply, Contracts.ERC20.totalSupply,
-    getStorage, Contract.runState, Verity.bind, Bind.bind, Verity.pure, Pure.pure]
+    getStorage, Contract.runState]
 
 /-- Read-only `getOwner` preserves state. -/
 theorem getOwner_preserves_state (s : ContractState) :
     ((Contracts.ERC20.getOwner).runState s) = s := by
   simp [Contracts.ERC20.getOwner, Contracts.ERC20.owner,
-    getStorageAddr, Contract.runState, Verity.bind, Bind.bind, Verity.pure, Pure.pure]
+    getStorageAddr, Contract.runState]
 
 /-- `approve` satisfies the balance-neutral invariant helper. -/
 theorem approve_is_balance_neutral_holds (s : ContractState) (spender : Address) (amount : Uint256) :

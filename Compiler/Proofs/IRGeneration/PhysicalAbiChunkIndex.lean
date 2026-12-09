@@ -10,7 +10,7 @@ theorem chunk_count (bytes : List UInt8) :
   | nil => simp [chunkBytes32]
   | cons byte rest =>
       rw [chunkBytes32]
-      simp only [List.isEmpty_cons, Bool.false_eq_true, if_false, List.length_cons]
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, List.length_cons]
       rw [chunk_count ((byte :: rest).drop 32)]
       simp only [List.length_drop, List.length_cons]
       omega

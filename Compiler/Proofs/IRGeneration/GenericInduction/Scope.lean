@@ -234,7 +234,7 @@ private theorem exprCompileCore_externalCall_pair_of_surface_eq_false
     FunctionBody.ExprCompileCore (.externalCall name [base, exponent]) := by
   by_cases hname : name = builtinExpName
   · subst hname
-    simp only [exprTouchesUnsupportedContractSurface, beq_self_eq_true, if_true,
+    simp only [exprTouchesUnsupportedContractSurface, beq_self_eq_true, ite_true,
       Bool.or_eq_false_iff] at hsurface
     exact .builtinExp (hbase hsurface.1) (hexponent hsurface.2)
   · simp [exprTouchesUnsupportedContractSurface, hname] at hsurface
@@ -848,7 +848,7 @@ private theorem exprBoundNamesInScope_of_validateScopedExprIdentifiers_core {exp
         | rename_i a
           exact exprBoundNamesInScope_of_exprBoundNames_eq (a hvalidate)
             (by simp [FunctionBody.exprBoundNames])
-      all_goals first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
+      first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
 
 /-- A successful `Except` bind ending in `pure` pins the returned value. -/
 private theorem except_bind_pure_ok_inv {ε α : Type} {m : Except ε Unit} {a b : α}
@@ -1378,7 +1378,7 @@ private theorem collectExprNames_builtinExp_split
     {base exponent : Expr} {name : String}
     (hmem : name ∈ collectExprNames (.externalCall builtinExpName [base, exponent])) :
     name ∈ collectExprNames base ∨ name ∈ collectExprNames exponent := by
-  simp only [collectExprNames, collectExprListNames, beq_self_eq_true, if_true,
+  simp only [collectExprNames, collectExprListNames, beq_self_eq_true, ite_true,
     List.append_nil] at hmem
   exact List.mem_append.mp hmem
 

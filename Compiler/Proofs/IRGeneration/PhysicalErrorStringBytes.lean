@@ -67,7 +67,7 @@ private theorem payload_selector_byte (state : IRState) (message : String)
   simp only [Denote.errorStringBytes, List.getElem_append, List.length_append,
     List.length_cons, List.length_nil, wordBytes_length]
   simp only [show query < 4 + 32 + 32 + message.toUTF8.data.toList.length by omega,
-    show query < 4 + 32 + 32 by omega, show query < 4 + 32 by omega, selector, dif_pos]
+    show query < 4 + 32 + 32 by omega, show query < 4 + 32 by omega, selector, dite_eq_left]
 
 private theorem payload_offset_byte (state : IRState) (message : String)
     (extent : 68 + 32 * (chunkBytes32 (bytesFromString message)).length ≤
@@ -85,7 +85,7 @@ private theorem payload_offset_byte (state : IRState) (message : String)
     List.length_cons, List.length_nil, wordBytes_length]
   simp only [show query < 4 + 32 + 32 + message.toUTF8.data.toList.length by omega,
     show query < 4 + 32 + 32 by omega, show query < 4 + 32 by omega, selector,
-    dif_pos, Denote.wordBytes, List.getElem_map, List.getElem_range]
+    dite_eq_left, Denote.wordBytes, List.getElem_map, List.getElem_range]
   simp
 
 private theorem payload_length_byte (state : IRState) (message : String)
@@ -107,7 +107,7 @@ private theorem payload_length_byte (state : IRState) (message : String)
     List.length_cons, List.length_nil, wordBytes_length]
   simp only [show query < 4 + 32 + 32 + message.toUTF8.data.toList.length by omega,
     show query < 4 + 32 + 32 by omega, show ¬ query < 4 + 32 by omega,
-    dif_pos, Denote.wordBytes, List.getElem_map, List.getElem_range]
+    dite_eq_left, Denote.wordBytes, List.getElem_map, List.getElem_range]
   rfl
 
 private theorem payload_original_byte (state : IRState) (message : String)
@@ -127,7 +127,7 @@ private theorem payload_original_byte (state : IRState) (message : String)
     List.length_cons, List.length_nil, wordBytes_length]
   simp only [show query < 4 + 32 + 32 + message.toUTF8.data.toList.length by
     change query < 68 + (bytesFromString message).length; omega,
-    show ¬ query < 4 + 32 + 32 by omega, dif_pos]
+    show ¬ query < 4 + 32 + 32 by omega, dite_eq_left]
   simp [bytesFromString]
 
 private theorem payload_padding_byte (state : IRState) (message : String)

@@ -777,8 +777,7 @@ theorem peekTracked_entrypoint_preserves_locked (adv : AdversaryModel) :
   apply callbackContractTransition_preserves
   intro s a s' ⟨⟨hbal, hactor⟩, hlock⟩ hrun
   have hEq : s' = withCallbackContext ctx s := by
-    simp [peekTracked, Contract.run, getStorage, ContractState.readSlot,
-      Verity.pure, Pure.pure, Bind.bind, Verity.bind] at hrun
+    simp [peekTracked, Contract.run, getStorage, ContractState.readSlot] at hrun
     exact hrun.2.symm
   subst hEq
   refine ⟨⟨?_, by simpa using hactor⟩, by simpa using hlock⟩
@@ -902,7 +901,7 @@ theorem keeps_withdraw
     Contracts.ExecutableCallContext.ofAdversary,
     Contracts.ExternalArg.toWords, List.flatten] at hbody
   by_cases hreq : decide (amount ≤ s₁.storage 1) = true
-  · rw [if_pos hreq] at hbody
+  · rw [ite_eq_left hreq] at hbody
     dsimp only [List.append] at hbody
     cases hecm : (Contracts.ecmDoWords Compiler.Modules.Calls.callWithValueModule adv
         [Verity.addressToWord recipient, amount, Core.Uint256.ofNat 0, Core.Uint256.ofNat 0] 0).run
@@ -917,7 +916,7 @@ theorem keeps_withdraw
           hlocked₁ (of_decide_eq_true hreq) hecm
         exact ⟨by simpa [ContractState.storage_writeAddrSlot] using hlocked₃.1.1,
           by rw [ContractState.storageAddr_writeAddrSlot_same]; exact hevm.msgSender_ne_zero⟩
-  · rw [if_neg hreq] at hbody; cases hbody
+  · rw [ite_eq_right hreq] at hbody; cases hbody
 
 /-- Assumption-report check (#2564): when `Vault.keeps_withdraw`'s hypotheses
 (`CallbackBounded` and `EVMHyp` / `msgSender_ne_zero`) are attached to

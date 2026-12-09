@@ -6402,9 +6402,12 @@ private theorem mappingFreePreservableStraightStmt_exprStmt_args {func : String}
     ∀ arg, arg ∈ args → NativeMappingFreeBridgedExpr arg := by
   cases hStmt <;> first
     | assumption
-    | intro arg hArg
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg <;>
-        rcases hArg with rfl | rfl | rfl <;> assumption
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       done)
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       rcases hArg with rfl | rfl | rfl <;> assumption)
 
 /-- The lowered form of a mapping-free preservable call statement preserves a
 marker word under any code override. -/
@@ -6575,9 +6578,12 @@ private theorem nativePreservableStraightStmt_exprStmt_args {func : String}
     ∀ arg, arg ∈ args → Compiler.Proofs.YulGeneration.Backends.BridgedExpr arg := by
   cases hStmt <;> first
     | assumption
-    | intro arg hArg
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg <;>
-        rcases hArg with rfl | rfl | rfl <;> assumption
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       done)
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       rcases hArg with rfl | rfl | rfl <;> assumption)
 
 /-- Lowered native preservable call statements preserve a marker word under the
 synthetic `mappingSlot` contract. -/
@@ -9072,7 +9078,7 @@ theorem exec_if_callvalue_skip_markedPrefix_zero_mod_fuel
       hWei using 1 <;>
     simp [nativeSwitchStoreMarkedPrefixStateForId,
       nativeSwitchStorePrefixStateForId, nativeSwitchStoreInitialState,
-      EvmYul.Yul.State.insert] <;> rfl
+      EvmYul.Yul.State.insert]
 
 /-- Selected-switch-state form of the callvalue guard failure: after the lazy
 switch has selected a non-payable function case and the transaction has

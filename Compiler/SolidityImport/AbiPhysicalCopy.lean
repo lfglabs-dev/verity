@@ -31,7 +31,7 @@ theorem abiInsertByteWorld_grid (world : Verity.ContractState) (address byte cel
         (world.memory (address / 32 * 32)).val byte (31 - address % 32)))) cell coherent disjoint
     change (world.writePhysicalMemoryWord _ _).memory cell = _
     rw [frame]
-    simp only [abiInsertByte, if_neg same]
+    simp only [abiInsertByte, ite_eq_right same]
 
 /-- All grid byte observations follow from the geometric word frame. -/
 theorem abiInsertByteWorld_byte_grid (world : Verity.ContractState) (address byte query : Nat)

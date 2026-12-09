@@ -90,8 +90,8 @@ theorem requestOf_after_setRequest (s : ContractState) (user : Address) (epoch a
     ContractResult.success amount
       (s.writeMapChain 226 [user.toNat, epoch.val] 0 amount) := by
   simp [HashedMappingExecSmoke.setRequest, HashedMappingExecSmoke.requestOf,
-    HashedMappingExecSmoke.withdrawsRequestsByEpoch, Contract.run, Bind.bind, Pure.pure,
-    Verity.bind, Verity.pure, setMappingN, getMappingN]
+    HashedMappingExecSmoke.withdrawsRequestsByEpoch, Contract.run, Verity.bind, setMappingN,
+        getMappingN]
 
 /-- Different keys never alias: key inequality, no keccak injectivity. -/
 theorem requestOf_other_after_setRequest (s : ContractState) (user user' : Address)
@@ -103,8 +103,8 @@ theorem requestOf_other_after_setRequest (s : ContractState) (user user' : Addre
   have hne : ¬ (user' = user ∧ epoch' = epoch) := by
     rintro ⟨rfl, rfl⟩; rcases h with h | h <;> exact h rfl
   simp [HashedMappingExecSmoke.setRequest, HashedMappingExecSmoke.requestOf,
-    HashedMappingExecSmoke.withdrawsRequestsByEpoch, Contract.run, Bind.bind, Pure.pure,
-    Verity.bind, Verity.pure, setMappingN, getMappingN, hne]
+    HashedMappingExecSmoke.withdrawsRequestsByEpoch, Contract.run, Verity.bind, setMappingN,
+        getMappingN, hne]
 
 /-- Mapping-vs-scalar separation: a nested-mapping write leaves the plain scalar
 slot 206 (and every other scalar slot) untouched. Unprovable when the entry
@@ -125,7 +125,7 @@ theorem requestOf_after_setWithdrawn (s : ContractState) (user : Address)
       (s.writeSlot 206 amount) := by
   simp [HashedMappingExecSmoke.setWithdrawn, HashedMappingExecSmoke.requestOf,
     HashedMappingExecSmoke.withdrawsRequestsByEpoch, HashedMappingExecSmoke.withdrawn,
-    Contract.run, Bind.bind, Pure.pure, Verity.bind, Verity.pure, getMappingN,
+    Contract.run, Verity.bind, getMappingN,
     Verity.setStorage]
 
 /-- `acquire` writes the transient channel only: persistent storage and persistent
@@ -147,8 +147,8 @@ theorem locked_after_acquire (s : ContractState) (lockId : Bytes32) :
       fun _ => HashedMappingExecSmoke.locked lockId).run s =
     ContractResult.success 1 (s.writeTransientMapChain 1 [lockId.val] 1) := by
   simp [HashedMappingExecSmoke.acquire, HashedMappingExecSmoke.locked,
-    HashedMappingExecSmoke.locks, Contract.run, Bind.bind, Pure.pure, Verity.bind, Verity.pure,
-    setTransientMappingN, getTransientMappingN]
+    HashedMappingExecSmoke.locks, Contract.run, Verity.bind, setTransientMappingN,
+        getTransientMappingN]
 
 /-- `structMembers` destructuring reads the struct words written by `setReceipt`;
 adjacent members are distinct entries by word offset. -/

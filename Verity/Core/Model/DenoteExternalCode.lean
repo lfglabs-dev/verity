@@ -141,7 +141,7 @@ theorem sstore2Payload?_eq_none_iff (world : Verity.ContractState) (pointer : Ve
 theorem sstore2Payload?_of_extCodeSize_ne_zero (world : Verity.ContractState)
     (pointer : Verity.Address) (hsize : extCodeSize world pointer ≠ 0) :
     sstore2Payload? world pointer = some ((accountCode world pointer).drop 1) := by
-  simp only [sstore2Payload?, if_neg hsize]
+  simp only [sstore2Payload?, ite_eq_right hsize]
 
 theorem sstore2Payload?_of_accountCode_cons (world : Verity.ContractState)
     (pointer : Verity.Address) (leading : UInt8) (payload : List UInt8)

@@ -351,7 +351,7 @@ private theorem ofInt_negSucc_val (n : Nat) (hn : n + 1 < wordModulus) :
     simp only [hs, hnotGe, ↓reduceIte]
     rw [toInt256_coe_eq value]
     by_cases hvS : value.val < 2 ^ 255
-    · rw [if_pos hvS, if_pos hvS, int_fdiv_ofNat_two_pow]
+    · rw [ite_eq_left hvS, ite_eq_left hvS, int_fdiv_ofNat_two_pow]
       have hnn : ¬ (Int.ofNat (value.val / 2 ^ shift.val) < 0) :=
         Int.not_lt.mpr (Int.natCast_nonneg _)
       simp only [Verity.Core.Int256.ofInt, hnn, ↓reduceIte,
@@ -366,7 +366,7 @@ private theorem ofInt_negSucc_val (n : Nat) (hn : n + 1 < wordModulus) :
       have hresLt : wordModulus - 1 - (wordModulus - 1 - value.val) / 2 ^ shift.val <
           wordModulus :=
         Nat.lt_of_le_of_lt (Nat.sub_le _ _) (by unfold wordModulus; omega)
-      rw [if_neg hvS, if_neg hvS, int_fdiv_neg_two_pow value.val shift.val hv,
+      rw [ite_eq_right hvS, ite_eq_right hvS, int_fdiv_neg_two_pow value.val shift.val hv,
         ofInt_negSucc_val _ hqLt, val_ofNatModulo, Nat.mod_eq_of_lt hresLt]
   · have hge : shift.val ≥ 256 := Nat.le_of_not_lt hs
     simp only [hs, hge, ↓reduceIte]
@@ -441,12 +441,12 @@ private theorem testBit_high_add_low (v k : Nat) (hk : k ≤ 256) (i : Nat) :
       dsimp [r] at h1
       rw [decide_eq_true hik, Bool.true_and] at h1 h2
       exact h1.symm.trans h2
-    rw [htb, if_pos hik]
+    rw [htb, ite_eq_left hik]
   · have hge : k ≤ i := Nat.le_of_not_lt hik
     have hi : i = (i - k) + k := (Nat.sub_add_cancel hge).symm
     have hdiv : (r + m * 2 ^ k) / 2 ^ k = m := by
       rw [Nat.add_mul_div_right _ _ (Nat.two_pow_pos k), Nat.div_eq_of_lt hr, Nat.zero_add]
-    rw [if_neg hik, hi, Nat.testBit_add, hdiv]
+    rw [ite_eq_right hik, hi, Nat.testBit_add, hdiv]
     dsimp [m]
     rw [Nat.testBit_two_pow_sub_one]
     exact decide_eq_decide.mpr (by omega)
@@ -498,7 +498,7 @@ private theorem word_signExtend_val_eq_of_lt31 (index value : Word)
     have hnotLt : ¬ (value.val % 2 ^ (bp + 1) < 2 ^ bp) := Nat.not_lt_of_ge hgeSign
     have hmask : 2 ^ 256 - 1 - (2 ^ (bp + 1) - 1) = 2 ^ 256 - 2 ^ (bp + 1) := by
       have := Nat.two_pow_pos (bp + 1); omega
-    rw [if_neg hnotLt, if_pos hset]
+    rw [ite_eq_right hnotLt, ite_eq_left hset]
     simp only [val_ofNatModulo, Verity.Core.Uint256.val_ofNat, Verity.Core.Uint256.modulus,
       Verity.Core.UINT256_MODULUS, wordModulus, hmask,
       or_high_mask_eq_add_mod value.val (bp + 1) hv hkLe, Nat.mod_eq_of_lt hhighLt]
@@ -506,7 +506,7 @@ private theorem word_signExtend_val_eq_of_lt31 (index value : Word)
       Classical.byContradiction fun hge =>
         hset (testBit_and_two_pow_ne_zero.mpr
           ((testBit_eq_true_iff_mod_ge value.val bp).mpr (Nat.le_of_not_lt hge)))
-    rw [if_pos hltSign, if_neg hset]
+    rw [ite_eq_left hltSign, ite_eq_right hset]
     simp only [val_ofNatModulo, Verity.Core.Uint256.val_ofNat, Verity.Core.Uint256.modulus,
       Verity.Core.UINT256_MODULUS, wordModulus,
       Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt hlowLt]

@@ -41,7 +41,7 @@ private theorem byteArray_readWithPadding_prefix (source suffix : ByteArray)
   have hAddr : ¬ 0 ≥ (source ++ suffix).size := by
     simp only [ByteArray.size_append]
     omega
-  rw [if_neg hLen, if_neg hAddr]
+  rw [ite_eq_right hLen, ite_eq_right hAddr]
   simp only [ByteArray.size_append, Nat.min_eq_left (Nat.le_add_right _ _), Nat.zero_add]
   have hExtract : (source ++ suffix).extract 0 source.size = source := by
     apply ByteArray.ext

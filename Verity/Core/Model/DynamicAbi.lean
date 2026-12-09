@@ -773,11 +773,11 @@ theorem decodeDynamicTupleParamDataOffset?_eq_some_inv
       simp only [Option.bind_eq_bind, Option.bind] at hdec
       by_cases hlt : relativeOffset < headSize
       · simp [hlt] at hdec
-      · rw [if_neg hlt] at hdec
+      · rw [ite_eq_right hlt] at hdec
         by_cases hfit : baseOffset + relativeOffset + 32 ≤ externalCalldataSize calldata
-        · rw [if_pos hfit] at hdec
+        · rw [ite_eq_left hfit] at hdec
           exact ⟨relativeOffset, rfl, by omega, hfit, by simpa using hdec.symm⟩
-        · rw [if_neg hfit] at hdec
+        · rw [ite_eq_right hfit] at hdec
           simp at hdec
 
 /-- The dispatcher binds the three loader locals of a length-word-free dynamic
@@ -803,13 +803,13 @@ theorem bindExternalParam_dynamicComposite_refines_dynamic_loader
     unfold decodeDynamicTupleParamDataOffset?
     rw [hhead]
     simp only [Option.bind_eq_bind, Option.bind]
-    rw [if_neg hnotHeadInTail, if_pos htailBound]
+    rw [ite_eq_right hnotHeadInTail, ite_eq_left htailBound]
   have hdec : decodeSupportedParamWord ty =<< some relativeOffset = none :=
     decodeSupportedParamWord_eq_none_of_dynamic hdynamic relativeOffset
   unfold bindExternalParam
   rw [hhead, hdec,
     externalDynamicPayloadShape?_eq_none_of_not_lengthPrefixed hnotLengthPrefixed,
-    if_pos hdynamic]
+    ite_eq_left hdynamic]
   simp only [hoff, Option.bind_eq_bind, Option.bind, dynamicTupleParamBindings]
 
 /-- Converse of `bindExternalParam_dynamicComposite_refines_dynamic_loader`: a
@@ -838,7 +838,7 @@ theorem bindExternalParam_dynamicComposite_eq_some_inv
     | some word => exact decodeSupportedParamWord_eq_none_of_dynamic hdynamic word
   unfold bindExternalParam at hbind
   rw [hdecode, externalDynamicPayloadShape?_eq_none_of_not_lengthPrefixed hnotLengthPrefixed,
-    if_pos hdynamic] at hbind
+    ite_eq_left hdynamic] at hbind
   cases hro : externalWordAt? selector calldata headOffset with
   | none => rw [hro] at hbind; simp at hbind
   | some relativeOffset =>
@@ -1022,10 +1022,10 @@ theorem bindExternalParams_eq_none_of_bindSupportedParams_none
     bindExternalParams selector params args = none := by
   unfold bindExternalParams
   by_cases hlen : params.length ≤ args.length
-  · rw [if_pos hlen, hnone]
+  · rw [ite_eq_left hlen, hnone]
     simpa using bindExternalParamsFrom_scalar_eq_none selector args _ 4 params 0 hscalar
       (by simpa using hlen) (by simpa using hnone)
-  · rw [if_neg hlen]
+  · rw [ite_eq_right hlen]
 
 end DynamicAbi
 

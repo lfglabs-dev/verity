@@ -74,6 +74,6 @@ theorem increment_preserves_ownable_inv (s : ContractState)
 theorem getCount_meets_spec (s : ContractState) :
     getCount_spec ((getCount).run s).fst s := by
   simp [getCount, getCount_spec, count, getStorage, ContractState.readSlot,
-    Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run]
+    Contract.run]
 
 end Contracts.OwnedCounterComposed.Proofs

@@ -1720,9 +1720,13 @@ theorem compileStmtList_terminal_core_ok
   | tstore _ _ _ _ _ ih =>
       exact compileStmtList_cons_ok_of_head_ok
         (compileStmt_core_ok_any_scope (by constructor <;> assumption)) ih
-  | return_ _ _ hrest | stop hrest =>
+  | return_ _ _ hrest =>
       exact compileStmtList_cons_ok_of_head_ok
-        (compileStmt_core_ok_any_scope (by constructor <;> assumption))
+        (compileStmt_core_ok_any_scope (by constructor; assumption))
+        (compileStmtList_core_ok hrest)
+  | stop hrest =>
+      exact compileStmtList_cons_ok_of_head_ok
+        (compileStmt_core_ok_any_scope (by constructor))
         (compileStmtList_core_ok hrest)
   | ite hcond _ _ helse hrest ihThen ihElse =>
       exact compileStmtList_cons_ok_of_head_ok

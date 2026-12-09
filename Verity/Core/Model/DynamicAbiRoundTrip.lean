@@ -366,7 +366,7 @@ theorem arrayElementDynamicMemberElement?_aligned (selector : Nat)
       externalWordAt? selector calldata
         (4 + 32 * (q0 + relq + mrelq) + 32 + innerIndex * 32)
     else none) = some (calldata.getD (q0 + relq + mrelq + 1 + innerIndex) 0)
-  rw [if_pos hinner, show 4 + 32 * (q0 + relq + mrelq) + 32 + innerIndex * 32 =
+  rw [ite_eq_left hinner, show 4 + 32 * (q0 + relq + mrelq) + 32 + innerIndex * 32 =
       4 + 32 * (q0 + relq + mrelq + 1 + innerIndex) from by omega,
     externalWordAt?_aligned selector calldata
       (q0 + relq + mrelq + 1 + innerIndex) hq4 hval4]

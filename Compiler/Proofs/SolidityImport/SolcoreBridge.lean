@@ -510,7 +510,7 @@ theorem exprRefines_pow
             (Verity.Core.Uint256.ofNat baseVal)
             (Verity.Core.Uint256.ofNat exponentVal)).val
     else none) = some (wbase.pow wexp).val
-  rw [beq_self_eq_true, if_pos rfl]
+  rw [beq_self_eq_true, ite_eq_left rfl]
   refine option_bind₂_some _ hBase.2 hExp.2 ?_
   rw [Word.toUint256_ofNat_val, Word.toUint256_ofNat_val]
   exact (Word.word_pow_val_eq wbase wexp).symm
@@ -679,7 +679,7 @@ theorem exprRefines_ifE
         else
           Denote.evalExpr oracle fields dState e_ver) =
         some (if (wc.val != 0) = true then wt else we).val
-      rw [if_pos hnz, if_pos hnz]
+      rw [ite_eq_left hnz, ite_eq_left hnz]
       exact hT.2
   · have hFalse : (wc.val != 0) = false := Bool.eq_false_iff.mpr hnz
     have hDec : decide ((wc.val != 0) = true) = false := decide_eq_false hnz
@@ -692,7 +692,7 @@ theorem exprRefines_ifE
         else
           Denote.evalExpr oracle fields dState e_ver) =
         some (if (wc.val != 0) = true then wt else we).val
-      rw [if_neg hnz, if_neg hnz]
+      rw [ite_eq_right hnz, ite_eq_right hnz]
       exact hE.2
 
 /-! ## 4. Storage (`sload`/`sstore`), `WordMapping`, Transient Storage (`tload`/`tstore`), Memory, and Locals -/

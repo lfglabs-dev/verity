@@ -79,7 +79,7 @@ theorem Memory.expand_readByte_active (memory : Memory) (endOffset address : Nat
     (memory.expand endOffset).readByte address = memory.readByte address := by
   have inside : address < (memory.expand endOffset).size :=
     Nat.lt_of_lt_of_le active (Nat.le_max_left _ _)
-  rw [Memory.readByte, if_pos inside]
+  rw [Memory.readByte, ite_eq_left inside]
   rfl
 
 theorem Memory.expand_readByte_fresh (memory : Memory) (endOffset address : Nat)
@@ -87,10 +87,10 @@ theorem Memory.expand_readByte_fresh (memory : Memory) (endOffset address : Nat)
     (memory.expand endOffset).readByte address = zeroByte := by
   have outside : ¬ address < memory.size := by omega
   by_cases inside : address < (memory.expand endOffset).size
-  · rw [Memory.readByte, if_pos inside]
+  · rw [Memory.readByte, ite_eq_left inside]
     change memory.readByte address = zeroByte
-    simp only [Memory.readByte, outside, if_false]
-  · simp only [Memory.readByte, inside, if_false]
+    simp only [Memory.readByte, outside, ite_false]
+  · simp only [Memory.readByte, inside, ite_false]
 
 theorem expandedLength_aligned (endOffset : Nat) :
     expandedLength endOffset % 32 = 0 := by
@@ -136,7 +136,7 @@ theorem Memory.copyFrom_at (memory : Memory) (source : Nat → Byte)
     (memory.copyFrom source destOffset sourceOffset size).bytes (destOffset + index) =
       source (sourceOffset + index) := by
   have nonzero : size ≠ 0 := by have := index.isLt; omega
-  simp only [Memory.copyFrom, nonzero, if_false]
+  simp only [Memory.copyFrom, nonzero, ite_false]
   split
   · congr
     omega
@@ -159,7 +159,7 @@ def wordListByte (words : List Nat) (index : Nat) : Byte :=
 theorem expandedLength_covers (endOffset : Nat) : endOffset ≤ expandedLength endOffset := by
   by_cases h : endOffset = 0
   · simp [expandedLength, h]
-  · simp only [expandedLength, h, if_false]
+  · simp only [expandedLength, h, ite_false]
     omega
 
 theorem Memory.readByte_writeWord_at (memory : Memory) (offset : Nat) (word : Word)
@@ -170,7 +170,7 @@ theorem Memory.readByte_writeWord_at (memory : Memory) (offset : Nat) (word : Wo
   have inside : offset + index.val < (memory.writeWord offset word).size := by
     have := index.isLt
     omega
-  rw [Memory.readByte, if_pos inside]
+  rw [Memory.readByte, ite_eq_left inside]
   exact Memory.writeWord_at memory offset word index
 
 theorem Memory.readWord_writeWord_at (memory : Memory) (offset : Nat) (word : Word) :
@@ -184,10 +184,10 @@ theorem Memory.readByte_writeWord_outside (memory : Memory) (offset : Nat) (word
   have notInside : ¬ (offset ≤ address ∧ address < offset + 32) := by omega
   have grows : memory.size ≤ (memory.writeWord offset word).size := Nat.le_max_left _ _
   by_cases inside : address < (memory.writeWord offset word).size
-  · rw [Memory.readByte, if_pos inside]
-    simp only [Memory.writeWord, dif_neg notInside]
+  · rw [Memory.readByte, ite_eq_left inside]
+    simp only [Memory.writeWord, dite_eq_right notInside]
   · have oldOutside : ¬ address < memory.size := by omega
-    rw [Memory.readByte, if_neg inside, Memory.readByte, if_neg oldOutside]
+    rw [Memory.readByte, ite_eq_right inside, Memory.readByte, ite_eq_right oldOutside]
 
 theorem Memory.readWord_writeWord_outside (memory : Memory) (offset : Nat) (word : Word)
     (query : Nat) (disjoint : query + 32 ≤ offset ∨ offset + 32 ≤ query) :

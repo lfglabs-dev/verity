@@ -149,7 +149,7 @@ private def callOnly
     if request.kind = .call then answer request world else .success world [] []
   valid request world := by
     by_cases h : request.kind = .call
-    · simp only [h, if_true]
+    · simp only [h, ite_true]
       cases answer request world <;> simp [Response.valid, h]
     · simp [h, Response.valid]
 

@@ -80,7 +80,7 @@ theorem calldatacopyMemory_at_index
     calldatacopyMemory selector calldata dst src size mem (dst + i * 32) =
       calldataloadWord selector calldata (src + i * 32) := by
   simp only [calldatacopyMemory]
-  rw [if_pos (calldatacopyWritesAt_of_index dst size i hi)]
+  rw [ite_eq_left (calldatacopyWritesAt_of_index dst size i hi)]
   congr 1
   omega
 
@@ -136,7 +136,7 @@ theorem calldatacopyMemoryPadded_at_index
     calldatacopyMemoryPadded selector calldata dst src size mem (dst + i * 32) =
       calldataloadWord selector calldata (src + i * 32) := by
   simp only [calldatacopyMemoryPadded, show ¬(size % 32 ≠ 0 ∧ dst + i * 32 = dst + size / 32 * 32)
-    from by omega, if_false]
+    from by omega, ite_false]
   exact calldatacopyMemory_at_index selector calldata dst src size mem i hi
 
 theorem calldatacopyMemoryPadded_at_ceil
@@ -158,7 +158,7 @@ theorem calldatacopyMemoryPadded_outside
     calldatacopyMemoryPadded selector calldata dst src size mem offset =
       mem offset := by
   simp only [calldatacopyMemoryPadded]
-  rw [if_neg (by rcases hceil with h | h <;> simp_all)]
+  rw [ite_eq_right (by rcases hceil with h | h <;> simp_all)]
   exact calldatacopyMemory_outside selector calldata dst src size mem offset hbase
 
 theorem calldatacopyWord_full
@@ -174,6 +174,6 @@ theorem calldatacopyWord_ceil
     calldatacopyWord selector calldata src size (size / 32) =
       (calldataloadWord selector calldata (src + (size / 32) * 32) /
         2 ^ (8 * (32 - size % 32))) * 2 ^ (8 * (32 - size % 32)) := by
-  simp only [calldatacopyWord, show ¬(size / 32 < size / 32) from by omega, if_false]
+  simp only [calldatacopyWord, show ¬(size / 32 < size / 32) from by omega, ite_false]
 
 end Compiler.Proofs.YulGeneration

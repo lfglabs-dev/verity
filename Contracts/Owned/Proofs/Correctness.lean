@@ -58,8 +58,8 @@ theorem constructor_transferOwnership_getOwner (s : ContractState) (initialOwner
   ((getOwner).run s2).fst = newOwner := by
   simp [setStorageAddr, transferOwnership, owner, getOwner,
     msgSender, getStorageAddr, ContractState.readAddrSlot, ContractState.writeAddrSlot,
-    Verity.require, Verity.pure, Verity.bind, Bind.bind, Pure.pure,
-    Contract.run, ContractResult.snd, ContractResult.fst, h_sender,
+    Verity.require, Verity.bind, Bind.bind, Contract.run, ContractResult.snd, ContractResult.fst,
+        h_sender,
     ContractState.storageAddr]
 
 /-- After ownership transfer, the previous owner can no longer transfer.

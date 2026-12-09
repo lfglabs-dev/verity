@@ -143,7 +143,7 @@ theorem physicalZeroPrefix_step (initial world : Verity.ContractState)
   by_cases inside : base ≤ query ∧ query < base + 32 * count
   · rw [writePhysicalMemoryValue_byte_outside world _ _ query (by omega), copied]
     by_cases hnew : base ≤ query ∧ query < base + 32 * (count + 1)
-    · simp only [if_pos inside, if_pos hnew]
+    · simp only [ite_eq_left inside, ite_eq_left hnew]
     · omega
   · by_cases current : base + 32 * count ≤ query ∧ query < base + 32 * (count + 1)
     · have lower : query ≥ base + 32 * count := current.1
@@ -155,7 +155,7 @@ theorem physicalZeroPrefix_step (initial world : Verity.ContractState)
       have written := writePhysicalMemoryValue_byte_at world
         (base + 32 * count) (Uint256.ofNat 0) index
       have cond : base ≤ query ∧ query < base + 32 * (count + 1) := by omega
-      rw [if_pos cond]
+      rw [ite_eq_left cond]
       calc
         (world.writePhysicalMemoryValue (base + 32 * count) (Uint256.ofNat 0)).physicalByte query =
             (valueWord (Uint256.ofNat 0)) index := by simpa [hquery] using written
@@ -165,7 +165,7 @@ theorem physicalZeroPrefix_step (initial world : Verity.ContractState)
     · have outside : query < base + 32 * count ∨ base + 32 * count + 32 ≤ query := by omega
       rw [writePhysicalMemoryValue_byte_outside world _ _ query outside, copied]
       have hnew : ¬ (base ≤ query ∧ query < base + 32 * (count + 1)) := by omega
-      simp only [if_neg inside, if_neg hnew]
+      simp only [ite_eq_right inside, ite_eq_right hnew]
 
 theorem writePhysicalMemoryByte_at (world : Verity.ContractState) (offset : Nat)
     (byte : Byte) :
@@ -213,7 +213,7 @@ theorem physicalCopyPrefix_zero (initial : Verity.ContractState)
     (bytes : Nat → Byte) (destination : Nat) :
     PhysicalCopyPrefix initial initial bytes destination 0 := by
   intro query
-  rw [if_neg (by omega)]
+  rw [ite_eq_right (by omega)]
 
 /-- Extending a byte prefix needs no zero-initialization assumption: the
 physical write replaces exactly one byte and preserves the full outside frame. -/
@@ -226,7 +226,7 @@ theorem physicalCopyPrefix_step (initial world : Verity.ContractState)
   intro query
   by_cases current : query = destination + count
   · subst query
-    rw [physicalByte_writePhysicalMemoryByte, if_pos (by omega)]
+    rw [physicalByte_writePhysicalMemoryByte, ite_eq_left (by omega)]
     simp
   · rw [physicalByte_writePhysicalMemoryByte_outside _ _ _ _ current, copied]
     have same : (destination ≤ query ∧ query < destination + count) ↔

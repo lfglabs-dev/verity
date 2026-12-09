@@ -163,7 +163,7 @@ theorem decodeOptionalBoolCall_of_classify_ne_one (observed : Observation)
     (hreject : classifyOptionalBoolCall observed.success observed.state.returndata ≠ .decoded 1) :
     decodeOptionalBoolCall observed = .revertWithData [] := by
   unfold decodeOptionalBoolCall
-  rw [if_neg]
+  rw [ite_eq_right]
   exact fun haccept => hreject ((optionalBoolAccepts_iff _ _).mp haccept)
 
 /-- A decoded word is always a valid ABI `bool`. -/

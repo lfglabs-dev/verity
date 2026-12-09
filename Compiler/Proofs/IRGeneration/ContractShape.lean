@@ -279,7 +279,7 @@ theorem compileValidatedCore_ok_inv
   split at hcore
   · simp at hcore
   rename_i irFns hmap
-  rw [if_pos (by simp [hnoTemplate])] at hcore
+  rw [ite_eq_left (by simp [hnoTemplate])] at hcore
   split at hcore
   · simp at hcore
   rename_i deployStmts hctor

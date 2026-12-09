@@ -215,7 +215,7 @@ theorem callBoolView_reverts_of_dirty_word (callee : Address) (s : ContractState
     (NarrowReturnValidationSmoke.callBoolView (fixedWordCtx [2]) callee).run s =
       .revert .empty s := by
   simp [NarrowReturnValidationSmoke.callBoolView, fixedWordCtx, ExecutableCallContext.ofAdversary,
-    Contract.run, Bind.bind, Verity.bind, externalStaticCallContractWordsTo,
+    Contract.run, externalStaticCallContractWordsTo,
     commonExternalCall_apply, Core.Uint256.modulus, Core.UINT256_MODULUS]
 
 theorem callAddr_reverts_of_dirty_upper_bits (callee : Address) (s : ContractState) :
@@ -262,8 +262,8 @@ theorem callEnumView_reverts_of_out_of_range (callee : Address) (s : ContractSta
     (NarrowReturnValidationSmoke.callEnumView (fixedWordCtx [3]) callee).run s =
       .revert .empty s := by
   simp [NarrowReturnValidationSmoke.callEnumView, fixedWordCtx,
-    ExecutableCallContext.ofAdversary, Contract.run, Bind.bind, Verity.bind,
-    externalStaticCallContractWordsTo, commonExternalCall_apply,
+    ExecutableCallContext.ofAdversary, Contract.run, externalStaticCallContractWordsTo,
+        commonExternalCall_apply,
     Core.Uint256.modulus, Core.UINT256_MODULUS]
 
 /-! Canonical return words still succeed on the executable plane. -/
@@ -280,10 +280,9 @@ theorem callEnumView_succeeds_of_last_member (callee : Address) (s : ContractSta
     ((NarrowReturnValidationSmoke.callEnumView (fixedWordCtx [2]) callee).run s).getValue? =
       some 2 := by
   simp [NarrowReturnValidationSmoke.callEnumView, fixedWordCtx,
-    ExecutableCallContext.ofAdversary, Contract.run, Bind.bind, Verity.bind,
-    externalStaticCallContractWordsTo, commonExternalCall_apply,
-    Core.Uint256.modulus, Core.UINT256_MODULUS, ContractResult.getValue?, Pure.pure,
-    ExternalResult.fromWords]
+    ExecutableCallContext.ofAdversary, Contract.run, externalStaticCallContractWordsTo,
+        commonExternalCall_apply,
+    Core.Uint256.modulus, Core.UINT256_MODULUS, ContractResult.getValue?, ExternalResult.fromWords]
   rfl
 
 theorem callI8_succeeds_of_minus_one (callee : Address) (s : ContractState) :

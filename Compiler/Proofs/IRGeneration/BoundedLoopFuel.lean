@@ -140,7 +140,7 @@ private theorem execIRStmt_boundedFor_stable_zero (idxN cntN : String) (body : L
     execIRStmt (boundedForFuel body k k + f) state (forEachLoop idxN cntN body) =
       execIRStmt (boundedForFuel body k k) state (forEachLoop idxN cntN body) := by
   have hcond := evalIRExpr_forEach_cond idxN cntN state k k hidx hcnt hCM hCM
-  rw [if_neg (by omega)] at hcond
+  rw [ite_eq_right (by omega)] at hcond
   have hnil : ∀ (F : Nat), execIRStmts F state [] = .continue state :=
     fun F => by simp
   rw [show boundedForFuel body k k + f = Nat.succ (boundedForFuel body k k - 1 + f) from by
@@ -165,7 +165,7 @@ private theorem execIRStmt_boundedFor_stable_succ (idxN cntN : String) (hne : id
     execIRStmt (boundedForFuel body C k + f) state (forEachLoop idxN cntN body) =
       execIRStmt (boundedForFuel body C k) state (forEachLoop idxN cntN body) := by
   have hcond := evalIRExpr_forEach_cond idxN cntN state k C hidx hcnt (by omega) hCM
-  rw [if_pos hk] at hcond
+  rw [ite_eq_left hk] at hcond
   obtain ⟨hsucc, hFbody, hF2⟩ := boundedForFuel_succ_facts body C k hk
   rw [hsucc, show Nat.succ (boundedForFuel body C (k + 1)) + f =
     Nat.succ (boundedForFuel body C (k + 1) + f) from by omega]

@@ -109,12 +109,12 @@ theorem RawSummary.toExecutionSummary?_adequate
       raw.success = false ∧ raw.returnValue = none ∧ summary.outcome = .reverted) := by
   unfold RawSummary.toExecutionSummary? at h
   by_cases hs : raw.success = true
-  · rw [if_pos hs] at h
+  · rw [ite_eq_left hs] at h
     injection h with hsummary
     subst summary
     simp [hs]
   · have hf : raw.success = false := Bool.eq_false_of_not_eq_true hs
-    rw [if_neg hs] at h
+    rw [ite_eq_right hs] at h
     cases hr : raw.returnValue with
     | none =>
         rw [hr] at h

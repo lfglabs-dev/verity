@@ -1121,7 +1121,7 @@ private theorem tickWExpReference_real_nonneg_eq_kernel_mul_two_pow {x : Int} (h
         (wExpSignedCubicKernel r : ℝ) := by
     exact_mod_cast Int.toNat_of_nonneg hkernel_nonneg
   dsimp [tickWExpReference]
-  rw [if_neg hx_not_neg]
+  rw [ite_eq_right hx_not_neg]
   change (((Int.toNat (wExpSignedCubicKernel r) * 2 ^ q : Nat) : ℝ) /
       (WAD_NAT : ℝ)) =
     ((wExpSignedCubicKernel r : ℝ) / (WAD_NAT : ℝ)) * (2 : ℝ) ^ q
@@ -1291,7 +1291,7 @@ private theorem tickWExpReference_neg_floor_error {x : Int} (hx : x < 0) :
   have hrecip := WEXP_ONE_E36_real_div_scaled_div_WAD_eq_inv hscaled_pos
   have hx_branch : tickWExpReference x = WEXP_ONE_E36 / scaled := by
     dsimp [tickWExpReference]
-    rw [if_pos hx]
+    rw [ite_eq_left hx]
   rw [hx_branch, ← hrecip]
   simpa [scaled] using hfloor'
 

@@ -132,9 +132,9 @@ theorem lift_preserves {Inv : ContractState → Prop} {a : Address} {inScope : L
   intro sys hsys b hb
   show Inv (if b = a then c (sys.slot a) else sys.slot b)
   by_cases hba : b = a
-  · rw [if_pos hba]
+  · rw [ite_eq_left hba]
     exact hc (sys.slot a) (hsys a (hba ▸ hb))
-  · rw [if_neg hba]
+  · rw [ite_eq_right hba]
     exact hsys b hb
 
 /-- A v1 `ReentrancySpec` lifts to the multi-contract setting at any slot with no

@@ -264,10 +264,10 @@ theorem storageRel_step {cur : Nat → Nat} {CUR : IRStorageSlot → IRStorageWo
       simpa [SourceSemantics.UInt256_size_eq_UINT256_MODULUS] using this
   by_cases hc : Denote.wordNormalize n =
       Denote.wordNormalize (sourceOracle.mappingSlot base k)
-  · rw [if_pos hc, if_pos (hcond.mp hc)]
+  · rw [ite_eq_left hc, ite_eq_left (hcond.mp hc)]
     simp [SourceSemantics.UInt256_size_eq_UINT256_MODULUS]
     rfl
-  · rw [if_neg hc, if_neg (fun hn => hc (hcond.mpr hn))]
+  · rw [ite_eq_right hc, ite_eq_right (fun hn => hc (hcond.mpr hn))]
     exact h n
 
 theorem storageRel_foldl (k v : Nat) (f : Nat → Nat) :
@@ -607,9 +607,9 @@ theorem execForEachWhileLoop_agree {varName : String}
       | none => rfl
       | some g =>
           by_cases hg0 : g = 0
-          · simp only [if_pos hg0]
+          · simp only [ite_eq_left hg0]
             rfl
-          · simp only [if_neg hg0]
+          · simp only [ite_eq_right hg0]
             exact execForEachWhileLoop_agree_step (evalGuard' := evalGuard') h st index
               remaining (fun next => execForEachWhileLoop_agree hg h next (index + 1) remaining)
 
@@ -628,7 +628,7 @@ theorem execForEachSetBitLoop_agree {varName : String}
       · let val := SourceSemantics.wordNormalize (SourceSemantics.msbIndex bitmap)
         let ls := { st with bindings := SourceSemantics.bindValue st.bindings varName val }
         have hb := h ls
-        simp only [Denote.execForEachSetBitLoop, hbitmap, if_false, toRuntimeState] at hb ⊢
+        simp only [Denote.execForEachSetBitLoop, hbitmap, ite_false, toRuntimeState] at hb ⊢
         rw [← hb]
         show toStmtResult
             (match runBody ls with
@@ -719,9 +719,9 @@ private theorem execStmt_ite_eq (fields : List Field) (st : DenoteState) (c : Ex
   | none => rfl
   | some v =>
       by_cases hv : (v != 0) = true
-      · simp only [if_pos hv]
+      · simp only [ite_eq_left hv]
         exact iht
-      · simp only [if_neg hv]
+      · simp only [ite_eq_right hv]
         exact ihe
 
 /-- `forEach` agreement, given agreement of the body from every frame. -/
@@ -770,10 +770,10 @@ private theorem execStmt_externalCallBind_eq (fields : List Field) (st : DenoteS
       · simp only [h, ite_true]
         by_cases harity :
             (st.externalCallReturnValues st.externalCallIndex).length != resultVars.length
-        · simp [toStmtResult, toRuntimeState, h, harity]
-        · simp [toStmtResult, toRuntimeState, h, harity, hw, bindValues_eq,
+        · simp [toStmtResult, harity]
+        · simp [toStmtResult, toRuntimeState, harity, hw, bindValues_eq,
             SourceSemantics.returndataAfterCall]
-      · simp [toStmtResult, toRuntimeState, h]
+      · simp [toStmtResult, h]
 
 /-- `tryExternalCallBind` agreement: both lanes read the same oracle answer. -/
 private theorem execStmt_tryExternalCallBind_eq (fields : List Field) (st : DenoteState)
@@ -791,8 +791,8 @@ private theorem execStmt_tryExternalCallBind_eq (fields : List Field) (st : Deno
       · simp only [h, ite_true]
         by_cases harity :
             (st.externalCallReturnValues st.externalCallIndex).length != resultVars.length
-        · simp [toStmtResult, toRuntimeState, h, harity]
-        · simp [toStmtResult, toRuntimeState, h, harity, hw, bindValue_eq, bindValues_eq,
+        · simp [toStmtResult, harity]
+        · simp [toStmtResult, toRuntimeState, harity, hw, bindValue_eq, bindValues_eq,
             SourceSemantics.returndataAfterCall]
       · simp [toStmtResult, toRuntimeState, h, hw, bindValue_eq, bindValues_eq,
           SourceSemantics.returndataAfterCall]
@@ -813,17 +813,16 @@ private theorem execStmt_ecm_eq (fields : List Field) (st : DenoteState)
       · simp only [h, ite_true]
         by_cases harity :
             (st.externalCallReturnValues st.externalCallIndex).length != mod.resultVars.length
-        · simp [toStmtResult, toRuntimeState, h, harity]
-        · simp [toStmtResult, toRuntimeState, h, harity, hw, bindValues_eq,
+        · simp [toStmtResult, harity]
+        · simp [toStmtResult, toRuntimeState, harity, hw, bindValues_eq,
             SourceSemantics.returndataAfterCall]
-      · simp [toStmtResult, toRuntimeState, h]
+      · simp [toStmtResult, h]
 
 /-- `returnBytes` agreement: both lanes look up the same dynamic-array binding. -/
 private theorem execStmt_returnBytes_eq (fields : List Field) (st : DenoteState)
     (name : String) : StmtAgree fields st (.returnBytes name) := by
   simp only [StmtAgree, Denote.execStmt, SourceSemantics.execStmt,
-    Denote.dynamicArrayBinding?, SourceSemantics.dynamicArrayBinding?,
-    toRuntimeState_bindings]
+    Denote.dynamicArrayBinding?, SourceSemantics.dynamicArrayBinding?]
   cases DynamicAbi.dynamicArrayBinding? st.bindings name <;> rfl
 
 /-- Custom-error `require` agreement: both lanes build `customErrorBytes`. -/
