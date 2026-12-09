@@ -220,6 +220,12 @@ jobs:
             fi
           fi
 
+      - name: Setup pinned solc for Solidity import
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/setup_solc_import.py --all
+
       - name: Run turbo-lean hydrate-traces, seed-shards, shard check, audit-spec, pr-verify & verify-receipt
         shell: bash
         env:
@@ -301,6 +307,16 @@ jobs:
           # native `trusted_statement_build` CAS path (avoiding stock `lake build` fallback where
           # `Contracts/SolidityImportSmoke/remapping-fixtures` symlinks defeat `lib_sources_all_excluded_by_cli`)
           # and preserving full unscoped `pr-verify` across `Verity/`, `Compiler/`, and `Contracts/`.
+          # NOTE (turbo-lean@59afe256): these CLI `--exclude` patterns are no longer honoured in the
+          # post-build audit/replay phase. `pr_verify` enters `ExcludeRootEnvGuard` scoped to the
+          # BASE/HEAD *snapshot* project, and `module_builder::exclude_prefix_for_pkg` disables every
+          # exclude (config and CLI) for a package whose root is not under `TURBO_LEAN_EXCLUDE_ROOT`
+          # — so a phase that compiles root-package modules from the real checkout sees no excludes
+          # and builds `Contracts/SolidityImportSmoke/AbiCanonicalityModel.lean` anyway. The
+          # "Setup pinned solc for Solidity import" step above therefore installs every pinned solc
+          # release, so those modules now compile and are verified here as well as in `verify.yml`
+          # (strictly more verification, no gate relaxed). The excludes are kept because the other
+          # phases still honour them.
           # Cache and runner isolation are preserved independently: fork PRs route to
           # ephemeral `ubuntu-latest` VMs, non-main runs isolate `TURBO_LEAN_HOME` under
           # `${RUNNER_TEMP}/turbo-lean-home` (and CLI binaries under `${RUNNER_TEMP}`),
