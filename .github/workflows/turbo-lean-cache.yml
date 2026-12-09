@@ -220,6 +220,13 @@ jobs:
             fi
           fi
 
+      # The pr-verify build covers Contracts/SolidityImportSmoke/*, whose model
+      # modules elaborate fixtures with solc. Lake never downloads the compiler, and
+      # this job has no other step that installs it, so a change to Import.lean (which
+      # invalidates those models) fails here with "solc binary ... is not installed".
+      - name: Setup pinned solc for Solidity import
+        run: python3 scripts/setup_solc_import.py
+
       - name: Run turbo-lean hydrate-traces, seed-shards, shard check, audit-spec, pr-verify & verify-receipt
         shell: bash
         env:
