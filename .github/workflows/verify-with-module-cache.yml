@@ -13,7 +13,7 @@ on:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 59afe2567434a5fb02e42c3aad83d75003b61164 # CAS transport and sibling lean_lib needs
+  TURBO_LEAN_COMMIT: 497e85696e254a48490f6da941fe72575d4fcbfe # main (#660+#662+#663+#665+#664)
 
 jobs:
   turbo-lean-verify:
@@ -141,10 +141,15 @@ jobs:
           echo "$BIN_DIR" >> "$GITHUB_PATH"
           "$BIN_DIR/turbo-lean" --version
 
+      - name: Install pinned CAS transport client
+        id: cas-client
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@5482b1ef7ceda71c9784ea1750200af2ad11aa02
+
       - name: Restore verified modules from lean.ci
         id: cas-pull
         shell: bash
         env:
+          CLIENT: ${{ steps.cas-client.outputs.binary }}
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
           set -euo pipefail
@@ -156,7 +161,7 @@ jobs:
           domain=untrusted
           if [ "$TRUSTED_CACHE_WRITE" = true ]; then domain=trusted; fi
           report="$RUNNER_TEMP/verity-cas-pull.json"
-          if turbo-lean --json cache pull --url https://cas.lean.ci --repo lfglabs-dev/verity --branch main --project-dir . --trust-domain "$domain" > "$report"; then
+          if "$CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci --repo lfglabs-dev/verity --branch main --project-dir . --trust-domain "$domain" > "$report"; then
             jq '{source, tree, imported_actions, pack_size_bytes, elapsed_ms}' "$report"
             if jq -e '.source == "cas" and .imported_actions > 0' "$report" >/dev/null; then
               echo "hit=true" >> "$GITHUB_OUTPUT"
@@ -306,11 +311,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CLIENT: ${{ steps.cas-client.outputs.binary }}
         run: |
           set -euo pipefail
           endpoint=(--url https://cas.lean.ci --repo lfglabs-dev/verity --branch main --project-dir .)
-          turbo-lean --json cache push "${endpoint[@]}" | tee "$RUNNER_TEMP/verity-cas-push.json"
+          scope="$RUNNER_TEMP/verity-main-cache-scope.json"
+          "$CLIENT" --no-daemon cache scope --repo "$GITHUB_REPOSITORY" --project-dir . --out "$scope"
+          "$CLIENT" --no-daemon --json cache push "${endpoint[@]}" --scope "$scope" | tee "$RUNNER_TEMP/verity-cas-push.json"
           jq -e '.transport == "cas" and .cas.modules > 0' "$RUNNER_TEMP/verity-cas-push.json" >/dev/null
           export TURBO_LEAN_HOME="$(mktemp -d "$RUNNER_TEMP/verity-cas-readback-XXXXXX")"
-          turbo-lean --json cache pull "${endpoint[@]}" --trust-domain untrusted --cone Verity/Core/Uint256.lean | tee "$RUNNER_TEMP/verity-cas-readback.json"
+          "$CLIENT" --no-daemon --json cache pull "${endpoint[@]}" --trust-domain untrusted --cone Verity/Core/Uint256.lean | tee "$RUNNER_TEMP/verity-cas-readback.json"
           jq -e --arg tree "$(git rev-parse HEAD^{tree})" '.source == "cas" and .tree == $tree and .cas.downloaded_blobs > 0' "$RUNNER_TEMP/verity-cas-readback.json" >/dev/null
