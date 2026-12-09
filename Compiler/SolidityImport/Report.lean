@@ -143,6 +143,17 @@ def FunctionStatus.toText (st : FunctionStatus) : String :=
       s!"status {st.function} unsupported constructs {st.unsupported.length} denoteCovered false compilerProof {st.compilerProof.toText}" ::
       (st.unsupported.map UnsupportedConstruct.toText ++ shortcuts)
 
+/-- The source dispatch surface certified against solc's own ABI and method-ID map on the same
+pinned compilation. Only a whole-contract import of a complete surface carries one: a partial or
+explicit import cannot claim the contract's dispatch table, and a survey (`collectUnsupported`) is
+not an import. -/
+structure CertifiedDispatch where
+  /-- Ordinary entrypoints as `(model function name, four-byte selector)`, in model order. -/
+  ordinary : List (String × Nat)
+  /-- `some payable` when the contract declares a fallback, `none` when it has none. -/
+  fallbackPayable : Option Bool := none
+  deriving Repr, BEq
+
 /-- Provenance and closure report. `sourceDigest` covers sources, solc settings,
 the compiler release identity, and the importer sources. -/
 structure ImportReport where
@@ -172,6 +183,9 @@ structure ImportReport where
   /-- How far resolving the imports read the libraries for remappings: `none`, `configs`
   (library configurations only) or `full` (every library directory). -/
   remappingScan : String := "none"
+  /-- The certified dispatch surface, present only for a whole-contract import. A raw transaction
+  runner refuses to dispatch without it. -/
+  certifiedDispatch : Option CertifiedDispatch := none
   deriving Repr, BEq
 
 /-- Whether some root recorded an unsupported construct (`collectUnsupported`). -/

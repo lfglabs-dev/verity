@@ -34150,7 +34150,8 @@ def importSlice
       ("runs", profile.optimizerRuns.getD 200)]),
     ("outputSelection", Json.mkObj [("*", Json.mkObj [
       ("", Json.arr #[Json.str "ast"]),
-      ("*", Json.arr #[Json.str "storageLayout", Json.str "transientStorageLayout"])])]),
+      ("*", Json.arr #[Json.str "storageLayout", Json.str "transientStorageLayout",
+        Json.str "abi", Json.str "evm.methodIdentifiers"])])]),
     ("remappings", Json.arr (remaps.map fun p => Json.str s!"{p.1}={p.2}"))]
   let settings := Json.mkObj ((if release.supportsViaIR then
     baseSettings ++ [("viaIR", Json.bool profile.viaIR)]
@@ -34291,6 +34292,37 @@ def importSlice
   let contracts ← field parsed "contracts"
   let entryContracts ← field contracts entry
   let chosen ← field entryContracts contract
+  -- The contract's own ABI and method-ID map, from the same pinned compilation: the surface a
+  -- whole-contract import is certified against.
+  let abiSurface ← do
+    let abi ← match field? chosen "abi" with
+      | some entries => arr entries
+      | none => pure #[]
+    let ids := ((field? chosen "evm").bind (field? · "methodIdentifiers")).getD (Json.mkObj [])
+    let mut selectors : Array (String × Nat) := #[]
+    let mut fallback : Option Bool := none
+    let mut hasReceive := false
+    for entry in abi do
+      let kind := optStr entry "type" |>.getD "function"
+      if kind == "function" then
+        let some name := field? entry "name" | throwError "ABI function entry without a name"
+        let inputs ← match field? entry "inputs" with
+          | some items => arr items
+          | none => pure #[]
+        let mut tys : Array String := #[]
+        for input in inputs do
+          let some ty := field? input "type" | throwError "ABI input without a type"
+          tys := tys.push (← str ty)
+        let signature := s!"{← str name}({String.intercalate "," tys.toList})"
+        let some hex := field? ids signature | throwError s!"method identifier missing for {signature}"
+        let some selector := parseSelectorHex? (← str hex)
+          | throwError s!"invalid method identifier for {signature}"
+        selectors := selectors.push (signature, selector)
+      else if kind == "fallback" then
+        fallback := some (optStr entry "stateMutability" == some "payable")
+      else if kind == "receive" then
+        hasReceive := true
+    pure (selectors, fallback, hasReceive)
   let layout ← field chosen "storageLayout"
   let types ← field layout "types"
   let items ← arr (← field layout "storage")
@@ -34900,6 +34932,35 @@ def importSlice
       Json.mkObj [("linkedLibrariesMatchSource", Json.bool true)]
     else Json.mkObj [])
   let digest := sha256Hex digestInput.compress.toUTF8
+  -- Certify the dispatch surface against solc's own ABI and method-ID map. Only a whole-contract
+  -- import of a complete surface can be certified; a partial/explicit import or a survey cannot
+  -- claim the contract's dispatch table, so raw dispatch refuses without this.
+  let certified ←
+    if roots.isEmpty && !profile.collectUnsupported then do
+      let (selectors, fallbackPayable, hasReceive) := abiSurface
+      if hasReceive then
+        throwError s!"{contract}: receive entrypoints are not modelled; the raw dispatch surface \
+          cannot be certified"
+      let modelOrdinary := model.functions.filter fun fn =>
+        !fn.isInternal && !isInteropEntrypointName fn.name && fn.name != "fallback"
+      unless selectors.size == modelOrdinary.length do
+        throwError s!"{contract}: solc reports {selectors.size} ABI methods but the import has \
+          {modelOrdinary.length} ordinary entrypoints; the dispatch surface is not certified"
+      let mut ordinary : List (String × Nat) := []
+      for fn in modelOrdinary do
+        let signature := functionSignature fn
+        let computed := (KeccakEngine.keccak256_selector signature).toNat
+        let some (_, abiSelector) := selectors.find? (fun entry => entry.1 == signature)
+          | throwError s!"{contract}: solc ABI has no method {signature}"
+        unless abiSelector == computed do
+          throwError s!"{contract}: solc selector for {signature} differs from the model's"
+        ordinary := ordinary ++ [(fn.name, computed)]
+      let modelFallback := model.functions.find? fun fn =>
+        !fn.isInternal && fn.name == "fallback"
+      unless fallbackPayable == modelFallback.map (·.isPayable) do
+        throwError s!"{contract}: the ABI fallback's payability differs from the model's"
+      pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))
+    else pure none
   let report : ImportReport :=
     { importerVersion, solcLongVersion := release.longVersion, solcSha256 := solcSha, settingsJson := settings.compress,
       sourceDigest := digest, contract, roots := (resolvedRoots.map (fun r => r.2.2.1)).toList,
@@ -34920,7 +34981,7 @@ def importSlice
       storageKeys := env.referenced.toList.map fun name => (name, mappingKeyNames env name),
       opaqueMembers := opaqueMembers.toList, observesPanicPayload := true,
       inferredRemappings := usedInferred.toList.map fun r => s!"{r.name}={r.path}",
-      remappingScan }
+      remappingScan, certifiedDispatch := certified }
   pure (model, report)
 
 /-- `solidity_profile osaka466 where evmVersion := "osaka" …` defines a named
