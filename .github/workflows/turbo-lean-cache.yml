@@ -57,7 +57,11 @@ jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
     runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-8vcpu-ubuntu-2604' || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    # 90 min sufficed at turbo-lean@497e8569 (main, run 47827763785: 67 min). At 59afe256 the
+    # whole-project csimp posture pass (see NOTE on the pr-verify step) adds a sequential
+    # ~380-module overlay compile after the HEAD build; run 48334082584 was cancelled at the 90
+    # min cap with no error while that pass was still running.
+    timeout-minutes: 180
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
@@ -307,16 +311,27 @@ jobs:
           # native `trusted_statement_build` CAS path (avoiding stock `lake build` fallback where
           # `Contracts/SolidityImportSmoke/remapping-fixtures` symlinks defeat `lib_sources_all_excluded_by_cli`)
           # and preserving full unscoped `pr-verify` across `Verity/`, `Compiler/`, and `Contracts/`.
-          # NOTE (turbo-lean@59afe256): these CLI `--exclude` patterns are no longer honoured in the
-          # post-build audit/replay phase. `pr_verify` enters `ExcludeRootEnvGuard` scoped to the
-          # BASE/HEAD *snapshot* project, and `module_builder::exclude_prefix_for_pkg` disables every
-          # exclude (config and CLI) for a package whose root is not under `TURBO_LEAN_EXCLUDE_ROOT`
-          # — so a phase that compiles root-package modules from the real checkout sees no excludes
-          # and builds `Contracts/SolidityImportSmoke/AbiCanonicalityModel.lean` anyway. The
-          # "Setup pinned solc for Solidity import" step above therefore installs every pinned solc
-          # release, so those modules now compile and are verified here as well as in `verify.yml`
-          # (strictly more verification, no gate relaxed). The excludes are kept because the other
-          # phases still honour them.
+          # NOTE (turbo-lean@59afe256): these CLI `--exclude` patterns no longer keep the
+          # `SolidityImportSmoke` modules out of the whole job. `b0780e1` (#668) added
+          # `compute_project_transitive_csimp_posture_digest` (`zygote/audit.rs:2757`), run
+          # unconditionally at the end of `pr-verify` (`pr_verify.rs:15259`): it builds a
+          # whole-project DAG (`build_module_dag_with_trust(&cfg, &[], _)`, `audit.rs:2769`),
+          # compiles every root module that is stale, missing or kernel-unaudited in the real
+          # checkout into a private overlay (`compile_overlay_modules_direct`,
+          # `module_builder/publish.rs:468`, sequential), then dumps csimp for all of them.
+          # With empty targets the DAG honours CLI excludes only per *target*
+          # (`default_targets_excluding_cli`, `dag.rs:8757` -> `lib_sources_all_excluded_by_cli`,
+          # `dag.rs:8611`), and that check fails closed for the `SolidityImportSmoke` lib because
+          # `pkg_submodules_dir_strictly_excluded` refuses any directory containing a symlink
+          # (`dag.rs:8510`) and this repo tracks 7 symlinks under
+          # `Contracts/SolidityImportSmoke/remapping-fixtures/`. So the 381
+          # `Contracts.SolidityImportSmoke.*` modules plus `Compiler.SolidityImport.AbiByteLanes`
+          # and `AbiMemory` are in that DAG and get compiled there anyway (the BASE/HEAD
+          # statement builds still honour the excludes: 698 owned targets). The "Setup pinned
+          # solc for Solidity import" step above therefore installs every pinned solc release so
+          # they compile and are csimp-audited here as well as in `verify.yml` (strictly more
+          # verification, no gate relaxed). The excludes are kept because the statement builds
+          # still honour them. Tracked upstream: Th0rgal/turbo-lean#710.
           # Cache and runner isolation are preserved independently: fork PRs route to
           # ephemeral `ubuntu-latest` VMs, non-main runs isolate `TURBO_LEAN_HOME` under
           # `${RUNNER_TEMP}/turbo-lean-home` (and CLI binaries under `${RUNNER_TEMP}`),
