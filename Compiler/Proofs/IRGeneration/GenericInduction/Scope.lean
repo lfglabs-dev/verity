@@ -843,12 +843,13 @@ private theorem exprBoundNamesInScope_of_validateScopedExprIdentifiers_core {exp
       first
         | rename_i a b c
           refine exprBoundNamesInScope_of_triple_ok ?_ a b c (by simp [FunctionBody.exprBoundNames])
+          first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
         | rename_i a b
           refine exprBoundNamesInScope_of_pair_ok ?_ a b (by simp [FunctionBody.exprBoundNames])
+          first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
         | rename_i a
           exact exprBoundNamesInScope_of_exprBoundNames_eq (a hvalidate)
             (by simp [FunctionBody.exprBoundNames])
-      first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
 
 /-- A successful `Except` bind ending in `pure` pins the returned value. -/
 private theorem except_bind_pure_ok_inv {ε α : Type} {m : Except ε Unit} {a b : α}

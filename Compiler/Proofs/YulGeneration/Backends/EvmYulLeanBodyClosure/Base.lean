@@ -693,8 +693,8 @@ private theorem genParamLoadBodyFrom_calldataload_static_scalar_cons
         isDynamicParamType_false_of_static_scalar _ (IsStaticScalarParamType.fixedArray hElem)]
       apply BridgedStmts_append _ hTail
       by_cases hN : n = 0
-      · simpa only [if_pos hN] using hLoads
-      · simpa only [if_neg hN] using BridgedStmts_append hLoads
+      · simpa only [ite_eq_left hN] using hLoads
+      · simpa only [ite_eq_right hN] using BridgedStmts_append hLoads
           (by simpa [hN] using fixedArrayFirstAlias_bridged paramName elemTy n)
   | @tuple elemTys hElems =>
       simp [genParamLoadBodyFrom, genSingleParamLoad,
@@ -2792,7 +2792,7 @@ private theorem revertWithCustomError_zero_eq
     revertWithCustomError dynamicSource errorDef [] [] =
       .ok [revertWithCustomErrorZeroBlock errorDef] := by
   unfold revertWithCustomError revertWithCustomErrorZeroBlock
-  simp [hParams]
+  simp [hParams, revertWithCustomError.attachOffsets]
   rfl
 
 /-- Every statement of the zero-argument custom-error revert block is bridged. -/
@@ -2851,7 +2851,7 @@ private theorem revertWithCustomError_zero_noFuncDefs
             [YulExpr.lit 0,
               YulExpr.call "add" [YulExpr.lit 4, YulExpr.ident "__err_tail"]])])] := by
     unfold revertWithCustomError
-    simp [hParams]
+    simp [hParams, revertWithCustomError.attachOffsets]
     rfl
   rw [hNil] at hOk
   injection hOk with hEq
@@ -3718,10 +3718,10 @@ theorem compileStmt_rawLog_bridged
       simp only [compileStmt, compileStmtWithFork] at hOk
       by_cases hLen : topics.length > 4
       · exfalso
-        simp only [if_pos hLen, bind, Except.bind, Pure.pure, Except.pure,
+        simp only [ite_eq_left hLen, bind, Except.bind, Pure.pure, Except.pure,
           throw, throwThe, MonadExceptOf.throw] at hOk
         cases hOk
-      · simp only [if_neg hLen, bind, Except.bind,
+      · simp only [ite_eq_right hLen, bind, Except.bind,
                    Pure.pure, Except.pure] at hOk
         cases hT : compileExprListWithInternals fields dynamicSource [] topics <;>
           cases hO : compileExprWithInternals fields dynamicSource [] dataOffset <;>
@@ -3749,10 +3749,10 @@ theorem compileStmt_rawLog_noFuncDefs
   | rawLog topics dataOffset dataSize hTopics hOffset hSize =>
       simp only [compileStmt, compileStmtWithFork] at hOk
       by_cases hLen : topics.length > 4
-      · simp only [if_pos hLen, bind, Except.bind, Pure.pure, Except.pure,
+      · simp only [ite_eq_left hLen, bind, Except.bind, Pure.pure, Except.pure,
           throw, throwThe, MonadExceptOf.throw] at hOk
         cases hOk
-      · simp only [if_neg hLen, bind, Except.bind,
+      · simp only [ite_eq_right hLen, bind, Except.bind,
           Pure.pure, Except.pure] at hOk
         cases hTopicsExpr : compileExprListWithInternals fields dynamicSource [] topics with
         | error err => simp [hTopicsExpr] at hOk
@@ -4567,7 +4567,7 @@ theorem compileStmt_setStructMember_singleSlot_bridged
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, hWordOffset, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -4622,7 +4622,7 @@ theorem compileStmt_setStructMember_singleSlot_noFuncDefs
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, hWordOffset, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -4769,7 +4769,7 @@ theorem compileStmt_setStructMember_singleSlot_nonzero_bridged
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, bind, Except.bind, Bool.false_eq_true,
-    if_false] at hOk
+    ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -4822,7 +4822,7 @@ theorem compileStmt_setStructMember_singleSlot_nonzero_noFuncDefs
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, bind, Except.bind, Bool.false_eq_true,
-    if_false] at hOk
+    ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -7692,7 +7692,7 @@ theorem compileStmt_setStructMember_multiSlot_bridged
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, hWordOffset, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -7729,7 +7729,7 @@ theorem compileStmt_setStructMember_multiSlot_noFuncDefs
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, hWordOffset, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -8699,7 +8699,7 @@ theorem compileStmt_setStructMember_multiSlot_nonzero_bridged
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
@@ -8737,7 +8737,7 @@ theorem compileStmt_setStructMember_multiSlot_nonzero_noFuncDefs
   intro out hOk
   simp only [compileStmt, compileStmtWithFork, compileSetStructMember, hNotMapping2, hMembers,
     hFindMember, hUnpacked, bind, Except.bind,
-    Bool.false_eq_true, if_false] at hOk
+    Bool.false_eq_true, ite_false] at hOk
   cases hKeyExpr : compileExprWithInternals fields dynamicSource [] key with
   | error err => simp [hKeyExpr, pure, Pure.pure, Except.pure] at hOk
   | ok keyExpr =>
