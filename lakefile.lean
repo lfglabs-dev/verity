@@ -6,7 +6,7 @@ package «verity» where
 
 -- Pinned at the Lean 4.36.0 / Mathlib v4.36.0 upgrade of EVMYulLean.
 require evmyul from git
-  "https://github.com/lfglabs-dev/EVMYulLean.git"@"2795dd1a0265bc7e838b8d3964fd14ae2d6fd550"
+  "https://github.com/lfglabs-dev/EVMYulLean.git"@"bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb"
 
 @[default_target]
 lean_lib «Verity» where

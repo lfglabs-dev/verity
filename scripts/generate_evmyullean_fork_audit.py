@@ -49,13 +49,13 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "89cfc376f49f2b460c158cc8386d775ff93b4ca2",
+    "pinned_commit": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 31,
+    "fork_ahead_by": 32,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 31 audited commits beyond the recorded upstream base, "
-        "covering Lean 4.22/4.24/4.31 compatibility, total D_J (#4), EVM "
+        "The fork has 32 audited commits beyond the recorded upstream base, "
+        "covering Lean 4.22/4.24/4.31/4.36 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
         "total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs, and Yul primCall "
@@ -470,6 +470,16 @@ FORK_AUDIT = {
             "diff_summary": "1 file changed, 7 insertions(+), 2 deletions(-).",
             "trust_impact": "None: build script only; no Lean or C source changes.",
         },
+        {
+            "sha": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
+            "title": "chore: upgrade to Lean 4.36.0 and Mathlib v4.36.0 (#19)",
+            "file": "lean-toolchain, lakefile.lean, lake-manifest.json, EvmYul/{Semantics,EVM/Semantics,UInt256,Wheels,Pretty,Yul/SizeLemmas}.lean, Conform/{Main,Model,Wheels}.lean",
+            "category": "toolchain",
+            "semantic_change": False,
+            "rationale": "Update Lean, Mathlib, and Lake metadata from 4.31 to 4.36 and adapt the sources: drop the removed Mathlib.Data.Array.Defs import; remove the no-op Id.run/debug wrapper around Semantics.step (definitionally unchanged); dispatch precompiles on p.val, which is equivalent for every AccountAddress because each precompile number is below AccountAddress.size; add @[simp] UInt256.toBitVec_inj; make Identifier an abbrev of String so Expr.Var string literals stay type-correct at instance transparency; rename IsAntisymm/IsTotal to Std.Antisymm/Std.Total and String.trim to trimAscii.",
+            "diff_summary": "12 files changed, 38 insertions(+), 30 deletions(-).",
+            "trust_impact": "None: no EVM/Yul execution semantics change; the reviewed equivalences (step, precompile dispatch) are definitional or pointwise.",
+        },
     ],
     "audit_methodology": [
         "1. Clone lfglabs-dev/EVMYulLean at pinned commit into a local worktree.",
@@ -493,7 +503,7 @@ FORK_AUDIT = {
     "trust_boundary": (
         "Verity's effective trust boundary for Yul/EVM semantics is "
         "(upstream NethermindEth/EVMYulLean at commit "
-        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 28 fork commits "
+        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 32 fork commits "
         "enumerated above. The semantic ones are EVM-conformance fixes (each "
         "cites its EIP and tests); the others do not touch EVM/Yul execution "
         "semantics, so upstream Ethereum conformance test coverage applies "
