@@ -6,7 +6,7 @@ Copyright (c) 2025 Thomas Marchand. Released under the MIT License.
 
 # Fixture declarations for native-codegen, `bv_decide`, and compiler-attribute controls
 
-Used by `scripts/UnionAxiomsControls.lean` to pin how Lean v4.31.0 represents:
+Used by `scripts/UnionAxiomsControls.lean` to pin how Lean v4.36.0 represents:
 1. `example` vs `theorem` `native_decide` proofs in module constants,
 2. trivial vs non-trivial `bv_decide` proofs,
 3. `@[implemented_by]`, `@[extern]`, and `@[csimp]` compiler-attribute escapes,
@@ -105,5 +105,27 @@ inductive CycInd : Type where
   | step : (cycAx → Prop) → CycInd → CycInd
 
 theorem useCycInd (x : CycInd) : x = x := rfl
+
+-- Since Lean 4.36 every inductive with several constructors gets a core-generated
+-- `GenuineTag.ctorIdx` implemented by `GenuineTag.ctorIdx._impl` (`getObjTagNat`), which is not
+-- a project override. A single-constructor inductive gets no core `_impl`, so a project can
+-- supply its own and attach it: that spoof (a constant tag) must still be reported.
+inductive GenuineTag where
+  | a | b | c
+
+inductive SpoofTag where
+  | a
+
+unsafe def SpoofTag.ctorIdx._impl : SpoofTag → Nat := fun _ => 0
+attribute [implemented_by SpoofTag.ctorIdx._impl] SpoofTag.ctorIdx
+
+-- A `Prop` inductive gets no core `ctorIdx`: a hand-written one (constant `1`) implemented by a
+-- `getObjTagNat` read has a runtime value that differs from its logical one; still reported.
+inductive PropSpoof : Prop where
+  | a | b
+
+def PropSpoof.ctorIdx (_ : PropSpoof) : Nat := 1
+unsafe def PropSpoof.ctorIdx._impl (x : PropSpoof) : Nat := getObjTagNat x
+attribute [implemented_by PropSpoof.ctorIdx._impl] PropSpoof.ctorIdx
 
 end UnionAxiomsFixture.NativeAndAttrs

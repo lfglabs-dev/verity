@@ -375,14 +375,49 @@ def isAuditedProjectConstant (env : Environment) (projectPrefixes : Array Name) 
   let pfxSet := allPfxs.foldl (init := ({} : Std.HashSet Name)) (·.insert ·)
   isAuditedProjectConstantNormalized env pfxSet rootSet rootStrSet c
 
-/-- Since Lean 4.36 the elaborator gives every inductive `I` with several constructors a
-`I.ctorIdx` implemented by the core-generated `I.ctorIdx._impl` (the runtime object tag, which is
-the constructor index). That `@[implemented_by]` is produced by Lean, not written by the
-project, so it is not a project compiler override. Only this exact pair is recognized. -/
+/-- The body under a `fun` telescope. -/
+private def lambdaTelescopeBody : Expr → Expr
+  | .lam _ _ body _ => lambdaTelescopeBody body
+  | e => e
+
+/-- Whether `value` is core's `I.ctorIdx` body: under its binders, `I.casesOn` whose
+`numCtors` alternatives return the literal constructor indices `0, 1, …`. The kernel accepts
+such a definition only when `I` eliminates into `Type`, so it rules out a hand-written
+`ctorIdx` on a `Prop` inductive. -/
+private def isCoreCtorIdxValue (ind : Name) (numCtors : Nat) (value : Expr) : Bool :=
+  let body := lambdaTelescopeBody value
+  let args := body.getAppArgs
+  body.getAppFn.isConstOf (Name.mkStr ind "casesOn") && numCtors ≤ args.size &&
+    (List.range numCtors).all fun i =>
+      match lambdaTelescopeBody args[args.size - numCtors + i]! with
+      | .lit (.natVal k) => k == i
+      | _ => false
+
+/-- Since Lean 4.36 the elaborator gives every inductive `I` with several constructors that
+eliminates into `Type` a `I.ctorIdx` (an `I.casesOn` returning the constructor index) implemented
+by `I.ctorIdx._impl := fun params indices x => getObjTagNat x`, the runtime object tag, which is
+that same index. That `@[implemented_by]` is produced by Lean, not written by the project, so it
+is not a project compiler override. A name match alone is spoofable (a project can supply its own
+`I.ctorIdx._impl`, or a hand-written `ctorIdx` on a `Prop` inductive), so the pair is recognized
+only when all of these hold; any other `ctorIdx` override is still reported:
+* `I` is an inductive with more than one constructor;
+* `I.ctorIdx` is core's `casesOn`-to-index definition (`isCoreCtorIdxValue`);
+* `I.ctorIdx._impl` is an unsafe definition whose body is `getObjTagNat` of the last binder. -/
 def isCoreGeneratedCtorIdxOverride (env : Environment) (c : Name) : Bool :=
   match c, Lean.Compiler.getImplementedBy? env c with
   | .str ind "ctorIdx", some impl =>
-    impl == Name.mkStr c "_impl" && (env.find? ind matches some (.inductInfo _))
+    impl == Name.mkStr c "_impl" &&
+    (match env.find? ind, env.find? c with
+     | some (.inductInfo iv), some (.defnInfo cdef) =>
+       iv.numCtors > 1 && isCoreCtorIdxValue ind iv.numCtors cdef.value
+     | _, _ => false) &&
+    (match env.find? impl with
+     | some (.defnInfo d) =>
+       d.safety == .unsafe &&
+       (match lambdaTelescopeBody d.value with
+        | .app (.app (.const ``getObjTagNat _) _) (.bvar 0) => true
+        | _ => false)
+     | _ => false)
   | _, _ => false
 
 /-- Return any compiler-override tags (`@[implemented_by]`, `@[extern]`, `@[csimp]`) attached
