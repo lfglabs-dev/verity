@@ -24,6 +24,7 @@ IMPORT = 'Compiler/SolidityImport/Import.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
 DENOTE = 'Verity/Core/Model/Denote.lean'
+RAWDISPATCH = 'Verity/Core/Model/DenoteRawDispatch.lean'
 ECM = 'Verity/Core/Model/ECM.lean'
 PRECOMPILE = 'Compiler/SolidityImport/PrecompileResponderMocks.lean'
 REENTRANT_MOCK = 'Compiler/SolidityImport/ReentrantCallResponderMocks.lean'
@@ -323,6 +324,13 @@ MUTANTS = {
         '  let bytes := (List.range (size - 1)).map fun index =>\n',
         ('guard_check', 'Contracts/SolidityImportSmoke/ByteExactReturnChecks.lean',
          'runAt "slice"')),
+    # A selector is a full four-byte word: truncating it to 31 bits turns every selector with the
+    # high bit set into a non-match, so the call falls back instead of reaching the function.
+    'raw-dispatch-selector-width': (RAWDISPATCH,
+        '  ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 32',
+        '  ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 31',
+        ('guard_check', 'Contracts/SolidityImportSmoke/RawDispatchChecks.lean',
+         'routes table (bytes4 selNamed)')),
     # The self-only exceptions must require `address(this)` as the delegate target.
     'import-self-delegate-target': (TRANSPORT,
         '  isClosedSelfDelegateCall mod &&\n'
