@@ -1331,7 +1331,7 @@ limit or making the length symbolic would not make the second condition true her
 | `mstore(add(t, n), 0)` | `[t + n, t + n + 32)` |
 | Call with the padded buffer at zero | `[0, t + roundUp32(n))` |
 
-`n ≤ roundUp32(n) < n + 32` (`fullPadStoreExtendsPastInput` in `TerminalInputWindowChecks`).
+`n ≤ roundUp32(n) < n + 32` (`fullPadStoreExtendsPastInput` in `PaddedCallInputBounds`).
 Thus the store initializes the padding but also writes **1–32 bytes not sent to the callee**.
 With `t = 164` and `n = 32`, for example, the call reads up to byte 195; the store writes
 bytes 196–227. Sending the larger interval changes the call; dropping the extra writes
