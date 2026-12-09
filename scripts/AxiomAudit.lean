@@ -380,14 +380,17 @@ private def lambdaTelescopeBody : Expr → Expr
   | .lam _ _ body _ => lambdaTelescopeBody body
   | e => e
 
-/-- Whether `value` is core's `I.ctorIdx` body: under its binders, `I.casesOn` whose
-`numCtors` alternatives return the literal constructor indices `0, 1, …`. The kernel accepts
-such a definition only when `I` eliminates into `Type`, so it rules out a hand-written
-`ctorIdx` on a `Prop` inductive. -/
+/-- Whether `value` is core's `I.ctorIdx` body: under its binders, `I.casesOn` on its own last
+binder (the major premise) whose `numCtors` alternatives return the literal constructor indices
+`0, 1, …`, so its value is the constructor index of its argument. The kernel accepts such a
+definition only when `I` eliminates into `Type`, which rules out a hand-written `ctorIdx` on a
+`Prop` inductive; requiring the major premise to be the argument rules out a `casesOn` of a
+constant (e.g. built with `set_option genCtorIdx false` and `addDecl`). -/
 private def isCoreCtorIdxValue (ind : Name) (numCtors : Nat) (value : Expr) : Bool :=
   let body := lambdaTelescopeBody value
   let args := body.getAppArgs
-  body.getAppFn.isConstOf (Name.mkStr ind "casesOn") && numCtors ≤ args.size &&
+  body.getAppFn.isConstOf (Name.mkStr ind "casesOn") && numCtors + 1 ≤ args.size &&
+    args[args.size - numCtors - 1]! == .bvar 0 &&
     (List.range numCtors).all fun i =>
       match lambdaTelescopeBody args[args.size - numCtors + i]! with
       | .lit (.natVal k) => k == i

@@ -128,4 +128,30 @@ def PropSpoof.ctorIdx (_ : PropSpoof) : Nat := 1
 unsafe def PropSpoof.ctorIdx._impl (x : PropSpoof) : Nat := getObjTagNat x
 attribute [implemented_by PropSpoof.ctorIdx._impl] PropSpoof.ctorIdx
 
+-- With core generation disabled, a `ctorIdx` can be added by hand as `casesOn` of a constant
+-- (`ConstMajor.a`) with the literal alternatives: its value is always `0`, while a
+-- `getObjTagNat` implementation returns the real tag. Still reported.
+set_option genCtorIdx false in
+inductive ConstMajor where
+  | a | b | c
+
+local elab "declare_const_major_ctorIdx" : command => Lean.Elab.Command.liftCoreM do
+  let ind := `UnionAxiomsFixture.NativeAndAttrs.ConstMajor
+  let natTy := Lean.mkConst ``Nat
+  let indTy := Lean.mkConst ind
+  let motive := Lean.mkLambda `x .default indTy natTy
+  let body := Lean.mkAppN (Lean.mkConst (ind ++ `casesOn) [Lean.Level.one])
+    #[motive, Lean.mkConst (ind ++ `a), Lean.mkRawNatLit 0, Lean.mkRawNatLit 1, Lean.mkRawNatLit 2]
+  Lean.addDecl (.defnDecl {
+    name := ind ++ `ctorIdx
+    levelParams := []
+    type := Lean.mkForall `x .default indTy natTy
+    value := Lean.mkLambda `x .default indTy body
+    hints := .abbrev
+    safety := .safe })
+
+declare_const_major_ctorIdx
+unsafe def ConstMajor.ctorIdx._impl (x : ConstMajor) : Nat := getObjTagNat x
+attribute [implemented_by ConstMajor.ctorIdx._impl] ConstMajor.ctorIdx
+
 end UnionAxiomsFixture.NativeAndAttrs
