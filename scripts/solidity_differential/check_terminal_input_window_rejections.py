@@ -9,6 +9,24 @@ CASES = {
     'outside-window': ('mstore(100, 128) pop(call(gas(), caller(), 0, 101, 31, 0, 0)) return(0, 0)', 'Yul mstore requires a fixed address'),
     'unwritten-byte': ('mstore(100, 128) pop(call(gas(), caller(), 0, 100, 33, 0, 0)) return(0, 0)', 'Yul mstore requires a fixed address'),
     'other-source': ('calldatacopy(13, 1, calldatasize()) return(13, calldatasize())', 'Yul calldatacopy source offset must be calldatasize()'),
+    # One-byte gap: the zero word starts at tail + n + 1, not tail + n.
+    # A non-word-aligned n leaves the first padding byte in the call input unwritten.
+    'shifted-tail-pad': ('''
+        let n := sub(calldatasize(), 64)
+        mstore(0, 0x1234567800000000000000000000000000000000000000000000000000000000)
+        mstore(4, address())
+        mstore(36, caller())
+        mstore(68, callvalue())
+        mstore(100, 128)
+        mstore(132, n)
+        calldatacopy(164, 0, n)
+        mstore(add(165, n), 0)
+        let ok := call(gas(), caller(), callvalue(), 0, add(164, and(add(n, 31), not(31))), 0, 0)
+        returndatacopy(0, 0, returndatasize())
+        switch ok
+        case 0 { revert(0, returndatasize()) }
+        default { return(64, sub(returndatasize(), 64)) }
+    ''', 'Yul mstore requires a fixed address'),
 }
 
 

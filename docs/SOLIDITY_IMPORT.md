@@ -1318,6 +1318,35 @@ variable import unchanged.
 | Yul `addmod(a, b, m)` / `mulmod(a, b, m)` and Solidity global `addmod(a, b, m)` / `mulmod(a, b, m)` | `lowerYulAddmod` computes exact 512-bit modular addition `(a + b) % m` (returning `0` when `m == 0` in Yul) via `aMod = a % m`, `bMod = b % m`, `diff = m - bMod`, and `aMod < diff ? aMod + bMod : aMod - diff`. `lowerYulMulmod` computes exact 512-bit modular multiplication `(a * b) % m` (returning `0` when `m == 0` in Yul) via a 256-iteration binary Russian-peasant modular doubling loop (`Stmt.forEach`). Solidity global `addmod` (`referencedDeclaration == -2`) and `mulmod` (`referencedDeclaration == -16`) convert their three arguments to `uint256` in source order, emit `Panic(0x12)` when `m == 0`, and delegate to `lowerYulAddmod` / `lowerYulMulmod` (both in expressions and discarded expression statements). |
 | Compound multiplication assignment (`*=`) | Supported on declaration-bound scalar locals, writable helper/modifier parameters (`isCompoundAssignOp`), scalar storage fields, scalar mappings, and unsigned mapping-struct members for `uint8`–`uint256` and `int256`, using `checkedMul` / `checkedSignedMul` in checked mode and wrapping 256-bit (or `2^bits - 1` masked) multiplication in `UncheckedBlock`. |
 
+### Limit: a zero-padded calldata tail is not a static call-input window
+
+`terminalInputWindow?` (`Compiler/SolidityImport/ExprHelpers.lean`) requires **both** that
+every input byte was written and that every write fits inside that same literal call input.
+It checks the whole 32-byte extent of an `mstore`, not just its start. Increasing the scratch
+limit or making the length symbolic would not make the second condition true here:
+
+| Operation | Interval (end excluded, non-wrapping offsets) |
+| --- | --- |
+| Copy `n` physical calldata bytes to a literal tail `t` | `[t, t + n)` |
+| `mstore(add(t, n), 0)` | `[t + n, t + n + 32)` |
+| Call with the padded buffer at zero | `[0, t + roundUp32(n))` |
+
+`n ≤ roundUp32(n) < n + 32` (`fullPadStoreExtendsPastInput` in `TerminalInputWindowChecks`).
+Thus the store initializes the padding but also writes **1–32 bytes not sent to the callee**.
+With `t = 164` and `n = 32`, for example, the call reads up to byte 195; the store writes
+bytes 196–227. Sending the larger interval changes the call; dropping the extra writes
+changes physical memory and can change memory expansion. Neither is a valid lowering.
+
+The smallest change to the importer's accounting would be a **block-local, two-range witness**:
+track the initialized physical write footprint through `t + n + 32`, and authorize the one
+consumer to read only through `t + roundUp32(n)`. Bind both to the same unmodified length and
+raw input frame. Before applying ordinary `Nat` interval arithmetic, establish that a trimmed
+length (`calldatasize() - trailer`) does not underflow and that the full footprint fits the
+modeled memory range, or model the exceptional path before materializing any copy. Preserve the
+actual terminal handling of the call result, including returned and reverted bytes; the witness
+must not be usable by a subsequent statement. This describes a missing check, not an accepted
+construct or a restriction on Solidity itself. The generic memory guards remain unchanged.
+
 ### Development slice: Yul scratch-space `mstore` / `keccak256`, prefix/postfix `++` / `--`, `bytes32` shifts, and `bytes32` / `int256` / `address` constants
 
 | Supported Solidity | Lowering boundary |
