@@ -2,6 +2,7 @@ import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.Transactions
 import Compiler.SolidityImport.TransactionAccess
+import Compiler.SolidityImport.SequenceRunner
 import Verity.Core.Model.DenoteRawDispatch
 import Compiler.CompilationModel
 
@@ -138,6 +139,34 @@ private def runFallback (b : List UInt8) : Option (List UInt8) :=
 #guard (rawFrame Verity.defaultState [] 0 [0x80, 0x81] model.errors (fun _ => 0) {}).world.calldataSize
   == Verity.Core.Uint256.ofNat 2
 #guard (rawFrame Verity.defaultState [] 0 [0x80] model.errors (fun _ => 0) {}).selector == 0
+
+-- A partial import cannot claim the contract's dispatch table, and a tampered table is refused.
+solidity_import partialImport from "Contracts/SolidityImportSmoke" entry "FallbackRoot.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FallbackRoot
+  function fallback
+
+#guard partialImport.report.certifiedDispatch.isNone
+
+-- A whole-contract import carries the certified dispatch surface; the fallback-only one has no
+-- ordinary entrypoints and a payable fallback.
+#guard whole.report.certifiedDispatch.isSome
+#guard whole.report.certifiedDispatch.map (·.ordinary.length) == some 2
+#guard whole.report.certifiedDispatch.map (·.fallbackPayable) == some (some true)
+#guard wholeFallback.report.certifiedDispatch.map (·.ordinary.length) == some 1
+#guard wholeFallback.report.certifiedDispatch.map (·.fallbackPayable) == some (some true)
+
+-- A tampered certified table is refused: a wrong selector, a missing entrypoint and a fallback
+-- claim that the model does not support all fail closed.
+private def tamperedRefused (cert : CertifiedDispatch) : Bool :=
+  (SequenceRunner.certifiedSourceDispatch model cert).isOk == false
+
+#guard tamperedRefused { ordinary := [("named", 0)], fallbackPayable := none }
+#guard tamperedRefused { ordinary := [], fallbackPayable := some true }
+#guard tamperedRefused { ordinary := [("named", selNamed), ("edge1169", selEdge)],
+                         fallbackPayable := none }
+#guard (SequenceRunner.certifiedSourceDispatch model
+  { ordinary := [("named", selNamed), ("edge1169", selEdge)], fallbackPayable := some true }).isOk
 
 -- The physical `calldatacopy` on a raw frame: `Stmt.calldatacopy` copies the payload's own bytes,
 -- zero-filling past EOF, and `SolidityReturnRawMemory` returns exactly the copied window.
