@@ -146,6 +146,8 @@ inductive ByteTransport where
   | extCodeCopy (resultVar : String)
   /-- `return(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | returnMemory
+  /-- `return(offset, size)` of a raw memory slice: the exact bytes, whatever their length. -/
+  | returnRawMemory
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
@@ -1108,6 +1110,31 @@ def module : ExternalCallModule where
 
 end SolidityReturnMemory
 
+namespace SolidityReturnRawMemory
+
+/-- `return(offset, size)` of a raw memory slice, without ABI packing: the frame ends with exactly
+the bytes in `[offset, offset + size)`, whatever their length (`some []` for a zero size). -/
+def compile (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [offset, size] => pure [.exprStmt (.call "return" [offset, size])]
+  | _ => throw "Solidity raw memory return expects an offset and a size"
+
+def module : ExternalCallModule where
+  name := "solidityReturnRawMemory"
+  numArgs := 2
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .returnRawMemory
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_return_raw_memory"
+  -- Returning hands control to no account.
+  summaryMutability := .staticcall
+
+end SolidityReturnRawMemory
+
 namespace SolidityRevertMemory
 
 /-- `revert(offset, size)` of an ABI-encoded buffer in memory, such as
@@ -1202,6 +1229,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityReturnMemory.module do
         throw "closed Solidity memory return transport metadata differs"
       SolidityReturnMemory.compile args
+  | some .returnRawMemory =>
+      unless module == SolidityReturnRawMemory.module do
+        throw "closed Solidity raw memory return transport metadata differs"
+      SolidityReturnRawMemory.compile args
   | some .revertMemory =>
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"

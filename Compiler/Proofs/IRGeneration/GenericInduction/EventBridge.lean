@@ -2198,9 +2198,9 @@ private theorem eventRuntimeStateMatchesIR_updatePhysical
           byteMemory := bytes
           events := irEvents } := by
   obtain ⟨hstor, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    -, hret, -, hcode, hrd, -, hrevert⟩ := hmatch
+    -, hret, -, hcode, hrd, -, hrevertData, hrawRet, hrawCal⟩ := hmatch
   refine ⟨?_, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    rfl, hret, hevents, hcode, hrd, rfl, hrevert⟩
+    rfl, hret, hevents, hcode, hrd, rfl, hrevertData, hrawRet, hrawCal⟩
   rw [hstor]
   funext slot
   exact congrArg _ (SourceSemantics.encodeStorageAt_congr rfl rfl rfl)
