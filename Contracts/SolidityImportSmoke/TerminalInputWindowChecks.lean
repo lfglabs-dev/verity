@@ -1,4 +1,5 @@
 import Contracts.SolidityImportSmoke.PaddedCallInputBounds
+import Contracts.SolidityImportSmoke.PaddedCalldataInputChecks
 import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
