@@ -1,3 +1,4 @@
+import Contracts.SolidityImportSmoke.PaddedCallInputBounds
 import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
@@ -20,13 +21,6 @@ private def echoBytes (bytes : List UInt8) : Option (List UInt8) := do
 
 #guard echoBytes [] == some []
 #guard echoBytes [0xaa, 0, 0xbb, 0, 0xcc] == some [0xaa, 0, 0xbb, 0, 0xcc]
-
-/-- In non-wrapping byte offsets, a full padding MSTORE writes beyond the rounded
-call input, even when every input byte is initialized. `tail` is the payload start. -/
-theorem fullPadStoreExtendsPastInput (tail n : Nat) :
-    tail + n ≤ tail + (n + 31) / 32 * 32 ∧
-    tail + (n + 31) / 32 * 32 < tail + n + 32 := by
-  omega
 
 -- A word-shaped frame has no physical payload, even when its argument list happens to be empty.
 #guard (executeRawCalldataCopy Differential.oracle [] { world := Verity.defaultState, bindings := [] }
