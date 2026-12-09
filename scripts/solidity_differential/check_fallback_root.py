@@ -60,6 +60,24 @@ FIXTURES = [
          ('0x' + NAMED + word(7), 'ok', '0x' + word(7)),
          ('0x' + NAMED + word(7) + 'ab', 'ok', '0x' + word(7)),
      ]),
+    ('InheritedFallback', Path('Contracts/SolidityImportSmoke/InheritedFallback.sol'),
+     Path('Contracts/SolidityImportSmoke/InheritedFallbackModel.lean'), 'InheritedFallback',
+     ['named(uint256)'],
+     [
+         # The fallback is inherited from the base contract and still owns short payloads.
+         ('0x80', 'ok', '0x' + word(1)),
+         ('0x80812f', 'ok', '0x' + word(3)),
+         ('0x' + NAMED + word(7), 'ok', '0x' + word(7)),
+     ]),
+    ('FallbackOnly', Path('Contracts/SolidityImportSmoke/FallbackOnly.sol'),
+     Path('Contracts/SolidityImportSmoke/FallbackOnlyModel.lean'), 'FallbackOnly',
+     [],
+     [
+         # Genuine fallback-only: no ordinary entrypoint at all, so every payload is the fallback's.
+         ('0x', 'ok', '0x' + word(0)),
+         ('0x80', 'ok', '0x' + word(1)),
+         ('0xaabbccdd', 'ok', '0x' + word(4)),
+     ]),
     ('NoFallback', Path('Contracts/SolidityImportSmoke/NoFallback.sol'),
      Path('Contracts/SolidityImportSmoke/NoFallbackModel.lean'), 'NoFallback',
      ['named(uint256)'],
@@ -195,7 +213,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--pipeline', action='append', choices=('via-ir', 'legacy'))
-    parser.add_argument('--fixture', action='append', choices=[fixture[0] for fixture in FIXTURES])
+    parser.add_argument('--fixture', action='append',
+                        choices=[fixture[0] for fixture in FIXTURES] + ['Mixed'])
     args = parser.parse_args()
     output = (args.output.resolve() if args.output else Path('.lake/solidity-differential'))
     pipelines = args.pipeline or ['via-ir', 'legacy']
@@ -216,7 +235,8 @@ def main():
                 failures += 1
             else:
                 print(f'pass fallback-root {fixture} {pipeline} ({len(rows)} rows)')
-    for pipeline in pipelines:
+    run_mixed = not args.fixture or 'Mixed' in args.fixture
+    for pipeline in (pipelines if run_mixed else []):
         directory = output / 'fallback-root' / f'Mixed-{pipeline}'
         fixture, source_path, driver_path, contract, signatures, _rows = FIXTURES[0]
         try:
