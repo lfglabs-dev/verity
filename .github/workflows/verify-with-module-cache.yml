@@ -143,7 +143,7 @@ jobs:
 
       - name: Install pinned CAS transport client
         id: cas-client
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@5482b1ef7ceda71c9784ea1750200af2ad11aa02
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@087cde5ec7db9d75be3067a0c88d9d12aeb7f31b
 
       - name: Restore verified modules from lean.ci
         id: cas-pull
