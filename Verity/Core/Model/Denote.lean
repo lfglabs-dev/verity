@@ -1881,7 +1881,7 @@ def executeByteExtCodeHash (oracle : DenoteOracle) (fields : List Field)
 /-- Byte ranges a Yul memory call may name. A nonempty range ending past it exhausts any gas
 allowance in memory expansion, so the call is an exceptional halt with empty return data. An
 empty range expands no memory on the EVM, whatever its offset. -/
-def yulMemoryCallRangeLimit : Nat := 2 ^ 32
+def yulMemoryCallRangeLimit : Nat := Compiler.ECM.PaddedCalldataInput.rangeLimit
 
 /-- Inline-assembly `call` / `staticcall` / `delegatecall` over physical memory. The calldata is
 the `[inOffset, inOffset + inSize)` bytes and the gas is the call boundary's allowance. For
@@ -2060,6 +2060,26 @@ def executeByteReturnRawMemory (oracle : DenoteOracle) (fields : List Field)
   let bytes := (List.range size).map fun index =>
     UInt8.ofNat (state.world.physicalByte (offset + index)).val
   return .stop { state with observedReturnBytes := some bytes, observedStop := false }
+
+/-- Materialize the full write footprint only after checking both ranges against the
+physical frame. Only the call-input size escapes; it is not a memory permission. -/
+def executePaddedCalldataInput (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (sizeVar : String)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.PaddedCalldataInput.module sizeVar do
+    throw "closed padded calldata input metadata differs"
+  let some bytes := state.rawCalldata | throw "padded calldata input requires a raw frame"
+  let some w := Compiler.ECM.PaddedCalldataInput.window? bytes.length | return .revertWithData []
+  let some [selector] := evalExprList oracle fields state args | throw "invalid padded calldata input"
+  let world := state.world.writePhysicalMemoryValue 0 (Verity.Core.Uint256.ofNat selector)
+  let world := world.writePhysicalMemoryValue 4 (Verity.Core.Uint256.ofNat state.world.thisAddress.val)
+  let world := world.writePhysicalMemoryValue 36 (Verity.Core.Uint256.ofNat state.world.sender.val)
+  let world := world.writePhysicalMemoryValue 68 state.world.msgValue
+  let world := world.writePhysicalMemoryValue 100 128
+  let world := world.writePhysicalMemoryValue 132 (Verity.Core.Uint256.ofNat w.tailLength)
+  let world := world.copyPhysicalMemory (rawPhysicalByte bytes) 164 0 w.tailLength
+  let world := world.writePhysicalMemoryValue (w.writtenEnd - 32) 0
+  return .continue { state with world, bindings := bindValue state.bindings sizeVar w.inputEnd }
 
 /-- Whole-calldata copies require the physical frame even for an empty payload. Missing
 frame data is unsupported instrumentation, not an EVM empty revert. -/
@@ -2602,6 +2622,10 @@ mutual
             | .error _ => .revert
         | some .rawCalldataCopy =>
             match executeRawCalldataCopy oracle fields state mod args with
+            | .ok outcome => outcome
+            | .error _ => .revert
+        | some (.paddedCalldataInput sizeVar) =>
+            match executePaddedCalldataInput oracle fields state mod sizeVar args with
             | .ok outcome => outcome
             | .error _ => .revert
         | some .revertMemory =>

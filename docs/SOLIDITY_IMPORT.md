@@ -1337,15 +1337,14 @@ With `t = 164` and `n = 32`, for example, the call reads up to byte 195; the sto
 bytes 196–227. Sending the larger interval changes the call; dropping the extra writes
 changes physical memory and can change memory expansion. Neither is a valid lowering.
 
-The smallest change to the importer's accounting would be a **block-local, two-range witness**:
-track the initialized physical write footprint through `t + n + 32`, and authorize the one
-consumer to read only through `t + roundUp32(n)`. Bind both to the same unmodified length and
-raw input frame. Before applying ordinary `Nat` interval arithmetic, establish that a trimmed
-length (`calldatasize() - trailer`) does not underflow and that the full footprint fits the
-modeled memory range, or model the exceptional path before materializing any copy. Preserve the
-actual terminal handling of the call result, including returned and reverted bytes; the witness
-must not be usable by a subsequent statement. This describes a missing check, not an accepted
-construct or a restriction on Solidity itself. The generic memory guards remain unchanged.
+`paddedCallBlock?` admits one complete assembly shape outside the static rule: the literal
+ABI header at `0, 4, 36, 68, 100, 132`, a copy from physical calldata offset zero to `164`,
+and the full zero store. `PaddedCalldataInput.window?` checks both ends using one length,
+`n = frameSize - 64`. Missing raw calldata is unsupported. A short frame or oversized footprint
+halts before any write. Only the smaller input size is passed to the following value call;
+its epilogue copies returndata, bubbles failure, and strips 64 bytes on success. No scratch
+permission survives the block. The ordinary `mstore`, `calldatacopy` and delegatecall guards
+are unchanged. See `PaddedCalldataInputChecks` for the unsent pad and exact child bytes.
 
 ### Development slice: Yul scratch-space `mstore` / `keccak256`, prefix/postfix `++` / `--`, `bytes32` shifts, and `bytes32` / `int256` / `address` constants
 
