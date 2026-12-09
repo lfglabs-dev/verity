@@ -94,6 +94,9 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
       return addressReads ++ valueReads ++ [.transient (wordNormalize slot)]
   | .ecm mod args => do
       match mod.byteTransport with
+      | some .rawCalldataCopy =>
+          unless state.rawCalldata.isSome do throw "whole calldata copy requires a raw frame"
+          return (← args.mapM (expressionAccesses oracle fields state)).flatten
       | some (.create2 _) | some (.log _ _) | some (.extCodeSize _) | some (.extCodeHash _)
       | some (.extCodeCopy _) | some .returnMemory | some .returnRawMemory
       | some .revertMemory =>

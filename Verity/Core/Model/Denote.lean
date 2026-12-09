@@ -2061,6 +2061,19 @@ def executeByteReturnRawMemory (oracle : DenoteOracle) (fields : List Field)
     UInt8.ofNat (state.world.physicalByte (offset + index)).val
   return .stop { state with observedReturnBytes := some bytes, observedStop := false }
 
+/-- Whole-calldata copies require the physical frame even for an empty payload. Missing
+frame data is unsupported instrumentation, not an EVM empty revert. -/
+def executeRawCalldataCopy (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) :
+    Except String StmtOutcome := do
+  unless mod == Compiler.ECM.RawCalldataCopy.module do throw "whole calldata copy metadata differs"
+  let some bytes := state.rawCalldata | throw "whole calldata copy requires a raw frame"
+  let some [dst] := evalExprList oracle fields state args | throw "invalid whole calldata copy"
+  if !bytes.isEmpty && dst + bytes.length > yulMemoryCallRangeLimit then
+    return .revertWithData []
+  return .continue { state with
+    world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length }
+
 /-- The closed `revert(offset, size)` transport of an ABI-encoded memory buffer:
 the frame reverts with exactly the buffer's bytes, read from physical memory. -/
 def executeByteRevertMemory (oracle : DenoteOracle) (fields : List Field)
@@ -2585,6 +2598,10 @@ mutual
             | .error _ => .revert
         | some .returnRawMemory =>
             match executeByteReturnRawMemory oracle fields state mod args with
+            | .ok outcome => outcome
+            | .error _ => .revert
+        | some .rawCalldataCopy =>
+            match executeRawCalldataCopy oracle fields state mod args with
             | .ok outcome => outcome
             | .error _ => .revert
         | some .revertMemory =>
