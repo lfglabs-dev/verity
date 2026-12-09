@@ -31,6 +31,9 @@ solidity_import collected from "Contracts/SolidityImportSmoke" entry "StructFiel
   function route(PathStruct)
   function plain(uint256)
 
+-- A survey claims no dispatch surface, even when every discovered root is ordinary.
+#guard collected.report.certifiedDispatch.isNone
+
 /-! Without the survey flag, the roots with direct enum, value-type, and contract-typed fields import. -/
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "StructFieldTypeSurvey.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }

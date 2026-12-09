@@ -34292,37 +34292,6 @@ def importSlice
   let contracts ← field parsed "contracts"
   let entryContracts ← field contracts entry
   let chosen ← field entryContracts contract
-  -- The contract's own ABI and method-ID map, from the same pinned compilation: the surface a
-  -- whole-contract import is certified against.
-  let abiSurface ← do
-    let abi ← match field? chosen "abi" with
-      | some entries => arr entries
-      | none => pure #[]
-    let ids := ((field? chosen "evm").bind (field? · "methodIdentifiers")).getD (Json.mkObj [])
-    let mut selectors : Array (String × Nat) := #[]
-    let mut fallback : Option Bool := none
-    let mut hasReceive := false
-    for entry in abi do
-      let kind := optStr entry "type" |>.getD "function"
-      if kind == "function" then
-        let some name := field? entry "name" | throwError "ABI function entry without a name"
-        let inputs ← match field? entry "inputs" with
-          | some items => arr items
-          | none => pure #[]
-        let mut tys : Array String := #[]
-        for input in inputs do
-          let some ty := field? input "type" | throwError "ABI input without a type"
-          tys := tys.push (← str ty)
-        let signature := s!"{← str name}({String.intercalate "," tys.toList})"
-        let some hex := field? ids signature | throwError s!"method identifier missing for {signature}"
-        let some selector := parseSelectorHex? (← str hex)
-          | throwError s!"invalid method identifier for {signature}"
-        selectors := selectors.push (signature, selector)
-      else if kind == "fallback" then
-        fallback := some (optStr entry "stateMutability" == some "payable")
-      else if kind == "receive" then
-        hasReceive := true
-    pure (selectors, fallback, hasReceive)
   let layout ← field chosen "storageLayout"
   let types ← field layout "types"
   let items ← arr (← field layout "storage")
@@ -34934,32 +34903,72 @@ def importSlice
   let digest := sha256Hex digestInput.compress.toUTF8
   -- Certify the dispatch surface against solc's own ABI and method-ID map. Only a whole-contract
   -- import of a complete surface can be certified; a partial/explicit import or a survey cannot
-  -- claim the contract's dispatch table, so raw dispatch refuses without this.
-  let certified ←
+  -- claim the contract's dispatch table, so raw dispatch refuses without this. Reading the pair
+  -- stays inside this branch: a partial import must not be rejected for a surface it never claims.
+  let certified : Option CertifiedDispatch ←
     if roots.isEmpty && !profile.collectUnsupported then do
-      let (selectors, fallbackPayable, hasReceive) := abiSurface
+      -- solc keys `evm.methodIdentifiers` by the canonical signature, tuple parameters included
+      -- (`rootWrite((uint256,uint256))`). That is the only spelling `functionSignature` can be
+      -- matched against; an ABI `type` string flattens a struct to `tuple` and cannot be
+      -- reassembled, so the ABI contributes the entry count, the fallback and `receive` only.
+      -- Both are required: a solc artifact that omits either must fail here, never certify an
+      -- empty surface by default.
+      let abi ← arr (← field chosen "abi")
+      let evm ← field chosen "evm"
+      let idsObj ← field evm "methodIdentifiers"
+      let ids ← match idsObj.getObj? with
+        | .ok entries => pure entries.toList
+        | .error _ => throwError s!"{contract}: solc method identifiers are not an object"
+      let mut methods : List (String × Nat) := []
+      for (signature, selector) in ids do
+        let some hex := selector.getStr?.toOption
+          | throwError s!"{contract}: solc method identifier for {signature} is not a string"
+        let some parsed := parseSelectorHex? hex
+          | throwError s!"{contract}: solc method identifier for {signature} is not four bytes"
+        methods := (signature, parsed) :: methods
+      let mut abiFunctions := 0
+      let mut fallbackPayable : Option Bool := none
+      let mut hasReceive := false
+      for entry in abi do
+        let kind := optStr entry "type" |>.getD "function"
+        if kind == "function" then
+          abiFunctions := abiFunctions + 1
+        else if kind == "fallback" then
+          fallbackPayable := some (optStr entry "stateMutability" == some "payable")
+        else if kind == "receive" then
+          hasReceive := true
       if hasReceive then
         throwError s!"{contract}: receive entrypoints are not modelled; the raw dispatch surface \
           cannot be certified"
       let modelOrdinary := model.functions.filter fun fn =>
         !fn.isInternal && !isInteropEntrypointName fn.name && fn.name != "fallback"
-      unless selectors.size == modelOrdinary.length do
-        throwError s!"{contract}: solc reports {selectors.size} ABI methods but the import has \
-          {modelOrdinary.length} ordinary entrypoints; the dispatch surface is not certified"
-      let mut ordinary : List (String × Nat) := []
-      for fn in modelOrdinary do
-        let signature := functionSignature fn
-        let computed := (KeccakEngine.keccak256_selector signature).toNat
-        let some (_, abiSelector) := selectors.find? (fun entry => entry.1 == signature)
-          | throwError s!"{contract}: solc ABI has no method {signature}"
-        unless abiSelector == computed do
-          throwError s!"{contract}: solc selector for {signature} differs from the model's"
-        ordinary := ordinary ++ [(fn.name, computed)]
       let modelFallback := model.functions.find? fun fn =>
         !fn.isInternal && fn.name == "fallback"
-      unless fallbackPayable == modelFallback.map (·.isPayable) do
-        throwError s!"{contract}: the ABI fallback's payability differs from the model's"
-      pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))
+      let rootSignatures := modelOrdinary.map fun fn => (fn.name, functionSignature fn)
+      -- Certify a bijection only: one ABI function, one method identifier and one ordinary model
+      -- entrypoint per entry, with distinct model names and selectors, each canonical signature
+      -- present verbatim. A projected or flattened struct parameter, an overloaded root or any
+      -- other lossy mapping fails this test; the import stays usable without a certificate and
+      -- raw dispatch keeps failing closed, instead of the whole import being rejected.
+      let bijective := abiFunctions == methods.length && methods.length == modelOrdinary.length &&
+        (rootSignatures.map (·.1)).eraseDups.length == rootSignatures.length &&
+        (rootSignatures.map (fun entry => (KeccakEngine.keccak256_selector entry.2).toNat)).eraseDups.length
+          == rootSignatures.length &&
+        rootSignatures.all (fun entry => methods.any (fun method => method.1 == entry.2))
+      if !bijective then
+        pure none
+      else do
+        let mut ordinary : List (String × Nat) := []
+        for (name, signature) in rootSignatures do
+          let computed := (KeccakEngine.keccak256_selector signature).toNat
+          let some (_, abiSelector) := methods.find? (fun method => method.1 == signature)
+            | throwError s!"{contract}: solc has no method {signature} for the certified surface"
+          unless abiSelector == computed do
+            throwError s!"{contract}: solc selector for {signature} differs from the model's"
+          ordinary := ordinary ++ [(name, computed)]
+        unless fallbackPayable == modelFallback.map (·.isPayable) do
+          throwError s!"{contract}: the ABI fallback's payability differs from the model's"
+        pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))
     else pure none
   let report : ImportReport :=
     { importerVersion, solcLongVersion := release.longVersion, solcSha256 := solcSha, settingsJson := settings.compress,

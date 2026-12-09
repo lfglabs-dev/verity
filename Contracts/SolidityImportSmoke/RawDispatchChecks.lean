@@ -28,6 +28,17 @@ solidity_import wholeFallback from "Contracts/SolidityImportSmoke" entry "Fallba
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract FallbackRoot
 
+-- A complete tuple parameter: solc's ABI says `tuple`, its method-ID map keys the canonical
+-- `rootWrite((uint256,uint256))`, and the model's own signature is canonical too.
+solidity_import wholeStruct from "Contracts/SolidityImportSmoke" entry "RootMutableSlice.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract RootMutableSlice
+
+-- A genuine fallback-only contract: an empty ABI method-ID map and one payable fallback.
+solidity_import wholeFallbackOnly from "Contracts/SolidityImportSmoke" entry "FallbackOnly.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract FallbackOnly
+
 private def model : CompilationModel := whole.model
 private def fallbackModel : CompilationModel := wholeFallback.model
 
@@ -148,6 +159,27 @@ solidity_import partialImport from "Contracts/SolidityImportSmoke" entry "Fallba
 
 #guard partialImport.report.certifiedDispatch.isNone
 
+-- Raw execution against that partial model refuses at setup: without a certificate the runner
+-- never rebuilds a dispatch table from `model.functions`, even though the import has a fallback
+-- entry that an empty payload would otherwise select.
+private def partialRaw : Except String Lean.Json :=
+  SequenceRunner.execute partialImport.model SolidityImport.Differential.oracle
+    (Lean.Json.mkObj [
+      ("account", Lean.Json.str "1"), ("storage", Lean.Json.arr #[]),
+      ("transactions", Lean.Json.arr #[Lean.Json.mkObj [
+        ("id", Lean.Json.str "partial"), ("sender", Lean.Json.str "2"),
+        ("target", Lean.Json.str "1"), ("value", Lean.Json.str "0"),
+        ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+        ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+        ("data", Lean.Json.str "0x")]])])
+    (certifiedDispatch := partialImport.report.certifiedDispatch)
+
+private def setupError : Except String Lean.Json → Option String
+  | .error reason => some reason
+  | .ok _ => none
+
+#guard setupError partialRaw == some "raw mode requires a certified dispatch surface"
+
 -- A whole-contract import carries the certified dispatch surface; the fallback-only one has no
 -- ordinary entrypoints and a payable fallback.
 #guard whole.report.certifiedDispatch.isSome
@@ -155,6 +187,25 @@ solidity_import partialImport from "Contracts/SolidityImportSmoke" entry "Fallba
 #guard whole.report.certifiedDispatch.map (·.fallbackPayable) == some (some true)
 #guard wholeFallback.report.certifiedDispatch.map (·.ordinary.length) == some 1
 #guard wholeFallback.report.certifiedDispatch.map (·.fallbackPayable) == some (some true)
+
+-- A genuine fallback-only whole-contract import certifies an empty ordinary surface with a
+-- payable fallback, and the certificate resolves against its own model.
+#guard wholeFallbackOnly.report.certifiedDispatch
+  == some { ordinary := [], fallbackPayable := some true }
+#guard (match wholeFallbackOnly.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch wholeFallbackOnly.model cert).isOk
+        | none => false)
+
+-- The complete tuple surface is certified one entry per ABI method, in model order, and resolves
+-- against the model: a canonical tuple signature is eligible, not a blanket `none`.
+#guard wholeStruct.report.certifiedDispatch.map (·.ordinary.length) == some 4
+#guard wholeStruct.report.certifiedDispatch.map (·.fallbackPayable) == some none
+#guard wholeStruct.report.certifiedDispatch.map
+  (fun cert => cert.ordinary.map (fun entry => entry.1))
+  == some ["rootWrite", "rootWriteB", "rootRead", "read"]
+#guard (match wholeStruct.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch wholeStruct.model cert).isOk
+        | none => false)
 
 -- A tampered certified table is refused: a wrong selector, a missing entrypoint and a fallback
 -- claim that the model does not support all fail closed.
