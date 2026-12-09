@@ -90,8 +90,9 @@ allow = [
 # Clean git-pinned dependency modules whose host reads cannot change their `.olean`
 # (`[host_effects] trust`, Th0rgal/turbo-lean#532). Without this, turbo-lean refuses every module
 # importing Mathlib (Th0rgal/turbo-lean#531). Each read runs only when its syntax is invoked, and
-# nothing in Verity or its Mathlib closure invokes `#leansearch`, `#loogle`, `#test` or
-# `#clear_deprecations`; re-check this list when bumping Mathlib, Batteries or EVMYulLean.
+# nothing in Verity or its Mathlib closure invokes `#leansearch`, `#loogle`, `#test`,
+# `#clear_deprecations`, `#lint`, `#list_linters` or the `says` tactic (per-entry notes below);
+# re-check this list when bumping Mathlib, Batteries or EVMYulLean.
 [host_effects]
 trust = [
   # `#leansearch` / `#loogle`: read an API-URL env var and call `curl`; emit messages only.
