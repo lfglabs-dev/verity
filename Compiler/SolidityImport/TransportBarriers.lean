@@ -110,6 +110,10 @@ def isClosedReturnMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
 
 abbrev isClosedMemoryReturn := isClosedReturnMemory
 
+/-- Copying frame-local input neither transfers control nor changes accounts. -/
+def isClosedRawCalldataCopy (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  mod.byteTransport == some .rawCalldataCopy && mod == Compiler.ECM.RawCalldataCopy.module
+
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -169,7 +173,7 @@ partial def eraseClosedTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
           isClosedExtCodeHash mod || isClosedExtCodeCopy mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else if isClosedRevertMemory mod then .revertEmpty
       else .ecm mod args
@@ -195,7 +199,7 @@ partial def eraseAccountPreservingTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
           isClosedExtCodeCopy mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else .ecm mod args
   | .ite cond yes no =>
@@ -372,7 +376,8 @@ partial def onlyTrailingLowLevelCallWindows : List Stmt → Bool
         onlyTrailingLowLevelCallWindows rest
       else match statement with
         | .ecm mod _ =>
-            !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
+            if isClosedRawCalldataCopy mod then onlyTrailingLowLevelCallWindows rest
+            else !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
         | .ite _ yes no =>
             onlyTrailingLowLevelCallWindows yes && onlyTrailingLowLevelCallWindows no &&
               rest.all stmtAfterTrailingCall

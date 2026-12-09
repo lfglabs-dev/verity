@@ -4454,6 +4454,98 @@ private def yulIdentName? (e : Json) : Option String :=
 private def isYulZeroArgCall (e : Json) (fname : String) : Bool :=
   yulCallArgs? e fname == some #[]
 
+/-- Byte-level definite initialization, shared by scratch and terminal-window writes.
+Callers must bound the range before constructing this mask. -/
+def markYulWrittenBytes (written off size : Nat) : Nat :=
+  Nat.lor written (Nat.shiftLeft (2 ^ size - 1) off)
+
+/-- Recognize a literal destination and *exactly* `(0, calldatasize())` on the source side. -/
+def wholeCopyDestination? (st : Json) : Option Nat := do
+  let #[dst, src, len] ← yulExprCallArgs? st "calldatacopy" | none
+  guard (yulLitNat? src == some 0 && isYulZeroArgCall len "calldatasize")
+  yulLitNat? dst
+
+/-- A raw delegate consumer must use the exact copied interval, have no output window, and
+end both branches of the frame with the child's physical returndata. Return the target AST;
+its scalar binding is still resolved by normal Yul lowering, never by its spelling. -/
+def wholeCopyDelegate? (stmts : Array Json) : Option (Nat × Json) := do
+  let #[copy, bind, copyBack, branch] := stmts | none
+  let dst ← wholeCopyDestination? copy
+  guard (optStr bind "nodeType" == some "YulVariableDeclaration")
+  let #[v] ← (field? bind "variables").bind (·.getArr?.toOption) | none
+  let name ← optStr v "name"
+  let #[gasArg, target, off, len, outOff, outLen] ←
+    (field? bind "value").bind (yulCallArgs? · "delegatecall") | none
+  guard (isYulZeroArgCall gasArg "gas" && yulLitNat? off == some dst &&
+    isYulZeroArgCall len "calldatasize" && yulLitNat? outOff == some 0 && yulLitNat? outLen == some 0)
+  let #[d, s, n] ← yulExprCallArgs? copyBack "returndatacopy" | none
+  guard (yulLitNat? d == some 0 && yulLitNat? s == some 0 && isYulZeroArgCall n "returndatasize")
+  guard (optStr branch "nodeType" == some "YulSwitch" &&
+    (field? branch "expression").bind yulIdentName? == some name)
+  let #[zero, other] ← (field? branch "cases").bind (·.getArr?.toOption) | none
+  guard ((field? zero "value").bind yulLitNat? == some 0 && optStr other "value" == some "default")
+  for (arm, op) in [(zero, "revert"), (other, "return")] do
+    let #[st] ← ((field? arm "body").bind (field? · "statements")).bind (·.getArr?.toOption) | none
+    let #[o, l] ← yulExprCallArgs? st op | none
+    guard (yulLitNat? o == some 0 && isYulZeroArgCall l "returndatasize")
+  return (dst, target)
+
+private def terminalScalar? (n : Json) : Option Expr := do
+  if let some k := yulLitNat? n then return .literal k
+  if isYulZeroArgCall n "caller" then return .caller
+  if isYulZeroArgCall n "address" then return .contractAddress
+  if isYulZeroArgCall n "callvalue" then return .msgValue
+  none
+
+private def terminalWindowWrite? (st : Json) : Option (Nat × Nat × Stmt) := do
+  if let some #[d, v] := yulExprCallArgs? st "mstore" then
+    let dst ← yulLitNat? d
+    return (dst, 32, .mstore (.literal dst) (← terminalScalar? v))
+  let #[d, src, n] ← yulExprCallArgs? st "calldatacopy" | none
+  guard (isYulZeroArgCall src "calldatasize")
+  let dst ← yulLitNat? d
+  let len ← yulLitNat? n
+  return (dst, len, .calldatacopy (.literal dst) .calldatasize (.literal len))
+
+/-- A closed block may overwrite reserved memory only if it never returns to Solidity.
+All operands are literal or frame scalars: neither memory pointers nor Yul locals can alias
+the buffer. A zero-fill reads at EOF; no other partial calldata read is authorized here. -/
+def terminalInputWindow? (stmts : Array Json) (resultVar : String) : Option (Array Stmt) := do
+  let last ← stmts.back?
+  let #[retOff, retSize] ← yulExprCallArgs? last "return" | none
+  if let #[copy, _] := stmts then
+    let dst ← wholeCopyDestination? copy
+    guard (yulLitNat? retOff == some dst && isYulZeroArgCall retSize "calldatasize")
+    return #[.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst],
+      .ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal dst, .calldatasize]]
+  -- The only continuation is RETURN(0,0); dirty scratch or heap bytes cannot escape.
+  guard (yulLitNat? retOff == some 0 && yulLitNat? retSize == some 0 && stmts.size ≥ 3)
+  let callStmt := stmts[stmts.size - 2]!
+  let #[call] ← yulExprCallArgs? callStmt "pop" | none
+  let #[gasArg, targetArg, valueArg, baseArg, sizeArg, outArg, outSizeArg] ←
+    yulCallArgs? call "call" | none
+  guard (isYulZeroArgCall gasArg "gas" && yulLitNat? outArg == some 0 &&
+    yulLitNat? outSizeArg == some 0)
+  let target ← terminalScalar? targetArg
+  let value ← terminalScalar? valueArg
+  let base ← yulLitNat? baseArg
+  let size ← yulLitNat? sizeArg
+  guard (size > 0 && base + size ≤ 0x1000)
+  let mut out : Array Stmt := #[]
+  let mut written := 0
+  for st in stmts.pop.pop do
+    let (dst, len, op) ← terminalWindowWrite? st
+    guard (base ≤ dst && dst + len ≤ base + size)
+    written := markYulWrittenBytes written dst len
+    out := out.push op
+  guard ((List.range size).all fun i => written.testBit (base + i))
+  let input := [Expr.literal base, .literal size, .literal 0, .literal 0]
+  let op := if yulLitNat? valueArg == some 0 then
+    Stmt.ecm (Compiler.ECM.YulMemoryCall.module false resultVar) (target :: input)
+  else .ecm (Compiler.ECM.YulMemoryValueCall.module resultVar) (target :: value :: input)
+  return out.push op |>.push (.ecm Compiler.ECM.SolidityReturnRawMemory.module
+    [.literal 0, .literal 0])
+
 /-- Single-target `x := rhs`: the target name and the right-hand side. -/
 private def yulSingleAssign? (st : Json) : Option (String × Json) := do
   guard (optStr st "nodeType" == some "YulAssignment")
