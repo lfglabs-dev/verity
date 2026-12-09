@@ -1388,8 +1388,18 @@ private def expectOnlySelectedArtifacts
         s!"✗ {label}: unexpected ABI artifact presence for {contractName} (expected={shouldExist}, found={abiExists})")
   IO.println s!"✓ {label}"
 
+/-- The directory holding this package's `lakefile.lean`, found from the elaborated file's
+path, so the test does not depend on the elaborator's working directory. -/
+private def packageRoot : Lean.Elab.Command.CommandElabM System.FilePath := do
+  let mut dir := (← IO.FS.realPath (← Lean.getFileName)).parent.getD "."
+  while !(← (dir / "lakefile.lean").pathExists) do
+    let some parent := dir.parent | Lean.throwError "package root not found"
+    if parent == dir then Lean.throwError "package root not found"
+    dir := parent
+  return dir
+
 set_option maxRecDepth 100000 in
-unsafe def runTests : IO Unit := do
+unsafe def runTests (pkgRoot : System.FilePath) : IO Unit := do
   let nonce ← IO.rand 0 1000000000
   let outDir := s!"/tmp/verity-compile-driver-test-{nonce}-out"
   let abiDir := s!"/tmp/verity-compile-driver-test-{nonce}-abi"
@@ -1543,7 +1553,8 @@ unsafe def runTests : IO Unit := do
   expectModuleArtifacts "explicit module list emits Yul/ABI for all requested contracts" canonicalModules outDir abiDir
 
   let manifestModules ←
-    match ← Compiler.ModuleInput.resolveRawModules (some "packages/verity-examples/contracts.manifest") [] with
+    match ← Compiler.ModuleInput.resolveRawModules
+        (some (pkgRoot / "packages/verity-examples/contracts.manifest").toString) [] with
     | .ok modules => pure modules
     | .error err => throw (IO.userError err)
   compileModulesWithOptions manifestOutDir manifestModules false [] {} none none none (some manifestAbiDir)
@@ -2561,6 +2572,6 @@ unsafe def runTests : IO Unit := do
     quoteTierHighThresholdPath
     ["let bestTier7 :=", "let bestSeq7 :=", "let lowest7 :=", "let h7 :="]
 
-#eval! runTests
+#eval! show Lean.Elab.Command.CommandElabM Unit from do runTests (← packageRoot)
 
 end Compiler.CompileDriverTest
