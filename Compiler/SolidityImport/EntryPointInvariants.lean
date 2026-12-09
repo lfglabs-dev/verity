@@ -16,9 +16,14 @@ theorem finishFrame_failed_world (initial : Verity.ContractState)
       · simp [finishFrame, stopped] at observed
         cases observed
         cases failed
-      · cases words : state.observedReturnWords <;> simp [finishFrame, stopped, words] at observed
-        cases observed
-        cases failed
+      · cases bytes : state.observedReturnBytes
+        · cases words : state.observedReturnWords <;>
+            simp [finishFrame, stopped, bytes, words] at observed
+          cases observed
+          cases failed
+        · simp [finishFrame, stopped, bytes] at observed
+          cases observed
+          cases failed
   | «return» value state =>
       simp only [finishFrame, Except.ok.injEq] at observed
       cases observed
