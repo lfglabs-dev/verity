@@ -3508,7 +3508,7 @@ theorem stmtListTouchesUnsupportedStateSurfaceExceptMappingWrites_eq_false_of_st
         stmtTouchesUnsupportedStateSurfaceExceptMappingWrites_eq_false_of_stateSurface hsplit.1,
         ih hsplit.2]
 
-def SupportedBodyStateInterface.exceptMappingWrites
+theorem SupportedBodyStateInterface.exceptMappingWrites
     {fn : FunctionSpec}
     (hState : SupportedBodyStateInterface fn) :
     SupportedBodyStateInterfaceExceptMappingWrites fn :=
@@ -5185,7 +5185,7 @@ def SupportedBodyInterfaceWithScalarEvents.ofEffectInterfaceWithEvents
 
 /-- An emission-free body reaches the scalar-event interface through its plain
 effect interface, so the events-aware route strictly extends the existing one. -/
-def SupportedBodyEffectInterfaceWithEvents.ofEffectInterface
+theorem SupportedBodyEffectInterfaceWithEvents.ofEffectInterface
     {spec : CompilationModel} {fn : FunctionSpec}
     (effects : SupportedBodyEffectInterface fn) :
     SupportedBodyEffectInterfaceWithEvents spec fn where

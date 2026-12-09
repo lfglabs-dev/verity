@@ -1245,9 +1245,9 @@ theorem exec_genParamLoads_external
       .continue (ParamLoading.applyBindingsToIRState state bindings) := by
   have hlen : params.length ≤ state.calldata.length := by
     by_contra hcon
-    rw [DynamicAbi.bindExternalParams, if_neg hcon] at hbind
+    rw [DynamicAbi.bindExternalParams, ite_eq_right hcon] at hbind
     cases hbind
-  rw [DynamicAbi.bindExternalParams, if_pos hlen,
+  rw [DynamicAbi.bindExternalParams, ite_eq_left hlen,
     ← SourceSemantics.bindSupportedParams_eq_dynamicAbi] at hbind
   cases hsup : SourceSemantics.bindSupportedParams params state.calldata with
   | some scalarBindings =>

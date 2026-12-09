@@ -5,7 +5,7 @@ package «verity-edsl» where
   version := v!"1.0.0"
 
 require evmyul from git
-  "https://github.com/lfglabs-dev/EVMYulLean.git"@"89cfc376f49f2b460c158cc8386d775ff93b4ca2"
+  "https://github.com/lfglabs-dev/EVMYulLean.git"@"bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb"
 
 lean_lib «Verity» where
   srcDir := "../.."

@@ -118,7 +118,7 @@ theorem mulDiv512Down_eq_div_of_valid {a b denom : Nat}
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hvalid
     exact hvalid.2
   unfold evalMulDiv512Down
-  rw [if_pos hvalid, Nat.mod_eq_of_lt hlt]
+  rw [ite_eq_left hvalid, Nat.mod_eq_of_lt hlt]
 
 /-- When `denom ≠ 0` and the ceiling quotient fits in `2^256`, `evalMulDiv512Up`
 returns the exact ceiling quotient `(a * b + (denom - 1)) / denom`. -/
@@ -130,7 +130,7 @@ theorem mulDiv512Up_eq_ceil_div_of_valid {a b denom : Nat}
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq]
     exact ⟨hdenom, hfit⟩
   unfold evalMulDiv512Up
-  rw [if_pos hcond, Nat.mod_eq_of_lt hfit]
+  rw [ite_eq_left hcond, Nat.mod_eq_of_lt hfit]
 
 /-- Whenever both `evalMulDiv512Down` and `evalMulDiv512Up` succeed on the same
 operands, the floor quotient is bounded above by the ceiling quotient. -/
@@ -151,7 +151,7 @@ theorem mulDiv512Down_le_mulDiv512Up {a b denom qDown qUp : Nat}
       exact Nat.div_le_div_right (Nat.le_add_right (a * b) (denom - 1))
     · contradiction
   · unfold evalMulDiv512Down at hdown
-    rw [if_neg hvalid] at hdown
+    rw [ite_eq_right hvalid] at hdown
     contradiction
 
 /-- Left multiplication by zero yields `some 0` for any non-zero denominator. -/

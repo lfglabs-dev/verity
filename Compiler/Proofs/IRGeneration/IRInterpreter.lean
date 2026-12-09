@@ -486,8 +486,8 @@ def evalIRExprsWithInternals
       | .revert state' => .revert state'
 termination_by exprs => (fuel, exprsSize exprs)
 decreasing_by
-  any_goals exact exprs_head_measure_decreases fuel e es
-  any_goals exact exprs_tail_measure_decreases fuel e es
+  on_goal 1 => exact exprs_head_measure_decreases fuel e es
+  exact exprs_tail_measure_decreases fuel e es
 
 /-- Execute a contract-local helper call, propagating control-flow effects and
 restoring the caller's local variable frame on all non-revert exits. -/
@@ -514,7 +514,7 @@ def execIRInternalFunctionWithInternals
       else
         .revert callerState
 termination_by fuel => (fuel, 0)
-decreasing_by all_goals simp_wf; all_goals omega
+decreasing_by simp_wf; omega
 
 /-- Evaluate a Yul call in the helper-aware IR context. Builtins remain pure, while
 internal helper calls execute through `IRContract.internalFunctions`. -/
@@ -563,8 +563,8 @@ def evalIRCallWithInternals
   | .revert state' => .revert state'
   termination_by args => (fuel, exprsSize args + 1)
   decreasing_by
-    any_goals exact pairLex_same_fst_succ fuel (exprsSize args)
-    any_goals exact internal_call_measure_decreases fuel' _
+    on_goal 1 => exact pairLex_same_fst_succ fuel (exprsSize args)
+    exact internal_call_measure_decreases fuel' _
 
  /-- Evaluate a single expression in the helper-aware IR context. -/
 def evalIRExprWithInternals
@@ -805,7 +805,7 @@ def execIRStmtWithInternals
           execIRStmtsWithInternals contract fuel state stmts
       | .funcDef _ _ _ _ => .continue state
 termination_by fuel => (fuel, 0)
-decreasing_by all_goals simp_wf; all_goals omega
+decreasing_by all_goals simp_wf; omega
 
 /-- Execute a list of statements in the helper-aware IR context. -/
 def execIRStmtsWithInternals
@@ -823,7 +823,7 @@ def execIRStmtsWithInternals
           | .revert state' => .revert state'
           | .leave state' => .leave state'
 termination_by stmts => (fuel, stmts.length)
-decreasing_by all_goals simp_wf; all_goals omega
+decreasing_by all_goals simp_wf; omega
 
 end
 
@@ -3078,7 +3078,7 @@ private theorem callsDisjoint_stmt_exprStmt_call_three
       cases h1 : evalIRExpr state arg <;> cases h2 : evalIRExpr state arg2 <;>
         cases h3 : evalIRExpr state arg3 <;>
           simp [execIRStmtWithInternals, execIRStmt, evalIRExprs, hE, h1, h2, h3]
-    all_goals split <;> rfl
+    split <;> rfl
   simp only [not_or] at hcopy
   by_cases hlog : isYulLogName func = true
   · simpa [execIRStmtWithInternals, execIRStmt, hlog, hcopy.1, hcopy.2] using
@@ -3301,13 +3301,13 @@ private theorem callsDisjoint_stmts_for_nil_step
   | none => simp
   | some condValue =>
       by_cases hnonzero : condValue ≠ 0
-      · simp only [if_pos hnonzero, hpb body (by simp) f s]
+      · simp only [ite_eq_left hnonzero, hpb body (by simp) f s]
         cases execIRStmts f s body with
         | «continue» s' =>
             simp only [hpb post (by simp) f s']
             cases execIRStmts f s' post <;> simp [ihNil]
         | _ => simp
-      · simp only [if_neg hnonzero]
+      · simp only [ite_eq_right hnonzero]
 
 /-- The re-entered loop `for_ [] cond post body` agrees at every fuel. -/
 private theorem callsDisjoint_stmts_for_nil
@@ -3625,7 +3625,7 @@ theorem execIRStmtWithInternals_eq_execIRStmt_sstore_of_no_internal
         evalIRExprWithInternals_eq_evalIRExpr_of_no_internal contract hinternal]
   cases hslot : evalIRExpr state slotExpr <;> cases hval : evalIRExpr state valExpr <;>
     rcases slotExpr with _ | _ | _ | _ | ⟨func, _ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩⟩ <;>
-    (try simp only [not_exists, YulExpr.call.injEq, List.cons.injEq, and_true,
+    (simp only [not_exists, YulExpr.call.injEq, List.cons.injEq, and_true,
       exists_eq, exists_const] at hmap) <;>
     simp [execIRStmtWithInternals, execIRStmt, evalIRExprs,
       evalIRExprsWithInternals_eq_evalIRExprs_of_no_internal contract hinternal, *]
@@ -3943,7 +3943,7 @@ private theorem exprCompatibility_for_loop
       simp only [evalIRExprWithInternals_eq_evalIRExpr_of_no_internal contract hinternal]
       rcases evalIRExpr s' cond with _ | c; · rfl
       obtain rfl | hc := eq_or_ne c 0; · rfl
-      simp only [if_pos hc, ih body (.inr rfl) f s']
+      simp only [ite_eq_left hc, ih body (.inr rfl) f s']
       rcases execIRStmts f s' body with s'' | _ | _ | _ <;> try rfl
       simp only [ih post (.inl rfl) f s'']
       rcases execIRStmts f s'' post with s''' | _ | _ | _ <;> try rfl
@@ -4746,7 +4746,7 @@ theorem execIRInternalFunctionWithInternals_succ_of_params_match
           .return value (restoreCallerVars callerState finalState)
       | .revert finalState =>
           .revert { callerState with revertData := finalState.revertData } := by
-  simp only [execIRInternalFunctionWithInternals, if_pos hlen]
+  simp only [execIRInternalFunctionWithInternals, ite_eq_left hlen]
 
 /-- If the prepared helper body continues, internal-helper execution returns
 the helper return slots to the caller frame.  This is the `.continue` result
@@ -4863,7 +4863,7 @@ theorem execIRInternalFunctionWithInternals_succ_of_params_mismatch
     (hlen : helper.params.length ≠ args.length) :
     execIRInternalFunctionWithInternals contract (fuel + 1) callerState helper args =
       .revert callerState := by
-  simp only [execIRInternalFunctionWithInternals, if_neg hlen]
+  simp only [execIRInternalFunctionWithInternals, ite_eq_right hlen]
 
 /-- At fuel 0, `execIRInternalFunctionWithInternals` always reverts. -/
 theorem execIRInternalFunctionWithInternals_zero

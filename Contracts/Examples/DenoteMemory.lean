@@ -12,7 +12,7 @@ def exampleWord : Word := fun index => ⟨index + 1, by omega⟩
 the corresponding byte of the stored word. -/
 theorem mstore_mload_postcondition (index : Fin 32) :
     (Memory.empty.writeWord 0 exampleWord).readWord 0 index = exampleWord index := by
-  rw [Memory.readWord, Memory.readByte, if_pos]
+  rw [Memory.readWord, Memory.readByte, ite_eq_left]
   · exact Memory.writeWord_at Memory.empty 0 exampleWord index
   · simp [Memory.writeWord, Memory.expand, expandedLength, Memory.empty]
 

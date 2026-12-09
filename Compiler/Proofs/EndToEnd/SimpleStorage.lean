@@ -1283,7 +1283,7 @@ private theorem simpleStorageBuildSwitchSourceCases_lowered_concrete
     CodegenCommon.calldatasizeGuard,
     List.map_cons, List.map_nil, List.append_nil,
     List.cons_append, List.nil_append, List.length_cons, List.length_nil,
-    if_false, Bool.false_eq_true,
+    ite_false, Bool.false_eq_true,
     Backends.lowerSwitchCasesNativeWithSwitchIds_cons,
     Backends.lowerSwitchCasesNativeWithSwitchIds_nil,
     Backends.lowerStmtsNativeWithSwitchIds_cons,
@@ -1987,7 +1987,7 @@ private theorem simpleStorage_storage_get?_insert_of_eq
     (h : compare lookup inserted = Ordering.eq) :
     (m.insert inserted value)[lookup]? = some value := by
   rw [Std.TreeMap.getElem?_insert]
-  exact if_pos (Std.OrientedCmp.eq_comm.mpr h)
+  exact ite_eq_left (Std.OrientedCmp.eq_comm.mpr h)
 
 private theorem simpleStorage_storage_get?_erase_of_ne
     (m : EvmYul.Storage) (lookup erased : EvmYul.UInt256)
@@ -2091,12 +2091,12 @@ private theorem simpleStorage_projectStorage_lookup_ne_zero
     exact Std.ReflCmp.compare_self
   unfold Backends.StateBridge.storageLookup at hLookup
   simp only [Compiler.Proofs.abstractStoreStorageOrMapping,
-    IRStorageSlot.ofNat, if_neg hSlotNeUInt]
+    IRStorageSlot.ofNat]
   unfold Compiler.Proofs.IRGeneration.IRStorageWord
   have hZero : (0 : EvmYul.UInt256) =
       (Inhabited.default : EvmYul.UInt256) := by rfl
   rw [hZero]
-  convert hLookup using 1 <;> rfl
+  convert hLookup using 1 <;> first | rfl | exact ite_eq_right hSlotNeUInt
 
 /-- A `UInt256` that compares equal to the default word is the zero word. -/
 private theorem simpleStorage_uint256_eq_zero_of_beq_default (w : EvmYul.UInt256)
@@ -2136,7 +2136,7 @@ private theorem simpleStorage_projectStorage_erase_zero_lookup
     rw [hErase]
     simp only [Compiler.Proofs.abstractStoreStorageOrMapping,
       Compiler.Proofs.IRGeneration.IRStorageWord.ofNat, IRStorageSlot.ofNat, hUInt]
-    simp only [if_true]
+    simp only [ite_true]
     rw [hArgZeroUInt]
     rfl
   · rw [simpleStorage_storage_get?_erase_of_ne _ _ _ hKey]

@@ -6,7 +6,7 @@ Copyright (c) 2025 Thomas Marchand. Released under the MIT License.
 
 # Fixture declarations for native-codegen, `bv_decide`, and compiler-attribute controls
 
-Used by `scripts/UnionAxiomsControls.lean` to pin how Lean v4.31.0 represents:
+Used by `scripts/UnionAxiomsControls.lean` to pin how Lean v4.36.0 represents:
 1. `example` vs `theorem` `native_decide` proofs in module constants,
 2. trivial vs non-trivial `bv_decide` proofs,
 3. `@[implemented_by]`, `@[extern]`, and `@[csimp]` compiler-attribute escapes,
@@ -105,5 +105,61 @@ inductive CycInd : Type where
   | step : (cycAx → Prop) → CycInd → CycInd
 
 theorem useCycInd (x : CycInd) : x = x := rfl
+
+-- Since Lean 4.36 every inductive with several constructors gets a core-generated
+-- `GenuineTag.ctorIdx` implemented by `GenuineTag.ctorIdx._impl` (`getObjTagNat`), which is not
+-- a project override. A single-constructor inductive gets no core `_impl`, so a project can
+-- supply its own and attach it: that spoof (a constant tag) must still be reported.
+inductive GenuineTag where
+  | a | b | c
+
+inductive SpoofTag where
+  | a
+
+unsafe def SpoofTag.ctorIdx._impl : SpoofTag → Nat := fun _ => 0
+attribute [implemented_by SpoofTag.ctorIdx._impl] SpoofTag.ctorIdx
+
+-- A `Prop` inductive gets no core `ctorIdx`: a hand-written one (constant `1`) implemented by a
+-- `getObjTagNat` read has a runtime value that differs from its logical one; still reported.
+inductive PropSpoof : Prop where
+  | a | b
+
+def PropSpoof.ctorIdx (_ : PropSpoof) : Nat := 1
+unsafe def PropSpoof.ctorIdx._impl (x : PropSpoof) : Nat := getObjTagNat x
+attribute [implemented_by PropSpoof.ctorIdx._impl] PropSpoof.ctorIdx
+
+-- With core generation disabled, a `ctorIdx` can be added by hand as `casesOn` of a constant
+-- (`ConstMajor.a`) with the literal alternatives: its value is always `0`, while a
+-- `getObjTagNat` implementation returns the real tag. Still reported.
+set_option genCtorIdx false in
+inductive ConstMajor where
+  | a | b | c
+
+local elab "declare_const_major_ctorIdx" : command => Lean.Elab.Command.liftCoreM do
+  let ind := `UnionAxiomsFixture.NativeAndAttrs.ConstMajor
+  let natTy := Lean.mkConst ``Nat
+  let indTy := Lean.mkConst ind
+  let motive := Lean.mkLambda `x .default indTy natTy
+  let body := Lean.mkAppN (Lean.mkConst (ind ++ `casesOn) [Lean.Level.one])
+    #[motive, Lean.mkConst (ind ++ `a), Lean.mkRawNatLit 0, Lean.mkRawNatLit 1, Lean.mkRawNatLit 2]
+  Lean.addDecl (.defnDecl {
+    name := ind ++ `ctorIdx
+    levelParams := []
+    type := Lean.mkForall `x .default indTy natTy
+    value := Lean.mkLambda `x .default indTy body
+    hints := .abbrev
+    safety := .safe })
+
+declare_const_major_ctorIdx
+unsafe def ConstMajor.ctorIdx._impl (x : ConstMajor) : Nat := getObjTagNat x
+attribute [implemented_by ConstMajor.ctorIdx._impl] ConstMajor.ctorIdx
+
+-- A genuine core pair whose `_impl` gets an override of its own chained onto it. Nothing
+-- kernel-references `_impl`, so the cone walk would never see that override: still reported.
+inductive ChainedTag where
+  | a | b | c
+
+unsafe def chainedTagEvil (_ : ChainedTag) : Nat := 0
+attribute [implemented_by chainedTagEvil] ChainedTag.ctorIdx._impl
 
 end UnionAxiomsFixture.NativeAndAttrs

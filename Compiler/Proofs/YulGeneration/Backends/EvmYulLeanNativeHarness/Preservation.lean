@@ -630,7 +630,7 @@ theorem nativeSwitchMatchedFlag_of_revived_body_final
       cases jump <;>
         simp [EvmYul.Yul.State.revive, GetElem?.getElem!, decidableGetElem?,
           GetElem.getElem, EvmYul.Yul.State.lookup!, EvmYul.Yul.State.store]
-          at hRevive ⊢
+          at hRevive ⊢ <;> rfl
   exact hRawRevived.trans (hPreserves fuel initial final hInitial hExec)
 
 /-- `_revived` `.Block` constructor wrapper — mirrors the OLD-form
@@ -6402,9 +6402,12 @@ private theorem mappingFreePreservableStraightStmt_exprStmt_args {func : String}
     ∀ arg, arg ∈ args → NativeMappingFreeBridgedExpr arg := by
   cases hStmt <;> first
     | assumption
-    | intro arg hArg
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg <;>
-        rcases hArg with rfl | rfl | rfl <;> assumption
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       done)
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       rcases hArg with rfl | rfl | rfl <;> assumption)
 
 /-- The lowered form of a mapping-free preservable call statement preserves a
 marker word under any code override. -/
@@ -6575,9 +6578,12 @@ private theorem nativePreservableStraightStmt_exprStmt_args {func : String}
     ∀ arg, arg ∈ args → Compiler.Proofs.YulGeneration.Backends.BridgedExpr arg := by
   cases hStmt <;> first
     | assumption
-    | intro arg hArg
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg <;>
-        rcases hArg with rfl | rfl | rfl <;> assumption
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       done)
+    | (intro arg hArg
+       simp only [List.mem_cons, List.not_mem_nil, or_false] at hArg
+       rcases hArg with rfl | rfl | rfl <;> assumption)
 
 /-- Lowered native preservable call statements preserve a marker word under the
 synthetic `mappingSlot` contract. -/
@@ -9072,7 +9078,7 @@ theorem exec_if_callvalue_skip_markedPrefix_zero_mod_fuel
       hWei using 1 <;>
     simp [nativeSwitchStoreMarkedPrefixStateForId,
       nativeSwitchStorePrefixStateForId, nativeSwitchStoreInitialState,
-      EvmYul.Yul.State.insert] <;> rfl
+      EvmYul.Yul.State.insert]
 
 /-- Selected-switch-state form of the callvalue guard failure: after the lazy
 switch has selected a non-payable function case and the transaction has
@@ -9202,7 +9208,7 @@ theorem exec_if_lt_calldatasize_take_markedPrefix_lt_revert_fuel
       k hSize' hKSize hLt' using 1 ;
     simp [nativeSwitchStoreMarkedPrefixStateForId,
       nativeSwitchStorePrefixStateForId, nativeSwitchStoreInitialState,
-      EvmYul.Yul.State.insert] ; rfl
+      EvmYul.Yul.State.insert]
 
 /-- Payable switch-case prefix (no-op label, passing calldata guard) at any
 `Ok`-shaped state reduces to the lowered user body. -/

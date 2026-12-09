@@ -509,7 +509,7 @@ private theorem byteArray_get?_append_right
     have hb : i - a.size < b.size := by
       rw [ByteArray.size_append] at h
       omega
-    rw [dif_pos hb]
+    rw [dite_eq_left hb]
     apply congrArg some
     have hEq : (a ++ b)[i] = b[i - a.size] :=
       ByteArray.get_append_right hle hget
@@ -861,7 +861,7 @@ private theorem storage_get?_insert_of_eq
     (m.insert inserted value).get? lookup = some value := by
   change (m.insert inserted value)[lookup]? = some value
   rw [Std.TreeMap.getElem?_insert]
-  apply if_pos
+  apply ite_eq_left
   exact Std.OrientedCmp.eq_comm.mpr h
 
 /-- `compare` on `UInt256` returning `.eq` implies equality. -/

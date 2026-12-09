@@ -101,8 +101,8 @@ theorem guardedFunctionChoice_bindFail (model : CompilationModel)
           simp only [hfield]
           unfold interpretGuardedFunction
           by_cases hlock : (initialWorld.transientStorage slot).val = 1
-          · rw [if_pos hlock]
-          · rw [if_neg hlock, hplain (setLock slot 1 initialWorld),
+          · rw [ite_eq_left hlock]
+          · rw [ite_eq_right hlock, hplain (setLock slot 1 initialWorld),
               withTransactionContext_setLock, revertedResult_setLock]
 
 /-- The guarded whole-contract theorem: contracts whose functions may carry

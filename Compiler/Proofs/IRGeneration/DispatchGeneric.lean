@@ -209,11 +209,11 @@ private theorem dispatch_selected_arity_matches
         else revertedIRResult model tx initialWorld) := by
   rw [hlenEq]
   by_cases hlen : fn.params.length ≤ tx.args.length
-  · rw [if_pos hlen]
+  · rw [ite_eq_left hlen]
     cases hbindings : SourceSemantics.bindExternalParams tx.functionSelector fn.params tx.args with
     | some bindings => exact hfunction bindings hbindings
     | none => rw [hSbindFail hbindings]; exact hIRbindFail hlen hbindings
-  · rw [if_neg hlen,
+  · rw [ite_eq_right hlen,
       hSbindFail (SourceSemantics.bindExternalParams_eq_none_of_not_length_le _ hlen)]
     exact reverted_matches_revertedIRResult model tx initialWorld
 
@@ -237,9 +237,9 @@ private theorem dispatch_selected_matches
       else revertedIRResult model tx initialWorld) := by
   rw [hpayableEq]
   by_cases hguard : (!fn.isPayable && tx.msgValue % Compiler.Constants.evmModulus != 0) = true
-  · rw [if_pos hguard, if_pos hguard]
+  · rw [ite_eq_left hguard, ite_eq_left hguard]
     exact reverted_matches_revertedIRResult model tx initialWorld
-  · rw [if_neg hguard, if_neg hguard]
+  · rw [ite_eq_right hguard, ite_eq_right hguard]
     exact harity
 
 private theorem mem_selectorDispatchedFunctions_of_find_pair

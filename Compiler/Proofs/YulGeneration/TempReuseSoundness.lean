@@ -22,7 +22,7 @@ theorem reuseBlockTemps_eq_self_of_le
     (hLe : countLetBindings stmts ≤ maxStackLocals) :
     reuseBlockTemps maxStackLocals protectedNames stmts = stmts := by
   unfold reuseBlockTemps
-  exact if_pos hLe
+  exact ite_eq_left hLe
 
 /-- Default-threshold specialization of `reuseBlockTemps_eq_self_of_le`. -/
 theorem reuseBlockTemps_default_eq_self_of_le

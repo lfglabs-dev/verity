@@ -1133,7 +1133,8 @@ private theorem yulStmtList_sizeOf_append_left_le
     sizeOf head ≤ sizeOf (head ++ tail) := by
   induction head with
   | nil =>
-      cases tail <;> simp <;> omega
+      cases tail <;> simp
+      omega
   | cons stmt rest ih =>
       simp [List.cons_append]
       omega
@@ -2533,8 +2534,6 @@ theorem stmtListGenericCore_of_supportedStmtList_of_surface
       first
         | exact stmtListGenericCore_of_stmtListCompileCore ‹_›
         | exact stmtListGenericCore_of_stmtListTerminalCore ‹_›
-        | exact stmtListGenericCore_singleton_of_compiledStmtStep
-            compiledStmtStep_forEach_literal_empty
         | (first
             | apply stmtListGenericCore_of_supportedStmtList_setStorageSingleSlot_of_surface
             | apply stmtListGenericCore_of_supportedStmtList_setStorageAddrSingleSlot_of_surface

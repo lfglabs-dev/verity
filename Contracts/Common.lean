@@ -1379,7 +1379,7 @@ theorem statePreserving_externalStaticCallEffectWordsTo (name : String) (target 
   unfold externalStaticCallEffectWordsTo at h
   by_cases hcode : s.codeSize target.toNat = 0
   · simp [hcode] at h
-  · simp only [hcode, if_false, Contract.run, commonExternalCall_apply,
+  · simp only [hcode, ite_false, Contract.run, commonExternalCall_apply,
       Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
       Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
       (show (linkedCallSite name args 0 .staticcall target.toNat 0 [] siteId).kind = .staticcall
@@ -1617,7 +1617,7 @@ theorem statePreserving_externalCallAbiTo_static {α : Type} [ExternalResult α]
   unfold externalCallAbiTo at h
   by_cases hguard : arity = 0 ∧ s.codeSize target.toNat = 0
   · simp [hguard] at h
-  · simp only [hguard, if_false, Contract.run, commonExternalCall_apply,
+  · simp only [hguard, ite_false, Contract.run, commonExternalCall_apply,
       Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
       Compiler.CompilationModel.DenoteExternalCalls.denoteCall,
       (show (abiCallSite name target selector args true arity siteId).kind = .staticcall
@@ -1628,15 +1628,15 @@ theorem statePreserving_externalCallAbiTo_static {α : Type} [ExternalResult α]
     | success data =>
         simp only [hres] at h
         by_cases harity : arity ≤ data.length
-        · simp only [harity, if_true] at h
+        · simp only [harity, ite_true] at h
           by_cases hvalid : ExternalResult.validWords (α := α)
               ((data.take arity).map Core.Uint256.ofNat) = true
-          · simp only [hvalid, if_true, ContractResult.success.injEq] at h
+          · simp only [hvalid, ite_true, ContractResult.success.injEq] at h
             obtain ⟨_, rfl⟩ := h
             exact ⟨Verity.Specs.sameAllStorage_rfl _, Verity.Specs.sameContext_rfl _, rfl, rfl⟩
           · simp only [hvalid] at h
             cases h
-        · simp only [harity, if_false] at h
+        · simp only [harity, ite_false] at h
           cases h
 
 macro_rules
@@ -1666,7 +1666,7 @@ theorem externalCallAbiTo_journal {α : Type} [ExternalResult α]
   · rcases res with data | _ | _ <;> try cases h
     dsimp only at h
     split at h <;> try cases h
-    split at h <;> try cases h
+    split at h <;> cases h
     exact ⟨_, hj.1, hj.2, rfl⟩
   · cases h
 
@@ -1789,7 +1789,7 @@ theorem externalStaticCallContractWordsTo_withViewLinks {α : Type} [ExternalRes
       rawReturndata := none }, ?_, ?_⟩
   · have hlen : arity ≤ (words.map Core.Uint256.val).length := by simpa using harity
     simp only [externalStaticCallContractWordsTo, Contract.run, commonExternalCall_apply, hres,
-      if_pos hlen, ← List.map_take, map_ofNat_val, hvalid, if_true,
+      ite_eq_left hlen, ← List.map_take, map_ofNat_val, hvalid, ite_true,
       Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
       Compiler.CompilationModel.DenoteExternalCalls.ExternalCallResult.succeeded]
     rfl
@@ -1973,7 +1973,7 @@ theorem externalCallContractWordsTo_withLinks {α : Type} [ExternalResult α]
   simp only [hhop] at hres htr
   have hlen : arity ≤ (words.map Core.Uint256.val).length := by simpa using harity
   simp only [externalCallContractWordsTo, Contract.run, commonExternalCall_apply, hres,
-    if_pos hlen, ← List.map_take, map_ofNat_val, hvalid, if_true,
+    ite_eq_left hlen, ← List.map_take, map_ofNat_val, hvalid, ite_true,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCall, (linkedCallSite_proj ..).1, htr,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
@@ -2027,7 +2027,7 @@ theorem externalCallEffectWordsTo_withLinks
           rawReturndata := none } := by
   obtain ⟨hres, htr⟩ := withLinks_call_result base links name target args 0 siteId s body hlink
   simp only [hhop] at hres htr
-  simp only [externalCallEffectWordsTo, hcode, if_false, Contract.run, commonExternalCall_apply,
+  simp only [externalCallEffectWordsTo, hcode, ite_false, Contract.run, commonExternalCall_apply,
     hres, Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
     Compiler.CompilationModel.DenoteExternalCalls.denoteCall, (linkedCallSite_proj ..).1, htr,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
@@ -2051,7 +2051,7 @@ theorem externalCallEffectWordsTo_withLinks_revert
   obtain ⟨hres, _⟩ := withLinks_call_result base links name target args 0 siteId s body hlink
   have hraw := withLinks_call_revertBytes base links name target args 0 siteId s body hlink
   simp only [hhop] at hres hraw
-  simp only [externalCallEffectWordsTo, hcode, if_false, Contract.run, commonExternalCall_apply,
+  simp only [externalCallEffectWordsTo, hcode, ite_false, Contract.run, commonExternalCall_apply,
     hres, failedCallPayload,
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel.rawReturndataAfter,
     Compiler.CompilationModel.DenoteExternalCalls.ExternalCallResult.succeeded, hraw]
@@ -3411,18 +3411,18 @@ theorem ecmDoWords_callWithValueModule_stub_run
     by_cases hself : Verity.Core.Address.ofNat target.val = s.thisAddress
     · rw [ecmDoWords_callWithValueModule,
         Compiler.CompilationModel.DenoteFunctionCalls.debitEcmSelfBalance_some_self s target.val value.val hbal' hself,
-        if_pos hbal]
+        ite_eq_left hbal]
       simp [hself]
       rfl
     · rw [ecmDoWords_callWithValueModule,
         Compiler.CompilationModel.DenoteFunctionCalls.debitEcmSelfBalance_some_of_ne s target.val value.val hbal' hself,
-        if_pos hbal, uint256_ofNat_val]
+        ite_eq_left hbal, uint256_ofNat_val]
       simp [hself]
       rfl
   · have hbal' : s.selfBalance.val < value.val := Nat.lt_of_not_ge hbal
     rw [ecmDoWords_callWithValueModule,
       Compiler.CompilationModel.DenoteFunctionCalls.debitEcmSelfBalance_none_of_lt s target.val value.val hbal',
-      if_neg hbal]
+      ite_eq_right hbal]
 
 private theorem debitEcmSelfBalance_eq_some_selfBalance_val
     (s paid : ContractState) (target value : Nat)
@@ -3472,12 +3472,12 @@ theorem ecmDoWords_selfBalance_le (mod : Compiler.ECM.ExternalCallModule)
         | failure _ | «revert» _ => intro h; cases h
         | success data =>
             by_cases hlen : data.length = mod.resultVars.length
-            · simp only [if_pos hlen, ContractResult.success.injEq, true_and]
+            · simp only [ite_eq_left hlen, ContractResult.success.injEq, true_and]
               rintro rfl
               simp only [Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
                 Compiler.CompilationModel.DenoteExternalCalls.denoteCall, linkedCallSite]
               exact ⟨hbal, by omega⟩
-            · simp only [if_neg hlen]; intro h; cases h
+            · simp only [ite_eq_right hlen]; intro h; cases h
       · simp only [hstat, Bool.false_eq_true, ite_false]
         set site := linkedCallSite mod.summaryName args mod.resultVars.length .call
           (ecmTargetWord mod args) (ecmValueWord mod args) [] siteId
@@ -3486,13 +3486,13 @@ theorem ecmDoWords_selfBalance_le (mod : Compiler.ECM.ExternalCallModule)
         | failure _ | «revert» _ => intro h; cases h
         | success data =>
             by_cases hlen : data.length = mod.resultVars.length
-            · simp only [if_pos hlen, ContractResult.success.injEq, true_and]
+            · simp only [ite_eq_left hlen, ContractResult.success.injEq, true_and]
               rintro rfl
               simp only [Compiler.CompilationModel.DenoteExternalCalls.denoteCallJournaled,
                 Compiler.CompilationModel.DenoteExternalCalls.denoteCall, hkind, hres]
               have hle := hadv site paid
               exact ⟨hbal, by omega⟩
-            · simp only [if_neg hlen]; intro h; cases h
+            · simp only [ite_eq_right hlen]; intro h; cases h
 
 private theorem debitEcmSelfBalance_some_inv (spec : Verity.Core.Reentrancy.ReentrancySpec)
     (s : ContractState) (target value : Nat) (hInv : spec.Inv s)
@@ -3534,12 +3534,12 @@ theorem ecmDoWords_callbackBounded_preserves (spec : Verity.Core.Reentrancy.Reen
     | failure _ | «revert» _ => exact hInv
     | success data =>
         by_cases hlen : data.length = mod.resultVars.length
-        · simp only [if_pos hlen, ContractResult.snd]
+        · simp only [ite_eq_left hlen, ContractResult.snd]
           exact hframe
             (Compiler.CompilationModel.DenoteExternalCalls.denoteCall adv site
               { world := paid, gasRemaining := site.gas }).state.world _ _ _
             (hbound.denoteCall_preserves spec site { world := paid, gasRemaining := site.gas } hpaid_inv)
-        · simp only [if_neg hlen]; exact hInv
+        · simp only [ite_eq_right hlen]; exact hInv
   · rw [Compiler.CompilationModel.DenoteFunctionCalls.debitEcmSelfBalance_none_of_lt s
       (ecmTargetWord mod args) (ecmValueWord mod args) (Nat.lt_of_not_ge hbal)]
     exact hInv
@@ -3588,13 +3588,13 @@ theorem ecmDoWords_callbackBounded_preserves_registry
     | failure _ | «revert» _ => exact hInv
     | success data =>
         by_cases hlen : data.length = mod.resultVars.length
-        · simp only [if_pos hlen, ContractResult.snd]
+        · simp only [ite_eq_left hlen, ContractResult.snd]
           exact hframe
             (Compiler.CompilationModel.DenoteExternalCalls.denoteCall adv site
               { world := paid, gasRemaining := site.gas }).state.world _ _ _
             (hbound.denoteCall_preserves_registry Inv entrypoints hregistry site
               { world := paid, gasRemaining := site.gas } hpaid_inv)
-        · simp only [if_neg hlen]; exact hInv
+        · simp only [ite_eq_right hlen]; exact hInv
   · rw [Compiler.CompilationModel.DenoteFunctionCalls.debitEcmSelfBalance_none_of_lt s
       (ecmTargetWord mod args) (ecmValueWord mod args) (Nat.lt_of_not_ge hbal)]
     exact hInv

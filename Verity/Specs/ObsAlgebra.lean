@@ -120,7 +120,7 @@ structure CertifiedObsAndGasRefinement (State : Type) where
   improves_gas : gasOf afterState ≤ gasOf beforeState
 
 /-- Transitive composition of two `CertifiedObsAndGasRefinement` certificates. -/
-def CertifiedObsAndGasRefinement.compose {State : Type}
+theorem CertifiedObsAndGasRefinement.compose {State : Type}
     {obsOf : State → Obs} {gasOf : State → Nat}
     {s₀ s₁ s₂ : State}
     (c₁ : CertifiedObsAndGasRefinement State)

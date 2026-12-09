@@ -1602,14 +1602,14 @@ theorem Contract.run_msgSender_eq (s : ContractState) :
 theorem Contract.run_ite_true {α : Type} {c : Prop} [Decidable c]
     (t e : Contract α) (s : ContractState) (hc : c) :
     (if c then t else e).run s = t.run s := by
-  rw [if_pos hc]
+  rw [ite_eq_left hc]
 
 /-- Conditional `Contract.run` steps to the `else` branch when `¬c` holds. -/
 @[simp]
 theorem Contract.run_ite_false {α : Type} {c : Prop} [Decidable c]
     (t e : Contract α) (s : ContractState) (hc : ¬c) :
     (if c then t else e).run s = e.run s := by
-  rw [if_neg hc]
+  rw [ite_eq_right hc]
 
 section VerityAutomationTactics
 

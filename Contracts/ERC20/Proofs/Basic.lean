@@ -82,26 +82,26 @@ theorem approve_meets_spec (s : ContractState) (spender : Address) (amount : Uin
 /-- `balanceOf` returns the value stored in balances slot 2 for `addr`. -/
 theorem balanceOf_meets_spec (s : ContractState) (addr : Address) :
     balanceOf_spec addr ((balanceOf addr).runValue s) s := by
-  simp [balanceOf, balanceOf_spec, Contract.runValue, getMapping, Verity.bind, Bind.bind,
-    Verity.pure, Pure.pure, balancesSlot, ContractState.readMap]
+  simp [balanceOf, balanceOf_spec, Contract.runValue, getMapping, balancesSlot,
+      ContractState.readMap]
 
 /-- `allowanceOf` returns the value stored in allowances slot 3 for `(owner, spender)`. -/
 theorem allowanceOf_meets_spec (s : ContractState) (ownerAddr spender : Address) :
     allowance_spec ownerAddr spender ((allowanceOf ownerAddr spender).runValue s) s := by
-  simp [allowanceOf, allowance_spec, Contract.runValue, getMapping2, Verity.bind, Bind.bind,
-    Verity.pure, Pure.pure, allowancesSlot, ContractState.readMap2]
+  simp [allowanceOf, allowance_spec, Contract.runValue, getMapping2, allowancesSlot,
+      ContractState.readMap2]
 
 /-- `getTotalSupply` returns slot 1. -/
 theorem totalSupply_meets_spec (s : ContractState) :
     totalSupply_spec ((getTotalSupply).runValue s) s := by
-  simp [getTotalSupply, totalSupply_spec, Contract.runValue, totalSupply, getStorage, Verity.bind,
-    Bind.bind, Verity.pure, Pure.pure, totalSupplySlot, ContractState.readSlot]
+  simp [getTotalSupply, totalSupply_spec, Contract.runValue, totalSupply, getStorage,
+      totalSupplySlot, ContractState.readSlot]
 
 /-- `getOwner` returns owner slot 0. -/
 theorem getOwner_meets_spec (s : ContractState) :
     getOwner_spec ((getOwner).runValue s) s := by
-  simp [getOwner, getOwner_spec, Contract.runValue, owner, getStorageAddr, Verity.bind, Bind.bind,
-    Verity.pure, Pure.pure, ownerSlot, ContractState.readAddrSlot]
+  simp [getOwner, getOwner_spec, Contract.runValue, owner, getStorageAddr, ownerSlot,
+      ContractState.readAddrSlot]
 
 /-- Helper: unfold `mint` on the successful owner/non-overflow path. -/
 private theorem mint_unfold (s : ContractState) (toAddr : Address) (amount : Uint256)

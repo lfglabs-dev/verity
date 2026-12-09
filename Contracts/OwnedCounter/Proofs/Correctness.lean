@@ -86,8 +86,8 @@ theorem increment_survives_transfer (s : ContractState) (initialOwner newOwner :
   (getCount.run s3).fst = EVM.Uint256.add (s.storage 1) 1 := by
   simp [setStorageAddr, increment, transferOwnership, owner, count,
     getCount, getStorage, getStorageAddr, setStorage, setStorageAddr,
-    msgSender, Verity.require, Verity.pure, Verity.bind,
-    Bind.bind, Pure.pure, Contract.run, ContractResult.snd, ContractResult.fst, h_sender,
+    msgSender, Verity.require, Verity.bind,
+    Bind.bind, Contract.run, ContractResult.snd, ContractResult.fst, h_sender,
     ContractState.readSlot, ContractState.writeSlot, ContractState.readAddrSlot,
     ContractState.writeAddrSlot, ContractState.storage, ContractState.storageAddr,
     ]

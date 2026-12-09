@@ -8,7 +8,7 @@ open Compiler.CompilationModel
 open Compiler.Modules.CodeData
 open Compiler.Yul
 
-private def assert (label : String) (ok : Bool) : IO Unit := do
+private def expectTrue (label : String) (ok : Bool) : IO Unit := do
   if !ok then
     throw (IO.userError s!"CodeData test failed: {label}")
   IO.println s!"ok: {label}"
@@ -159,18 +159,18 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match roundtripShape "storedPtr" "sstore2" write read with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError err)
-  assert "typed roundtrip has create2 and extcodecopy" (hasCreate2AndExtcodecopy roundtrip)
-  assert "typed write deploys the materialized payload buffer" (deployUsesPayloadBuffer roundtrip)
-  assert "typed write materializes observable SSTORE2 STOP prefix"
+  expectTrue "typed roundtrip has create2 and extcodecopy" (hasCreate2AndExtcodecopy roundtrip)
+  expectTrue "typed write deploys the materialized payload buffer" (deployUsesPayloadBuffer roundtrip)
+  expectTrue "typed write materializes observable SSTORE2 STOP prefix"
     (writesSstore2Prefix "sstore2" roundtrip)
-  assert "typed read skips observable SSTORE2 prefix byte"
+  expectTrue "typed read skips observable SSTORE2 prefix byte"
     (readSkipsSstore2Prefix roundtrip)
-  assert "trust surface is explicit" (trustSurface.length == 6)
+  expectTrue "trust surface is explicit" (trustSurface.length == 6)
   let returnCodeData ←
     match compileStmt [] [] [] .calldata [] false [] [] (Stmt.returnCodeData (Expr.param "ptr")) with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError err)
-  assert "returnCodeData guards extcodesize before subtracting code offset"
+  expectTrue "returnCodeData guards extcodesize before subtracting code offset"
     (returnCodeDataHasExtentGuard returnCodeData)
   -- Empty-code edge case: layout with no fields still lowers to a real
   -- create2/extcodecopy pair (#1967).
@@ -186,9 +186,9 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match roundtripShape "emptyPtr" "empty" emptyWrite emptyRead with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError s!"empty payload roundtrip failed: {err}")
-  assert "empty-payload roundtrip emits create2 + extcodecopy"
+  expectTrue "empty-payload roundtrip emits create2 + extcodecopy"
     (hasCreate2AndExtcodecopy emptyRoundtrip)
-  assert "empty-payload layout has zero head words"
+  expectTrue "empty-payload layout has zero head words"
     (emptyPayload.headWords == 0)
   -- Short-code edge case: single-word payload (#1967).
   let shortWrite : CodeDataWrite :=
@@ -203,9 +203,9 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match roundtripShape "shortPtr" "short" shortWrite shortRead with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError s!"short payload roundtrip failed: {err}")
-  assert "short-payload roundtrip emits create2 + extcodecopy"
+  expectTrue "short-payload roundtrip emits create2 + extcodecopy"
     (hasCreate2AndExtcodecopy shortRoundtrip)
-  assert "short-payload layout has exactly one head word"
+  expectTrue "short-payload layout has exactly one head word"
     (shortPayload.headWords == 1)
   -- Dynamic runtime-sized payload (#2023): typed CodeData accepts a
   -- pre-encoded ABI payload, stores `STOP ++ payload`, and uses the caller's
@@ -222,19 +222,19 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match roundtripShape "dynamicPtr" "dynamic" dynamicWrite dynamicRead with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError s!"dynamic payload roundtrip failed: {err}")
-  assert "dynamic CodeData roundtrip emits create2 + extcodecopy"
+  expectTrue "dynamic CodeData roundtrip emits create2 + extcodecopy"
     (hasCreate2AndExtcodecopy dynamicRoundtrip)
-  assert "dynamic CodeData writes SSTORE2 prefix"
+  expectTrue "dynamic CodeData writes SSTORE2 prefix"
     (writesSstore2Prefix "dynamic" dynamicRoundtrip)
-  assert "dynamic CodeData create2 uses runtime payload size plus prefix"
+  expectTrue "dynamic CodeData create2 uses runtime payload size plus prefix"
     (deployUsesRuntimeSize "dynamic" "marketSize" dynamicRoundtrip)
-  assert "dynamic CodeData copies the runtime-sized ABI payload"
+  expectTrue "dynamic CodeData copies the runtime-sized ABI payload"
     (copiesRuntimeMemoryPayload "marketAbi" "marketSize" dynamicRoundtrip)
-  assert "dynamic CodeData read skips SSTORE2 prefix"
+  expectTrue "dynamic CodeData read skips SSTORE2 prefix"
     (readSkipsSstore2Prefix dynamicRoundtrip)
-  assert "dynamic payload layout flags hasDynamic"
+  expectTrue "dynamic payload layout flags hasDynamic"
     dynamicPayload.hasDynamic
-  assert "dynamic payload layout records runtime byte size"
+  expectTrue "dynamic payload layout records runtime byte size"
     (layoutHasRuntimeSize dynamicPayload)
   -- Dynamic bytes/string payloads (#2023): CodeData can also build the ABI
   -- bytes/string payload at runtime from typed calldata/memory sources.
@@ -244,11 +244,11 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match Compiler.Modules.CodeData.writeTyped "dynamicBytesPtr" "dynamicBytes" dynamicBytesWrite with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError s!"dynamic bytes payload write failed: {err}")
-  assert "dynamic bytes payload write uses generated runtime create2 size"
+  expectTrue "dynamic bytes payload write uses generated runtime create2 size"
     (deployUsesGeneratedDynamicSize "dynamicBytes" dynamicBytesStmts)
-  assert "dynamic bytes payload writes SSTORE2 prefix"
+  expectTrue "dynamic bytes payload writes SSTORE2 prefix"
     (writesSstore2Prefix "dynamicBytes" dynamicBytesStmts)
-  assert "dynamic bytes payload writes ABI head/length and copies memory bytes"
+  expectTrue "dynamic bytes payload writes ABI head/length and copies memory bytes"
     (hasGeneratedDynamicBytesStoresAndMemoryCopy "dynamicBytes" dynamicBytesStmts)
   let dynamicStringWrite : CodeDataWrite :=
     { salt := YulExpr.ident "salt", payload := dynamicStringPayload }
@@ -256,7 +256,7 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
     match Compiler.Modules.CodeData.writeTyped "dynamicStringPtr" "dynamicString" dynamicStringWrite with
     | .ok stmts => pure stmts
     | .error err => throw (IO.userError s!"dynamic string payload write failed: {err}")
-  assert "dynamic string payload copies calldata bytes"
+  expectTrue "dynamic string payload copies calldata bytes"
     (hasGeneratedDynamicStringCalldataCopy dynamicStringStmts)
   let dynamicBytesRead : CodeDataRead :=
     { pointer := YulExpr.ident "ptr"
@@ -264,15 +264,15 @@ private def hasGeneratedDynamicStringCalldataCopy : List YulStmt → Bool :=
       codeOffset := YulExpr.lit 1
       size := YulExpr.ident "size"
       payload := dynamicBytesPayload }
-  assert "dynamic bytes payload read is accepted"
+  expectTrue "dynamic bytes payload read is accepted"
     (match Compiler.Modules.CodeData.readTyped dynamicBytesRead with | .ok _ => true | .error _ => false)
-  assert "dynamic bytes ABI constants fix head/length/data offsets"
+  expectTrue "dynamic bytes ABI constants fix head/length/data offsets"
     (codeDataBytesLengthOffset == codeDataBytesHeadOffset &&
       codeDataBytesDataOffset == codeDataBytesHeadOffset + 32 &&
       codeDataBytesPayloadBytes 33 == codeDataBytesDataOffset + codeDataBytesPaddedDataBytes 33)
   let rejectedDynamicLayouts :=
     [dynamicArrayPayload, nestedDynamicPayload, dynamicStoragePayload]
-  assert "nested and broader dynamic CodeData layouts stay rejected"
+  expectTrue "nested and broader dynamic CodeData layouts stay rejected"
     (rejectedDynamicLayouts.all fun payload =>
       match Compiler.Modules.CodeData.writeTyped "rejectedPtr" "rejected" { salt := YulExpr.ident "salt", payload } with
       | .ok _ => false

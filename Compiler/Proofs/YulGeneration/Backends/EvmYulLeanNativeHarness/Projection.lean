@@ -2916,7 +2916,7 @@ theorem primCall_sload0_then_mstore0_return32_initialState_projectResult_returnV
         observableSlots hSlot hRange with
       ⟨haltState, haltValue, hExec, hReturn⟩
     refine ⟨haltState, haltValue, hExec, ?_⟩
-    rw [if_pos hSlot]
+    rw [ite_eq_left hSlot]
     simpa using hReturn
   · rcases
       primCall_sload0_then_mstore0_return32_initialState_omittedSlot_projectResult_returnValue
@@ -2924,7 +2924,7 @@ theorem primCall_sload0_then_mstore0_return32_initialState_projectResult_returnV
         observableSlots hSlot hRange with
       ⟨haltState, haltValue, hExec, hReturn⟩
     refine ⟨haltState, haltValue, hExec, ?_⟩
-    rw [if_neg hSlot]
+    rw [ite_eq_right hSlot]
     simpa using hReturn
 
 /-- Native primitive execution of the generated `retrieve()` scalar-return core
@@ -3055,7 +3055,7 @@ theorem primCall_sload0_then_mstore0_return32_initialState_withStore_projectResu
         observableSlots store hSlot hRange with
       ⟨haltState, haltValue, hExec, hReturn⟩
     refine ⟨haltState, haltValue, hExec, ?_⟩
-    rw [if_pos hSlot]
+    rw [ite_eq_left hSlot]
     simpa using hReturn
   · rcases
       primCall_sload0_then_mstore0_return32_initialState_withStore_omittedSlot_projectResult_returnValue
@@ -3063,7 +3063,7 @@ theorem primCall_sload0_then_mstore0_return32_initialState_withStore_projectResu
         observableSlots store hSlot hRange with
       ⟨haltState, haltValue, hExec, hReturn⟩
     refine ⟨haltState, haltValue, hExec, ?_⟩
-    rw [if_neg hSlot]
+    rw [ite_eq_right hSlot]
     simpa using hReturn
 
 /-- Exact projected result for the generated `retrieve()` scalar-return core

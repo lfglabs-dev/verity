@@ -43,7 +43,7 @@ decreasing_by
   all_goals subst_vars
   all_goals simp [stmtBindNamesComplexity, stmtListBindNamesComplexity,
     matchBranchBindNamesComplexity]
-  all_goals omega
+  omega
 
 private theorem collectStmtListBindNames_subset_collectStmtListNames (stmts : List Stmt) :
     ∀ name, name ∈ collectStmtListBindNames stmts → name ∈ collectStmtListNames stmts := by
@@ -63,7 +63,7 @@ decreasing_by
   all_goals subst_vars
   all_goals simp [stmtBindNamesComplexity, stmtListBindNamesComplexity,
     matchBranchBindNamesComplexity]
-  all_goals omega
+  omega
 
 private theorem collectMatchBranchBindNames_subset_collectMatchBranchNames
     (branches : List (String × List String × List Stmt)) :
@@ -90,7 +90,7 @@ decreasing_by
   all_goals subst_vars
   all_goals simp [stmtBindNamesComplexity, stmtListBindNamesComplexity,
     matchBranchBindNamesComplexity]
-  all_goals omega
+  omega
 end
 
 private def forEachZeroUsedNames (scope : List String) (varName : String) (body : List Stmt) :

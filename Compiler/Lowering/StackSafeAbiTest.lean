@@ -7,7 +7,7 @@ open Compiler.CompilationModel
 open Compiler.Lowering.StackSafeAbi
 open Compiler.Yul
 
-private def assert (label : String) (ok : Bool) : IO Unit := do
+private def expectTrue (label : String) (ok : Bool) : IO Unit := do
   if !ok then
     throw (IO.userError s!"stack safe ABI test failed: {label}")
   IO.println s!"ok: {label}"
@@ -47,34 +47,34 @@ private def logsWithDataBytes (bytes : Nat) : List YulStmt → Bool :=
 
 #eval! do
   match lowerEvent "Take" bigStaticPayload with
-  | .ok ev => assert "event lowering uses memory pointer" (usesPointerAbi ev)
+  | .ok ev => expectTrue "event lowering uses memory pointer" (usesPointerAbi ev)
   | .error err => throw (IO.userError err)
   match lowerExternalCall "callback" (YulExpr.ident "target") (YulExpr.lit 0) bigStaticPayload with
-  | .ok call => assert "external-call lowering uses memory pointer" (usesPointerAbi call)
+  | .ok call => expectTrue "external-call lowering uses memory pointer" (usesPointerAbi call)
   | .error err => throw (IO.userError err)
   match lowerDynamicReturn "dynamicReturn" bigStaticPayload with
-  | .ok ret => assert "dynamic return lowering uses memory pointer" (usesPointerAbi ret)
+  | .ok ret => expectTrue "dynamic return lowering uses memory pointer" (usesPointerAbi ret)
   | .error err => throw (IO.userError err)
   match lowerFrameSpilled "toMarket" bigStaticPayload with
-  | .ok lowered => assert "frame-spilled lowering allocates memory early" (!lowered.prologue.isEmpty && lowered.args.length == 2)
+  | .ok lowered => expectTrue "frame-spilled lowering allocates memory early" (!lowered.prologue.isEmpty && lowered.args.length == 2)
   | .error err => throw (IO.userError err)
   match lowerDynamicReturn "dynamicUnsupported" [{ name := "payload", ty := .bytes, source := .calldata, tailBytes := 64 }] with
   | .ok _ => throw (IO.userError "dynamic ABI frame unexpectedly lowered")
-  | .error _ => assert "dynamic ABI frames are rejected until runtime-sized lowering exists" true
+  | .error _ => expectTrue "dynamic ABI frames are rejected until runtime-sized lowering exists" true
   match lowerEvent "SmallStatic" smallStaticPayload with
   | .ok ev =>
-      assert "inline event lowering stores payload" (countMstores ev == 2)
-      assert "inline event lowering logs payload bytes" (logsWithDataBytes 64 ev)
+      expectTrue "inline event lowering stores payload" (countMstores ev == 2)
+      expectTrue "inline event lowering logs payload bytes" (logsWithDataBytes 64 ev)
   | .error err => throw (IO.userError err)
   match lowerExternalCall "smallCallback" (YulExpr.ident "target") (YulExpr.lit 0) smallStaticPayload with
   | .ok call =>
-      assert "inline external-call lowering stores payload" (countMstores call == 2)
-      assert "inline external-call lowering passes payload bytes" (callsWithInputBytes 64 call)
+      expectTrue "inline external-call lowering stores payload" (countMstores call == 2)
+      expectTrue "inline external-call lowering passes payload bytes" (callsWithInputBytes 64 call)
   | .error err => throw (IO.userError err)
   match lowerDynamicReturn "smallReturn" smallStaticPayload with
   | .ok ret =>
-      assert "inline dynamic return lowering stores payload" (countMstores ret == 2)
-      assert "inline dynamic return lowering returns payload bytes" (returnsBytes 64 ret)
+      expectTrue "inline dynamic return lowering stores payload" (countMstores ret == 2)
+      expectTrue "inline dynamic return lowering returns payload bytes" (returnsBytes 64 ret)
   | .error err => throw (IO.userError err)
 
 end Compiler.Lowering.StackSafeAbiTest

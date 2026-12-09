@@ -144,9 +144,9 @@ private theorem execResultToIRResult_guarded (state : IRState) (slot G : Nat)
       else execResultToIRResult state tailResult := by
   rw [prebindRawArgs_transient]
   by_cases hl : state.transientStorage slot = 1
-  · rw [if_pos hl, if_pos hl]
+  · rw [ite_eq_left hl, ite_eq_left hl]
     simp [execResultToIRResult, applyBindingsToIRState_revertData, prebindRawArgs_revertData]
-  · rw [if_neg hl, if_neg hl, hbody]
+  · rw [ite_eq_right hl, ite_eq_right hl, hbody]
     cases tailResult <;> simp [execResultToIRResult, releaseState]
 
 /-- Guarded per-function root, fall-through bodies: a locked entry reverts

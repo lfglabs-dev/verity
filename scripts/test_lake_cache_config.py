@@ -81,7 +81,7 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", step_body)
         self.assertIn("continue-on-error: true", step_body)
 
-        # Must guard cleanly when secrets are unset and set exact Lake v4.31.0 env vars
+        # Must guard cleanly when secrets are unset and set exact Lake v4.36.0 env vars
         self.assertIn('if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]', step_body)
         self.assertIn("LAKE_ARTIFACT_CACHE=true", step_body)
         self.assertIn("LAKE_RESTORE_ARTIFACTS=true", step_body)
@@ -173,7 +173,7 @@ class LakeCacheConfigTests(unittest.TestCase):
 
             # Serve the emitted JSONL maps + artifacts on a local mock R2 HTTP server
             r2_root = tmp_path / "r2"
-            toolchain_tag = "v4.31.0"
+            toolchain_tag = "v4.36.0"
             for name, rev, jsonl_path, _ in emitted:
                 rev_dest = r2_root / "r0" / DEP_SCOPE_PREFIX / name / toolchain_tag / f"{rev}.jsonl"
                 rev_dest.parent.mkdir(parents=True, exist_ok=True)

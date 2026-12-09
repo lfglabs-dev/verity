@@ -2288,7 +2288,7 @@ theorem lowerRuntimeContractNative_emitYul_mapping_noInternals_noFallback_noRece
   unfold Backends.lowerRuntimeContractNative
   simp only [Compiler.emitYul, Compiler.CodegenCommon.emitYul,
     Compiler.CodegenCommon.runtimeCode, hMapping, hInternals, hNoFallback,
-    hNoReceive, if_true]
+    hNoReceive, ite_true]
   simp only [List.singleton_append, List.append_nil]
   simp only [Compiler.CodegenCommon.mappingSlotFuncAt]
   rw [Backends.lowerRuntimeContractNativeAux_funcDef_cons_empty_of_lowerFunctionDefinition

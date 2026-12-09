@@ -234,7 +234,7 @@ private theorem exprCompileCore_externalCall_pair_of_surface_eq_false
     FunctionBody.ExprCompileCore (.externalCall name [base, exponent]) := by
   by_cases hname : name = builtinExpName
   · subst hname
-    simp only [exprTouchesUnsupportedContractSurface, beq_self_eq_true, if_true,
+    simp only [exprTouchesUnsupportedContractSurface, beq_self_eq_true, ite_true,
       Bool.or_eq_false_iff] at hsurface
     exact .builtinExp (hbase hsurface.1) (hexponent hsurface.2)
   · simp [exprTouchesUnsupportedContractSurface, hname] at hsurface
@@ -816,7 +816,7 @@ private theorem exprBoundNamesInScope_ite_of_validate {cond thenVal elseVal : Ex
   simp only [validateScopedExprIdentifiers] at hvalidate
   split at hvalidate
   · cases hvalidate
-  · exact exprBoundNamesInScope_of_triple_ok (except_bind_ok_inv hvalidate).2 ihA ihB ihC
+  · exact exprBoundNamesInScope_of_triple_ok hvalidate ihA ihB ihC
       (by simp [FunctionBody.exprBoundNames])
 
 /-- Validated core expressions only mention in-scope names. Leaves and the
@@ -843,12 +843,13 @@ private theorem exprBoundNamesInScope_of_validateScopedExprIdentifiers_core {exp
       first
         | rename_i a b c
           refine exprBoundNamesInScope_of_triple_ok ?_ a b c (by simp [FunctionBody.exprBoundNames])
+          first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
         | rename_i a b
           refine exprBoundNamesInScope_of_pair_ok ?_ a b (by simp [FunctionBody.exprBoundNames])
+          first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
         | rename_i a
           exact exprBoundNamesInScope_of_exprBoundNames_eq (a hvalidate)
             (by simp [FunctionBody.exprBoundNames])
-      all_goals first | exact hvalidate | exact (except_bind_ok_inv hvalidate).2
 
 /-- A successful `Except` bind ending in `pure` pins the returned value. -/
 private theorem except_bind_pure_ok_inv {ε α : Type} {m : Except ε Unit} {a b : α}
@@ -901,7 +902,7 @@ private theorem validateScopedStmtIdentifiers_assignVar_ok_inv {name : String} {
   simp only [validateScopedStmtIdentifiers] at h
   split at h
   · cases h
-  · exact except_bind_pure_ok_inv (except_bind_ok_inv h).2
+  · exact except_bind_pure_ok_inv h
 
 private theorem validateScopedStmtIdentifiers_setImmutable_ok_inv {name : String}
     {value : Expr} {next : List String}
@@ -913,7 +914,7 @@ private theorem validateScopedStmtIdentifiers_setImmutable_ok_inv {name : String
   simp only at h
   split at h
   · split at h
-    · exact except_bind_pure_ok_inv (except_bind_ok_inv h).2
+    · exact except_bind_pure_ok_inv h
     · cases h
   · cases h
 
@@ -1378,7 +1379,7 @@ private theorem collectExprNames_builtinExp_split
     {base exponent : Expr} {name : String}
     (hmem : name ∈ collectExprNames (.externalCall builtinExpName [base, exponent])) :
     name ∈ collectExprNames base ∨ name ∈ collectExprNames exponent := by
-  simp only [collectExprNames, collectExprListNames, beq_self_eq_true, if_true,
+  simp only [collectExprNames, collectExprListNames, beq_self_eq_true, ite_true,
     List.append_nil] at hmem
   exact List.mem_append.mp hmem
 

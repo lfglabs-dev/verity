@@ -386,7 +386,7 @@ private theorem exec_validatedScalarLoad_then
   obtain ⟨hclean, rfl⟩ := hdecode
   have hexec := exec_validatedScalarLoad state rest name cleanExpr idx clean
     (rest.length + extraFuel) hlet hlt
-  rw [if_pos hclean] at hexec
+  rw [ite_eq_left hclean] at hexec
   rw [hshape]
   simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hexec
 
@@ -402,7 +402,7 @@ private theorem exec_validatedScalarLoad_revert
   rw [hdec, DynamicAbi.validatedWord_eq_none_iff] at hdecode
   have hexec := exec_validatedScalarLoad state rest name cleanExpr idx clean
     (rest.length + extraFuel) hlet hlt
-  rw [if_neg hdecode] at hexec
+  rw [ite_eq_right hdecode] at hexec
   rw [hshape]
   exact ⟨_, by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hexec,
     by simp [IRState.setVar]⟩

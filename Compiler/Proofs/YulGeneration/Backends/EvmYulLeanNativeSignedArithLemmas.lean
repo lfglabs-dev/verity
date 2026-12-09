@@ -179,7 +179,7 @@ private theorem sdiv_pos_pos_rhs (a b : Nat)
   have hb_not : ¬ 2 ^ 255 ≤ EvmYul.UInt256.toNat ⟨BitVec.ofFin ⟨b, hb⟩⟩ := by
     change ¬ 2 ^ 255 ≤ b; omega
   unfold EvmYul.UInt256.sdiv
-  rw [if_neg ha_not, if_neg hb_not]
+  rw [ite_eq_right ha_not, ite_eq_right hb_not]
   change EvmYul.UInt256.toNat (EvmYul.UInt256.div ⟨BitVec.ofFin ⟨a, ha⟩⟩ ⟨BitVec.ofFin ⟨b, hb⟩⟩) = a / b
   rw [EvmYul.UInt256.div, EvmYul.UInt256.toNat_mk, BitVec.toNat_udiv,
     BitVec.toNat_ofFin, BitVec.toNat_ofFin]
@@ -215,7 +215,7 @@ private theorem sdiv_abs_toNat (a : Nat) (ha : a < Compiler.Constants.evmModulus
   unfold EvmYul.UInt256.abs
   have hge' : 2 ^ 255 ≤ EvmYul.UInt256.toNat ⟨BitVec.ofFin ⟨a, ha⟩⟩ := by
     change 2 ^ 255 ≤ a; omega
-  rw [if_pos hge', EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin]
+  rw [ite_eq_left hge', EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin]
   simpa [EvmYul.UInt256.size] using uint256_fin_mul_neg1_val ⟨a, ha⟩ (show 0 < a by omega)
 
 private theorem sdiv_pos_neg_rhs (a b : Nat)
@@ -238,7 +238,7 @@ private theorem sdiv_pos_neg_rhs (a b : Nat)
       (EvmYul.UInt256.abs ⟨BitVec.ofFin ⟨b, hb⟩⟩).toBitVec).toNat = a / (2 ^ 256 - b)
     rw [BitVec.toNat_udiv, BitVec.toNat_ofFin, EvmYul.UInt256.toBitVec_toNat, habs_b]
   unfold EvmYul.UInt256.sdiv
-  rw [if_neg ha_not, if_pos hb_ge, EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin, hdiv_val]
+  rw [ite_eq_right ha_not, ite_eq_left hb_ge, EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin, hdiv_val]
 
 /-- `sdiv` case of `int256_div_toUint256_val_eq_uint256_sdiv`: non-negative dividend,
 negative divisor. -/
@@ -284,7 +284,7 @@ private theorem sdiv_neg_pos_rhs (a b : Nat)
       (⟨BitVec.ofFin ⟨b, hb⟩⟩ : EvmYul.UInt256).toBitVec).toNat = (2 ^ 256 - a) / b
     rw [BitVec.toNat_udiv, EvmYul.UInt256.toBitVec_toNat, BitVec.toNat_ofFin, habs_a]
   unfold EvmYul.UInt256.sdiv
-  rw [if_pos ha_ge, if_neg hb_not, EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin, hdiv_val]
+  rw [ite_eq_left ha_ge, ite_eq_right hb_not, EvmYul.UInt256.toNat_mk, BitVec.toNat_ofFin, hdiv_val]
 
 /-- `sdiv` case of `int256_div_toUint256_val_eq_uint256_sdiv`: negative dividend,
 non-negative divisor. -/
@@ -321,7 +321,7 @@ private theorem sdiv_neg_neg_rhs (a b : Nat)
   have habs_a := sdiv_abs_toNat a ha (by omega)
   have habs_b := sdiv_abs_toNat b hb (by omega)
   unfold EvmYul.UInt256.sdiv
-  rw [if_pos ha_ge, if_pos hb_ge]
+  rw [ite_eq_left ha_ge, ite_eq_left hb_ge]
   change EvmYul.UInt256.toNat (EvmYul.UInt256.div (EvmYul.UInt256.abs ⟨BitVec.ofFin ⟨a, ha⟩⟩)
     (EvmYul.UInt256.abs ⟨BitVec.ofFin ⟨b, hb⟩⟩)) = (2 ^ 256 - a) / (2 ^ 256 - b)
   rw [EvmYul.UInt256.div, EvmYul.UInt256.toNat_mk, BitVec.toNat_udiv,
@@ -415,8 +415,8 @@ private theorem int256_ofInt_neg_nat_toUint256_val (r : Nat) (hr : r < Compiler.
     have hsub_lt : Verity.Core.Int256.modulus - r < Verity.Core.Int256.modulus := by
       have : 0 < Verity.Core.Int256.modulus := by rw [hmod_eq]; unfold Compiler.Constants.evmModulus; omega
       omega
-    rw [if_neg hr0]
-    simp only [Verity.Core.Int256.ofInt, if_pos hneg,
+    rw [ite_eq_right hr0]
+    simp only [Verity.Core.Int256.ofInt, ite_eq_left hneg,
       Verity.Core.Int256.toUint256, Verity.Core.Int256.ofUint256,
       Verity.Core.Uint256.ofNat, hnatAbs, hmod_r]
     show (Verity.Core.Int256.modulus - r) % Verity.Core.Uint256.modulus = Compiler.Constants.evmModulus - r
@@ -460,10 +460,10 @@ private theorem signedAbsNat_of_ofUint256 (a : Nat) (ha : a < Compiler.Constants
     simp [Verity.Core.Int256.modulus, Verity.Core.Uint256.modulus,
           Verity.Core.UINT256_MODULUS, Compiler.Constants.evmModulus]
   by_cases hS : a < SignedArithSpec.specSignBit
-  · rw [if_pos hS, if_pos hS]
+  · rw [ite_eq_left hS, ite_eq_left hS]
     show (Int.ofNat a).natAbs = a
     rfl
-  · rw [if_neg hS, if_neg hS]
+  · rw [ite_eq_right hS, ite_eq_right hS]
     have ha' : a < Verity.Core.Int256.modulus := by rw [hMod]; exact ha
     have hle : a ≤ Verity.Core.Int256.modulus := Nat.le_of_lt ha'
     have hcast : (Int.ofNat (Verity.Core.Int256.modulus - a) : Int) =
@@ -485,12 +485,12 @@ private theorem int256_coe_lt_zero_iff (a : Nat) (ha : a < Compiler.Constants.ev
           Verity.Core.UINT256_MODULUS, Compiler.Constants.evmModulus]
   have ha' : a < Verity.Core.Int256.modulus := by rw [hMod]; exact ha
   by_cases hS : a < SignedArithSpec.specSignBit
-  · rw [if_pos hS]
+  · rw [ite_eq_left hS]
     have hnn : (0 : Int) ≤ Int.ofNat a := Int.natCast_nonneg a
     constructor
     · intro h; omega
     · intro h; exact absurd h (Nat.not_le.mpr hS)
-  · rw [if_neg hS]
+  · rw [ite_eq_right hS]
     have hge : SignedArithSpec.specSignBit ≤ a := Nat.le_of_not_lt hS
     have hlt_int : Int.ofNat a < Int.ofNat Verity.Core.Int256.modulus := Int.ofNat_lt.mpr ha'
     constructor
@@ -506,8 +506,8 @@ private theorem int256_coe_eq_zero_iff (a : Nat) (ha : a < Compiler.Constants.ev
           Verity.Core.UINT256_MODULUS, Compiler.Constants.evmModulus]
   have ha' : a < Verity.Core.Int256.modulus := by rw [hMod]; exact ha
   by_cases hS : a < SignedArithSpec.specSignBit
-  · rw [if_pos hS]; exact Int.ofNat_eq_zero
-  · rw [if_neg hS]
+  · rw [ite_eq_left hS]; exact Int.ofNat_eq_zero
+  · rw [ite_eq_right hS]
     have hge : SignedArithSpec.specSignBit ≤ a := Nat.le_of_not_lt hS
     have hSBpos : 0 < SignedArithSpec.specSignBit := SignedArithSpec.specSignBit_pos
     constructor
@@ -551,25 +551,25 @@ private theorem int256_mod_toUint256_val_eq_smodSpec (a b : Nat)
   have hneg_a := int256_coe_lt_zero_iff a ha
   by_cases hb0 : b = 0
   · subst hb0
-    simp only [hzero_b.mpr rfl, if_true]
+    simp only [hzero_b.mpr rfl, ite_true]
     show ((0 : Verity.Core.Int256) : Verity.Core.Uint256).val = _
     rw [SignedArithSpec.smodSpec_b_zero]
     rfl
   · have hrhs_ne : ((Verity.Core.Int256.ofUint256 ⟨b, hb⟩ : Verity.Core.Int256) : Int) ≠ 0 := by
       intro h; exact hb0 (hzero_b.mp h)
-    simp only [hrhs_ne, if_false]
+    simp only [hrhs_ne, ite_false]
     have hr_lt_mod := specAbs_mod_lt_evmModulus a b (specAbs_pos_of_ne_zero b hb hb0)
     rw [signedAbsNat_of_ofUint256 a ha, signedAbsNat_of_ofUint256 b hb]
     by_cases haS : a < SignedArithSpec.specSignBit
     · have hnlt : ¬ ((Verity.Core.Int256.ofUint256 ⟨a, ha⟩ : Verity.Core.Int256) : Int) < 0 := by
         rw [hneg_a]; exact Nat.not_le.mpr haS
-      simp only [hnlt, if_false]
+      simp only [hnlt, ite_false]
       rw [int256_ofInt_nat_toUint256_val _ hr_lt_mod]
       rw [SignedArithSpec.smodSpec_of_nonneg a b haS hb0]
     · have hge : SignedArithSpec.specSignBit ≤ a := Nat.le_of_not_lt haS
       have hlt : ((Verity.Core.Int256.ofUint256 ⟨a, ha⟩ : Verity.Core.Int256) : Int) < 0 := by
         rw [hneg_a]; exact hge
-      simp only [hlt, if_true]
+      simp only [hlt, ite_true]
       rw [int256_ofInt_neg_nat_toUint256_val _ hr_lt_mod]
       rw [SignedArithSpec.smodSpec_of_neg a b hge hb0]
       rw [evmModulus_eq_specModulus]
@@ -596,7 +596,7 @@ private theorem uint256_abs_toNat_eq_specAbs (a : Nat) (ha : a < Compiler.Consta
       omega
     show (if 2^255 ≤ a then _ else (⟨BitVec.ofFin ⟨a, ha⟩⟩ : EvmYul.UInt256)).val.val =
          if a < SignedArithSpec.specSignBit then a else SignedArithSpec.specModulus - a
-    rw [if_neg hnot, if_pos haS]
+    rw [ite_eq_right hnot, ite_eq_left haS]
   · -- Negative branch: abs returns `⟨BitVec.ofFin (a.val * (-1))⟩`; specAbs returns `specModulus - a`.
     have hge : 2^255 ≤ a := by
       have hnot : ¬ a < SignedArithSpec.specSignBit := haS
@@ -608,7 +608,7 @@ private theorem uint256_abs_toNat_eq_specAbs (a : Nat) (ha : a < Compiler.Consta
     show (if 2^255 ≤ a then (⟨BitVec.ofFin (⟨a, ha256⟩ * (-1 : Fin EvmYul.UInt256.size))⟩ : EvmYul.UInt256)
           else _).val.val =
          if a < SignedArithSpec.specSignBit then a else SignedArithSpec.specModulus - a
-    rw [if_pos hge, if_neg haS]
+    rw [ite_eq_left hge, ite_eq_right haS]
     show ((⟨a, ha256⟩ : Fin EvmYul.UInt256.size) * (-1 : Fin EvmYul.UInt256.size)).val =
          SignedArithSpec.specModulus - a
     change a * (EvmYul.UInt256.size - 1 % EvmYul.UInt256.size) %
@@ -846,11 +846,11 @@ private theorem uint256_sltBool_zero_of_lt (value : Nat) (hv : value < EvmYul.UI
   have hnotSign : ¬ 2 ^ 255 ≤ (⟨BitVec.ofFin ⟨value, hv⟩⟩ : EvmYul.UInt256).toNat := by
     change ¬ 2 ^ 255 ≤ value
     exact Nat.not_le_of_lt (by simpa [SignedArithSpec.specSignBit] using hvalue)
-  rw [if_neg hnotSign]
+  rw [ite_eq_right hnotSign]
   have hzeroNotSign : ¬ 2 ^ 255 ≤ (⟨0⟩ : EvmYul.UInt256).toNat := by
     change ¬ 2 ^ 255 ≤ 0
     omega
-  rw [if_neg hzeroNotSign]
+  rw [ite_eq_right hzeroNotSign]
   exact decide_eq_false (uint256_lt_zero_false value hv)
 
 /-- A negative word is signed-less-than zero. -/
@@ -861,11 +861,11 @@ private theorem uint256_sltBool_zero_of_ge (value : Nat) (hv : value < EvmYul.UI
   have hsign : 2 ^ 255 ≤ (⟨BitVec.ofFin ⟨value, hv⟩⟩ : EvmYul.UInt256).toNat := by
     change 2 ^ 255 ≤ value
     simpa [SignedArithSpec.specSignBit] using hge
-  rw [if_pos hsign]
+  rw [ite_eq_left hsign]
   have hzeroNotSign : ¬ 2 ^ 255 ≤ (⟨0⟩ : EvmYul.UInt256).toNat := by
     change ¬ 2 ^ 255 ≤ 0
     omega
-  rw [if_neg hzeroNotSign]
+  rw [ite_eq_right hzeroNotSign]
 
 /-- `uint256_sar_toNat_eq_sarSpec` for a non-negative value. -/
 private theorem uint256_sar_toNat_eq_sarSpec_of_nonneg (shift value : Nat)
@@ -917,10 +917,10 @@ private theorem uint256_sar_toNat_eq_sarSpec_of_neg (shift value : Nat)
   rw [uint256_complement_eq value hv hc_lt]
   refine (uint256_complement_shiftRight_toNat _ _ hc_lt hs).trans ?_
   by_cases hshift : shift < 256
-  · rw [SignedArithSpec.sarSpec_of_neg shift value hshift hge, if_pos hshift]
+  · rw [SignedArithSpec.sarSpec_of_neg shift value hshift hge, ite_eq_left hshift]
     simp [EvmYul.UInt256.size, SignedArithSpec.specModulus]
   · rw [SignedArithSpec.sarSpec_of_shift_ge_neg shift value (Nat.not_lt.mp hshift) hge,
-      if_neg hshift]
+      ite_eq_right hshift]
     simp [EvmYul.UInt256.size, SignedArithSpec.specModulus]
 
 /-- EVMYulLean-side `sar` reduction through the shared Nat-level spec. -/
@@ -1006,7 +1006,7 @@ private theorem int256_ofInt_negSucc_toUint256_val (n : Nat)
       unfold Compiler.Constants.evmModulus
       omega
     omega
-  simp only [Verity.Core.Int256.ofInt, if_pos hneg,
+  simp only [Verity.Core.Int256.ofInt, ite_eq_left hneg,
     Verity.Core.Int256.toUint256, Verity.Core.Int256.ofUint256,
     Verity.Core.Uint256.ofNat, hnatAbs, hmod_n]
   show (Verity.Core.Int256.modulus - (n + 1)) %
@@ -1074,7 +1074,7 @@ private theorem int256_sar_val_of_shift_ge (shift value : Nat)
   · have hto : ¬ ({ word := { val := value, isLt := hv } } : Verity.Core.Int256).toInt < 0 := by
       rw [int256_toInt_of_lt_specSignBit value hv hval]
       exact not_lt.mpr (Int.natCast_nonneg _)
-    rw [if_neg hto, SignedArithSpec.sarSpec_of_shift_ge_nonneg shift value hgeShift hval]
+    rw [ite_eq_right hto, SignedArithSpec.sarSpec_of_shift_ge_nonneg shift value hgeShift hval]
     change (Verity.Core.Uint256.ofNat 0).val = 0
     rfl
   · have hge : SignedArithSpec.specSignBit ≤ value := Nat.le_of_not_lt hval
@@ -1082,7 +1082,7 @@ private theorem int256_sar_val_of_shift_ge (shift value : Nat)
       rw [int256_toInt_of_specSignBit_le value hv hge]
       have : Int.ofNat value < Int.ofNat Compiler.Constants.evmModulus := Int.ofNat_lt.mpr hv
       omega
-    rw [if_pos hto, SignedArithSpec.sarSpec_of_shift_ge_neg shift value hgeShift hge]
+    rw [ite_eq_left hto, SignedArithSpec.sarSpec_of_shift_ge_neg shift value hgeShift hge]
     have hnegOne := int256_ofInt_negSucc_toUint256_val 0 (by
       unfold Compiler.Constants.evmModulus
       omega)
@@ -1103,11 +1103,11 @@ private theorem int256_sar_toUint256_val_eq_sarSpec (shift value : Nat)
     exact Nat.mod_eq_of_lt hs
   rw [hsMod]
   by_cases hshift : shift < 256
-  · rw [if_neg (Nat.not_le_of_lt hshift)]
+  · rw [ite_eq_right (Nat.not_le_of_lt hshift)]
     by_cases hval : value < SignedArithSpec.specSignBit
     · exact int256_sar_val_of_lt_of_nonneg shift value hv hshift hval
     · exact int256_sar_val_of_lt_of_neg shift value hv hshift (Nat.le_of_not_lt hval)
-  · rw [if_pos (Nat.not_lt.mp hshift)]
+  · rw [ite_eq_left (Nat.not_lt.mp hshift)]
     exact int256_sar_val_of_shift_ge shift value hv (Nat.not_lt.mp hshift)
 
 /-- Core sar equivalence: Verity's `Int256.sar` agrees with EVMYulLean's `UInt256.sar`.
@@ -1268,14 +1268,14 @@ private theorem se_evm_branch_val (value : Nat) (hvS : value < EvmYul.UInt256.si
   have hv256 : value < 2 ^ 256 := hvS
   split
   · rename_i hsign
-    rw [if_pos (se_sign_set value hvS sb bp hsb hsign)]
+    rw [ite_eq_left (se_sign_set value hvS sb bp hsb hsign)]
     change (EvmYul.UInt256.lor _ (EvmYul.UInt256.sub _ sb)).val.val = _
     rw [se_lor_val, se_sub_val, se_size_to_uint256_val, hsb]
     change (value ||| ((2 ^ 256 - 2 ^ bp + 0) % 2 ^ 256)) % 2 ^ 256 = _
     rw [Nat.add_zero, Nat.mod_eq_of_lt (show 2 ^ 256 - 2 ^ bp < 2 ^ 256 by omega)]
     exact Nat.mod_eq_of_lt (Nat.or_lt_two_pow hv256 (by omega))
   · rename_i hsign
-    rw [if_neg (not_not.mpr (se_sign_clear value hvS sb bp hsb hsign))]
+    rw [ite_eq_right (not_not.mpr (se_sign_clear value hvS sb bp hsb hsign))]
     change (EvmYul.UInt256.land _ (EvmYul.UInt256.sub sb ⟨1⟩)).val.val = _
     rw [se_land_val, se_sub_val, hsb]
     change (value &&& ((2 ^ 256 - 1 + 2 ^ bp) % 2 ^ 256)) % 2 ^ 256 = _
@@ -1310,9 +1310,9 @@ private theorem se_sign_form_255 (value : Nat) (hv256 : value < 2 ^ 256) :
     value = if value &&& 2 ^ 255 ≠ 0 then value ||| (2 ^ 256 - 2 ^ 255)
       else value &&& (2 ^ 255 - 1) := by
   by_cases hs : value &&& 2 ^ 255 ≠ 0
-  · rw [if_pos hs, show (2:Nat) ^ 256 - 2 ^ 255 = 2 ^ 255 from by omega,
+  · rw [ite_eq_left hs, show (2:Nat) ^ 256 - 2 ^ 255 = 2 ^ 255 from by omega,
       se_or_two_pow_of_testBit (se_tb_ne_zero hs)]
-  · rw [if_neg hs, se_and_mask_255_of_clear value hv256 (not_not.mp hs)]
+  · rw [ite_eq_right hs, se_and_mask_255_of_clear value hv256 (not_not.mp hs)]
 
 /-- Verity `signextend` for `byteIdx ≤ 30`, in sign-bit form. -/
 private theorem se_verity_branch_val_of_lt (bp value : Nat)
@@ -1326,12 +1326,12 @@ private theorem se_verity_branch_val_of_lt (bp value : Nat)
   have := Nat.pow_lt_pow_right (show 1 < 2 from by omega) (show bp + 1 < 256 from by omega)
   have := Nat.pow_lt_pow_right (show 1 < 2 from by omega) (show bp < bp + 1 from by omega)
   by_cases hs : value &&& 2 ^ bp ≠ 0
-  · rw [if_pos hs, if_pos hs, se_verity_ofNat]
+  · rw [ite_eq_left hs, ite_eq_left hs, se_verity_ofNat]
     unfold Verity.Core.Uint256.modulus Verity.Core.UINT256_MODULUS
     rw [show 2 ^ 256 - 1 - (2 ^ (bp + 1) - 1) = 2 ^ 256 - 2 ^ (bp + 1) from by omega,
       se_set_eq (by omega) hs]
     exact Nat.mod_eq_of_lt (Nat.or_lt_two_pow hv256 (by omega))
-  · rw [if_neg hs, if_neg hs, se_verity_ofNat, se_clear_eq (not_not.mp hs)]
+  · rw [ite_eq_right hs, ite_eq_right hs, se_verity_ofNat, se_clear_eq (not_not.mp hs)]
     exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hv)
 
 /-- Verity `signextend` for `byteIdx ≤ 31`, in sign-bit form. -/
@@ -1347,9 +1347,9 @@ private theorem se_verity_branch_val (byteIdx value : Nat)
   by_cases hge31 : byteIdx ≥ 31
   · have hb31 : byteIdx = 31 := by omega
     subst hb31
-    rw [if_pos hge31]
+    rw [ite_eq_left hge31]
     exact se_sign_form_255 value hv
-  · rw [if_neg hge31]
+  · rw [ite_eq_right hge31]
     exact se_verity_branch_val_of_lt _ value hv (by omega)
 
 /-- Core signextend equivalence: Verity's `Uint256.signextend` agrees with

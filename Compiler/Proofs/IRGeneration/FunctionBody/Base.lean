@@ -1106,7 +1106,10 @@ private theorem decodeSupportedParamWord_bool_lt_evmModulus
     value < Compiler.Constants.evmModulus := by
   simp only [SourceSemantics.decodeSupportedParamWord, SourceSemantics.wordNormalize] at hdecode
   rw [value_eq_of_validatedWord hdecode]
-  split <;> simp [Compiler.Constants.evmModulus]
+  -- Bound the `if` for any `Decidable` instance: Lean 4.36's `split` no longer matches it here.
+  have hle : ∀ (p : Prop) [Decidable p], (if p then (0 : Nat) else 1) ≤ 1 := by
+    intro p _; split <;> omega
+  exact Nat.lt_of_le_of_lt (hle _) (by simp [Compiler.Constants.evmModulus])
 
 theorem decodeSupportedParamWord_lt_evmModulus
     {ty : ParamType}

@@ -5134,7 +5134,7 @@ private theorem evalExprWithHelpers_eq_evalExpr_of_helperSurfaceClosed_externalC
       evalExpr fields state (.externalCall name [base, exponent]) := by
   by_cases hname : name = builtinExpName
   · subst hname
-    simp only [exprTouchesUnsupportedHelperSurface, beq_self_eq_true, if_true,
+    simp only [exprTouchesUnsupportedHelperSurface, beq_self_eq_true, ite_true,
       Bool.or_eq_false_iff] at hsurface
     simp [evalExprWithHelpers, evalExpr_externalCall_builtinExp, hbase hsurface.1,
       hexp hsurface.2, Verity.Core.Uint256.powEff_eq_pow]
@@ -5545,11 +5545,11 @@ private theorem execStmtWithHelpers_eq_execStmt_of_helperSurfaceClosed_aux_ite
   | none => rfl
   | some resolved =>
       by_cases hcond : resolved != 0
-      · simp only [hcond, if_true]
+      · simp only [hcond, ite_true]
         exact execStmtListWithHelpers_eq_execStmtList_of_helperSurfaceClosed_inner
           spec fields fuel state thenBranch hthenSurface (fun st s hs hsf => ih st s (by
             have := stmt_sizeOf_lt_ite_then cond thenBranch elseBranch; omega) hsf)
-      · simp only [hcond, if_false]
+      · simp only [hcond, ite_false]
         exact execStmtListWithHelpers_eq_execStmtList_of_helperSurfaceClosed_inner
           spec fields fuel state elseBranch helseSurface
           (fun st s hs hsf => ih st s (by

@@ -1436,10 +1436,10 @@ private theorem templateIntrinsicHelpers_reserved_of_ite_ok
       else compileTemplateIntrinsicHelpers model) = Except.ok templateIntrinsicHelpers) :
     DecodedInternalHelperNamesReserved templateIntrinsicHelpers := by
   by_cases hitems : (templateIntrinsicItems model).isEmpty
-  · rw [if_pos hitems] at htemplate
+  · rw [ite_eq_left hitems] at htemplate
     cases htemplate
     exact DecodedInternalHelperNamesReserved.nil
-  · rw [if_neg hitems] at htemplate
+  · rw [ite_eq_right hitems] at htemplate
     exact compileTemplateIntrinsicHelpers_reserved model templateIntrinsicHelpers htemplate
 
 private theorem compileValidatedCore_ok_internalFunctions_shape
@@ -3131,7 +3131,7 @@ theorem compile_preserves_special_entrypoints_on_selector_miss_stmtSafety
         (FunctionBody.initialIRStateForTx model tx initialWorld)) := by
   unfold interpretSpecialEntrypointsOnMiss execIRSpecialEntrypointsOnMiss
   by_cases hempty : tx.args.isEmpty = true
-  · rw [if_pos hempty, if_pos hempty]
+  · rw [ite_eq_left hempty, ite_eq_left hempty]
     cases receiveSpec with
     | none =>
         rw [compile_ok_yields_receiveEntrypoint_none model selectors ir
@@ -3146,7 +3146,7 @@ theorem compile_preserves_special_entrypoints_on_selector_miss_stmtSafety
           tx initialWorld hcompile htxNormalized hcalldataSizeFits
         rw [hirEp]
         exact hmatch
-  · rw [if_neg hempty, if_neg hempty]
+  · rw [ite_eq_right hempty, ite_eq_right hempty]
     exact compile_preserves_fallback_dispatch_stmtSafety model selectors ir fallbackSpec
       helperFuel hnormalized hnoEvents hnoErrors hnoAdtTypes hnoInternal hpickFallback
       hFallbackSupported hFallbackSafety tx initialWorld hcompile htxNormalized hcalldataSizeFits
@@ -3206,7 +3206,7 @@ theorem compile_preserves_special_entrypoints_on_selector_miss
         (FunctionBody.initialIRStateForTx model tx initialWorld)) := by
   unfold interpretSpecialEntrypointsOnMiss execIRSpecialEntrypointsOnMiss
   by_cases hempty : tx.args.isEmpty = true
-  · rw [if_pos hempty, if_pos hempty]
+  · rw [ite_eq_left hempty, ite_eq_left hempty]
     cases receiveSpec with
     | none =>
         rw [compile_ok_yields_receiveEntrypoint_none model selectors ir
@@ -3221,7 +3221,7 @@ theorem compile_preserves_special_entrypoints_on_selector_miss
           tx initialWorld hcompile htxNormalized hcalldataSizeFits
         rw [hirEp]
         exact hmatch
-  · rw [if_neg hempty, if_neg hempty]
+  · rw [ite_eq_right hempty, ite_eq_right hempty]
     exact compile_preserves_fallback_dispatch model selectors ir fallbackSpec
       helperFuel hnormalized hnoEvents hnoErrors hnoAdtTypes hnoInternal hpickFallback
       hFallbackSupported hsafety tx initialWorld hcompile htxNormalized hcalldataSizeFits

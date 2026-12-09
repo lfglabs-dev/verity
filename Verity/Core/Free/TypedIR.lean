@@ -80,8 +80,10 @@ structure TBlock where
   body : List TStmt
   deriving Repr
 
-/-- Runtime interpretation of type-level typed IR tags. -/
-def Ty.denote : Ty → Type
+/-- Runtime interpretation of type-level typed IR tags. Reducible so that `TVars.get`/`TVars.set` terms whose values are stated at the
+concrete runtime type (e.g. `Uint256`) stay type-correct at instance transparency,
+which Lean 4.36's `simp`/`rw` require to match `TVars.get_set_same`. -/
+@[reducible] def Ty.denote : Ty → Type
   | .uint256 => Verity.Core.Uint256
   | .address => Verity.Core.Address
   | .bool => Bool

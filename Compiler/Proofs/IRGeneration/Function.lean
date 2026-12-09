@@ -2658,7 +2658,7 @@ private theorem compileStmtList_legacyCompatible_of_interface
           Except.ok compiledIR →
       LegacyCompatibleExternalStmtList compiledIR
   | _, [], _, _, hcompile => by
-      try unfold CompilationModel.compileStmtList at hcompile
+      unfold CompilationModel.compileStmtList at hcompile
       unfold CompilationModel.compileStmtListWithFork at hcompile
       cases hcompile
       exact .nil
@@ -3168,9 +3168,9 @@ private theorem compileSetMappingChain_legacyCompatible
                       (match findFieldWithResolvedSlot fields fieldName with
                         | some (f, _) => if f.isTransient then "tstore" else "sstore"
                         | none => "sstore")
-                      valueExpr keyExprs.zipIdx (slot :: slot' :: rest) using 1 <;>
-                    simp only [List.map, List.cons_append, List.append_assoc,
-                      List.nil_append, Nat.toString_eq_repr] <;> rfl
+                      valueExpr keyExprs.zipIdx (slot :: slot' :: rest) using 1
+                  simp only [List.map, List.cons_append, List.append_assoc,
+                    List.nil_append, Nat.toString_eq_repr]; rfl
 
 /-- Singleton `setMapping` heads compile to ordinary legacy-compatible Yul. -/
 theorem stmtList_setMappingSingle_compiledLegacyCompatible
@@ -3739,7 +3739,7 @@ private theorem compileStmtList_scalar_events_callsDisjoint
         scope [] stmts = Except.ok compiledIR →
       YulStmtListCallsDisjointFromInternalTable runtimeContract compiledIR
   | _, [], _, _, _, _, hcompile => by
-      try unfold CompilationModel.compileStmtList at hcompile
+      unfold CompilationModel.compileStmtList at hcompile
       unfold CompilationModel.compileStmtListWithFork at hcompile
       cases hcompile
       exact .nil
@@ -4009,9 +4009,9 @@ private theorem constructorModeEq_externalCall {fields : List Field}
   | [base, exponent], ih, hcore, hcall, hraw =>
       by_cases hname : name = builtinExpName
       · subst hname
-        simp only [exprTouchesUnsupportedCoreSurface, beq_self_eq_true, if_true,
+        simp only [exprTouchesUnsupportedCoreSurface, beq_self_eq_true, ite_true,
           Bool.or_eq_false_iff] at hcore
-        simp only [exprTouchesUnsupportedCallSurface, beq_self_eq_true, if_true,
+        simp only [exprTouchesUnsupportedCallSurface, beq_self_eq_true, ite_true,
           Bool.or_eq_false_iff] at hcall
         simp only [exprTouchesUnsupportedConstructorRawCalldataSurface,
           exprListTouchesUnsupportedConstructorRawCalldataSurface, Bool.or_false,
@@ -4101,7 +4101,7 @@ private theorem compileRequireFailCond_constructor_mode_eq
     compileRequireFailCondWithInternals fields .memory [] cond =
       compileRequireFailCondWithInternals fields .calldata [] cond := by
   cases cond <;>
-    try simp_all [compileRequireFailCondWithInternals,
+    simp_all [compileRequireFailCondWithInternals,
       compileExpr_constructor_mode_eq]
   · simp only [exprTouchesUnsupportedCoreSurface, Bool.or_eq_false_iff] at hcoreClosed
     simp only [exprTouchesUnsupportedCallSurface, Bool.or_eq_false_iff] at hcallClosed
@@ -4148,11 +4148,9 @@ private theorem compileStmt_constructor_mode_eq
             compileExpr_constructor_mode_eq, compileStmtList_constructor_mode_eq',
             compileExprWithInternals]
     | _ =>
-        try simp [stmtTouchesUnsupportedEffectSurface] at heffectsClosed
-        try simp [stmtTouchesUnsupportedCoreSurface] at hcoreClosed
-        try simp [stmtTouchesUnsupportedCallSurface] at hcallClosed
-        try simp [stmtTouchesUnsupportedConstructorRawCalldataSurface] at hrawClosed
-        try simp_all [compileStmtWithFork,
+        simp_all [stmtTouchesUnsupportedEffectSurface, stmtTouchesUnsupportedCoreSurface,
+          stmtTouchesUnsupportedCallSurface, stmtTouchesUnsupportedConstructorRawCalldataSurface,
+          compileStmtWithFork,
           FunctionBody.compileStmtListWithFork_cancun_eq_compileStmtList,
           compileSetStorage, compileStorageArrayPush,
           compileSetStorageArrayElement, compileSetMapping2, compileSetMapping2Word,
@@ -4375,13 +4373,13 @@ private theorem constructorArgAliasValue?_lt_evmModulus
   · have hraw :
         Option.map SourceSemantics.wordNormalize rawArgs[headWord]? = some value := by
       rw [hdyn] at hvalue
-      simp only [if_true] at hvalue
+      simp only [ite_true] at hvalue
       exact hvalue
     exact constructorArgAliasRawValue_lt_evmModulus hraw
   · have hdynFalse : isDynamicParamType paramTy = false := by
       cases h : isDynamicParamType paramTy <;> simp [h] at hdyn ⊢
     rw [hdynFalse] at hvalue
-    simp only [Bool.false_eq_true, if_false] at hvalue
+    simp only [Bool.false_eq_true, ite_false] at hvalue
     cases paramTy <;>
       first
       | exact constructorArgAliasLookupValue_lt_evmModulus hbounded hvalue
@@ -5405,11 +5403,11 @@ theorem supported_special_entrypoint_correct_stmtSafety
   unfold interpretSpecialEntrypointWithHelpers execIREntrypoint
   rw [hpayable]
   by_cases hguard : (!ep.isPayable && tx.msgValue % Compiler.Constants.evmModulus != 0) = true
-  · rw [if_pos hguard, if_pos hguard]
+  · rw [ite_eq_left hguard, ite_eq_left hguard]
     simp [FunctionBody.sourceResultMatchesIRResult, SourceSemantics.revertedResult,
       FunctionBody.initialIRStateForTx, FunctionBody.encodeStorage_withTransactionContext,
       FunctionBody.encodeEvents_withTransactionContext]
-  · rw [if_neg hguard, if_neg hguard]
+  · rw [ite_eq_right hguard, ite_eq_right hguard]
     exact supported_special_entrypoint_body_correct_stmtSafety model ep helperFuel hnormalized
       hnoEvents hnoErrors hnoAdtTypes hSupported hnoConflict hsafety irEp tx initialWorld
       hcompile htxNormalized hcalldataSizeFits
@@ -5440,11 +5438,11 @@ theorem supported_special_entrypoint_correct
   unfold interpretSpecialEntrypointWithHelpers execIREntrypoint
   rw [hpayable]
   by_cases hguard : (!ep.isPayable && tx.msgValue % Compiler.Constants.evmModulus != 0) = true
-  · rw [if_pos hguard, if_pos hguard]
+  · rw [ite_eq_left hguard, ite_eq_left hguard]
     simp [FunctionBody.sourceResultMatchesIRResult, SourceSemantics.revertedResult,
       FunctionBody.initialIRStateForTx, FunctionBody.encodeStorage_withTransactionContext,
       FunctionBody.encodeEvents_withTransactionContext]
-  · rw [if_neg hguard, if_neg hguard]
+  · rw [ite_eq_right hguard, ite_eq_right hguard]
     exact supported_special_entrypoint_body_correct model ep helperFuel hnormalized
       hnoEvents hnoErrors hnoAdtTypes hSupported hnoConflict hsafety irEp tx initialWorld
       hcompile htxNormalized hcalldataSizeFits

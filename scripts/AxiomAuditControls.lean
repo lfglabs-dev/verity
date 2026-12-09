@@ -86,6 +86,22 @@ def nativeAndAttrs : CommandElabM Unit := do
       && (Lean.Compiler.CSimp.ext.getState env).thmNames.contains
         `UnionAxiomsFixture.NativeAndAttrs.pureInc_eq_fastInc do
     throwError "control: CSimp failed to detect @[csimp]"
+  -- The core-generated `ctorIdx` override is exempt; a project-supplied `ctorIdx._impl` is not.
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.GenuineTag.ctorIdx).isEmpty do
+    throwError "control: core-generated GenuineTag.ctorIdx override was reported"
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.SpoofTag.ctorIdx).contains "@[implemented_by]" do
+    throwError "control: spoofed SpoofTag.ctorIdx._impl override was not reported"
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.PropSpoof.ctorIdx).contains "@[implemented_by]" do
+    throwError "control: hand-written PropSpoof.ctorIdx override was not reported"
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.ConstMajor.ctorIdx).contains "@[implemented_by]" do
+    throwError "control: constant-major ConstMajor.ctorIdx override was not reported"
+  unless (projectCompilerOverrideTags env
+      `UnionAxiomsFixture.NativeAndAttrs.ChainedTag.ctorIdx).contains "@[implemented_by]" do
+    throwError "control: ChainedTag.ctorIdx with an override chained onto _impl was not reported"
   -- Reverse-reachability equivalence against `walk` on every fixture constant (cycles included).
   let allRoots := (moduleRootsOf env #[
     `UnionAxiomsFixture.Good,

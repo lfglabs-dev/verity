@@ -27,7 +27,7 @@ theorem pickFreshName_startsWith (base : String) (usedNames : List String) :
     (pickFreshName base usedNames).startsWith base = true := by
   unfold pickFreshName
   by_cases h : usedNames.contains base
-  · simp only [h, Bool.not_true, Bool.false_eq_true, if_false]
+  · simp only [h, Bool.not_true, Bool.false_eq_true, ite_false]
     rw [String.startsWith_string_iff]
     exact ⟨_, by simp [String.toList_append, List.append_assoc]; rfl⟩
   · have hnot : base ∉ usedNames := by simpa using h

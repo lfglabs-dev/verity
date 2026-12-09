@@ -82,7 +82,7 @@ theorem returndatacopyMemory_at_index
     returndatacopyMemory returndata dst src size mem (dst + i * 32) =
       returndataloadWord returndata (src + i * 32) := by
   simp only [returndatacopyMemory]
-  rw [if_pos (returndatacopyWritesAt_of_index dst size i hi)]
+  rw [ite_eq_left (returndatacopyWritesAt_of_index dst size i hi)]
   congr 1
   omega
 
@@ -101,7 +101,7 @@ theorem returndatacopyMemoryPadded_at_index
       returndataloadWord returndata (src + i * 32) := by
   simp only [returndatacopyMemoryPadded,
     show ¬(size % 32 ≠ 0 ∧ dst + i * 32 = dst + size / 32 * 32) from by omega,
-    if_false]
+    ite_false]
   exact returndatacopyMemory_at_index returndata dst src size mem i hi
 
 theorem returndatacopyMemoryPadded_at_ceil
@@ -133,7 +133,7 @@ theorem returndatacopyMemoryPadded_outside
     (hceil : size % 32 = 0 ∨ offset ≠ dst + (size / 32) * 32) :
     returndatacopyMemoryPadded returndata dst src size mem offset = mem offset := by
   simp only [returndatacopyMemoryPadded]
-  rw [if_neg (by rcases hceil with h | h <;> simp_all)]
+  rw [ite_eq_right (by rcases hceil with h | h <;> simp_all)]
   exact returndatacopyMemory_outside returndata dst src size mem offset hbase
 
 /-- The zero-extent copy leaves memory untouched: it writes nothing whatever

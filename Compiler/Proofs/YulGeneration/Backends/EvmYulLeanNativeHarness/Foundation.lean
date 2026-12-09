@@ -3036,8 +3036,7 @@ theorem state_getElem_setStore_ok_left
     (((EvmYul.Yul.State.Ok shared ∅) : EvmYul.Yul.State).setStore
       (EvmYul.Yul.State.Ok shared' store))[name]! =
       (EvmYul.Yul.State.Ok shared' store)[name]! := by
-  simp [EvmYul.Yul.State.setStore, GetElem?.getElem!, decidableGetElem?,
-    GetElem.getElem, EvmYul.Yul.State.store, EvmYul.Yul.State.lookup!]
+  rfl
 
 theorem state_getElem_setStore_ok
     (shared shared' : EvmYul.SharedState .Yul)
@@ -3046,8 +3045,7 @@ theorem state_getElem_setStore_ok
     (((EvmYul.Yul.State.Ok shared store) : EvmYul.Yul.State).setStore
       (EvmYul.Yul.State.Ok shared' store'))[name]! =
       (EvmYul.Yul.State.Ok shared' store')[name]! := by
-  simp [EvmYul.Yul.State.setStore, GetElem?.getElem!, decidableGetElem?,
-    GetElem.getElem, EvmYul.Yul.State.store, EvmYul.Yul.State.lookup!]
+  rfl
 
 theorem NativePrimCallPreservesWord_calldatasize
     (name : EvmYul.Identifier)

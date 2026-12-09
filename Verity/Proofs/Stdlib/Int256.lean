@@ -363,7 +363,7 @@ private lemma tmod_eq_sign_natAbs (x y : Int) (hy : y ≠ 0) :
   cases x with
   | ofNat n =>
     have hn : ¬ Int.ofNat n < 0 := by simp
-    rw [if_neg hn]
+    rw [ite_eq_right hn]
     cases y with
     | ofNat m =>
       simp [Int.tmod, Int.natAbs_natCast]
@@ -371,7 +371,7 @@ private lemma tmod_eq_sign_natAbs (x y : Int) (hy : y ≠ 0) :
       simp [Int.tmod, Int.natAbs]
   | negSucc n =>
     have hn : Int.negSucc n < 0 := by simp
-    rw [if_pos hn]
+    rw [ite_eq_left hn]
     cases y with
     | ofNat m =>
       simp [Int.tmod, Int.natAbs]

@@ -207,7 +207,7 @@ def locate_declaration(path: Path, name: str) -> tuple[int, int]:
 def detect_toolchain_tag(repo_root: Path = ROOT) -> str:
     toolchain_file = repo_root / "lean-toolchain"
     if not toolchain_file.exists():
-        return "v4.31.0"
+        return "v4.36.0"
     raw = toolchain_file.read_text(encoding="utf-8").strip()
     version = raw.split(":")[-1].strip()
     if not version.startswith("v"):

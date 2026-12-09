@@ -130,7 +130,7 @@ def hasPush11CopyReturnPrefix (code : List Byte) : Bool :=
 theorem expandedLength_ge (endOffset : Nat) : endOffset ≤ expandedLength endOffset := by
   by_cases h : endOffset = 0
   · simp [expandedLength, h]
-  · simp only [expandedLength, h, if_false]
+  · simp only [expandedLength, h, ite_false]
     omega
 
 /-- A copied byte is readable inside expanded memory, not merely in its
@@ -141,11 +141,11 @@ theorem copyFrom_readByte_at (memory : Memory) (source : Nat → Byte)
       source (sourceOffset + index) := by
   have hn : size ≠ 0 := by have := index.isLt; omega
   have he : destOffset + size ≤ (memory.copyFrom source destOffset sourceOffset size).size := by
-    simp only [Memory.copyFrom, if_neg hn, Memory.expand]
+    simp only [Memory.copyFrom, ite_eq_right hn, Memory.expand]
     exact Nat.le_trans (expandedLength_ge _) (Nat.le_max_right _ _)
   have hi : destOffset + index.val < (memory.copyFrom source destOffset sourceOffset size).size :=
     Nat.lt_of_lt_of_le (Nat.add_lt_add_left index.isLt _) he
-  rw [Memory.readByte, if_pos hi]
+  rw [Memory.readByte, ite_eq_left hi]
   exact Memory.copyFrom_at memory source destOffset sourceOffset size index
 
 /-- Byte-level frame lemma: a copy preserves every read outside its destination. -/
@@ -158,19 +158,19 @@ theorem copyFrom_readByte_outside (memory : Memory) (source : Nat → Byte)
     rfl
   have ho : ¬(destOffset ≤ address ∧ address < destOffset + size) := by omega
   have hg : memory.size ≤ (memory.copyFrom source destOffset sourceOffset size).size := by
-    simp only [Memory.copyFrom, if_neg hn, Memory.expand]
+    simp only [Memory.copyFrom, ite_eq_right hn, Memory.expand]
     exact Nat.le_max_left _ _
   by_cases hi : address < (memory.copyFrom source destOffset sourceOffset size).size
-  · rw [Memory.readByte, if_pos hi]
-    simp only [Memory.copyFrom, if_neg hn, dif_neg ho]
+  · rw [Memory.readByte, ite_eq_left hi]
+    simp only [Memory.copyFrom, ite_eq_right hn, dite_eq_right ho]
   · have hOld : ¬ address < memory.size := by omega
-    rw [Memory.readByte, if_neg hi, Memory.readByte, if_neg hOld]
+    rw [Memory.readByte, ite_eq_right hi, Memory.readByte, ite_eq_right hOld]
 
 theorem codeCopy_readByte_at (memory : Memory) (code : List Byte)
     (dest source size : Nat) (index : Fin size) :
     (codeCopy memory code dest source size).readByte (dest + index) = listByte code (source + index) := by
   have hn : size ≠ 0 := by have := index.isLt; omega
-  simp only [codeCopy, hn, if_false]
+  simp only [codeCopy, hn, ite_false]
   exact copyFrom_readByte_at memory (listByte code) dest source size index
 
 theorem codeCopy_readByte_outside (memory : Memory) (code : List Byte)
@@ -178,7 +178,7 @@ theorem codeCopy_readByte_outside (memory : Memory) (code : List Byte)
     (codeCopy memory code dest source size).readByte address = memory.readByte address := by
   by_cases hn : size = 0
   · simp [codeCopy, hn]
-  · simp only [codeCopy, hn, if_false]
+  · simp only [codeCopy, hn, ite_false]
     exact copyFrom_readByte_outside memory (listByte code) dest source size address outside
 
 /-- Symbolic subtraction avoids reducing a whole generated model in the kernel. -/
@@ -188,7 +188,7 @@ theorem prefix_sub_length (size : Nat) (fits : 11 + size < Uint256.modulus) :
   change Uint256.sub (Uint256.ofNat (11 + size)) (Uint256.ofNat 11) = Uint256.ofNat size
   unfold Uint256.sub
   simp only [Uint256.val_ofNat, Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt h11]
-  rw [if_pos (by omega)]
+  rw [ite_eq_left (by omega)]
   congr 1
   omega
 

@@ -106,7 +106,7 @@ These are directly needed by Ledger sum proofs (#65).
 theorem insert_of_not_mem [DecidableEq α] (a : α) (s : FiniteSet α) (h : a ∉ s.elements) :
     (s.insert a).elements = a :: s.elements := by
   unfold insert
-  simp [dif_neg h]
+  simp [dite_eq_right h]
 
 /-- Membership in insert: either the new element or an existing one -/
 theorem mem_elements_insert [DecidableEq α] (a b : α) (s : FiniteSet α) :

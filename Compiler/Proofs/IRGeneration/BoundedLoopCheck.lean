@@ -57,7 +57,7 @@ theorem applyYulLogCall?_vars (state next : IRState) (func : String)
     next.vars = state.vars := by
   unfold applyYulLogCall? at h
   repeat' split at h
-  all_goals ((cases h) <;> rfl)
+  all_goals first | (cases h; done) | (cases h; rfl)
 
 /-- Expression statements never touch variables: every branch of the
 interpreter's `exprStmt` case updates storage, memory, transient storage,
@@ -146,9 +146,9 @@ private theorem execIRStmt_if_getVar (cond : YulExpr) (body : List YulStmt)
       | some c =>
           simp only []
           by_cases hc : c ≠ 0
-          · rw [if_pos hc]
+          · rw [ite_eq_left hc]
             exact ih fuel state
-          · rw [if_neg hc]
+          · rw [ite_eq_right hc]
             rfl
 
 /-- `block` step of `getVar v` preservation, given preservation by the body. -/
@@ -271,7 +271,7 @@ termination_by s _ _ _ _ => sizeOf s
 decreasing_by
   all_goals simp_wf
   all_goals try (have h1 := List.sizeOf_lt_of_mem hmem; simp at h1 ⊢; omega)
-  all_goals (try simp [*, Option.some.sizeOf_spec]); omega
+  simp [*, Option.some.sizeOf_spec]; omega
 
 /-- List soundness. -/
 theorem execIRStmts_getVar_of_checked :
@@ -289,7 +289,7 @@ theorem execIRStmts_getVar_of_checked :
 termination_by xs _ _ _ _ => sizeOf xs
 decreasing_by
   all_goals simp_wf
-  all_goals omega
+  omega
 
 end
 

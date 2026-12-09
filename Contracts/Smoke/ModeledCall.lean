@@ -241,8 +241,7 @@ theorem record_executes_modeled_callee_get :
       ModeledCallee.get (s.enterHop s.thisAddress addrB) =
         ContractResult.success (s.storageWords (.contractSlot addrB.toNat 0))
           (s.enterHop s.thisAddress addrB) := by
-    simp [ModeledCallee.get, Bind.bind, Verity.bind, Pure.pure, Verity.pure,
-      getStorage, modeled_callee_value_slot, ContractState.enterHop_readSlot]
+    simp [ModeledCallee.get, getStorage, modeled_callee_value_slot, ContractState.enterHop_readSlot]
   simp [Bind.bind, Verity.bind]
   rw [Contract.hopCallView_of_ne addrB ModeledCallee.get s hneq]
   simp [hget, setStorage, ModeledCaller.last, Pure.pure, Verity.pure,

@@ -51,7 +51,7 @@ theorem execForEachWhileLoop_eq_execForEachLoop_of_guard_const
   | _, _, 0 => rfl
   | state, index, remaining + 1 => by
       rw [execForEachWhileLoop_succ, execForEachLoop_succ]
-      simp only [if_neg hg]
+      simp only [ite_eq_right hg]
       cases runBody
           { state with bindings := bindValue state.bindings varName (wordNormalize index) } with
       | «continue» next =>
@@ -195,11 +195,11 @@ theorem execForEachLoop_eq_execForEachWhileLoop
           by_cases h0 : gv = 0
           · subst h0
             dsimp only
-            rw [if_pos rfl]
+            rw [ite_eq_left rfl]
             exact execForEachLoop_noop_of_guard_zero varName evalGuard runBody hindep hzero
               state index (remaining + 1) hg
           · dsimp only
-            rw [if_neg h0, execForEachLoop_succ]
+            rw [ite_eq_right h0, execForEachLoop_succ]
             exact execForEachLoop_eq_execForEachWhileLoop_step varName evalGuard runBody
               state index remaining
               (execForEachLoop_eq_execForEachWhileLoop varName evalGuard runBody htotal hindep

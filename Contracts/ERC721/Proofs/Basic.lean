@@ -48,7 +48,7 @@ theorem constructor_meets_spec (s : ContractState) (initialOwner : Address) :
 /-- `balanceOf` returns balances slot 3 at address `addr`. -/
 theorem balanceOf_meets_spec (s : ContractState) (addr : Address) :
     balanceOf_spec addr ((Contracts.ERC721.balanceOf addr).runValue s) s := by
-  simp [balanceOf_spec, Contracts.ERC721.balanceOf, getMapping, Contract.runValue, Verity.bind, Bind.bind, Pure.pure]
+  simp [balanceOf_spec, Contracts.ERC721.balanceOf, getMapping, Contract.runValue]
   exact (Verity.Proofs.Stdlib.Automation.getMapping_runValue
       Contracts.ERC721.balances addr s)
 
@@ -67,8 +67,7 @@ theorem getApproved_meets_spec (s : ContractState) (tokenId : Uint256) :
   cases h_owner : (s.storageMapUint 4 tokenId != 0) <;>
     simp [getApproved_spec, Contracts.ERC721.getApproved, Contract.run, Verity.bind, Bind.bind,
       getMappingUint, getMappingUintAddr, Contracts.ERC721.owners, Contracts.ERC721.tokenApprovals,
-      Verity.wordToAddress, Pure.pure, Verity.pure,
-      require, h_owner, ContractState.readMapUint]
+      Verity.wordToAddress, require, h_owner, ContractState.readMapUint]
 
 /-- `isApprovedForAll` checks nonzero operator-approval flag in slot 6. -/
 theorem isApprovedForAll_meets_spec (s : ContractState) (ownerAddr operator : Address) :

@@ -1,7 +1,7 @@
 # Verity public Lake artifact cache (Cloudflare R2 via https://verity.lfg.rs).
 #
 # Usage (unauthenticated public HTTPS reads; no credentials required):
-#   LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.31.0 --mappings-only
+#   LAKE_CONFIG=./lake-cache.toml lake cache get --scope=lfglabs-dev/verity/v4.36.0 --mappings-only
 #
 # Lake's built-in `reservoir` service remains registered for Mathlib/dependencies:
 #   lake cache get --mappings-only

@@ -66,7 +66,7 @@ theorem abiCopyPrefix_zero (initial : Nat → Verity.Core.Uint256)
     AbiCopyPrefix initial initial bytes destination 0 := by
   intro address
   simp only [Nat.add_zero]
-  rw [if_neg (by omega)]
+  rw [ite_eq_right (by omega)]
 
 theorem abiCopyPrefix_step (initial memory : Nat → Verity.Core.Uint256)
     (bytes : Nat → Nat) (destination count : Nat)
@@ -76,12 +76,12 @@ theorem abiCopyPrefix_step (initial memory : Nat → Verity.Core.Uint256)
     AbiCopyPrefix initial (abiInsertByte memory (destination + count) (bytes count))
       bytes destination (count + 1) := by
   have empty : abiMemoryByte memory (destination + count) = 0 := by
-    rw [copied, if_neg (by omega)]
+    rw [copied, ite_eq_right (by omega)]
     exact zero
   intro address
   by_cases current : address = destination + count
   · subst address
-    rw [abiInsertByte_read memory _ _ empty bounded, if_pos (by omega)]
+    rw [abiInsertByte_read memory _ _ empty bounded, ite_eq_left (by omega)]
     simp
   · rw [abiInsertByte_frame memory _ _ address empty bounded current, copied]
     have same : (destination ≤ address ∧ address < destination + count) ↔

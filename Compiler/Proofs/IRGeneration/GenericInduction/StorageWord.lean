@@ -325,7 +325,7 @@ private theorem runtimeStateMatchesIR_writeStorageWordSlot
   funext query
   by_cases hEq : query = IRStorageSlot.ofNat targetSlot
   · subst hEq
-    simp only [Compiler.Proofs.abstractStoreStorageOrMapping_eq, if_true]
+    simp only [Compiler.Proofs.abstractStoreStorageOrMapping_eq, ite_true]
     exact encodeStorageAt_writeStorageWordSlot_target htarget htargetEq hvalue
   · change (if query = IRStorageSlot.ofNat targetSlot then IRStorageWord.ofNat value
           else state.storage query) =
@@ -333,7 +333,7 @@ private theorem runtimeStateMatchesIR_writeStorageWordSlot
           (SourceSemantics.encodeStorageAt fields
             (SourceSemantics.writeStorageWordSlots runtime.world [slot] wordOffset value)
             query.toNat)
-    rw [if_neg hEq]
+    rw [ite_eq_right hEq]
     rw [hstorage]
     exact congrArg IRStorageWord.ofNat
       (encodeStorageAt_writeStorageWordSlot_other

@@ -278,19 +278,16 @@ def yulStmtWriteNames : YulStmt → List String
   | .funcDef _ params rets body =>
       params ++ rets ++ yulStmtsWriteNames body
 termination_by stmt => sizeOf stmt
-decreasing_by all_goals simp_wf; all_goals omega
 
 def yulStmtsWriteNames : List YulStmt → List String
   | [] => []
   | stmt :: rest => yulStmtWriteNames stmt ++ yulStmtsWriteNames rest
 termination_by stmts => sizeOf stmts
-decreasing_by all_goals simp_wf; all_goals omega
 
 def yulSwitchCasesWriteNames : List (Nat × List YulStmt) → List String
   | [] => []
   | (_, body) :: rest => yulStmtsWriteNames body ++ yulSwitchCasesWriteNames rest
 termination_by cases => sizeOf cases
-decreasing_by all_goals simp_wf; all_goals omega
 end
 
 def collectNativeStmtWriteNames
@@ -310,13 +307,11 @@ def nativeStmtWriteNames : EvmYul.Yul.Ast.Stmt → List String
   | .For _ post body => nativeStmtsWriteNames post ++ nativeStmtsWriteNames body
   | .If _ body => nativeStmtsWriteNames body
 termination_by stmt => sizeOf stmt
-decreasing_by all_goals simp_wf; all_goals omega
 
 def nativeStmtsWriteNames : List EvmYul.Yul.Ast.Stmt → List String
   | [] => []
   | stmt :: rest => nativeStmtWriteNames stmt ++ nativeStmtsWriteNames rest
 termination_by stmts => sizeOf stmts
-decreasing_by all_goals simp_wf; all_goals omega
 
 def nativeSwitchCasesWriteNames :
     List (EvmYul.Yul.Ast.Literal × List EvmYul.Yul.Ast.Stmt) → List String
@@ -324,7 +319,6 @@ def nativeSwitchCasesWriteNames :
   | (_, body) :: rest =>
       nativeStmtsWriteNames body ++ nativeSwitchCasesWriteNames rest
 termination_by cases => sizeOf cases
-decreasing_by all_goals simp_wf; all_goals omega
 end
 
 def nativeSwitchDiscrTempName (switchId : Nat) : String :=
@@ -440,7 +434,6 @@ def lowerStmtsNativeWithSwitchIds
         lowerStmtsNativeWithSwitchIds reservedNames nextSwitchId rest
       pure (stmts' ++ rest', nextSwitchId)
 termination_by stmts => sizeOf stmts
-decreasing_by all_goals simp_wf; all_goals omega
 
 def lowerSwitchCasesNativeWithSwitchIds
     (reservedNames : List String)
@@ -455,7 +448,6 @@ def lowerSwitchCasesNativeWithSwitchIds
         lowerSwitchCasesNativeWithSwitchIds reservedNames nextSwitchId rest
       pure ((tag, block') :: rest', nextSwitchId)
 termination_by cases => sizeOf cases
-decreasing_by all_goals simp_wf; all_goals omega
 
 def lowerStmtGroupNativeWithSwitchIds
     (reservedNames : List String)
@@ -497,7 +489,6 @@ def lowerStmtGroupNativeWithSwitchIds
   | .funcDef name _ _ _ =>
       throw s!"native EVMYulLean statement lowering cannot inline function definition '{name}'; use lowerRuntimeContractNative"
 termination_by stmt => sizeOf stmt
-decreasing_by all_goals simp_wf; all_goals omega
 end
 
 def lowerStmtsNative :

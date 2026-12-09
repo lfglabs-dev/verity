@@ -12,7 +12,7 @@ theorem chunk_length_le :
       simp at member
   | byte :: rest, chunk, member => by
       unfold chunkBytes32 at member
-      simp only [List.isEmpty_cons, Bool.false_eq_true, if_false, List.mem_cons] at member
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, List.mem_cons] at member
       rcases member with head | tail
       · subst chunk
         exact List.length_take_le 32 (byte :: rest)
@@ -27,7 +27,7 @@ theorem chunks_flatten (bytes : List UInt8) : (chunkBytes32 bytes).flatten = byt
   | nil => simp [chunkBytes32]
   | cons byte rest =>
       rw [chunkBytes32]
-      simp only [List.isEmpty_cons, Bool.false_eq_true, if_false, List.flatten_cons]
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, List.flatten_cons]
       rw [chunks_flatten ((byte :: rest).drop 32)]
       exact List.take_append_drop 32 (byte :: rest)
 termination_by bytes.length

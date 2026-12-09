@@ -152,7 +152,7 @@ private def unaryIRWitness
   value = ir ∧ finalState = state
 
 /-- Executable, inhabited binary Meta-Spec 8 model. -/
-def binaryBuiltinHelperMetaSpecWitness :
+theorem binaryBuiltinHelperMetaSpecWitness :
     BinaryBuiltinHelperMetaSpec BinaryWordBuiltin Bool Bool Bool Bool Bool
       binaryCompileWitness binarySourceWitness binaryIRWitness (· = ·) where
   sound hcompile hsource hstate hir := by
@@ -160,7 +160,7 @@ def binaryBuiltinHelperMetaSpecWitness :
     exact hstate
 
 /-- Executable, inhabited unary Meta-Spec 8 model. -/
-def unaryBuiltinHelperMetaSpecWitness :
+theorem unaryBuiltinHelperMetaSpecWitness :
     UnaryBuiltinHelperMetaSpec UnaryWordBuiltin Bool Bool Bool Bool Bool
       unaryCompileWitness unarySourceWitness unaryIRWitness (· = ·) where
   sound hcompile hsource hstate hir := by

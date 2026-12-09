@@ -6,7 +6,7 @@ open Compiler.ABI.Frame
 open Compiler.CompilationModel
 open Compiler.Yul
 
-private def assert (label : String) (ok : Bool) : IO Unit := do
+private def expectTrue (label : String) (ok : Bool) : IO Unit := do
   if !ok then
     throw (IO.userError s!"frame test failed: {label}")
   IO.println s!"ok: {label}"
@@ -52,46 +52,46 @@ private def hasExtcodecopy : List YulStmt → Bool :=
 
 #eval! do
   let takeLayout := layout takeFields
-  assert "nested struct supported" (supportsNestedStructs takeLayout)
-  assert "dynamic bytes/arrays force pointer mode" (takeLayout.mode == FramePassMode.pointer)
-  assert "Take frame passes pointer pair"
+  expectTrue "nested struct supported" (supportsNestedStructs takeLayout)
+  expectTrue "dynamic bytes/arrays force pointer mode" (takeLayout.mode == FramePassMode.pointer)
+  expectTrue "Take frame passes pointer pair"
     ((loweredArgs "take" takeLayout).toOption.any (fun (args : List YulExpr) => args.length == 2))
-  assert "dynamic tail contributes to pointer payload size" (frameSizeBytes takeLayout == 320)
-  assert "dynamic tail contributes to allocated words" (frameAllocBytes takeLayout == 320)
-  assert "dynamic tail size is padded to full ABI words"
+  expectTrue "dynamic tail contributes to pointer payload size" (frameSizeBytes takeLayout == 320)
+  expectTrue "dynamic tail contributes to allocated words" (frameAllocBytes takeLayout == 320)
+  expectTrue "dynamic tail size is padded to full ABI words"
     (frameSizeBytes (layout unpaddedDynamicFields) == 128)
-  assert "dynamic calldata frames are not lowered with static tail sizes"
+  expectTrue "dynamic calldata frames are not lowered with static tail sizes"
     (!layoutSourcesSupported takeLayout)
   let srcLayout := layout sourceFields
-  assert "calldata/memory/code/storage sources supported" (layoutSourcesSupported srcLayout)
-  assert "dynamic storage tails are rejected"
+  expectTrue "calldata/memory/code/storage sources supported" (layoutSourcesSupported srcLayout)
+  expectTrue "dynamic storage tails are rejected"
     (!layoutSourcesSupported (layout dynamicStorageFields))
-  assert "dynamic memory tails are rejected until runtime-sized ABI frames exist"
+  expectTrue "dynamic memory tails are rejected until runtime-sized ABI frames exist"
     (!layoutSourcesSupported (layout dynamicMemoryFields))
-  assert "runtime-sized dynamic memory layout records caller-provided size"
+  expectTrue "runtime-sized dynamic memory layout records caller-provided size"
     (frameSizeExpr runtimeDynamicMemoryLayout == YulExpr.ident "payloadSize")
-  assert "runtime-sized dynamic memory layout is source-supported for CodeData-style copies"
+  expectTrue "runtime-sized dynamic memory layout is source-supported for CodeData-style copies"
     (layoutRuntimeSourcesSupported runtimeDynamicMemoryLayout)
-  assert "dynamic source frame is pointer mode" (srcLayout.mode == FramePassMode.pointer)
-  assert "code source spills through extcodecopy"
+  expectTrue "dynamic source frame is pointer mode" (srcLayout.mode == FramePassMode.pointer)
+  expectTrue "code source spills through extcodecopy"
     ((spillPayloadToMemory "src" srcLayout).toOption.any hasExtcodecopy)
   let inlineNames := ((inlineArgs (layout inlineFields)).toOption.getD []).filterMap calldataLoadName?
-  assert "inline source words are indexed per field"
+  expectTrue "inline source words are indexed per field"
     (inlineNames == ["pair", "pair", "amount"])
   let manualCode : FrameLayout := { layout sourceFields with mode := .inlineWords }
-  assert "manual inline code arguments rejected" (inlineArgs manualCode).toOption.isNone
-  assert "manual inline code lowering rejected" (loweredArgs "code" manualCode).toOption.isNone
-  assert "manual inline code materialization rejected"
+  expectTrue "manual inline code arguments rejected" (inlineArgs manualCode).toOption.isNone
+  expectTrue "manual inline code lowering rejected" (loweredArgs "code" manualCode).toOption.isNone
+  expectTrue "manual inline code materialization rejected"
     (materializePayloadToMemory "code" manualCode).toOption.isNone
-  assert "dynamic storage typed spills rejected"
+  expectTrue "dynamic storage typed spills rejected"
     (spillPayloadToMemory "storage" (layout dynamicStorageFields)).toOption.isNone
   let dynamicCode := layout [{ name := "code", ty := .bytes, source := .code }]
-  assert "dynamic code typed spills rejected"
+  expectTrue "dynamic code typed spills rejected"
     (spillPayloadToMemory "code" dynamicCode).toOption.isNone
-  assert "runtime-sized code pre-encoded copy supported"
+  expectTrue "runtime-sized code pre-encoded copy supported"
     (materializeRuntimePayloadToMemoryWithPrefix "code" 0
       { dynamicCode with runtimeSize := some (.ident "size") }).toOption.isSome
-  assert "runtime-sized storage copy rejected"
+  expectTrue "runtime-sized storage copy rejected"
     (materializeRuntimePayloadToMemoryWithPrefix "storage" 0
       { layout dynamicStorageFields with runtimeSize := some (.ident "size") }).toOption.isNone
 

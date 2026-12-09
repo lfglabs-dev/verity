@@ -9302,7 +9302,7 @@ theorem compile_preserves_native_evmYulLean_of_compile_ok_supported_generated_ca
       hcompile htxNormalized hcalldataSizeFits hSelectorRange hSelectorsRange
       hNoWrap hUserBodyResult hEnv
 
-attribute [deprecated nativeGeneratedCallDispatcherResultOf (since := "2026-05-07")]
+attribute [deprecated "use `nativeGeneratedCallDispatcherResultOf`" (since := "2026-05-07")]
   callDispatcherResult_eq_nativeRuntime_supported_local
 
 end Compiler.Proofs.EndToEnd

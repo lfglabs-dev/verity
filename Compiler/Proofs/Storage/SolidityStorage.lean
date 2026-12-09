@@ -187,7 +187,7 @@ theorem yulReadPackedWord_eq_compiledExpr (word : Word) (offset width : Nat)
           [.call "shr" [.lit offset, .call "sload" [.lit 0]],
             .lit (packedMask width)]) := by
     simp only [Compiler.CompilationModel.compileExprWithInternals, hmapping,
-      Bool.false_eq_true, if_false, hfield]
+      Bool.false_eq_true, ite_false, hfield]
     by_cases hlt : width < 256
     · simp [packedReadBridgeField, Compiler.CompilationModel.packedMaskNat,
         Nat.not_le.mpr hlt, packedMask]
@@ -263,9 +263,9 @@ private theorem land_packedMaskNat (x : Nat) (packed : Compiler.CompilationModel
   · have h256 : (2 : Nat) ^ 256 ≤ 2 ^ packed.width := Nat.pow_le_pow_right (by decide) hw
     have heq : Compiler.CompilationModel.uint256Modulus - 1 = 2 ^ 256 - 1 := rfl
     have hand : Nat.land x (2 ^ 256 - 1) = x % 2 ^ 256 := Nat.and_two_pow_sub_one_eq_mod x 256
-    rw [if_pos hw, heq, hand, Nat.mod_eq_of_lt hx,
+    rw [ite_eq_left hw, heq, hand, Nat.mod_eq_of_lt hx,
       Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hx h256)]
-  · rw [if_neg hw]
+  · rw [ite_eq_right hw]
     exact Nat.and_two_pow_sub_one_eq_mod x packed.width
 
 private theorem packedMaskNat_lt (packed : Compiler.CompilationModel.PackedBits) :
@@ -274,8 +274,8 @@ private theorem packedMaskNat_lt (packed : Compiler.CompilationModel.PackedBits)
   have hpos : (0 : Nat) < 2 ^ 256 := by positivity
   unfold Compiler.CompilationModel.packedMaskNat
   by_cases hw : packed.width ≥ 256
-  · rw [if_pos hw, hmod]; omega
-  · rw [if_neg hw]
+  · rw [ite_eq_left hw, hmod]; omega
+  · rw [ite_eq_right hw]
     have hle : (2 : Nat) ^ packed.width ≤ 2 ^ 256 := Nat.pow_le_pow_right (by decide) (by omega)
     have hp : (0 : Nat) < 2 ^ packed.width := by positivity
     omega
@@ -346,7 +346,7 @@ theorem compiledPackedRead_eq_sourceEvalPackedRead (word : Word) (offset width :
     { offset := offset, width := width } hraw hoffset
   rw [← yulReadPackedWord_eq_compiledExpr word offset width hwidth]
   unfold sourceEvalPackedRead
-  rw [if_pos (isSourcePackedRead_bridge offset width), heval, hextract]
+  rw [ite_eq_left (isSourcePackedRead_bridge offset width), heval, hextract]
   have hword : word.toNat % Verity.Core.Uint256.modulus = word.toNat :=
     Nat.mod_eq_of_lt (IRStorageWord.toNat_lt_size word)
   have hsize : (word.toNat / 2 ^ offset) % 2 ^ width < EvmYul.UInt256.size :=
@@ -498,7 +498,7 @@ theorem applyYulSstores_eq_applyStateRewrite (currentContract : ContractId)
         simp [compiledSstoreProgram, hhead.1, hhead.2, compiledSstoreStmts_eq]
       rw [hprog, applyStateRewrite_cons]
       simp only [compiledYulSstores, hhead.1, hhead.2, beq_self_eq_true,
-        Bool.and_self, if_true]
+        Bool.and_self, ite_true]
       exact ih (applyStorageWrite write storage) htail
 
 /-- A storage key whose width makes big-endian decoding injective on the
@@ -552,7 +552,7 @@ theorem runtimeStateMatchesIR_storageProjections_eq
   funext contract slot
   by_cases hcontract : contract = currentContract
   · simp only [irStorageProjection, sourceStorageProjection, canonicalStorageProjection,
-      irStorageView, sourceStorageView, hcontract, if_true]
+      irStorageView, sourceStorageView, hcontract, ite_true]
     rw [hruntime.1]
   · simp [irStorageProjection, sourceStorageProjection, canonicalStorageProjection,
       irStorageView, sourceStorageView, hcontract]
@@ -574,7 +574,7 @@ theorem applyStateRewrite_preserves_canonicalStorageRel
       sourceStorageView fields currentContract runtime := by
     funext contract slot
     by_cases hcontract : contract = currentContract
-    · simp only [irStorageView, sourceStorageView, hcontract, if_true]
+    · simp only [irStorageView, sourceStorageView, hcontract, ite_true]
       rw [hruntime.1]
     · simp [irStorageView, sourceStorageView, hcontract]
   rw [applyYulSstores_eq_applyStateRewrite currentContract diff _ hvalid]

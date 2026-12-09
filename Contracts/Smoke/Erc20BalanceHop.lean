@@ -82,15 +82,8 @@ theorem held_eq_token_entry (t a : Address) (s : ContractState) (h : s.thisAddre
     HopStrategy.held t a s =
       ContractResult.success (s.storageWords (.scoped t.toNat (.map 0 a)))
         { s with returndata := [], rawReturndata := none } := by
-  rw [held_is_hopCallView]
-  show (Contract.hopCallView t (HopToken.balanceOf a) >>= fun v => pure v) s = _
-  have hb : HopToken.balanceOf a = (do
-      let b ← getMapping HopToken.balances a
-      return b) := rfl
-  rw [hb]
-  show Verity.bind _ _ s = _
-  unfold Verity.bind
-  rw [Contract.hopCallView_of_ne t _ s h]
+  -- Lean 4.36 elaborates `do let v ← x; return v` to `x`, so no bind is left to unfold.
+  rw [held_is_hopCallView, Contract.hopCallView_of_ne t _ s h]
   rfl
 
 def stratAddr : Address := (70 : Address)

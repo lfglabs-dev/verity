@@ -80,7 +80,7 @@ private theorem uint256_ofNat_eq_ofFin_mod (x : Nat)
   · have hb0 : ¬ (EvmYul.UInt256.ofNat b).val = 0 := by
       intro h
       exact hb (congrArg Fin.val h)
-    rw [if_neg hb]
+    rw [ite_eq_right hb]
     rw [show EvmYul.UInt256.mod (EvmYul.UInt256.ofNat a) (EvmYul.UInt256.ofNat b) =
           ⟨(EvmYul.UInt256.ofNat a).toBitVec % (EvmYul.UInt256.ofNat b).toBitVec⟩ by
             simp [EvmYul.UInt256.mod, hb0]]
@@ -115,14 +115,14 @@ private theorem uint256_powAux_toNat (n : Nat) : ∀ (a c : EvmYul.UInt256),
       have hlt : (k + 1) / 2 < k + 1 := Nat.div_lt_self (Nat.succ_pos k) (by omega)
       rw [EvmYul.UInt256.powAux]
       by_cases hodd : (k + 1) % 2 = 1
-      · rw [if_pos (by simp [hodd])]
+      · rw [ite_eq_left (by simp [hodd])]
         rw [ih _ hlt, uint256_mul_toNat, uint256_mul_toNat]
         have hk : 2 * ((k + 1) / 2) + 1 = k + 1 := by omega
         have harith := nat_pow_two_mul_succ a.toNat c.toNat ((k + 1) / 2)
         rw [hk] at harith
         rw [harith]
         exact Nat.ModEq.mul (Nat.mod_modEq _ _) (Nat.ModEq.pow _ (Nat.mod_modEq _ _))
-      · rw [if_neg (by simp [hodd])]
+      · rw [ite_eq_right (by simp [hodd])]
         rw [ih _ hlt, uint256_mul_toNat]
         have hk : 2 * ((k + 1) / 2) = k + 1 := by omega
         have harith := nat_pow_two_mul a.toNat c.toNat ((k + 1) / 2)
@@ -198,7 +198,11 @@ private theorem slt_int256_eq_sltBool (a b : Nat)
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
     Verity.Core.Int256.signBit, Verity.Core.Int256.modulus,
     Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  split_ifs <;> simp_all [EvmYul.UInt256.size, Int.ofNat_eq_natCast] <;> omega
+  -- Lean 4.36's `split_ifs` no longer splits the nested sign-bit conditions: normalize
+  -- them to `2 ^ 255 ≤ _`, then case on the three atoms.
+  simp only [BitVec.toNat_ofFin, ← Nat.not_le (a := 2 ^ 255)]
+  by_cases hA : 2 ^ 255 ≤ a <;> by_cases hB : 2 ^ 255 ≤ b <;> by_cases hab : a < b <;>
+    simp_all [-not_lt, -Nat.not_lt, -not_le, -Nat.not_le] <;> omega
 
 @[simp] theorem evalPureBuiltinViaEvmYulLean_slt_native (a b : Nat) :
     evalPureBuiltinViaEvmYulLean "slt" [a, b] =
@@ -263,7 +267,11 @@ private theorem sgt_int256_eq_sgtBool (a b : Nat)
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
     Verity.Core.Int256.signBit, Verity.Core.Int256.modulus,
     Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS]
-  split_ifs <;> simp_all [EvmYul.UInt256.size, Int.ofNat_eq_natCast] <;> omega
+  -- Lean 4.36's `split_ifs` no longer splits the nested sign-bit conditions: normalize
+  -- them to `2 ^ 255 ≤ _`, then case on the three atoms.
+  simp only [BitVec.toNat_ofFin, ← Nat.not_le (a := 2 ^ 255)]
+  by_cases hA : 2 ^ 255 ≤ a <;> by_cases hB : 2 ^ 255 ≤ b <;> by_cases hab : a < b <;>
+    simp_all [-not_lt, -Nat.not_lt, -not_le, -Nat.not_le] <;> omega
 
 @[simp] theorem evalPureBuiltinViaEvmYulLean_sgt_native (a b : Nat) :
     evalPureBuiltinViaEvmYulLean "sgt" [a, b] =
@@ -613,7 +621,7 @@ private theorem evalPureBuiltinViaEvmYulLean_byte_normalized (index value : Nat)
   by_cases hgt : index % EvmYul.UInt256.size > 31
   · have hgt' : (⟨31⟩ : EvmYul.UInt256) < EvmYul.UInt256.ofNat index := by
       show (31 : Nat) < index % EvmYul.UInt256.size; exact hgt
-    rw [if_pos hgt]; congr 1; unfold EvmYul.UInt256.byteAt; rw [if_pos hgt']; rfl
+    rw [ite_eq_left hgt]; congr 1; unfold EvmYul.UInt256.byteAt; rw [ite_eq_left hgt']; rfl
   · have hle' : ¬((⟨31⟩ : EvmYul.UInt256) < EvmYul.UInt256.ofNat index) := by
       show ¬((31 : Nat) < index % EvmYul.UInt256.size); exact hgt
     have hshift_small : (31 - index % EvmYul.UInt256.size) * 8 < EvmYul.UInt256.size := by
@@ -625,10 +633,10 @@ private theorem evalPureBuiltinViaEvmYulLean_byte_normalized (index value : Nat)
     have hguard : ¬ 256 ≤ (EvmYul.UInt256.ofNat ((31 - (EvmYul.UInt256.ofNat index).toNat) * 8)).val := by
       change ¬ 256 ≤ ((31 - index % EvmYul.UInt256.size) * 8) % EvmYul.UInt256.size
       rw [Nat.mod_eq_of_lt hshift_small]; omega
-    unfold EvmYul.UInt256.byteAt; rw [if_neg hle', if_neg hgt]; congr 1
+    unfold EvmYul.UInt256.byteAt; rw [ite_eq_right hle', ite_eq_right hgt]; congr 1
     show EvmYul.UInt256.toNat (EvmYul.UInt256.land (EvmYul.UInt256.shiftRight (EvmYul.UInt256.ofNat value)
       (EvmYul.UInt256.ofNat ((31 - (EvmYul.UInt256.ofNat index).toNat) * 8))) ⟨255⟩) = _
-    unfold EvmYul.UInt256.shiftRight; rw [if_neg hguard, hshift]
+    unfold EvmYul.UInt256.shiftRight; rw [ite_eq_right hguard, hshift]
     simp [EvmYul.UInt256.land, EvmYul.UInt256.toNat, EvmYul.UInt256.ofNat,
       Fin.land, Fin.ofNat, Nat.shiftRight_eq_div_pow, EvmYul.UInt256.size]
     change (Nat.land (value % (2 ^ 256) / 2 ^ ((31 - index % (2 ^ 256)) * 8)) 255) % (2 ^ 256) = _

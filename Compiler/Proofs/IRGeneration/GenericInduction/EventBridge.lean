@@ -1725,7 +1725,7 @@ private theorem eventWriteUnindexedScratch_eq_signature :
   | [], [], _, _, _, _, _ => rfl
   | param :: params, value :: values, ptr, wordIdx, world, hall, hlen => by
       have hkind : (param.kind == EventParamKind.unindexed) = true := hall param (by simp)
-      simp only [SourceSemantics.writeUnindexedEventScratchFrom, hkind, if_true,
+      simp only [SourceSemantics.writeUnindexedEventScratchFrom, hkind, ite_true,
         List.zipWith_cons_cons, SourceSemantics.writeEventSignatureScratchFrom]
       exact eventWriteUnindexedScratch_eq_signature
         (fun p hp => hall p (by simp [hp])) (by simpa using hlen)
@@ -1828,7 +1828,7 @@ private theorem eventChunkBytes32_mem_length_le :
       simp at hmem
   | b :: rest, chunk, hmem => by
       unfold chunkBytes32 at hmem
-      simp only [List.isEmpty_cons, Bool.false_eq_true, if_false, List.mem_cons] at hmem
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, List.mem_cons] at hmem
       rcases hmem with hhead | htail
       · subst chunk
         exact List.length_take_le 32 (b :: rest)

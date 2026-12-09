@@ -40,7 +40,7 @@ theorem writeWord_readByte_at (memory : Memory) (base : Nat) (word : Word)
   have inside : base + index.val < (memory.writeWord base word).size := by
     have := index.isLt
     omega
-  rw [Memory.readByte, if_pos inside]
+  rw [Memory.readByte, ite_eq_left inside]
   exact Memory.writeWord_at memory base word index
 
 theorem writeWord_readByte_outside (memory : Memory) (base : Nat) (word : Word)
@@ -49,10 +49,10 @@ theorem writeWord_readByte_outside (memory : Memory) (base : Nat) (word : Word)
   have notInside : ¬ (base ≤ address ∧ address < base + 32) := by omega
   have grows : memory.size ≤ (memory.writeWord base word).size := Nat.le_max_left _ _
   by_cases inside : address < (memory.writeWord base word).size
-  · rw [Memory.readByte, if_pos inside]
-    simp only [Memory.writeWord, dif_neg notInside]
+  · rw [Memory.readByte, ite_eq_left inside]
+    simp only [Memory.writeWord, dite_eq_right notInside]
   · have oldOutside : ¬ address < memory.size := by omega
-    rw [Memory.readByte, if_neg inside, Memory.readByte, if_neg oldOutside]
+    rw [Memory.readByte, ite_eq_right inside, Memory.readByte, ite_eq_right oldOutside]
 
 theorem materialize_header (memory : Memory) (base : Nat) (payload : List Byte) :
     (materialize memory base payload).readWord base = lengthWord payload.length := by

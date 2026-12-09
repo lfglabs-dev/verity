@@ -2266,7 +2266,7 @@ nonzero bits above the 160-bit address payload. -/
   by_cases h : key = StorageKey.addr slot
   · subst key
     have hself : (StorageKey.addr slot == StorageKey.addr slot) = true := by simp
-    rw [if_pos hself]
+    rw [ite_eq_left hself]
     exact writeAddressWord_wordToAddress _
   · simp [h]
 

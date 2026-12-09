@@ -34410,8 +34410,10 @@ private def paramTypeTerm? : ParamType → Option (CommandElabM Term)
   | .bool => some `(Bool)
   | _ => none
 
+/-- A Markdown doc comment with the given text, built by core's `mkMarkdownDocComment` (Lean 4.36
+nests the text and closing delimiter in a `commentBody` node). -/
 private def docComment (text : String) : TSyntax ``Lean.Parser.Command.docComment :=
-  ⟨mkNode ``Lean.Parser.Command.docComment #[mkAtom "/--", mkAtom (text ++ "-/")]⟩
+  mkMarkdownDocComment text.trimAsciiEnd.toString
 
 /-- A binder name for `base` that no Solidity parameter uses. -/
 private def freeBinder (taken : List String) (base : String) : Ident := Id.run do

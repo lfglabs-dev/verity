@@ -29,19 +29,19 @@ theorem getBalance_meets_spec (s : ContractState) (addr : Address) :
   let result := ((getBalance addr).run s).fst
   getBalance_spec addr result s := by
   unfold getBalance
-  simp [getBalance_spec, Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run, getMapping,
+  simp [getBalance_spec, Contract.run, getMapping,
     balances, ContractState.readMap]
 
 theorem getBalance_returns_balance (s : ContractState) (addr : Address) :
   ((getBalance addr).run s).fst = s.storageMap 0 addr := by
   unfold getBalance
-  simp [Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run, getMapping, balances,
+  simp [Contract.run, getMapping, balances,
     ContractState.readMap]
 
 theorem getBalance_preserves_state (s : ContractState) (addr : Address) :
   ((getBalance addr).run s).snd = s := by
   unfold getBalance
-  simp [Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run, getMapping, balances]
+  simp [Contract.run, getMapping, balances]
 
 /-! ## Deposit Correctness -/
 
@@ -355,7 +355,7 @@ theorem deposit_getBalance_correct (s : ContractState) (amount : Uint256) :
   ((getBalance s.sender).run s').fst = EVM.Uint256.add (s.storageMap 0 s.sender) amount := by
   rw [deposit_unfold]
   unfold getBalance
-  simp [ContractResult.snd, ContractState.writeMap, Verity.bind, Bind.bind, Verity.pure, Pure.pure, Contract.run,
+  simp [ContractResult.snd, ContractState.writeMap, Contract.run,
     getMapping, balances, ContractState.readMap, ContractState.storageMap]
 
 /-! ## Summary of Proven Properties

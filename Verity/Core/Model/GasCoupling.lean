@@ -21,27 +21,27 @@ without committing to opcode-level accounting (a dedicated roadmap lane).
 -/
 namespace Compiler.CompilationModel.DenoteExternalCalls
 
-/-- Modeled cost discipline.  `requires site world` is the gas the callee
+/-- Modeled cost discipline.  `needed site world` is the gas the callee
 needs to serve the request from `world`. -/
-structure GasFaithful (requires : CallSite → Verity.ContractState → Nat)
+structure GasFaithful (needed : CallSite → Verity.ContractState → Nat)
     (adversary : AdversaryModel) : Prop where
   /-- Success is only possible within the requested allowance. -/
   success_within_allowance : ∀ site world data,
-    adversary.result site world = .success data → requires site world ≤ site.gas
+    adversary.result site world = .success data → needed site world ≤ site.gas
   /-- An over-budget request fails: the callee runs out of gas.  It cannot
   succeed, revert with chosen data, or commit. -/
   overBudget_fails : ∀ site world,
-    site.gas < requires site world → ∃ data, adversary.result site world = .failure data
+    site.gas < needed site world → ∃ data, adversary.result site world = .failure data
   /-- The callee cannot claim more gas than the allowance it was given. -/
   gasUsed_le_allowance : ∀ site world, adversary.gasUsed site world ≤ site.gas
 
 /-- Contrapositive of `success_within_allowance`: an over-budget call has no
 successful response. -/
 theorem GasFaithful.overBudget_no_success
-    {requires : CallSite → Verity.ContractState → Nat}
-    {adversary : AdversaryModel} (h : GasFaithful requires adversary)
+    {needed : CallSite → Verity.ContractState → Nat}
+    {adversary : AdversaryModel} (h : GasFaithful needed adversary)
     (site : CallSite) (world : Verity.ContractState)
-    (hover : site.gas < requires site world) (data : List Nat) :
+    (hover : site.gas < needed site world) (data : List Nat) :
     adversary.result site world ≠ .success data := by
   intro hres
   exact absurd (h.success_within_allowance site world data hres)
@@ -50,10 +50,10 @@ theorem GasFaithful.overBudget_no_success
 /-- The out-of-gas callee never commits: an over-budget call preserves the
 caller world for every call kind. -/
 theorem GasFaithful.overBudget_preserves_world
-    {requires : CallSite → Verity.ContractState → Nat}
-    {adversary : AdversaryModel} (h : GasFaithful requires adversary)
+    {needed : CallSite → Verity.ContractState → Nat}
+    {adversary : AdversaryModel} (h : GasFaithful needed adversary)
     (site : CallSite) (state : CallState)
-    (hover : site.gas < requires site state.world) :
+    (hover : site.gas < needed site state.world) :
     (denoteCall adversary site state).state.world = state.world := by
   obtain ⟨data, hfail⟩ := h.overBudget_fails site state.world hover
   cases hkind : site.kind with
@@ -73,8 +73,8 @@ def CallerCoversAllowance (state : CallState) (site : CallSite) : Prop :=
 exactly what the callee claims: neither the availability cap nor the
 allowance cap bites. -/
 theorem chargedGas_eq_claimed_of_faithful
-    {requires : CallSite → Verity.ContractState → Nat}
-    {adversary : AdversaryModel} (h : GasFaithful requires adversary)
+    {needed : CallSite → Verity.ContractState → Nat}
+    {adversary : AdversaryModel} (h : GasFaithful needed adversary)
     (site : CallSite) (state : CallState)
     (hcover : CallerCoversAllowance state site) :
     chargedGas state.gasRemaining site.gas (adversary.gasUsed site state.world) =

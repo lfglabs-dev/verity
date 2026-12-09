@@ -229,9 +229,9 @@ theorem selectArenaWinner_dominatesOrEqualCost {Input State Obs : Type}
   | cons cand rest ih =>
       simp only [selectArenaWinner, List.foldl_cons]
       by_cases hdom : strictlyDominatesCost cand.cost baseline.cost = true
-      · rw [if_pos hdom]
+      · rw [ite_eq_left hdom]
         exact dominatesOrEqualCost_trans (ih cand) (dominatesOrEqualCost_of_strictlyDominatesCost hdom)
-      · rw [if_neg hdom]; exact ih baseline
+      · rw [ite_eq_right hdom]; exact ih baseline
 
 /-- **Master Autoresearch Theorem (`arenaWinner_preserves_semantics_and_optimizes_cost`)**:
 For any baseline and candidate pool, the candidate selected by `selectArenaWinner`

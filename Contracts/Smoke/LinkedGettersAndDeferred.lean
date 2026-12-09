@@ -162,7 +162,6 @@ theorem readManager_returns_callee_read (s : ContractState) (h : s.thisAddress â
     (GetterCaller.readManager calleeAddr s).getValue? =
       (getStorageAddr GetterCallee.manager (s.enterHop s.thisAddress calleeAddr)).getValue? := by
   rw [readManager_is_hopCallView]
-  simp only [Bind.bind, Verity.bind, Pure.pure, Verity.pure]
   rw [Contract.hopCallView_of_ne _ _ _ h]
   rfl
 
@@ -171,7 +170,6 @@ theorem readBalance_returns_callee_read (s : ContractState) (who : Address)
     (GetterCaller.readBalance calleeAddr who s).getValue? =
       (getMapping GetterCallee.balances who (s.enterHop s.thisAddress calleeAddr)).getValue? := by
   rw [readBalance_is_hopCallView]
-  simp only [Bind.bind, Verity.bind, Pure.pure, Verity.pure]
   rw [Contract.hopCallView_of_ne _ _ _ h]
   rfl
 

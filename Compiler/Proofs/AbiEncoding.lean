@@ -974,7 +974,7 @@ theorem bindExternalParams_bytes_of_abiEncodeArgs
     Nat.mul_zero, Nat.add_zero, Nat.zero_add, abiTailOffset, List.take_zero,
     abiDynamicTailSize, List.map_nil, List.sum_nil] at hbase
   unfold bindExternalParams
-  rw [if_pos (single_param_length_le_abiEncodeArgs_bytes _ value),
+  rw [ite_eq_left (single_param_length_le_abiEncodeArgs_bytes _ value),
     bindSupportedParams_single_dynamic_abiEncodeArgs_bytes name value (by simp)]
   show bindExternalParamsFrom selector (abiEncodeArgs [AbiArg.bytes value])
     (paramHeadSizeList [ParamType.bytes]) 4 [{ name := name, ty := ParamType.bytes }] 4 = _
@@ -1008,7 +1008,7 @@ theorem bindExternalParams_string_of_abiEncodeArgs
     Nat.mul_zero, Nat.add_zero, Nat.zero_add, abiTailOffset, List.take_zero,
     abiDynamicTailSize, List.map_nil, List.sum_nil] at hbase
   unfold bindExternalParams
-  rw [if_pos (single_param_length_le_abiEncodeArgs_bytes _ value),
+  rw [ite_eq_left (single_param_length_le_abiEncodeArgs_bytes _ value),
     bindSupportedParams_single_dynamic_abiEncodeArgs_bytes name value (by simp)]
   show bindExternalParamsFrom selector (abiEncodeArgs [AbiArg.bytes value])
     (paramHeadSizeList [ParamType.string]) 4 [{ name := name, ty := ParamType.string }] 4 = _
@@ -1091,7 +1091,7 @@ theorem bindExternalParams_scalarArray_of_abiEncodeArgs
     | [] => exact absurd hcd hne
     | w :: rest => simp [bindSupportedParams, decodeSupportedParamWord]
   unfold bindExternalParams
-  rw [if_pos hlen, hsupp]
+  rw [ite_eq_left hlen, hsupp]
   show bindExternalParamsFrom selector (abiEncodeArgs [AbiArg.scalarArray elementType values])
     (paramHeadSizeList [ParamType.array elementType]) 4
     [{ name := name, ty := ParamType.array elementType }] 4 = _

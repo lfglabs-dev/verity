@@ -628,9 +628,9 @@ theorem compilerProofCoveredWithLayer3RevertGuard_unsafeYul_memoryguard
     (allowed : SurfaceMask) (fragment : UnsafeYulFragment) :
     compilerProofCoveredWithLayer3RevertGuard true allowed
       (stmtSurfaceMask (.unsafeYul fragment)) = true := by
-  simp only [compilerProofCoveredWithLayer3RevertGuard, stmtSurfaceMask, maskSubset]
-  exact maskSubset_mono (by decide : ((bitInlineYul &&& layer3RevertGuardMask) == bitInlineYul) = true)
-    (maskSubset_union_right layer3RevertGuardMask allowed)
+  simp only [compilerProofCoveredWithLayer3RevertGuard, stmtSurfaceMask, maskSubset, ↓reduceIte]
+  -- The `unsafeYul` mask is exactly `layer3RevertGuardMask`.
+  exact maskSubset_union_right layer3RevertGuardMask allowed
 
 /-- **Layer II Corollary 4 (`compilerProofCoveredWithLayer3RevertGuard_revertError`)**:
 Custom-error `Stmt.revertError errName args` is covered whenever `args` stay within `allowed`. -/
