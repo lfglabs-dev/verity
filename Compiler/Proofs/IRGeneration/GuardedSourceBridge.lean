@@ -68,7 +68,6 @@ theorem initialIRStateForTx_setLock (spec : CompilationModel)
   simp only [FunctionBody.initialIRStateForTx]
   congr 1
   all_goals first
-    | rfl
     | (funext o
        exact congrArg IRStorageWord.ofNat
          (encodeStorageAt_setLock _ world slot 1 o.toNat))
@@ -146,10 +145,10 @@ theorem interpretGuardedFunction_matches (spec : CompilationModel)
         (FunctionBody.initialIRStateForTx spec tx initialWorld)) := by
   unfold interpretGuardedFunction
   by_cases hlock : (initialWorld.transientStorage lockSlot).val = 1
-  · rw [if_pos hlock, hlocked_ir hlock]
+  · rw [ite_eq_left hlock, hlocked_ir hlock]
     exact revertedResult_matches_revert_projection spec tx initialWorld _
       (by simp [FunctionBody.initialIRStateForTx])
-  · rw [if_neg hlock, hfree_ir hlock]
+  · rw [ite_eq_right hlock, hfree_ir hlock]
     exact hfree_base hlock
 
 end Compiler.Proofs.IRGeneration

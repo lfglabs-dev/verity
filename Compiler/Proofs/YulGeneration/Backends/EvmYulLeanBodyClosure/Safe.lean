@@ -320,7 +320,7 @@ theorem bridgedSafeStmts_assignKeccak_of_exprCompileCore
     exact BridgedSourceStorageStmt.pureBinding
       (bridgedSourcePureBindingStmt_assignKeccak_of_exprCompileCore hOffset hSize))
 
-private def bridgedExternalRawLogLetVar
+private theorem bridgedExternalRawLogLetVar
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {name : String} {value : Expr}
     (hValue :
@@ -330,7 +330,7 @@ private def bridgedExternalRawLogLetVar
   .base (.base (.base (.storage (.pureBinding
     (.letVar _ _ (bridgedSourceExpr_of_exprCompileCore hValue))))))
 
-private def bridgedExternalRawLogLetKeccak
+private theorem bridgedExternalRawLogLetKeccak
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {name : String} {offset size : Expr}
     (hOffset :
@@ -342,7 +342,7 @@ private def bridgedExternalRawLogLetKeccak
   .base (.base (.base (.storage (.pureBinding
     (bridgedSourcePureBindingStmt_letKeccak_of_exprCompileCore hOffset hSize)))))
 
-private def bridgedExternalRawLogAssignVar
+private theorem bridgedExternalRawLogAssignVar
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {name : String} {value : Expr}
     (hValue :
@@ -352,7 +352,7 @@ private def bridgedExternalRawLogAssignVar
   .base (.base (.base (.storage (.pureBinding
     (.assignVar _ _ (bridgedSourceExpr_of_exprCompileCore hValue))))))
 
-private def bridgedExternalRawLogRequire
+private theorem bridgedExternalRawLogRequire
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {cond : Expr} {message : String}
     (hCond :
@@ -362,7 +362,7 @@ private def bridgedExternalRawLogRequire
   .base (.base (.base (.require
     (bridgedSourceRequireStmt_of_exprCompileCore hCond))))
 
-private def bridgedExternalRawLogReturn
+private theorem bridgedExternalRawLogReturn
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {value : Expr}
     (hValue :
@@ -372,14 +372,14 @@ private def bridgedExternalRawLogReturn
   .base (.base (.base (.terminator
     (.returnExternal _ (bridgedSourceExpr_of_exprCompileCore hValue)))))
 
-private def bridgedExternalRawLogStop
+private theorem bridgedExternalRawLogStop
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} :
     BridgedSourceExternalRecursiveBodyWithRawLogStmt fields errors
       dynamicSource .stop :=
   .base (.base (.base (.terminator .stop)))
 
-private def bridgedExternalRawLogMstore
+private theorem bridgedExternalRawLogMstore
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {offset value : Expr}
     (hOffset :
@@ -392,7 +392,7 @@ private def bridgedExternalRawLogMstore
     (.mstore _ _ (bridgedSourceExpr_of_exprCompileCore hOffset)
       (bridgedSourceExpr_of_exprCompileCore hValue))))
 
-private def bridgedExternalRawLogTstore
+private theorem bridgedExternalRawLogTstore
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource} {offset value : Expr}
     (hOffset :
@@ -405,7 +405,7 @@ private def bridgedExternalRawLogTstore
     (.tstore _ _ (bridgedSourceExpr_of_exprCompileCore hOffset)
       (bridgedSourceExpr_of_exprCompileCore hValue))))
 
-private def bridgedExternalRawLogIte
+private theorem bridgedExternalRawLogIte
     {fields : List Field} {errors : List ErrorDef}
     {dynamicSource : DynamicDataSource}
     {cond : Expr} {thenBranch elseBranch : List Stmt}

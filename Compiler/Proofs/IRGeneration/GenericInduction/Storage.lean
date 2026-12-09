@@ -813,7 +813,7 @@ private theorem findResolvedFieldAtSlotCopyFrom_cons_of_not_capture
       List.contains_eq_mem, List.mem_map]
     exact ⟨hcapture.1, fun ⟨a, haMem, haEq⟩ => hcapture.2 a haMem haEq⟩
   simp only [findResolvedFieldAtSlotCopyFrom, hmiss, Bool.and_false, Bool.false_eq_true,
-    if_false]
+    ite_false]
 
 private theorem findResolvedFieldAtSlotCopyFrom_cons_of_transient
     {field : Field} {rest : List Field} {idx targetSlot : Nat}
@@ -2302,11 +2302,11 @@ private theorem findFieldWriteSlots_of_findFieldWithResolvedSlot
     unfold findFieldWithResolvedSlotCopyFrom at h
     unfold findFieldWriteSlotsCopyFrom
     by_cases hname : hd.name == name
-    · rw [if_pos hname] at h ⊢
+    · rw [ite_eq_left hname] at h ⊢
       simp at h
       rcases h with ⟨hf, hslot⟩
       rw [← hf, ← hslot]
-    · rw [if_neg hname] at h ⊢
+    · rw [ite_eq_right hname] at h ⊢
       exact ih (idx + 1) h
 
 private theorem findFieldWithResolvedSlot_of_findFieldWriteSlots_singleton
@@ -2327,11 +2327,11 @@ private theorem findFieldWithResolvedSlot_of_findFieldWriteSlots_singleton
     unfold findFieldWriteSlotsCopyFrom at h
     unfold findFieldWithResolvedSlotCopyFrom
     by_cases hname : hd.name == name
-    · rw [if_pos hname] at h ⊢
+    · rw [ite_eq_left hname] at h ⊢
       simp at h
       rcases h with ⟨hslot, halias⟩
       exact ⟨hd, by simpa [hslot, halias]⟩
-    · rw [if_neg hname] at h ⊢
+    · rw [ite_eq_right hname] at h ⊢
       exact ih (idx + 1) h
 
 private def fieldStoreBuiltin (fields : List Field) (fieldName : String) : String :=
@@ -2918,16 +2918,16 @@ private theorem compiledStmtStep_returndatacopy_bounded_single_preserves
     execIRStmt_returndatacopy_of_eval (extraFuel := extraFuel) hIRDest hIRSource hIRSize
   have hrd := FunctionBody.runtimeStateMatchesIR_returndata hruntime
   by_cases hfit : sourceNat + sizeNat ≤ 32 * runtime.world.returndata.length
-  · rw [if_pos hfit] at hSrcExec
-    rw [if_pos (show sourceNat + sizeNat ≤ 32 * state.returndata.length from hrd ▸ hfit)]
+  · rw [ite_eq_left hfit] at hSrcExec
+    rw [ite_eq_left (show sourceNat + sizeNat ≤ 32 * state.returndata.length from hrd ▸ hfit)]
       at hExecStmt
     exact stmtStep_continue_of_vars_eq hSrcExec (execIRStmts_single_of_execIRStmt hExecStmt)
       rfl rfl (fun n hn => by simpa [stmtNextScope, collectStmtBindNames] using hn)
       hexact hscope hbounded
       (FunctionBody.runtimeStateMatchesIR_returndatacopyBothMemory hruntime
         destNat sourceNat sizeNat)
-  · rw [if_neg hfit] at hSrcExec
-    rw [if_neg (show ¬(sourceNat + sizeNat ≤ 32 * state.returndata.length) from hrd ▸ hfit)]
+  · rw [ite_eq_right hfit] at hSrcExec
+    rw [ite_eq_right (show ¬(sourceNat + sizeNat ≤ 32 * state.returndata.length) from hrd ▸ hfit)]
       at hExecStmt
     exact ⟨_, _, hSrcExec, execIRStmts_single_revert_of_execIRStmt hExecStmt,
       by simp [stmtStepMatchesIRExec, FunctionBody.runtimeStateMatchesIR_revertData hruntime]⟩
@@ -4264,7 +4264,7 @@ private theorem evalIRExpr_shl_lit_eq_uint256 {state : IRState} {valueExpr : Yul
   have hmod : shift % Compiler.Constants.evmModulus = shift :=
     Nat.mod_eq_of_lt (lt_trans hshift (by decide))
   rw [FunctionBody.evalIRExpr_shl_of_eval (shift := shift) (by simp [evalIRExpr]) hvalue, hmod,
-    if_pos hshift, uint256_shl_val_eq_mul_pow_mod _ _ hshift]
+    ite_eq_left hshift, uint256_shl_val_eq_mul_pow_mod _ _ hshift]
 
 /-- A read-modify-write of one normalized transient slot preserves the runtime/IR match,
 provided the IR applies the same word transformer to the raw slot value. -/
@@ -4289,7 +4289,7 @@ private theorem runtimeStateMatchesIR_modifyTransientTarget
     · subst hquery
       simp [htransient, hfg]
     · have hfalse : [target].contains query = false := by simpa [eq_comm] using hquery
-      simp only [hquery, if_false]
+      simp only [hquery, ite_false]
       rw [Verity.ContractState.transientStorage_modifyTransientSlots_not_mem _ _ _ hfalse]
       exact congrFun htransient query
 
@@ -4497,7 +4497,7 @@ private theorem runtimeStateMatchesIR_writeAddressKeyedMappingPackedWordFieldSlo
       (packed := packed) (value := value) hruntime hresolved hdyn
   · have hnorm : SourceSemantics.wordNormalize (mappingWordTargetSlot slot key wordOffset) =
         mappingWordTargetSlot slot key wordOffset := SourceSemantics.wordNormalize_idem _
-    simp only [if_true, hnorm]
+    simp only [ite_true, hnorm]
     exact runtimeStateMatchesIR_modifyTransientTarget
       (target := mappingWordTargetSlot slot key wordOffset)
       (g := fun n => SourceSemantics.packedWordWrite n value packed) hruntime

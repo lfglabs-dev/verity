@@ -796,6 +796,6 @@ theorem storageKeySlot_slot_dynamicArray {fields : List Field} {n : Nat} {f : Fi
     (hf : findResolvedFieldAtSlot fields n = some f)
     (hdyn : fieldUsesDynamicArrayStorage f = true) :
     storageKeySlot fields (.slot n) = none := by
-  simp only [storageKeySlot, hf, hdyn, if_true]
+  simp only [storageKeySlot, hf, hdyn, ite_true]
 
 end Compiler.Proofs.Storage.MappingCoherentGlobal

@@ -251,7 +251,7 @@ theorem compiledPackedStructMemberWrite_regression :
       "__packed_struct_bridge" =
         some (packedStructBridgeField 7 2 { offset := 8, width := 16 }, 7) := rfl
   simp only [compileSetStructMember, compileExprWithInternals, hmap2, Bool.false_eq_true,
-    if_false, hmembers, hmember]
+    ite_false, hmembers, hmember]
   unfold compileMappingPackedSlotWrite
   rw [hmap, hslots]
   rw [hfield]
@@ -293,7 +293,7 @@ theorem compiledPackedStructMemberWrite_eq
       "__packed_struct_bridge" =
         some (packedStructBridgeField baseSlot wordOffset packed, baseSlot) := rfl
   simp only [compileSetStructMember, compileExprWithInternals, hmap2, Bool.false_eq_true,
-    if_false, hmembers, hmember]
+    ite_false, hmembers, hmember]
   unfold compileMappingPackedSlotWrite
   rw [hmap, hslots, hfield]
   simp [packedStructBridgeField, packedStructBridgeMember, hvalid, structMemberSlotYul]
