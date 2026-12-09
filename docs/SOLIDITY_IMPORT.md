@@ -1318,6 +1318,15 @@ variable import unchanged.
 | Yul `addmod(a, b, m)` / `mulmod(a, b, m)` and Solidity global `addmod(a, b, m)` / `mulmod(a, b, m)` | `lowerYulAddmod` computes exact 512-bit modular addition `(a + b) % m` (returning `0` when `m == 0` in Yul) via `aMod = a % m`, `bMod = b % m`, `diff = m - bMod`, and `aMod < diff ? aMod + bMod : aMod - diff`. `lowerYulMulmod` computes exact 512-bit modular multiplication `(a * b) % m` (returning `0` when `m == 0` in Yul) via a 256-iteration binary Russian-peasant modular doubling loop (`Stmt.forEach`). Solidity global `addmod` (`referencedDeclaration == -2`) and `mulmod` (`referencedDeclaration == -16`) convert their three arguments to `uint256` in source order, emit `Panic(0x12)` when `m == 0`, and delegate to `lowerYulAddmod` / `lowerYulMulmod` (both in expressions and discarded expression statements). |
 | Compound multiplication assignment (`*=`) | Supported on declaration-bound scalar locals, writable helper/modifier parameters (`isCompoundAssignOp`), scalar storage fields, scalar mappings, and unsigned mapping-struct members for `uint8`–`uint256` and `int256`, using `checkedMul` / `checkedSignedMul` in checked mode and wrapping 256-bit (or `2^bits - 1` masked) multiplication in `UncheckedBlock`. |
 
+### A terminal whole-calldata delegatecall in an inlined helper
+
+`wholeCopyDelegate?` checks a whole-calldata copy, a single
+delegatecall over exactly those bytes with no output window, a whole-returndata copy and
+both frame exits. An inlined helper admits this form at offset **zero** only. The copy
+requires physical calldata, including for the empty payload; the delegate consumes exactly
+its length. The word-shaped path cannot supply a missing frame. Neither the copy nor the
+delegate grants a general scratch permission. See `InlineWholeCalldataDelegateChecks`.
+
 ### Limit: a zero-padded calldata tail is not a static call-input window
 
 `terminalInputWindow?` (`Compiler/SolidityImport/ExprHelpers.lean`) requires **both** that

@@ -5322,6 +5322,21 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   modify fun e => { e with encodingMemory := true }
   return some (out.push assignStmt)
 
+/-- Lower only after `wholeCopyDelegate?` has checked the entire terminal block. A scalar
+target cannot read a pointer overwritten by the copy. Neither exit returns to Solidity. -/
+private def lowerWholeCopyDelegate (dst : Nat) (targetNode : Json) (result : String) : M (Array Stmt) := do
+  let target ← lowerYul targetNode
+  unless target.pre.isEmpty && (match target.expr with
+    | .literal _ | .localVar _ | .param _ | .caller | .contractAddress => true
+    | _ => false) do failAt targetNode "raw delegatecall target must be a scalar"
+  return #[.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst],
+    .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
+      [target.expr, .literal dst, .calldatasize, .literal 0, .literal 0],
+    .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+    .ite (.localVar result)
+      [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .returndataSize]]
+      [.revertReturndata]]
+
 private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiExit := false) : M (Array Stmt) := do
   if (← get).firstInlineAssembly.isNone then
     modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
@@ -5333,6 +5348,11 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
   let stmts ← mArr (← mField ast "statements")
   let refs ← mArr (← mField j "externalReferences")
   let savedYulNames := (← get).yulNames
+  -- Unlike a root-tail return, an inlined helper has a Solidity continuation. Both
+  -- branches here exit the EVM frame: the zero-origin witness never reaches it.
+  if let some (0, target) := wholeCopyDelegate? stmts then
+    modify fun e => { e with encodingMemory := true }
+    return ← lowerWholeCopyDelegate 0 target (← fresh)
   -- Match the complete assembly block, never a slice of a larger statement list.
   -- The epilogue exits the EVM frame even when this Solidity helper was inlined.
   if let some (sel, trailerNode, targetNode) := paddedCallBlock? stmts then
@@ -31986,17 +32006,7 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             let result ← fresh
             let window? : Option (Array Stmt) ←
               if let some (dst, targetNode) := wholeCopyDelegate? block then do
-                let target ← lowerYul targetNode
-                unless target.pre.isEmpty && (match target.expr with
-                  | .literal _ | .localVar _ | .param _ | .caller | .contractAddress => true
-                  | _ => false) do failAt targetNode "raw delegatecall target must be a scalar"
-                pure (some #[.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst],
-                  .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
-                    [target.expr, .literal dst, .calldatasize, .literal 0, .literal 0],
-                  .returndataCopy (.literal 0) (.literal 0) .returndataSize,
-                  .ite (.localVar result)
-                    [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .returndataSize]]
-                    [.revertReturndata]])
+                pure (some (← lowerWholeCopyDelegate dst targetNode result))
               else pure (terminalInputWindow? block result)
             if let some window := window? then
               modify fun e =>
