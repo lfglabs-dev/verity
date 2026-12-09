@@ -4490,6 +4490,67 @@ def wholeCopyDelegate? (stmts : Array Json) : Option (Nat × Json) := do
     guard (yulLitNat? o == some 0 && isYulZeroArgCall l "returndatasize")
   return (dst, target)
 
+private def yulLetValue? (st : Json) : Option (String × Json) := do
+  guard (optStr st "nodeType" == some "YulVariableDeclaration")
+  let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
+  return (← optStr v "name", ← field? st "value")
+
+private def storedAt? (st : Json) (off : Nat) : Option Json := do
+  let #[d, v] ← yulExprCallArgs? st "mstore" | none
+  guard (yulLitNat? d == some off)
+  return v
+
+private def paddedSizeMatches (e : Json) (name : String) : Bool := (do
+  let #[t, rounded] ← yulCallArgs? e "add" | none
+  let #[sum, mask] ← yulCallArgs? rounded "and" | none
+  let #[n, k] ← yulCallArgs? sum "add" | none
+  let #[m] ← yulCallArgs? mask "not" | none
+  guard (yulLitNat? t == some 164 && yulIdentName? n == some name &&
+    yulLitNat? k == some 31 && yulLitNat? m == some 31)
+  pure () : Option Unit).isSome
+
+private def trimmedResultExit? (branch : Json) (name : String) : Option Unit := do
+  guard (optStr branch "nodeType" == some "YulSwitch" &&
+    (field? branch "expression").bind yulIdentName? == some name)
+  let #[zero, other] ← (field? branch "cases").bind (·.getArr?.toOption) | none
+  guard ((field? zero "value").bind yulLitNat? == some 0 && optStr other "value" == some "default")
+  let arm := fun c => ((field? c "body").bind (field? · "statements")).bind (·.getArr?.toOption)
+  let #[bad] ← arm zero | none
+  let #[good] ← arm other | none
+  let #[b, l] ← yulExprCallArgs? bad "revert" | none
+  let #[g, trimmed] ← yulExprCallArgs? good "return" | none
+  let #[len, drop] ← yulCallArgs? trimmed "sub" | none
+  guard (yulLitNat? b == some 0 && isYulZeroArgCall l "returndatasize" &&
+    yulLitNat? g == some 64 && isYulZeroArgCall len "returndatasize" && yulLitNat? drop == some 64)
+
+/-- Match the *entire* buffer, one consumer and terminal epilogue. Return only the
+selector, trailer and target operands; lexical Solidity constants are resolved by the caller. -/
+def paddedCallBlock? (stmts : Array Json) : Option (Nat × Json × Json) := do
+  let #[decl, h0, h1, h2, h3, h4, h5, copy, pad, call, back, exit] := stmts | none
+  let (n, init) ← yulLetValue? decl
+  let #[cds, trailer] ← yulCallArgs? init "sub" | none
+  guard (isYulZeroArgCall cds "calldatasize" && (yulLitNat? trailer == some 64 || (yulIdentName? trailer).isSome))
+  let sel ← yulLitNat? (← storedAt? h0 0)
+  guard (sel < 2^256 && sel % 2^224 == 0)
+  for (st, off, op) in [(h1, 4, "address"), (h2, 36, "caller"), (h3, 68, "callvalue")] do
+    guard (isYulZeroArgCall (← storedAt? st off) op)
+  guard (yulLitNat? (← storedAt? h4 100) == some 128 && yulIdentName? (← storedAt? h5 132) == some n)
+  let #[dst, src, count] ← yulExprCallArgs? copy "calldatacopy" | none
+  let #[off, z] ← yulExprCallArgs? pad "mstore" | none
+  let #[tail, padN] ← yulCallArgs? off "add" | none
+  guard (yulLitNat? dst == some 164 && yulLitNat? src == some 0 && yulIdentName? count == some n &&
+    yulLitNat? tail == some 164 && yulIdentName? padN == some n && yulLitNat? z == some 0)
+  let (result, rhs) ← yulLetValue? call
+  let #[gas, target, value, start, size, o, l] ← yulCallArgs? rhs "call" | none
+  guard ((yulIdentName? target).isSome || isYulZeroArgCall target "caller")
+  guard (result != n && yulIdentName? target != some n && isYulZeroArgCall gas "gas" &&
+    isYulZeroArgCall value "callvalue" && paddedSizeMatches size n &&
+    [start, o, l].all (fun e => yulLitNat? e == some 0))
+  let #[d, s, k] ← yulExprCallArgs? back "returndatacopy" | none
+  guard (yulLitNat? d == some 0 && yulLitNat? s == some 0 && isYulZeroArgCall k "returndatasize")
+  trimmedResultExit? exit result
+  return (sel, trailer, target)
+
 private def terminalScalar? (n : Json) : Option Expr := do
   if let some k := yulLitNat? n then return .literal k
   if isYulZeroArgCall n "caller" then return .caller

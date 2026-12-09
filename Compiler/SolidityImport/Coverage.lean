@@ -200,6 +200,8 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
         exprListCovered args
   | some .rawCalldataCopy =>
       mod == Compiler.ECM.RawCalldataCopy.module && args.length == 1 && exprListCovered args
+  | some (.paddedCalldataInput sizeVar) =>
+      mod == Compiler.ECM.PaddedCalldataInput.module sizeVar && args.length == 1 && exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
   | some (.yulMemoryCall isStatic resultVar) =>
