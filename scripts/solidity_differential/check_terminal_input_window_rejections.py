@@ -27,6 +27,14 @@ CASES = {
         case 0 { revert(0, returndatasize()) }
         default { return(64, sub(returndatasize(), 64)) }
     ''', 'Yul mstore requires a fixed address'),
+    'mismatched-delegate-input': ('''
+        calldatacopy(0, 0, calldatasize())
+        let ok := delegatecall(gas(), target, 1, calldatasize(), 0, 0)
+        returndatacopy(0, 0, returndatasize())
+        switch ok
+        case 0 { revert(0, returndatasize()) }
+        default { return(0, returndatasize()) }
+    ''', 'Yul calldatacopy source offset must be calldatasize()'),
 }
 
 
@@ -35,8 +43,14 @@ def main():
     for name, (body, message) in CASES.items():
         with tempfile.TemporaryDirectory(dir=root / '.lake') as tmp:
             path = Path(tmp)
+            if name == 'mismatched-delegate-input':
+                # Exercise the private-helper path, not the pre-existing root-tail matcher.
+                entry = ('fallback() external payable { forward(address(17)); revert(); } '
+                         f'function forward(address target) private {{ assembly {{ {body} }} }}')
+            else:
+                entry = f'fallback() external payable {{ assembly {{ {body} }} }}'
             (path / 'Test.sol').write_text('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n'
-                f'contract Test {{ fallback() external payable {{ assembly {{ {body} }} }} }}\n')
+                f'contract Test {{ {entry} }}\n')
             driver = path / 'Test.lean'
             driver.write_text('import Compiler.SolidityImport.Import\n'
                 f'solidity_import checked from "{path}" entry "Test.sol"\n'
