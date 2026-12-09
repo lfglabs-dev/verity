@@ -4238,7 +4238,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               unless offVal.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd do
                 failAt expr "Yul mstore requires a fixed address below 0x80"
               modify fun e =>
-                { e with yulWrittenBytes := Nat.lor e.yulWrittenBytes (Nat.shiftLeft (2^32 - 1) off) }
+                { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes off 32 }
               -- A scratch word counts as written only when an mstore covers all of it.
               if off == 0 then
                 modify fun e => { e with yulScratch0 := true }
@@ -4482,6 +4482,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let srcVal ← lowerYul args[1]!
           let lenVal ← lowerYul args[2]!
           checkYulOperandOrder expr #[dstVal, srcVal, lenVal]
+          if i == 0 then
+            if let some (dst, _) := wholeCopyDelegate? stmts then
+              -- The only continuation is the matching terminal forwarder. Let ordinary
+              -- lowering check its delegate input and its ability to exit this frame.
+              out := out.push (.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst])
+              continue
           let srcCouldBeCds := match srcVal.expr with
             | .calldatasize | .localVar _ => true
             | _ => false
@@ -31953,7 +31959,36 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
           let savedAsmYul := env.yulNames
           let extPre ← bindYulExternalConstants s
           let mut handledScratchReturn := false
-          if stmtIsTail && env.rootPost.isEmpty && env.rootReturnTypes.size == 1 &&
+          if stmtIsTail && env.rootPost.isEmpty then
+            let block ← mArr (← mField (← mField s "AST") "statements")
+            -- Speculative matching must not consume a fresh identifier on the ordinary path.
+            let before ← get
+            let result ← fresh
+            let window? : Option (Array Stmt) ←
+              if let some (dst, targetNode) := wholeCopyDelegate? block then do
+                let target ← lowerYul targetNode
+                unless target.pre.isEmpty && (match target.expr with
+                  | .literal _ | .localVar _ | .param _ | .caller | .contractAddress => true
+                  | _ => false) do failAt targetNode "raw delegatecall target must be a scalar"
+                pure (some #[.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst],
+                  .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
+                    [target.expr, .literal dst, .calldatasize, .literal 0, .literal 0],
+                  .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+                  .ite (.localVar result)
+                    [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .returndataSize]]
+                    [.revertReturndata]])
+              else pure (terminalInputWindow? block result)
+            if let some window := window? then
+              modify fun e =>
+                { e with
+                  yulNames := savedAsmYul
+                  encodingMemory := true
+                  firstInlineAssembly := e.firstInlineAssembly <|> some (s, e.currentFile, e.stack) }
+              out := out ++ extPre ++ window
+              returned := true
+              handledScratchReturn := true
+            else set before
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty && env.rootReturnTypes.size == 1 &&
               ["bytes32", "uint256", "uint", "int256", "int"].contains env.rootReturnTypes[0]! then
             if let some scratchStmts ← lowerTailScratchReturnAssembly? s then
               modify fun e => { e with yulNames := savedAsmYul }
