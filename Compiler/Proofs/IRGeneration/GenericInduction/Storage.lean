@@ -2739,12 +2739,14 @@ private theorem compiledStmtStep_calldatacopy_single_preserves
   obtain ⟨sizeNat, hSizeSrc, hIRSize, -⟩ :=
     exists_eval_of_compileExpr_core_of_scope hcoreSize hinScopeSize hexact hscope hbounded
       hruntime hsizeIR
+  have hraw : runtime.rawCalldata = none :=
+    Compiler.Proofs.IRGeneration.FunctionBody.runtimeStateMatchesIR_rawCalldata hruntime
   have hSrcExec : SourceSemantics.execStmt fields runtime
       (.calldatacopy destOffset sourceOffset size) = .continue { runtime with
         world := runtime.world.copyPhysicalMemory
           (DynamicAbi.calldataPhysicalByte runtime.selector runtime.world.calldata)
           destNat sourceNat sizeNat } := by
-    simp [SourceSemantics.execStmt, hDestSrc, hSourceSrc, hSizeSrc]
+    simp [SourceSemantics.execStmt, hDestSrc, hSourceSrc, hSizeSrc, hraw]
   have hExecStmt :
       execIRStmt (extraFuel + 1) state
         (YulStmt.exprStmt (YulExpr.call "calldatacopy" [destIR, sourceIR, sizeIR])) =

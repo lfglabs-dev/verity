@@ -250,11 +250,12 @@ solidity_import badScratchCall from "Contracts/SolidityImportSmoke"
   contract TransientStructuredAssemblySequence
   function badScratchCall(address)
 
--- `delegatecall` runs foreign code on this account's storage; it fails closed in the Yul lowering.
+-- `delegatecall` lowers as a supported transport, so a `delegatecall` in a closure that touches
+-- transient state now fails at the transient gate itself rather than in the Yul lowering.
 /--
-error: TransientStructuredAssemblySequence.sol:264:42: YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin delegatecall
+error: TransientStructuredAssemblySequence.sol:264:9: InlineAssembly: [solidity-import:unsupported] inline assembly in a closure that accesses transient state variable _locked is unsupported
 closure: TransientStructuredAssemblySequence.badDelegatecall
-delegatecall(gas(), target, add(payload, 0x20), mload(payload), 0x00, 0x00)
+assembly ("memory-safe") { ok := delegatecall(gas(), target, add(payload, 0x20), mload(payload), 0x00, 0x00) }
 -/
 #guard_msgs in
 solidity_import badDelegatecall from "Contracts/SolidityImportSmoke"
