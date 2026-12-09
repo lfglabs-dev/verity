@@ -1,4 +1,5 @@
 import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
 
 namespace SolidityImportSmoke.TerminalInputWindowChecks
@@ -24,9 +25,16 @@ private def echoBytes (bytes : List UInt8) : Option (List UInt8) := do
 #guard (executeRawCalldataCopy Differential.oracle [] { world := Verity.defaultState, bindings := [] }
   Compiler.ECM.RawCalldataCopy.module [.literal 0]).isOk == false
 
+-- Exercise the word-shaped runner on the actual imported body, not just the copy primitive.
+#guard match imported.model.functions.find? (·.name == "fallback") with
+  | some fn => match Transactions.executeTracedBody Differential.oracle [] Verity.defaultState [] fn.body with
+    | .error msg => msg == "whole calldata copy requires a raw frame"
+    | .ok _ => false
+  | none => false
+
 #guard match imported.model.functions.find? (·.name == "window") with
   | some fn => fn.body.any fun
-    | .ecm mod [.caller, .msgValue, .literal 100, .literal 36, .literal 0, .literal 0] =>
+    | .ecm mod [.caller, .literal 1, .literal 100, .literal 36, .literal 0, .literal 0] =>
       match mod.byteTransport with | some (.yulMemoryValueCall _) => true | _ => false
     | _ => false
   | _ => false

@@ -2,11 +2,11 @@
 pragma solidity 0.8.34;
 
 contract TerminalInputWindow {
-    function window() external payable {
+    function window() external {
         assembly {
             mstore(100, 128)
             calldatacopy(132, calldatasize(), 4)
-            pop(call(gas(), caller(), callvalue(), 100, 36, 0, 0))
+            pop(call(gas(), caller(), 1, 100, 36, 0, 0))
             return(0, 0)
         }
     }
