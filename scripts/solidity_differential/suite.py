@@ -292,6 +292,34 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         'solidity_differential.check_yul_memory_call', '--variant', 'value-free',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),
         '--output', str(output / 'value-free-low-level-call')]))
+    checks.append(('low-level-call-assignment', ['-m',
+        'solidity_differential.check_yul_memory_call', '--variant', 'assignment',
+        '--transactions', str(max(128, min(transactions, 160))), '--seed', str(seed),
+        '--output', str(output / 'low-level-call-assignment')]))
+    checks.append(('root-mutable-slice', ['-m',
+        'solidity_differential.check_root_mutable_slice',
+        '--output', str(output / 'root-mutable-slice')]))
+    checks.append(('early-return-helper', ['-m',
+        'solidity_differential.check_early_return_helper',
+        '--output', str(output / 'early-return-helper')]))
+    checks.append(('early-return-helper-rejections', ['-m',
+        'solidity_differential.check_early_return_helper_rejections',
+        '--output', str(output / 'early-return-helper-rejections')]))
+    checks.append(('terminal-forward', ['-m', 'solidity_differential.check_terminal_forward',
+        '--output', str(output / 'terminal-forward')]))
+    checks.append(('terminal-forward-rejections', ['-m',
+        'solidity_differential.check_terminal_forward_rejections',
+        '--output', str(output / 'terminal-forward-rejections')]))
+    checks.append(('byte-exact-return', ['-m', 'solidity_differential.check_byte_exact_return',
+        '--output', str(output / 'byte-exact-return')]))
+    checks.append(('byte-exact-return-rejections', ['-m',
+        'solidity_differential.check_byte_exact_return_rejections',
+        '--output', str(output / 'byte-exact-return-rejections')]))
+    checks.append(('fallback-root-rejections', ['-m',
+        'solidity_differential.check_fallback_root_rejections',
+        '--output', str(output / 'fallback-root-rejections')]))
+    checks.append(('fallback-root', ['-m', 'solidity_differential.check_fallback_root',
+        '--output', str(output / 'fallback-root')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),

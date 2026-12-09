@@ -123,7 +123,9 @@ def runtimeStateMatchesIR
   state.returndata = runtime.world.returndata ∧
   runtime.world.byteMemory = state.byteMemory ∧
   state.revertData = [] ∧
-  runtime.world.rawReturndata = none
+  runtime.world.rawReturndata = none ∧
+  -- The IR keeps its calldata as words only, so a matched source frame is never in raw mode.
+  runtime.rawCalldata = none
 
 /-- Runtime/IR alignment for constructor execution, whose calldata is not
 selector-prefixed. This is the constructor-shaped analogue of
@@ -186,7 +188,15 @@ theorem runtimeStateMatchesIR_rawReturndata
     {fields : List Field} {runtime : SourceSemantics.RuntimeState} {state : IRState}
     (h : runtimeStateMatchesIR fields runtime state) :
     runtime.world.rawReturndata = none :=
-  h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+
+/-- The IR keeps its calldata as words only, so a matched source frame is never in raw mode. -/
+theorem runtimeStateMatchesIR_rawCalldata
+    {fields : List Field} {runtime : SourceSemantics.RuntimeState} {state : IRState}
+    (h : runtimeStateMatchesIR fields runtime state) :
+    runtime.rawCalldata = none := by
+  unfold runtimeStateMatchesIR at h
+  exact h.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right.right
 
 def initialIRStateForTx
     (spec : CompilationModel)
@@ -2431,9 +2441,9 @@ theorem runtimeStateMatchesIR_copyPhysicalMemory
       { runtime with world := runtime.world.copyPhysicalMemory source dst src size }
       (state.copyPhysicalMemory source dst src size) := by
   obtain ⟨hstor, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    -, hret, hevt, hcode, hrd, hbytes, hrevert⟩ := hmatch
+    -, hret, hevt, hcode, hrd, hbytes, hrevertData, hrawRet, hrawCal⟩ := hmatch
   refine ⟨?_, htrans, hsender, hmsgVal, hthis, hts, hbn, hcid, hblob, htx, hsel, hcd, hcds,
-    ?_, hret, hevt, hcode, hrd, ?_, hrevert⟩
+    ?_, hret, hevt, hcode, hrd, ?_, hrevertData, hrawRet, hrawCal⟩
   · show state.storage = _
     rw [hstor]
     funext slot
@@ -2513,7 +2523,8 @@ private theorem eval_compileExpr_calldataload_of_compiled
       some (SourceSemantics.evalExpr fields runtime (.calldataload offset)) := by
   rw [compileExpr_calldataload_ok hoffset]
   simp only [Except.toOption, Option.getD]
-  rcases hruntime with ⟨_, _, _, _, _, _, _, _, _, _, hsel, hcd, _, _, _⟩
+  have hraw : runtime.rawCalldata = none := runtimeStateMatchesIR_rawCalldata hruntime
+  rcases hruntime with ⟨_, _, _, _, _, _, _, _, _, _, hsel, hcd, _, _, _, _, _, _, _, _⟩
   rcases hIR : evalIRExpr state offsetIR with _ | irVal
   · simp [hIR] at hEvalOff
   · simp only [hIR] at hEvalOff
@@ -2522,7 +2533,9 @@ private theorem eval_compileExpr_calldataload_of_compiled
       simpa using hEvalOff.symm
     have hcl_unfold : SourceSemantics.evalExpr fields runtime (.calldataload offset) =
         (SourceSemantics.evalExpr fields runtime offset).bind
-          (fun r => some (Compiler.Proofs.YulGeneration.calldataloadWord runtime.selector runtime.world.calldata r)) := rfl
+          (fun r => some (Compiler.Proofs.YulGeneration.calldataloadWord runtime.selector runtime.world.calldata r)) := by
+      simp only [SourceSemantics.evalExpr, hraw]
+      rfl
     rw [hcl_unfold, hsrc]
     simp only [Option.bind_some]
     simp [evalIRExpr, hIR, hsel, hcd]
@@ -5077,9 +5090,17 @@ private theorem evalExprBounded_ite {fields : List Field} {cond thenVal elseVal 
 private theorem evalExpr_calldataload_lt_evmModulus
     (fields : List Field) (runtime : SourceSemantics.RuntimeState) (offset : Expr) :
     SourceSemantics.evalExpr fields runtime (.calldataload offset) <
-      Compiler.Constants.evmModulus :=
-  option_bind_lt_evmModulus fun _ =>
-    some_lt_evmModulus_of_lt (calldataloadWord_lt_evmModulus _ _ _)
+      Compiler.Constants.evmModulus := by
+  by_cases hraw : runtime.rawCalldata = none
+  · simp only [SourceSemantics.evalExpr, hraw]
+    exact option_bind_lt_evmModulus fun _ =>
+      some_lt_evmModulus_of_lt (calldataloadWord_lt_evmModulus _ _ _)
+  · cases hrc : runtime.rawCalldata with
+    | none => exact absurd hrc hraw
+    | some bytes =>
+        simp only [SourceSemantics.evalExpr, hrc]
+        exact option_bind_lt_evmModulus fun _ =>
+          some_lt_evmModulus_of_lt (Denote.rawCalldataloadWord_lt_evmModulus _ _)
 
 private theorem evalExpr_returndataOptionalBoolAt_lt_evmModulus
     (fields : List Field) (runtime : SourceSemantics.RuntimeState) (offset : Expr) :
