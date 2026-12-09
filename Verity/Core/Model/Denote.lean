@@ -2091,6 +2091,10 @@ def executeRawCalldataCopy (oracle : DenoteOracle) (fields : List Field)
   let some [dst] := evalExprList oracle fields state args | throw "invalid whole calldata copy"
   if !bytes.isEmpty && dst + bytes.length > yulMemoryCallRangeLimit then
     return .revertWithData []
+  -- Consumers evaluate `.calldatasize` in the world. `withRawFrame` sets it from
+  -- these bytes; reject inconsistent instrumentation rather than forwarding stale memory.
+  unless state.world.calldataSize.val == bytes.length do
+    throw "whole calldata copy requires a matching raw frame size"
   return .continue { state with
     world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length }
 
