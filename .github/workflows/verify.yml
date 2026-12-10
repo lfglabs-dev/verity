@@ -511,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@2a6d3457c49b3d86b4e17742a2c6f55edbf7f1bb
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@4e9acec3eabf4ec41f6b970204286fd891989d78
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -616,13 +616,16 @@ jobs:
       - name: Publish modules and dependency cones to cas.lean.ci
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
-        timeout-minutes: 15
+        # The first publish uploads the Mathlib dependency cones (15 min was not
+        # enough on run 48633840888); later pushes upload only what changed.
+        timeout-minutes: 60
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
           "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
-            --branch main --project-dir . --dep-cones --keep 5 | tee "${RUNNER_TEMP}/cas-push.json" | tail -c 2000
+            --branch main --project-dir . --dep-cones --keep 5 > "${RUNNER_TEMP}/cas-push.json"
+          jq -c '{transport, cas}' "${RUNNER_TEMP}/cas-push.json" | tee -a "$GITHUB_STEP_SUMMARY" || tail -c 2000 "${RUNNER_TEMP}/cas-push.json"
 
       - name: Package prepared Lean workspace build
         run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import
