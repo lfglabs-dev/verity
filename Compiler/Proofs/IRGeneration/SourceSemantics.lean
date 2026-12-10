@@ -1709,6 +1709,20 @@ theorem typedErrorRevertResult_revert (fields : List Field) (state : RuntimeStat
   · exact ⟨_, rfl⟩
   · split <;> exact ⟨_, rfl⟩
 
+/-- Recognizes a valid closed `<address>.code.length` (`SolidityExtCodeSize`) ECM module
+matching its exact module metadata. -/
+def extCodeSizeResultVar? (mod : Compiler.ECM.ExternalCallModule) : Option String :=
+  match mod.byteTransport with
+  | some (.extCodeSize resultVar) =>
+      if mod == Compiler.ECM.SolidityExtCodeSize.module resultVar then some resultVar else none
+  | _ => none
+
+/-- True iff `.ecm mod args` is a valid single-target `SolidityExtCodeSize` call. -/
+def isValidExtCodeSizeCall (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) : Bool :=
+  match extCodeSizeResultVar? mod, args with
+  | some _, [_] => true
+  | _, _ => false
+
 mutual
   def execStmtWithEvents (fields : List Field) (events : List EventDef) :
       RuntimeState → Stmt → StmtResult
@@ -2076,19 +2090,41 @@ mutual
         | none => .revert .empty
     | state, .ecm mod args =>
         match evalExprList fields state args with
-        | some _ =>
-            let outcome := state.externalCallOracle state.externalCallIndex
-            if outcome.succeeded then
-              if outcome.returnValues.length != mod.resultVars.length then .revert .empty
-              else
-                .continue
-                  { state with
-                      world := returndataAfterCall outcome
-                        (mod.committedWorld outcome.postCallWorld state.world)
-                      bindings := bindValues state.bindings mod.resultVars
-                        (outcome.returnValues.map wordNormalize)
-                      externalCallIndex := state.externalCallIndex + 1 }
-            else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+        | some resolved =>
+            match mod.byteTransport, resolved with
+            | some (.extCodeSize resultVar), [target] =>
+                if mod == Compiler.ECM.SolidityExtCodeSize.module resultVar then
+                  let size := DenoteExternalCode.extCodeSize state.world
+                    (Verity.Core.Address.ofNat target)
+                  .continue
+                    { state with
+                        bindings := bindValue state.bindings resultVar (wordNormalize size) }
+                else
+                  let outcome := state.externalCallOracle state.externalCallIndex
+                  if outcome.succeeded then
+                    if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                    else
+                      .continue
+                        { state with
+                            world := returndataAfterCall outcome
+                              (mod.committedWorld outcome.postCallWorld state.world)
+                            bindings := bindValues state.bindings mod.resultVars
+                              (outcome.returnValues.map wordNormalize)
+                            externalCallIndex := state.externalCallIndex + 1 }
+                  else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+            | _, _ =>
+                let outcome := state.externalCallOracle state.externalCallIndex
+                if outcome.succeeded then
+                  if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                  else
+                    .continue
+                      { state with
+                          world := returndataAfterCall outcome
+                            (mod.committedWorld outcome.postCallWorld state.world)
+                          bindings := bindValues state.bindings mod.resultVars
+                            (outcome.returnValues.map wordNormalize)
+                          externalCallIndex := state.externalCallIndex + 1 }
+                else .revert (.raw (mod.failedRevertBytes outcome.revertData))
         | none => .revert .empty
     | state, .returnValues values =>
         match evalExprList fields state values with
@@ -2486,19 +2522,41 @@ mutual
         | none => .revert .empty
     | state, .ecm mod args =>
         match evalExprList fields state args with
-        | some _ =>
-            let outcome := state.externalCallOracle state.externalCallIndex
-            if outcome.succeeded then
-              if outcome.returnValues.length != mod.resultVars.length then .revert .empty
-              else
-                .continue
-                  { state with
-                      world := returndataAfterCall outcome
-                        (mod.committedWorld outcome.postCallWorld state.world)
-                      bindings := bindValues state.bindings mod.resultVars
-                        (outcome.returnValues.map wordNormalize)
-                      externalCallIndex := state.externalCallIndex + 1 }
-            else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+        | some resolved =>
+            match mod.byteTransport, resolved with
+            | some (.extCodeSize resultVar), [target] =>
+                if mod == Compiler.ECM.SolidityExtCodeSize.module resultVar then
+                  let size := DenoteExternalCode.extCodeSize state.world
+                    (Verity.Core.Address.ofNat target)
+                  .continue
+                    { state with
+                        bindings := bindValue state.bindings resultVar (wordNormalize size) }
+                else
+                  let outcome := state.externalCallOracle state.externalCallIndex
+                  if outcome.succeeded then
+                    if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                    else
+                      .continue
+                        { state with
+                            world := returndataAfterCall outcome
+                              (mod.committedWorld outcome.postCallWorld state.world)
+                            bindings := bindValues state.bindings mod.resultVars
+                              (outcome.returnValues.map wordNormalize)
+                            externalCallIndex := state.externalCallIndex + 1 }
+                  else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+            | _, _ =>
+                let outcome := state.externalCallOracle state.externalCallIndex
+                if outcome.succeeded then
+                  if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                  else
+                    .continue
+                      { state with
+                          world := returndataAfterCall outcome
+                            (mod.committedWorld outcome.postCallWorld state.world)
+                          bindings := bindValues state.bindings mod.resultVars
+                            (outcome.returnValues.map wordNormalize)
+                          externalCallIndex := state.externalCallIndex + 1 }
+                else .revert (.raw (mod.failedRevertBytes outcome.revertData))
         | none => .revert .empty
     | state, .returnValues values =>
         match evalExprList fields state values with
@@ -2569,9 +2627,72 @@ memory (e.g. a precompile digest at the caller-supplied output offset) and
 post-call world; the buffer is replaced by the receipt's return words (and its
 exact-byte override cleared), since a `staticcall` still leaves its callee's
 return data in the caller's frame. -/
+private theorem evalExprList_length_eq {fields : List Field} {state : RuntimeState}
+    {args : List Expr} {vals : List Nat}
+    (h : evalExprList fields state args = some vals) : vals.length = args.length := by
+  induction args generalizing vals with
+  | nil => simp [evalExprList] at h; subst h; rfl
+  | cons a rest ih =>
+      simp only [evalExprList] at h
+      cases ha : evalExpr fields state a with
+      | none => simp [ha] at h
+      | some v =>
+          cases hr : evalExprList fields state rest with
+          | none => simp [ha, hr] at h
+          | some vs =>
+              simp [ha, hr] at h
+              subst h
+              simp [ih hr]
+
+private theorem execStmt_ecm_of_not_extCodeSize
+    (fields : List Field) (state : RuntimeState)
+    (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) (vals : List Nat)
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
+    (hargs : evalExprList fields state args = some vals) :
+    execStmt fields state (.ecm mod args) =
+      let outcome := state.externalCallOracle state.externalCallIndex
+      if outcome.succeeded then
+        if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+        else
+          .continue
+            { state with
+                world := returndataAfterCall outcome
+                  (mod.committedWorld outcome.postCallWorld state.world)
+                bindings := bindValues state.bindings mod.resultVars
+                  (outcome.returnValues.map wordNormalize)
+                externalCallIndex := state.externalCallIndex + 1 }
+      else .revert (.raw (mod.failedRevertBytes outcome.revertData)) := by
+  have hlen := evalExprList_length_eq hargs
+  simp only [execStmt, hargs]
+  cases hbt : mod.byteTransport with
+  | none => rfl
+  | some bt =>
+      cases bt with
+      | extCodeSize resultVar =>
+          cases vals with
+          | nil => rfl
+          | cons target rest =>
+              cases rest with
+              | cons _ _ => rfl
+              | nil =>
+                  cases args with
+                  | nil => simp at hlen
+                  | cons a as =>
+                      cases as with
+                      | cons _ _ => simp at hlen
+                      | nil =>
+                          have hne : (mod == Compiler.ECM.SolidityExtCodeSize.module resultVar) = false := by
+                            simp only [isValidExtCodeSizeCall, extCodeSizeResultVar?, hbt] at hnotExt
+                            cases hbeq : (mod == Compiler.ECM.SolidityExtCodeSize.module resultVar)
+                            · rfl
+                            · simp [hbeq] at hnotExt
+                          simp [hne]
+      | _ => rfl
+
 theorem execStmt_ecm_static_preserves_world_modulo_memory_calls_and_returndata
     {fields : List Field} {state next : RuntimeState}
     {mod : Compiler.ECM.ExternalCallModule} {args : List Expr}
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
     (hstatic : mod.writesState = false)
     (hrun : execStmt fields state (.ecm mod args) = .continue next) :
     next.world = { state.world with
@@ -2582,16 +2703,18 @@ theorem execStmt_ecm_static_preserves_world_modulo_memory_calls_and_returndata
       returndata := (state.externalCallOracle state.externalCallIndex).returnValues.map
         wordNormalize
       rawReturndata := none } := by
-  simp only [execStmt] at hrun
-  split at hrun
-  · split at hrun
-    · split at hrun
+  cases hargs : evalExprList fields state args with
+  | none => simp [execStmt, hargs] at hrun
+  | some vals =>
+      rw [execStmt_ecm_of_not_extCodeSize fields state mod args vals hnotExt hargs] at hrun
+      dsimp only at hrun
+      split at hrun
+      · split at hrun
+        · cases hrun
+        · injection hrun with h
+          subst h
+          simp_all [Compiler.ECM.ExternalCallModule.committedWorld, hstatic, returndataAfterCall]
       · cases hrun
-      · injection hrun with h
-        subst h
-        simp_all [Compiler.ECM.ExternalCallModule.committedWorld, hstatic, returndataAfterCall]
-    · cases hrun
-  · cases hrun
 
 /-- Regression: a successful read-only ECM step preserves the receipt's call
 journal, not the caller's. This would fail if `committedWorld` dropped
@@ -2599,64 +2722,74 @@ the `calls` field for `writesState = false` modules. -/
 theorem execStmt_ecm_static_preserves_calls
     {fields : List Field} {state next : RuntimeState}
     {mod : Compiler.ECM.ExternalCallModule} {args : List Expr}
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
     (hstatic : mod.writesState = false)
     (hrun : execStmt fields state (.ecm mod args) = .continue next) :
     next.world.calls =
       ((state.externalCallOracle state.externalCallIndex).postCallWorld.getD
         state.world).calls := by
-  have h := execStmt_ecm_static_preserves_world_modulo_memory_calls_and_returndata hstatic hrun
+  have h := execStmt_ecm_static_preserves_world_modulo_memory_calls_and_returndata hnotExt hstatic hrun
   rw [h]
 
-/-- Every committed `.ecm` step consumes exactly one call receipt, so distinct
-module invocations never observe the same oracle entry. -/
+/-- Every committed oracle-driven `.ecm` step consumes exactly one call receipt,
+so distinct module invocations never observe the same oracle entry. -/
 theorem execStmt_ecm_advances_call_index
     {fields : List Field} {state next : RuntimeState}
     {mod : Compiler.ECM.ExternalCallModule} {args : List Expr}
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
     (hrun : execStmt fields state (.ecm mod args) = .continue next) :
     next.externalCallIndex = state.externalCallIndex + 1 := by
-  simp only [execStmt] at hrun
-  split at hrun
-  · split at hrun
-    · split at hrun
+  cases hargs : evalExprList fields state args with
+  | none => simp [execStmt, hargs] at hrun
+  | some vals =>
+      rw [execStmt_ecm_of_not_extCodeSize fields state mod args vals hnotExt hargs] at hrun
+      dsimp only at hrun
+      split at hrun
+      · split at hrun
+        · cases hrun
+        · injection hrun with h
+          subst h
+          rfl
       · cases hrun
-      · injection hrun with h
-        subst h
-        rfl
-    · cases hrun
-  · cases hrun
 
-/-- A committed `.ecm` step binds exactly the module's declared result variables
-to the normalized receipt words. -/
+/-- A committed oracle-driven `.ecm` step binds exactly the module's declared
+result variables to the normalized receipt words. -/
 theorem execStmt_ecm_binds_resultVars
     {fields : List Field} {state next : RuntimeState}
     {mod : Compiler.ECM.ExternalCallModule} {args : List Expr}
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
     (hrun : execStmt fields state (.ecm mod args) = .continue next) :
     next.bindings =
       bindValues state.bindings mod.resultVars
         ((state.externalCallOracle state.externalCallIndex).returnValues.map wordNormalize) := by
-  simp only [execStmt] at hrun
-  split at hrun
-  · split at hrun
-    · split at hrun
+  cases hargs : evalExprList fields state args with
+  | none => simp [execStmt, hargs] at hrun
+  | some vals =>
+      rw [execStmt_ecm_of_not_extCodeSize fields state mod args vals hnotExt hargs] at hrun
+      dsimp only at hrun
+      split at hrun
+      · split at hrun
+        · cases hrun
+        · injection hrun with h
+          subst h
+          rfl
       · cases hrun
-      · injection hrun with h
-        subst h
-        rfl
-    · cases hrun
-  · cases hrun
 
-/-- A failing call receipt reverts the `.ecm` step with what the module's compiled
-code reverts with: its own `failurePayload`, else the receipt's revert bytes; the
-module never observes a partially applied external transition. -/
+/-- A failing call receipt reverts an oracle-driven `.ecm` step with what the
+module's compiled code reverts with: its own `failurePayload`, else the
+receipt's revert bytes; the module never observes a partially applied external
+transition. -/
 theorem execStmt_ecm_reverts_of_receipt_failure
     (fields : List Field) (state : RuntimeState)
     (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) (vals : List Nat)
+    (hnotExt : isValidExtCodeSizeCall mod args = false)
     (hargs : evalExprList fields state args = some vals)
     (hfail : (state.externalCallOracle state.externalCallIndex).succeeded = false) :
     execStmt fields state (.ecm mod args) =
       .revert (.raw (mod.failedRevertBytes
         (state.externalCallOracle state.externalCallIndex).revertData)) := by
-  simp [execStmt, hargs, hfail]
+  rw [execStmt_ecm_of_not_extCodeSize fields state mod args vals hnotExt hargs]
+  simp [hfail]
 
 mutual
   /-- Source execution of a contract-surface-closed statement is agnostic to
@@ -4214,19 +4347,41 @@ mutual
         | none => .revert .empty
     | .ecm mod args =>
         match evalExprListWithHelpers spec fields fuel state args with
-        | some _ =>
-            let outcome := state.externalCallOracle state.externalCallIndex
-            if outcome.succeeded then
-              if outcome.returnValues.length != mod.resultVars.length then .revert .empty
-              else
-                .continue
-                  { state with
-                      world := returndataAfterCall outcome
-                        (mod.committedWorld outcome.postCallWorld state.world)
-                      bindings := bindValues state.bindings mod.resultVars
-                        (outcome.returnValues.map wordNormalize)
-                      externalCallIndex := state.externalCallIndex + 1 }
-            else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+        | some resolved =>
+            match mod.byteTransport, resolved with
+            | some (.extCodeSize resultVar), [target] =>
+                if mod == Compiler.ECM.SolidityExtCodeSize.module resultVar then
+                  let size := DenoteExternalCode.extCodeSize state.world
+                    (Verity.Core.Address.ofNat target)
+                  .continue
+                    { state with
+                        bindings := bindValue state.bindings resultVar (wordNormalize size) }
+                else
+                  let outcome := state.externalCallOracle state.externalCallIndex
+                  if outcome.succeeded then
+                    if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                    else
+                      .continue
+                        { state with
+                            world := returndataAfterCall outcome
+                              (mod.committedWorld outcome.postCallWorld state.world)
+                            bindings := bindValues state.bindings mod.resultVars
+                              (outcome.returnValues.map wordNormalize)
+                            externalCallIndex := state.externalCallIndex + 1 }
+                  else .revert (.raw (mod.failedRevertBytes outcome.revertData))
+            | _, _ =>
+                let outcome := state.externalCallOracle state.externalCallIndex
+                if outcome.succeeded then
+                  if outcome.returnValues.length != mod.resultVars.length then .revert .empty
+                  else
+                    .continue
+                      { state with
+                          world := returndataAfterCall outcome
+                            (mod.committedWorld outcome.postCallWorld state.world)
+                          bindings := bindValues state.bindings mod.resultVars
+                            (outcome.returnValues.map wordNormalize)
+                          externalCallIndex := state.externalCallIndex + 1 }
+                else .revert (.raw (mod.failedRevertBytes outcome.revertData))
         | none => .revert .empty
     | .returnValues values =>
         -- Base expression semantics, matching `execStmt`. Arguments are not
