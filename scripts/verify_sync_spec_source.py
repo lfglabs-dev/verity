@@ -1134,7 +1134,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target of `build` (Lake only links executables and
 # must find nothing else to build), and the warning gate reads its diagnostics
 # report instead of Lake's log.
-TURBO_LEAN_REV = '3932cccdb02b4edb8b9e44c15c49a2414387dc9c'
+TURBO_LEAN_REV = '2a6d3457c49b3d86b4e17742a2c6f55edbf7f1bb'
 _build_steps = SPEC['expected_step_contracts']['build']
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
 _prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build AxiomAudit VerityUnionAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -eq 0 ]; then\n  lake build PrintAxioms 2>&1 | tee -a lake-build.log\n  build_status=${PIPESTATUS[0]}\nfi\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
