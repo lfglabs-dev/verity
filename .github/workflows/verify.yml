@@ -564,18 +564,26 @@ jobs:
       - name: Check Lean warning non-regression
         run: python3 scripts/check_lean_warning_regression.py --diagnostics lean-diagnostics.jsonl
 
-      # PrintAxioms and the audit executables, the Solidity slice import smoke
-      # models (which run the pinned solc), and the storage layout report.
+      # The axiom audit's walker, union and executables, the Solidity slice
+      # import smoke models (which run the pinned solc), and the storage layout
+      # report. PrintAxioms itself imports UnionAxiomsControls, whose negative-
+      # control fixtures (scripts/.assurance_fixtures) declare axioms and use
+      # sorry on purpose: turbo-lean's soundness gate refuses them, so Lake
+      # builds those seven audit modules, reusing every module turbo-lean built.
       - name: Prebuild shared audit Lean targets
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set +e
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \
+            build AxiomAudit VerityUnionAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \
             audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \
             --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
+          if [ "${build_status}" -eq 0 ]; then
+            lake build PrintAxioms 2>&1 | tee -a lake-build.log
+            build_status=${PIPESTATUS[0]}
+          fi
           if [ "${build_status}" -ne 0 ]; then
             diagnostics="$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)"
             diagnostics="${diagnostics//'%'/'%25'}"
