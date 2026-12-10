@@ -552,7 +552,7 @@ jobs:
         run: |
           set +e
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build PrintAxioms Assurance SolidityImportSmoke Compiler.SolidityImport.Differential \
+            build PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \
             audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \
             --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
@@ -569,7 +569,7 @@ jobs:
       # accept every module turbo-lean built.
       - name: Check Lake has nothing left to build
         run: |
-          lake build --no-build Verity Contracts PrintAxioms Assurance SolidityImportSmoke \
+          lake build --no-build Verity Contracts PrintAxioms SolidityImportSmoke \
             Compiler.SolidityImport.Differential audit-controls importer-digest-test verity-storage-layout-report
 
       # The axiom walker's white-box controls and the importer digest coverage

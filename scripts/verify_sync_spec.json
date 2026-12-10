@@ -470,7 +470,7 @@
       },
       {
         "name": "Prebuild shared audit Lean targets",
-        "run": "set +e\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build PrintAxioms Assurance SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
+        "run": "set +e\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
       },
       {
         "name": "Upload prepared Lean workspace build",
@@ -1028,7 +1028,7 @@
   ],
   "required_build_run_commands": [
     "build Verity Contracts --trust-domain trusted",
-    "build PrintAxioms Assurance SolidityImportSmoke",
+    "build PrintAxioms SolidityImportSmoke",
     "lake build --no-build"
   ],
   "expected_build_audit_commands": [

@@ -1137,7 +1137,7 @@ SPEC['expected_step_contracts']['build'] = [
 TURBO_LEAN_REV = 'fbf91a6552dc3dbcad22aabe9e3553b0d3fbe5b7'
 _build_steps = SPEC['expected_step_contracts']['build']
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
-_prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build PrintAxioms Assurance SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
+_prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
 _build_steps.insert(_build_steps.index(_prebuild), {
     'name': 'Install turbo-lean',
     'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
@@ -1150,6 +1150,6 @@ SPEC['expected_build_commands'] = [
 ]
 SPEC['required_build_run_commands'] = [
     'build Verity Contracts --trust-domain trusted',
-    'build PrintAxioms Assurance SolidityImportSmoke',
+    'build PrintAxioms SolidityImportSmoke',
     'lake build --no-build',
 ]

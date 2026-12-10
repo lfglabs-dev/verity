@@ -9,9 +9,12 @@ timeout_secs = 900
 [project]
 # experiments/*/ hold standalone scripts outside every Lake target, built and checked by
 # their own check_*.py drivers (they import modules no Lake target defines).
-# scripts/ and PrintAxioms.lean (the axiom audit's walker, controls and generated roots)
-# are in scope: CI builds them with turbo-lean like every other Lean target.
-exclude = ["experiments"]
+# scripts/ and PrintAxioms.lean (the axiom audit's walker, its controls executable and the
+# generated roots) are in scope: CI builds them with turbo-lean like every other Lean target.
+# The union-axiom negative controls stay out: scripts/.assurance_fixtures declares axioms,
+# uses sorry, sets checking options and adds @[csimp] on purpose, which turbo-lean's
+# soundness hygiene gate refuses, and UnionAxiomsControls imports them.
+exclude = ["experiments", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean"]
 
 [csimp]
 # The axiom audit's negative-control fixture: `scripts/.assurance_fixtures` declares a
