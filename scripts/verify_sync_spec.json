@@ -486,15 +486,6 @@
         }
       },
       {
-        "name": "Save Lake packages cache",
-        "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
-        "if": "success() && needs.changes.outputs.build == 'true' && steps.setup-lean.outputs.using-sticky-disks != 'true' && steps.setup-lean.outputs.cache-hit != 'true'",
-        "with": {
-          "path": ".lake",
-          "key": "lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}"
-        }
-      },
-      {
         "name": "Bound Lean threads by VM memory",
         "run": "scripts/ci_lean_threads.sh"
       }

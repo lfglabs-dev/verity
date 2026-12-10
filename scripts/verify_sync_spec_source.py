@@ -1124,3 +1124,9 @@ for _job in ('build-audits', 'importer-differential', 'compiler-audits'):
         'if': _route_output(_job, 'on_lean') + " == 'true'",
         'run': 'scripts/ci_lean_threads.sh',
     })
+
+# The build job's per-run `.lake` save is the only one: the manifest-only save
+# never hit (the build job's primary key is per run) and re-uploaded 2.9 GB.
+SPEC['expected_step_contracts']['build'] = [
+    st for st in SPEC['expected_step_contracts']['build'] if st.get('name') != 'Save Lake packages cache'
+]
