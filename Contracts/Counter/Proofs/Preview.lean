@@ -37,3 +37,5 @@ theorem previewOps_preserves_state (s : ContractState) (x y z : Uint256) :
   simp [previewOps, Contract.run, ContractResult.snd, Verity.pure, Pure.pure]
 
 end Contracts.Counter.Proofs
+
+-- CI measurement: comment-only change, not for merge.
