@@ -452,13 +452,18 @@ jobs:
     timeout-minutes: 120
     needs: [changes, checks]
     if: needs.checks.result == 'success' && needs.changes.outputs.build == 'true'
+    # `id-token: write` lets main pushes publish to cas.lean.ci, which accepts a
+    # branch write only from a push, dispatch or schedule run on that branch.
+    permissions:
+      contents: read
+      id-token: write
     env:
       # turbo-lean builds every Lean target of this job; Lake only links the
-      # executables and must find nothing else to build. Until turbo-lean
-      # serves Mathlib's dependency cones from cas.lean.ci, it runs in the
-      # trusted domain of a job-private store that starts empty: its
-      # untrusted domain never reuses Lake-built dependency `.olean`s and
-      # refuses ProofWidgets' `widgetJsAll` (lfglabs-dev/verity#3144).
+      # executables and must find nothing else to build. turbo-lean runs in the
+      # trusted domain of a job-private store that starts empty and is
+      # discarded; it starts from main's modules and the dependency cones
+      # (Mathlib, Batteries, ProofWidgets, EVMYulLean) on cas.lean.ci, which
+      # only main pushes publish.
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
@@ -506,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@fbf91a6552dc3dbcad22aabe9e3553b0d3fbe5b7
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@75357402f89678a7bde4d391b8b4864764cc4f8a
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -514,15 +519,33 @@ jobs:
       - name: Generate axiom audit modules
         run: python3 scripts/generate_print_axioms.py
 
-      # The dependencies come from the restored `.lake` cache and Mathlib's
-      # `lake exe cache get`, so this replays them; it goes away once turbo-lean
-      # serves their cones from cas.lean.ci.
-      - name: Check Lean dependencies are built
+      # EVMYulLean's FFI static library (C, cloned from git): the one Lake
+      # target turbo-lean leaves to Lake. No Lean module is built here.
+      - name: Build EVMYulLean's FFI library
+        run: lake build evmyul/libleanffi 2>&1 | tail -n 3
+
+      # Read-only. Installs the dependency cones main published (so no build
+      # replays Mathlib) and main's Verity modules. The cones' source is pinned
+      # by `--repo --url --branch`, never by this checkout's configuration. A
+      # miss (no index yet, outage) only means more is replayed or compiled.
+      - name: Restore modules and dependency cones from cas.lean.ci
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
-          set -o pipefail
-          mapfile -t deps < <(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' \
-            Verity Compiler Contracts scripts/*.lean Verity.lean Compiler.lean Contracts.lean PrintAxioms.lean | awk '{print $NF}' | sort -u)
-          lake build EvmYul evmyul/libleanffi "${deps[@]}" 2>&1 | tail -n 3
+          set -uo pipefail
+          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
+          echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
+          export TURBO_LEAN_HOME
+          # The pull serves the nearest published first-parent ancestor of HEAD.
+          git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
+          report="${RUNNER_TEMP}/cas-pull.json"
+          "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones > "${report}"
+          echo "cache pull exit $?"
+          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${report}" \
+            | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       # Every module's messages are stored with its cache entry, so a module
       # turbo-lean restores or reuses reports exactly what its compile did;
@@ -532,9 +555,6 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
-          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
-          echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
-          export TURBO_LEAN_HOME
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
           echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb $(( mem_mib * 3 / 4 )) \
@@ -581,6 +601,20 @@ jobs:
 
       - name: Check storage layout audit artifacts (#1897)
         run: python3 scripts/generate_storage_layout_report.py --check
+
+      # Main pushes publish this build's modules and the dependency cones it
+      # replayed; every later run starts from them. A failed publish never
+      # fails CI.
+      - name: Publish modules and dependency cones to cas.lean.ci
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+        run: |
+          set -o pipefail
+          "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --dep-cones --keep 5 | tee "${RUNNER_TEMP}/cas-push.json" | tail -c 2000
 
       - name: Package prepared Lean workspace build
         run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import
