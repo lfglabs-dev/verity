@@ -5582,7 +5582,18 @@ private partial def lowerTerminalAssemblyRoot? (j : Json) (rootName : String) : 
   if (← mKind ast) != "YulBlock" then return none
   let stmts ← mArr (← mField ast "statements")
   let some last := stmts.back? | return none
-  unless yulIsHaltStmt last do return none
+  let isTopReturn :=
+    if optStr last "nodeType" == some "YulExpressionStatement" then
+      match last.getObjVal? "expression" with
+      | .ok expr =>
+          optStr expr "nodeType" == some "YulFunctionCall" &&
+            match expr.getObjVal? "functionName" with
+            | .ok fn => optStr fn "name" == some "return"
+            | .error _ => false
+      | .error _ => false
+    else
+      false
+  unless isTopReturn do return none
   if (← get).firstInlineAssembly.isNone then
     modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
   let refs ← mArr (← mField j "externalReferences")
@@ -32992,22 +33003,37 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     let final := if returns.isEmpty then Stmt.stop else
       .returnValues (retBindings.toList.map fun (b, ty) => cleanHelperResultExpr ty { pre := #[], expr := .localVar b })
     return ((rootInit ++ lowered).push final, srcParams)
-  -- A terminal assembly root (`lowerTerminalAssemblyRoot?`): the block is the whole body, after
-  -- no modifier and no memory parameter, so no allocation precedes it.
-  if mods.isEmpty && stmts.size == 1 && optStr stmts[0]! "nodeType" == some "InlineAssembly" &&
-      !(← (← mArr (← mField (← mField fn "parameters") "parameters")).anyM fun p =>
-        pure (optStr p "storageLocation" == some "memory")) then
-    let asm := stmts[0]!
-    let rootName := (optStr fn "name").getD ""
-    let savedAsmYul := (← get).yulNames
-    let extPre ← bindYulExternalConstants asm
-    if let some asmStmts ← lowerTerminalAssemblyRoot? asm rootName then
-      modify fun e => { e with yulNames := savedAsmYul }
-      return (rootInit ++ extPre ++ asmStmts, srcParams)
-    modify fun e => { e with yulNames := savedAsmYul }
+  -- A terminal assembly root (`lowerTerminalAssemblyRoot?`): fallback when the whole body is a
+  -- single inline-assembly block (no modifiers, no memory parameters) that standard root lowering
+  -- does not handle (e.g. whole-scratch memory ownership >= 0x80, outlined Yul helpers).
+  let isTerminalAsmCandidate ←
+    if mods.isEmpty && stmts.size == 1 && optStr stmts[0]! "nodeType" == some "InlineAssembly" then
+      let hasMemParam ← (← mArr (← mField (← mField fn "parameters") "parameters")).anyM fun p =>
+        pure (optStr p "storageLocation" == some "memory")
+      let hasMemRet := returns.any fun r => optStr r "storageLocation" == some "memory"
+      pure (!hasMemParam && !hasMemRet)
+    else
+      pure false
+  let savedBeforeRoot ← get
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with rootPost := modPost }
-  let (bodyOut, returned) ← lowerRootStatements stmts true
+  let (bodyOut, returned) ←
+    if isTerminalAsmCandidate then
+      try
+        lowerRootStatements stmts true
+      catch err =>
+        set savedBeforeRoot
+        let asm := stmts[0]!
+        let rootName := (optStr fn "name").getD ""
+        let savedAsmYul := (← get).yulNames
+        let extPre ← bindYulExternalConstants asm
+        if let some asmStmts ← lowerTerminalAssemblyRoot? asm rootName then
+          modify fun e => { e with yulNames := savedAsmYul }
+          return (rootInit ++ extPre ++ asmStmts, srcParams)
+        set savedBeforeRoot
+        throw err
+    else
+      lowerRootStatements stmts true
   let mut out := rootInit ++ modStmts ++ bodyOut
   unless returned do
     out := out ++ modPost
