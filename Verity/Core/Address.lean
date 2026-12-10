@@ -103,3 +103,6 @@ theorem toNat_beq_false_of_ne (a b : Address) (h : a ≠ b) :
 end Address
 
 end Verity.Core
+
+-- Throwaway probe (lfglabs-dev/verity#3148): an unused variable the warning gate must catch.
+theorem turboLeanWarningProbe (x y : Nat) : x = x := rfl
