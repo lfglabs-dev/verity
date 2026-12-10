@@ -37,7 +37,22 @@ from pathlib import Path
 from property_utils import ROOT
 
 LAKE_MANIFEST = ROOT / "lake-manifest.json"
-PACKAGE_MANIFESTS = sorted((ROOT / "packages").glob("*/lake-manifest.json"))
+ROOT_TOOLCHAIN = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
+
+
+def _package_uses_root_toolchain(manifest_path: Path) -> bool:
+    """Return False for standalone subpackages pinned to a different Lean toolchain."""
+    pkg_toolchain = manifest_path.parent / "lean-toolchain"
+    if not pkg_toolchain.exists():
+        return True
+    return pkg_toolchain.read_text(encoding="utf-8").strip() == ROOT_TOOLCHAIN
+
+
+PACKAGE_MANIFESTS = [
+    manifest
+    for manifest in sorted((ROOT / "packages").glob("*/lake-manifest.json"))
+    if _package_uses_root_toolchain(manifest)
+]
 LAKE_MANIFESTS = [LAKE_MANIFEST, *PACKAGE_MANIFESTS]
 DEFAULT_OUTPUT = ROOT / "artifacts" / "evmyullean_fork_audit.json"
 
