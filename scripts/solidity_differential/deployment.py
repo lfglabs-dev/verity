@@ -7,6 +7,8 @@ Every route must provide every explicitly planned account, including nonexistent
 accounts and deployments rolled back by the parent. Missing data is an error.
 """
 import copy
+import gzip
+import json
 
 from .engine import HarnessError, write_json
 from .stateful import ROUTES, _bytes, compare_sequences, validate_observation
@@ -77,9 +79,15 @@ def discover_create2_accounts(node, record):
         for child in frame.get('calls', []):
             visit(child)
     visit(record['call'])
-    trace = node.rpc('debug_traceTransaction', record['receipt']['transactionHash'],
+    txhash = record['receipt']['transactionHash']
+    trace = node.rpc('debug_traceTransaction', txhash,
                      {'disableStorage': True, 'disableStack': False, 'enableMemory': True})
-    write_json(node.directory / (record['receipt']['transactionHash'] + '.create2-raw-trace.json'), trace)
+    # Retain full raw opcode traces losslessly without blowing up runner disk:
+    # pretty-printed traces duplicate gigabytes of indentation/memory words across
+    # hundreds of CREATE2 transactions (~70x smaller gzipped).
+    raw_trace_name = txhash + '.create2-raw-trace.json.gz'
+    with gzip.open(node.directory / raw_trace_name, 'wt', encoding='utf-8', compresslevel=1) as fh:
+        json.dump(trace, fh, separators=(',', ':'))
     if not isinstance(trace, dict) or not isinstance(trace.get('structLogs'), list):
         raise HarnessError('creation opcode trace required')
     instructions = [step for step in trace['structLogs'] if step.get('op') == 'CREATE2']
@@ -117,8 +125,8 @@ def discover_create2_accounts(node, record):
         if 'to' in frame and frame['to'] != address:
             raise HarnessError('CREATE2 trace address differs from EIP-1014')
         addresses.add(address)
-    write_json(node.directory / (record['receipt']['transactionHash'] + '.create2-trace.json'),
-               {'trace': trace, 'frames': frames, 'addresses': sorted(addresses)})
+    write_json(node.directory / (txhash + '.create2-trace.json'),
+               {'rawTrace': raw_trace_name, 'frames': frames, 'addresses': sorted(addresses)})
     return addresses
 
 

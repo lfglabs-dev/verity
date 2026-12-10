@@ -193,7 +193,8 @@ nonce/balance are compared; created-account code is compared byte for byte.
 stack/memory and call frames, including collisions whose call trace has no
 destination address. `replay_deployment_routes` unions every route's account and
 storage discoveries, replays from the pinned prestate, and rejects any changed
-execution or sampled state. Raw opcode traces are retained. The source probe
+execution or sampled state. Raw opcode traces are retained (gzip-compressed in
+`*.create2-raw-trace.json.gz`, referenced from `*.create2-trace.json`). The source probe
 calibrates this protocol with six real source executions (three discovery and
 three replay adapters); all adapters use source bytecode, so this calibration
 is not A/B/C evidence. Missing accounts and replay drift have rejection controls.

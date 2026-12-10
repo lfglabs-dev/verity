@@ -1,6 +1,12 @@
 """Stateful observation protocol and deterministic sequence reduction tests."""
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
+from solidity_differential.deployment import discover_create2_accounts
 from solidity_differential.engine import HarnessError
 from solidity_differential.stateful import ROUTES, compare_sequences, shrink_sequence, replay_three_routes
 
@@ -163,6 +169,70 @@ class StatefulTests(unittest.TestCase):
         self.assertFalse(result['deletion_minimal'])
         self.assertEqual(result['transactions'], original)
         self.assertEqual(original, ['set', 'read'])
+
+    def test_discover_create2_accounts_gzips_raw_trace_without_duplication(self):
+        txhash = '0x' + 'ab' * 32
+        creator = '0x' + 'cd' * 20
+        initcode = bytes.fromhex('600b380380600b5f395ff3aa')
+        salt = 7
+        padded_mem = (initcode + bytes(32 - len(initcode))).hex()
+        trace = {
+            'structLogs': [
+                {'pc': 0, 'op': 'PUSH1', 'stack': ['0x1'], 'memory': [padded_mem]},
+                {'pc': 2, 'op': 'CREATE2',
+                 'stack': [hex(salt), hex(len(initcode)), '0x0', '0x0'],
+                 'memory': [padded_mem]},
+            ]
+        }
+
+        def fake_keccak(hex_bytes):
+            return '0x' + hashlib.sha256(bytes.fromhex(hex_bytes[2:])).hexdigest()
+
+        expected_digest = fake_keccak('0x' + initcode.hex())
+        expected_addr = '0x' + fake_keccak(
+            '0xff' + creator[2:] + format(salt, '064x') + expected_digest[2:])[-40:]
+
+        class FakeNode:
+            def __init__(self, directory):
+                self.directory = Path(directory)
+
+            def rpc(self, method, *params):
+                if method == 'debug_traceTransaction':
+                    return trace
+                if method == 'web3_sha3':
+                    return fake_keccak(params[0])
+                raise AssertionError(f'unexpected rpc {method}')
+
+        record = {
+            'receipt': {'transactionHash': txhash},
+            'call': {
+                'type': 'CALL',
+                'calls': [{
+                    'type': 'CREATE2',
+                    'from': creator,
+                    'to': expected_addr,
+                    'input': '0x' + initcode.hex(),
+                }],
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            node = FakeNode(tmp)
+            addresses = discover_create2_accounts(node, record)
+            self.assertEqual(addresses, {expected_addr})
+            raw_gz = Path(tmp) / f'{txhash}.create2-raw-trace.json.gz'
+            self.assertTrue(raw_gz.is_file())
+            self.assertFalse((Path(tmp) / f'{txhash}.create2-raw-trace.json').exists())
+            with gzip.open(raw_gz, 'rt', encoding='utf-8') as fh:
+                self.assertEqual(json.load(fh), trace)
+            summary = json.loads((Path(tmp) / f'{txhash}.create2-trace.json').read_text())
+            self.assertEqual(summary['rawTrace'], raw_gz.name)
+            self.assertEqual(summary['addresses'], [expected_addr])
+            self.assertEqual(summary['frames'], record['call']['calls'])
+            self.assertNotIn('trace', summary)
+
+            bad_record = {'receipt': {'transactionHash': txhash}, 'call': {'type': 'CALL', 'calls': []}}
+            with self.assertRaisesRegex(HarnessError, 'opcode and call trace creation counts differ'):
+                discover_create2_accounts(node, bad_record)
 
 
 if __name__ == '__main__':
