@@ -33560,6 +33560,14 @@ private def importerSourceRoot (pkgRoot : System.FilePath) : MetaM System.FilePa
   let dep := pkgRoot / ".lake/packages/verity"
   if ← (dep / "Compiler/SolidityImport/Import.lean").pathExists then
     return dep
+  -- Also resolve path-based `require verity from "..."` dependencies via `findOLean`.
+  if let some olean ← (try some <$> Lean.findOLean `Compiler.SolidityImport.Import catch _ => pure none) then
+    let mut cur := olean
+    for _ in List.range 10 do
+      if let some p := cur.parent then
+        cur := p
+        if ← (cur / "Compiler/SolidityImport/Import.lean").pathExists then
+          return cur
   throwError "importer source missing: {pkgRoot / "Compiler/SolidityImport/Import.lean"}"
 
 private def FnRec.toImported (f : FnRec) : ImportedFunction :=
