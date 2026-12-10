@@ -519,7 +519,7 @@ jobs:
           set -o pipefail
           mapfile -t deps < <(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' \
             Verity Compiler Contracts scripts/*.lean Verity.lean Compiler.lean Contracts.lean PrintAxioms.lean | awk '{print $NF}' | sort -u)
-          lake build EvmYul "${deps[@]}" 2>&1 | tail -n 3
+          lake build EvmYul evmyul/libleanffi "${deps[@]}" 2>&1 | tail -n 3
 
       # Every module's messages are stored with its cache entry, so a module
       # turbo-lean restores or reuses reports exactly what its compile did;
