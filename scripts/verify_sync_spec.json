@@ -465,8 +465,12 @@
         }
       },
       {
+        "name": "Install turbo-lean",
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@fbf91a6552dc3dbcad22aabe9e3553b0d3fbe5b7"
+      },
+      {
         "name": "Prebuild shared audit Lean targets",
-        "run": "set +e\nlake build PrintAxioms 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=PrintAxioms prebuild diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
+        "run": "set +e\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build PrintAxioms Assurance SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
       },
       {
         "name": "Upload prepared Lean workspace build",
@@ -1017,13 +1021,15 @@
   ],
   "expected_checks_other_commands": [],
   "expected_build_commands": [
-    "check_lean_warning_regression.py --log lake-build.log",
     "setup_solc_import.py",
-    "generate_print_axioms.py"
+    "generate_print_axioms.py",
+    "check_lean_warning_regression.py --diagnostics lean-diagnostics.jsonl",
+    "generate_storage_layout_report.py --check"
   ],
   "required_build_run_commands": [
-    "lake build PrintAxioms",
-    "lake build SolidityImportSmoke"
+    "build Verity Contracts --trust-domain trusted",
+    "build PrintAxioms Assurance SolidityImportSmoke",
+    "lake build --no-build"
   ],
   "expected_build_audit_commands": [
     "check_split_package_builds.py",
