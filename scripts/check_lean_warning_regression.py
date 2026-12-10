@@ -3,6 +3,7 @@
 
 Usage:
     python3 scripts/check_lean_warning_regression.py --log lake-build.log
+    python3 scripts/check_lean_warning_regression.py --diagnostics turbo-lean-diagnostics.jsonl
     python3 scripts/check_lean_warning_regression.py --log lake-build.log --write-baseline artifacts/lean_warning_baseline.json
 """
 
@@ -21,37 +22,75 @@ WARNING_RE = re.compile(r"^warning:\s+(.+?\.lean):\d+:\d+:\s+(.*)$")
 DEPENDENCY_SOURCE_PREFIXES = ("Conform/", "EvmYul/")
 
 
-def parse_warnings(log_path: Path) -> tuple[Counter[str], Counter[str]]:
+def is_dependency_source(file_path: str) -> bool:
+    # Skip warnings from dependency packages — we only track our own code.
+    # Match both package-directory paths and the source-root-relative paths
+    # emitted by the legacy remote runner for the pinned EVMYulLean package.
+    return (
+        "/lake-packages/" in file_path
+        or "/.lake/packages/" in file_path
+        or file_path.startswith("lake-packages/")
+        or file_path.startswith(".lake/packages/")
+        or file_path.startswith("./lake-packages/")
+        or file_path.startswith("./.lake/packages/")
+        or file_path.startswith(DEPENDENCY_SOURCE_PREFIXES)
+    )
+
+
+def count_warnings(warnings: list[tuple[str, str]]) -> tuple[Counter[str], Counter[str]]:
     by_file: Counter[str] = Counter()
     by_message: Counter[str] = Counter()
+    for file_path, message in warnings:
+        if is_dependency_source(file_path):
+            continue
+        by_file[file_path] += 1
+        by_message[message.strip()] += 1
+    return by_file, by_message
 
+
+def parse_warnings(log_path: Path) -> tuple[Counter[str], Counter[str]]:
     try:
         lines = log_path.read_text(encoding="utf-8").splitlines()
     except UnicodeDecodeError as exc:
         raise ValueError(f"{log_path}: invalid UTF-8 in log input") from exc
 
+    warnings = []
     for raw_line in lines:
         match = WARNING_RE.match(raw_line.strip())
-        if not match:
-            continue
-        file_path, message = match.groups()
-        # Skip warnings from dependency packages — we only track our own code.
-        # Match both package-directory paths and the source-root-relative paths
-        # emitted by the legacy remote runner for the pinned EVMYulLean package.
-        if (
-            "/lake-packages/" in file_path
-            or "/.lake/packages/" in file_path
-            or file_path.startswith("lake-packages/")
-            or file_path.startswith(".lake/packages/")
-            or file_path.startswith("./lake-packages/")
-            or file_path.startswith("./.lake/packages/")
-            or file_path.startswith(DEPENDENCY_SOURCE_PREFIXES)
-        ):
-            continue
-        by_file[file_path] += 1
-        by_message[message.strip()] += 1
+        if match:
+            warnings.append((match.group(1), match.group(2)))
+    return count_warnings(warnings)
 
-    return by_file, by_message
+
+def parse_diagnostics_report(report_path: Path) -> tuple[Counter[str], Counter[str]]:
+    """Warnings of a `turbo-lean build --diagnostics-out` JSON-lines report.
+
+    Every module the build settled is in it, whether turbo-lean compiled it,
+    restored it from its cache or reused it, so a cached build counts the same
+    warnings as a fresh one. Like the Lake log, only a message's first line is
+    its type.
+    """
+    try:
+        lines = report_path.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{report_path}: invalid UTF-8 in diagnostics report") from exc
+
+    warnings = []
+    for lineno, raw_line in enumerate(lines, start=1):
+        if not raw_line.strip():
+            continue
+        try:
+            record = json.loads(raw_line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{report_path}:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(record, dict) or record.get("severity") != "warning":
+            continue
+        file_path = record.get("file")
+        message = record.get("message")
+        if not isinstance(file_path, str) or not isinstance(message, str):
+            raise ValueError(f"{report_path}:{lineno}: warning without file or message")
+        warnings.append((file_path, message.split("\n", 1)[0]))
+    return count_warnings(warnings)
 
 
 def load_baseline(path: Path) -> dict[str, object]:
@@ -193,7 +232,13 @@ def compare_against_baseline(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--log", required=True, type=Path, help="Path to lake build output log")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--log", type=Path, help="Path to lake build output log")
+    source.add_argument(
+        "--diagnostics",
+        type=Path,
+        help="Path to a `turbo-lean build --diagnostics-out` JSON-lines report",
+    )
     parser.add_argument(
         "--baseline",
         type=Path,
@@ -203,11 +248,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--write-baseline",
         type=Path,
-        help="Write baseline artifact from current log and exit",
+        help="Write baseline artifact from current log or report and exit",
     )
     args = parser.parse_args(argv)
 
-    by_file, by_message = parse_warnings(args.log)
+    if args.diagnostics is not None:
+        by_file, by_message = parse_diagnostics_report(args.diagnostics)
+    else:
+        by_file, by_message = parse_warnings(args.log)
 
     if args.write_baseline is not None:
         write_baseline(args.write_baseline, by_file, by_message)
