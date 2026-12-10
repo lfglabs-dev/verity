@@ -1,0 +1,3 @@
+{"language":"Solidity","sources":{"LibraryCalls.sol":{"urls":["LibraryCalls.sol"]}},
+ "settings":{"viaIR":true,"optimizer":{"enabled":false},
+  "outputSelection":{"*":{"*":["abi","storageLayout"],"":["ast"]}}}}

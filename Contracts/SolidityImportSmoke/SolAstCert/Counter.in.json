@@ -1,0 +1,3 @@
+{"language":"Solidity","sources":{"Counter.sol":{"urls":["Counter.sol"]}},
+ "settings":{"viaIR":true,"optimizer":{"enabled":false},
+  "outputSelection":{"*":{"*":["abi","storageLayout"],"":["ast"]}}}}

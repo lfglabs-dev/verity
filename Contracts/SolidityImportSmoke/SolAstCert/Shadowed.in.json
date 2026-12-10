@@ -1,0 +1,3 @@
+{"language":"Solidity","sources":{"Shadowed.sol":{"urls":["Shadowed.sol"]}},
+ "settings":{"viaIR":true,"optimizer":{"enabled":false},
+  "outputSelection":{"*":{"*":["abi","storageLayout"],"":["ast"]}}}}
