@@ -511,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@75357402f89678a7bde4d391b8b4864764cc4f8a
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@3932cccdb02b4edb8b9e44c15c49a2414387dc9c
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
