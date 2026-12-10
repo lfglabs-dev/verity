@@ -81,6 +81,7 @@
     "checks",
     "timeout-watchdog",
     "build",
+    "publish-module-cache",
     "route-build",
     "build-audits",
     "import-mutations",
@@ -125,6 +126,9 @@
     "build": [
       "changes",
       "checks"
+    ],
+    "publish-module-cache": [
+      "build"
     ],
     "route-build": [
       "build"
@@ -242,7 +246,8 @@
     "failure-hints": "always() && github.event_name == 'pull_request' && contains(join(needs.*.result, ','), 'failure')",
     "import-mutations": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.build == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci:mutations'))",
     "ci-gate": "always() && !(github.event_name == 'pull_request' && github.event.action == 'closed')",
-    "importer-differential": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.importer == 'true'"
+    "importer-differential": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.importer == 'true'",
+    "publish-module-cache": "needs.build.outputs.module_cache_staged == 'true'"
   },
   "expected_job_runs_on": {
     "closed-pr-cleanup": "ubuntu-latest",
@@ -250,6 +255,7 @@
     "checks": "ubuntu-latest",
     "timeout-watchdog": "ubuntu-latest",
     "build": "lean-8vcpu-ubuntu-2604",
+    "publish-module-cache": "ubuntu-latest",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
     "build-compiler-binaries": "lean-8vcpu-ubuntu-2604",
@@ -272,6 +278,7 @@
     "checks": 45,
     "timeout-watchdog": 5,
     "build": 120,
+    "publish-module-cache": 30,
     "route-build": 5,
     "build-audits": 45,
     "build-compiler-binaries": 360,
@@ -303,6 +310,9 @@
       "build": "${{ steps.effective.outputs.build }}",
       "compiler": "${{ steps.effective.outputs.compiler }}",
       "importer": "${{ steps.effective.outputs.importer }}"
+    },
+    "build": {
+      "module_cache_staged": "${{ steps.module-scope.outputs.staged }}"
     },
     "route-build": {
       "build_audits_runs_on": "${{ steps.route.outputs.build_audits_runs_on }}",
@@ -336,6 +346,10 @@
     "timeout-watchdog": {
       "actions": "read",
       "contents": "read"
+    },
+    "publish-module-cache": {
+      "contents": "read",
+      "id-token": "write"
     },
     "route-build": {
       "actions": "read",
@@ -486,12 +500,18 @@
         }
       },
       {
-        "name": "Save Lake packages cache",
-        "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
-        "if": "success() && needs.changes.outputs.build == 'true' && steps.setup-lean.outputs.using-sticky-disks != 'true' && steps.setup-lean.outputs.cache-hit != 'true'",
+        "name": "Install the module-cache client",
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@539bdffb2c48a1359ac11edff8310a12e183cdb8"
+      },
+      {
+        "name": "Export the built module cones with the producing verifier",
+        "uses": "Th0rgal/turbo-lean/.github/actions/stage-cache-cones@539bdffb2c48a1359ac11edff8310a12e183cdb8"
+      },
+      {
+        "name": "Upload the staged module cache",
+        "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
         "with": {
-          "path": ".lake",
-          "key": "lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}"
+          "name": "verity-module-cache"
         }
       },
       {
@@ -975,6 +995,25 @@
         "if": "needs.route-build.outputs.importer_differential_on_lean == 'true'",
         "run": "scripts/ci_lean_threads.sh"
       }
+    ],
+    "publish-module-cache": [
+      {
+        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "with": {
+          "persist-credentials": "false"
+        }
+      },
+      {
+        "name": "Install the module-cache client",
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@539bdffb2c48a1359ac11edff8310a12e183cdb8"
+      },
+      {
+        "name": "Download the staged module cache",
+        "uses": "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+        "with": {
+          "name": "verity-module-cache"
+        }
+      }
     ]
   },
   "expected_checks_commands": [
@@ -1026,9 +1065,9 @@
   ],
   "expected_checks_other_commands": [],
   "expected_build_commands": [
+    "generate_print_axioms.py",
     "check_lean_warning_regression.py --log lake-build.log",
-    "setup_solc_import.py",
-    "generate_print_axioms.py"
+    "setup_solc_import.py"
   ],
   "required_build_run_commands": [
     "lake build PrintAxioms",
@@ -1096,6 +1135,7 @@
   },
   "expected_uploaded_artifacts": {
     "build": [
+      "verity-module-cache",
       "lean-workspace-build"
     ],
     "build-audits": [
@@ -1125,6 +1165,7 @@
   },
   "expected_uploaded_artifact_paths": {
     "build": [
+      "${{ runner.temp }}/verity-module-cache/",
       "lean-workspace-build.tar.zst"
     ],
     "build-audits": [
@@ -1153,6 +1194,9 @@
     ]
   },
   "expected_downloaded_artifacts": {
+    "publish-module-cache": [
+      "verity-module-cache"
+    ],
     "build-audits": [
       "lean-workspace-build"
     ],
@@ -1197,6 +1241,9 @@
     ]
   },
   "expected_downloaded_artifact_paths": {
+    "publish-module-cache": [
+      "${{ runner.temp }}/verity-module-cache"
+    ],
     "build-audits": [
       null
     ],

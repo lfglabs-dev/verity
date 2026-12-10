@@ -452,6 +452,21 @@ jobs:
     timeout-minutes: 120
     needs: [changes, checks]
     if: needs.checks.result == 'success' && needs.changes.outputs.build == 'true'
+    outputs:
+      module_cache_staged: ${{ steps.module-scope.outputs.staged }}
+    env:
+      # Verity's own modules come from cas.lean.ci (turbo-lean's per-module CAS).
+      # Runs that only maintainers can start (pushes to main, manual dispatch)
+      # build in the trusted domain and publish their own branch's index through
+      # `publish-module-cache`; cas.lean.ci itself refuses any other writer.
+      # Pull requests read the default branch's index into a job-private,
+      # untrusted store and never publish.
+      VERIFY_MODULE_CACHE_DOMAIN: ${{ github.repository == 'lfglabs-dev/verity' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'trusted' || 'untrusted' }}
+      TURBO_LEAN_TELEMETRY: "off"
+      TURBO_LEAN_NO_DAEMON: "1"
+      # The explicit cas.lean.ci pull below replaces turbo-lean.toml's GitHub
+      # Release auto-pull.
+      TURBO_LEAN_NO_AUTO_PULL: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -491,6 +506,90 @@ jobs:
           disable-lake-cache-restore: ${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}
           cache-primary-key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
+      # The same pinned turbo-lean build pulls, builds, stages and publishes, so
+      # the published modules are exactly the ones this verifier built.
+      - name: Install the module-cache client
+        id: module-cli
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@539bdffb2c48a1359ac11edff8310a12e183cdb8
+
+      # Read-only. A miss (no index yet, outage) only means more is compiled below.
+      - name: Restore Verity modules from cas.lean.ci
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # The pull serves the nearest published first-parent ancestor of HEAD;
+          # the checkout is shallow, so give it some history to search.
+          git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
+          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/verity-cas-XXXXXX")"
+          export TURBO_LEAN_HOME
+          echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
+          branches=("${DEFAULT_BRANCH}")
+          if [ "${VERIFY_MODULE_CACHE_DOMAIN}" = "trusted" ] && [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            branches=("${GITHUB_REF_NAME}" "${DEFAULT_BRANCH}")
+          fi
+          report="${RUNNER_TEMP}/cas-pull.json"
+          for branch in "${branches[@]}"; do
+            if env -u LEANCI_CACHE_PROXY_URL "${CACHE_CLIENT}" --no-daemon --no-telemetry --json cache pull \
+                --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" --branch "${branch}" \
+                --project-dir . --trust-domain "${VERIFY_MODULE_CACHE_DOMAIN}" > "${report}" \
+              && jq -e '.source == "cas"' "${report}" >/dev/null; then
+              jq -r --arg b "${branch}" '"cas.lean.ci `\($b)` index: commit \(.matched_commit // .commit) (\(.ancestor_distance // "?") commits back), \(.imported_actions) modules, \(.imported_blobs) blobs, \(.modules_materialized) materialized in \(.elapsed_ms) ms"' \
+                "${report}" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::notice title=cas.lean.ci::no usable \`${branch}\` module index; building those modules here"
+          done
+
+      # PrintAxioms.lean and scripts/VerityUnionAxioms.lean are generated
+      # sources that import the audited Verity, Contracts and Compiler modules.
+      - name: Generate axiom audit modules
+        run: python3 scripts/generate_print_axioms.py
+
+      # turbo-lean builds the Verity, Contracts and audited Compiler modules,
+      # reusing every one cas.lean.ci served, and writes Lake traces next to them.
+      # The Lake steps below are unchanged: they replay these modules (with their
+      # warnings) and build anything turbo-lean refused or failed on, so a
+      # turbo-lean failure costs time, never correctness.
+      - name: Build Verity modules with turbo-lean
+        id: module-build
+        env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
+        run: |
+          set -uo pipefail
+          mapfile -t audited < <(grep -hoE '^import (Verity|Contracts|Compiler)(\.[A-Za-z0-9_]+)+' \
+            PrintAxioms.lean scripts/VerityUnionAxioms.lean | awk '{print $2}' | sort -u)
+          targets=(Verity Contracts "${audited[@]}")
+          printf '%s\n' "${targets[@]}" > "${RUNNER_TEMP}/verity-module-targets.txt"
+          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
+          log="${RUNNER_TEMP}/turbo-lean-build.log"
+          status=0
+          # EVMYulLean's C shims are fetched and built by Lake.
+          lake build EvmYul > "${RUNNER_TEMP}/evmyul-build.log" 2>&1 || status=$?
+          if [ "${status}" -eq 0 ]; then
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${CACHE_CLIENT}" --no-daemon --no-telemetry \
+              --max-memory-mb $(( mem_mib * 3 / 4 )) build "${targets[@]}" \
+              --trust-domain "${VERIFY_MODULE_CACHE_DOMAIN}" 2>&1 | tee "${log}"
+            status=${PIPESTATUS[0]}
+          else
+            tail -n 40 "${RUNNER_TEMP}/evmyul-build.log"
+          fi
+          {
+            echo "### turbo-lean build (${#targets[@]} targets, exit ${status})"
+            echo '```'
+            grep -E 'BUILT TARGET CONE|module_builder: .*compiled=' "${log}" 2>/dev/null | tail -n 20 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${status}" -ne 0 ]; then
+            echo "::warning title=turbo-lean build::exit ${status}; Lake builds the remaining modules"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and verify all proofs
         run: |
           set -o pipefail
@@ -501,9 +600,6 @@ jobs:
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
-
-      - name: Generate axiom audit modules
-        run: python3 scripts/generate_print_axioms.py
 
       - name: Prebuild shared audit Lean targets
         run: |
@@ -535,6 +631,49 @@ jobs:
       - name: Check storage layout audit artifacts (#1897)
         run: make verify-storage-layout
 
+      # Trusted runs only: export the cones this job's turbo-lean built, bound to
+      # this commit's tree, for `publish-module-cache`. Pull request stores are
+      # untrusted and are never staged.
+      - name: Read the module targets to publish
+        id: module-targets
+        if: env.VERIFY_MODULE_CACHE_DOMAIN == 'trusted' && steps.module-build.outputs.ok == 'true'
+        run: |
+          {
+            echo 'targets<<EOF'
+            cat "${RUNNER_TEMP}/verity-module-targets.txt"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Export the built module cones with the producing verifier
+        if: steps.module-targets.outcome == 'success'
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@539bdffb2c48a1359ac11edff8310a12e183cdb8
+        with:
+          producer: ${{ steps.module-cli.outputs.binary }}
+          project-dir: .
+          targets: ${{ steps.module-targets.outputs.targets }}
+          stage-dir: ${{ runner.temp }}/verity-module-cache
+
+      - name: Check the module scope and checksum the pack
+        id: module-scope
+        if: steps.module-targets.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/verity-module-cache"
+          jq -e --arg tree "$(git -C "${GITHUB_WORKSPACE}" rev-parse 'HEAD^{tree}')" \
+            '.tree == $tree and (.actions | length > 0)' scope.json
+          echo "Staged $(jq '.actions | length' scope.json) module actions, pack $(du -h cache.tlpack | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum scope.json cache.tlpack > SHA256SUMS
+          echo "staged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the staged module cache
+        if: steps.module-scope.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verity-module-cache
+          path: ${{ runner.temp }}/verity-module-cache/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Package prepared Lean workspace build
         run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import
 
@@ -562,12 +701,10 @@ jobs:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
-      - name: Save Lake packages cache
-        if: success() && needs.changes.outputs.build == 'true' && steps.setup-lean.outputs.using-sticky-disks != 'true' && steps.setup-lean.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .lake
-          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
+      # No second `.lake` save under the manifest-only key: the build job's
+      # primary key is per run, so `cache-hit` was never true and that 2.9 GB
+      # save ran on every build. The per-run save above already matches every
+      # restore prefix, and cas.lean.ci now carries Verity's own modules.
 
       # Non-blocking R2 `.olean` cache upload on `push` to `main` (#3042).
       # Runs AFTER workspace packaging so downstream jobs see `.lake/build`
@@ -607,6 +744,62 @@ jobs:
               --scope="lfglabs-dev/verity-deps/${pkg}/${toolchain_tag}" \
               --rev="${pkg_rev}"
           done <<< "${dep_rows}"
+
+  publish-module-cache:
+    # Publishes the cones `build` staged to cas.lean.ci under this run's own
+    # branch, then restores them into an empty store to prove the index serves
+    # this exact tree. Only this job can mint an OIDC token; it never runs PR
+    # code, and cas.lean.ci accepts a branch write only from a push, dispatch or
+    # schedule run on that branch. A failed publish never fails CI.
+    needs: build
+    if: needs.build.outputs.module_cache_staged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    concurrency:
+      group: verity-module-cache-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install the module-cache client
+        id: module-cli
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@539bdffb2c48a1359ac11edff8310a12e183cdb8
+
+      - name: Download the staged module cache
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verity-module-cache
+          path: ${{ runner.temp }}/verity-module-cache
+
+      - name: Publish and read back the module index
+        env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
+          TURBO_LEAN_NO_DAEMON: "1"
+          TURBO_LEAN_TELEMETRY: "off"
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/verity-module-cache"
+          (cd "${stage}" && sha256sum -c SHA256SUMS)
+          args=(--url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" --branch "${GITHUB_REF_NAME}" --project-dir .)
+          export TURBO_LEAN_HOME
+          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/verity-publish-XXXXXX")"
+          "${CACHE_CLIENT}" --no-daemon import "${stage}/cache.tlpack" --allow-unattested-trusted
+          "${CACHE_CLIENT}" --no-daemon --no-telemetry --json cache push "${args[@]}" \
+            --scope "${stage}/scope.json" --keep 5 | tee "${RUNNER_TEMP}/cas-push.json"
+          jq -e '.transport == "cas" and .cas.blobs > 0' "${RUNNER_TEMP}/cas-push.json" >/dev/null
+          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/verity-readback-XXXXXX")"
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            "${CACHE_CLIENT}" --no-daemon --no-telemetry --json cache pull "${args[@]}" \
+            --trust-domain untrusted | tee "${RUNNER_TEMP}/cas-readback.json"
+          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.source == "cas" and .tree == $tree and .imported_actions > 0' "${RUNNER_TEMP}/cas-readback.json" >/dev/null
+          jq -r '"Published \(.cas.modules // "?") modules, \(.cas.blobs) blobs to cas.lean.ci"' "${RUNNER_TEMP}/cas-push.json" >> "$GITHUB_STEP_SUMMARY"
 
   route-build:
     # Routes the job groups that fan out after `build` (build-audits,

@@ -1124,3 +1124,55 @@ for _job in ('build-audits', 'importer-differential', 'compiler-audits'):
         'if': _route_output(_job, 'on_lean') + " == 'true'",
         'run': 'scripts/ci_lean_threads.sh',
     })
+
+# Module cache (cas.lean.ci): `build` pulls Verity's modules and builds them with
+# turbo-lean before the unchanged Lake steps; trusted runs stage the built cones
+# and `publish-module-cache`, the only job with `id-token: write`, publishes them
+# under its own branch. The manifest-only `.lake` save is gone (per-run save kept).
+TURBO_LEAN_REV = '539bdffb2c48a1359ac11edff8310a12e183cdb8'
+SPEC['expected_jobs'].insert(SPEC['expected_jobs'].index('build') + 1, 'publish-module-cache')
+SPEC['expected_job_needs'] = _insert_after(
+    SPEC['expected_job_needs'], 'build', 'publish-module-cache', ['build'])
+SPEC['expected_job_if_conditions']['publish-module-cache'] = (
+    "needs.build.outputs.module_cache_staged == 'true'")
+SPEC['expected_job_runs_on'] = _insert_after(
+    SPEC['expected_job_runs_on'], 'build', 'publish-module-cache', 'ubuntu-latest')
+SPEC['expected_job_timeouts'] = _insert_after(
+    SPEC['expected_job_timeouts'], 'build', 'publish-module-cache', 30)
+SPEC['expected_job_permissions'] = _insert_before(
+    SPEC['expected_job_permissions'], 'route-build',
+    'publish-module-cache', {'contents': 'read', 'id-token': 'write'})
+SPEC['expected_job_outputs'] = _insert_before(
+    SPEC['expected_job_outputs'], 'route-build', 'build',
+    {'module_cache_staged': '${{ steps.module-scope.outputs.staged }}'})
+SPEC['expected_step_contracts']['build'] = [
+    st for st in SPEC['expected_step_contracts']['build'] if st.get('name') != 'Save Lake packages cache'
+]
+SPEC['expected_step_contracts']['build'][-1:-1] = [
+    {'name': 'Install the module-cache client',
+     'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}'},
+    {'name': 'Export the built module cones with the producing verifier',
+     'uses': f'Th0rgal/turbo-lean/.github/actions/stage-cache-cones@{TURBO_LEAN_REV}'},
+    {'name': 'Upload the staged module cache',
+     'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a',
+     'with': {'name': 'verity-module-cache'}},
+]
+SPEC['expected_step_contracts']['publish-module-cache'] = [
+    {'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+     'with': {'persist-credentials': 'false'}},
+    {'name': 'Install the module-cache client',
+     'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}'},
+    {'name': 'Download the staged module cache',
+     'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131',
+     'with': {'name': 'verity-module-cache'}},
+]
+# The audit generator now runs before the turbo-lean build it feeds.
+SPEC['expected_build_commands'].remove('generate_print_axioms.py')
+SPEC['expected_build_commands'].insert(0, 'generate_print_axioms.py')
+SPEC['expected_uploaded_artifacts']['build'].insert(0, 'verity-module-cache')
+SPEC['expected_uploaded_artifact_paths']['build'].insert(0, '${{ runner.temp }}/verity-module-cache/')
+SPEC['expected_downloaded_artifacts'] = {
+    'publish-module-cache': ['verity-module-cache'], **SPEC['expected_downloaded_artifacts']}
+SPEC['expected_downloaded_artifact_paths'] = {
+    'publish-module-cache': ['${{ runner.temp }}/verity-module-cache'],
+    **SPEC['expected_downloaded_artifact_paths']}
