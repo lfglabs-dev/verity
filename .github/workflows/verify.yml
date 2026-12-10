@@ -555,19 +555,17 @@ jobs:
           path: lean-workspace-build.tar.zst
           retention-days: 3
 
+      # This per-run entry is what the next build restores (setup-lean prefers
+      # entries saved for the same toolchain, lakefile and manifest) and what
+      # the downstream jobs restore by exact key. A second save under the
+      # manifest-only key never hit (the primary key here is per run) and
+      # re-uploaded the same 2.9 GB on every build.
       - name: Save current run Lake cache
         if: success() && needs.changes.outputs.build == 'true' && steps.setup-lean.outputs.using-sticky-disks != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
-
-      - name: Save Lake packages cache
-        if: success() && needs.changes.outputs.build == 'true' && steps.setup-lean.outputs.using-sticky-disks != 'true' && steps.setup-lean.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .lake
-          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
 
       # Non-blocking R2 `.olean` cache upload on `push` to `main` (#3042).
       # Runs AFTER workspace packaging so downstream jobs see `.lake/build`

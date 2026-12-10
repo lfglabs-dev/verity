@@ -166,9 +166,12 @@ runs:
       shell: bash
       env:
         DEFAULT_CACHE_KEY: ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
+        # Entries saved for the same toolchain, lakefile and manifest come first:
+        # they are reused as is. The manifest-agnostic prefixes are a fallback.
         DEFAULT_RESTORE_KEYS: |
-          ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-
+          ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
           lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
+          ${{ inputs.cache-key-prefix }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-
           lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-
         OVERRIDE_CACHE_KEY: ${{ inputs.cache-primary-key }}
         EXTRA_RESTORE_KEYS: ${{ inputs.cache-extra-restore-keys }}
@@ -234,11 +237,39 @@ runs:
       shell: bash
       run: python3 scripts/prune_lake_cache.py --packages-only
 
+    # A restored `.lake` saved for the same lean-toolchain, lakefile.lean and
+    # lake-manifest.json (every key ends in those three hashes, optionally
+    # followed by a run id) is reused as is: Lake's traces hash each module's
+    # sources, imports, options and toolchain, so it replays unchanged modules
+    # and rebuilds the rest. Only a restore made for other inputs (a fallback
+    # key after a manifest or lakefile change) has its build outputs cleared.
+    - name: Classify the restored Lake state
+      id: restored
+      if: steps.persistence.outputs.use_sticky_disks != 'true'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache-lake.outputs.cache-hit }}
+        MATCHED_KEY: ${{ steps.cache-lake.outputs.cache-matched-key }}
+        INPUTS: -${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
+      run: |
+        same_inputs=false
+        if [ "${CACHE_HIT}" = "true" ] || [[ "${MATCHED_KEY}" =~ ${INPUTS}(-[0-9]+)?$ ]]; then
+          same_inputs=true
+        fi
+        echo "restored key: ${MATCHED_KEY:-<none>} (same inputs: ${same_inputs})"
+        echo "same_inputs=${same_inputs}" >> "$GITHUB_OUTPUT"
+
     - name: Refresh Lake dependency state on partial cache hit
       if: steps.persistence.outputs.use_sticky_disks != 'true' && steps.cache-lake.outputs.cache-hit != 'true'
       shell: bash
+      env:
+        SAME_INPUTS: ${{ steps.restored.outputs.same_inputs }}
       run: |
-        python3 scripts/prune_lake_cache.py
+        if [ "${SAME_INPUTS}" = "true" ]; then
+          python3 scripts/prune_lake_cache.py --packages-only
+        else
+          python3 scripts/prune_lake_cache.py
+        fi
 
     - name: Decide whether Lean dependency hydration is required
       id: hydration
@@ -246,6 +277,7 @@ runs:
       env:
         USING_STICKY_DISKS: ${{ steps.persistence.outputs.use_sticky_disks }}
         LAKE_CACHE_HIT: ${{ steps.cache-lake.outputs.cache-hit }}
+        SAME_INPUTS: ${{ steps.restored.outputs.same_inputs }}
       run: |
         required=true
         if [ "${USING_STICKY_DISKS}" = "true" ]; then
@@ -253,6 +285,8 @@ runs:
             required=false
           fi
         elif [ "${LAKE_CACHE_HIT}" = "true" ]; then
+          required=false
+        elif [ "${SAME_INPUTS}" = "true" ] && [ -d ".lake/packages/mathlib/.lake/build" ]; then
           required=false
         fi
         echo "required=${required}" >> "$GITHUB_OUTPUT"
