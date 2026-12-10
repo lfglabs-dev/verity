@@ -174,6 +174,15 @@ structure YulFnEnv where
       sees the enclosing Solidity names (constants, `.slot`/`.offset` and locals) but never the
       caller's Yul `let` bindings, so inlining starts from this snapshot. -/
   asmEntryNames : RBMap String Expr compare := RBMap.empty
+  /-- Lowering a terminal assembly root (`lowerTerminalAssemblyRoot?`): the block owns memory, which
+      the model holds byte for byte, so memory at a statically bounded address is exact. -/
+  terminalMemory : Bool := false
+  /-- Inclusive bounds `(lo, hi)` of the word a binding holds, for bindings that are never
+      reassigned in their scope. Recorded only for a terminal assembly root. -/
+  rangeFacts : RBMap String (Nat × Nat) compare := RBMap.empty
+  /-- Every Yul name some `YulAssignment` of the terminal assembly block targets, function bodies
+      included: a binding declared under one of these names gets no range fact. -/
+  terminalAssigned : Array String := #[]
 
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted

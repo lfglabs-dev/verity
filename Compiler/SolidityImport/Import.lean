@@ -1606,6 +1606,69 @@ private def yulReservedMemoryEnd : Nat := 0x80
 /-- The zero slot at `0x60`, which Solidity relies on being zero. -/
 private def yulZeroSlot : Nat := 0x60
 
+/-- End of the memory a terminal assembly root (`lowerTerminalAssemblyRoot?`) may touch: every
+access must lie below it on every path. Memory expansion then stays a small bounded cost (4 KiB is
+under 400 gas), so the model, which charges no gas, cannot succeed where the EVM runs out, and the
+block never reaches the stack-spill words the compiled model keeps from `0x1000` (`TempReuse`). -/
+private def yulTerminalMemoryEnd : Nat := 0x1000
+
+/-- Inclusive bounds of the word an expression evaluates to, from the bounds `facts` records for
+bindings that are never reassigned; `none` when no bound is known. Every arm is word arithmetic:
+`add` must not wrap and `sub` must not go below zero, or the arm gives up. -/
+private def yulExprRange? (facts : RBMap String (Nat × Nat) compare) : Expr → Option (Nat × Nat)
+  | .literal n => if n < 2 ^ 256 then some (n, n) else none
+  | .localVar b => facts.find? b
+  | .add a b => do
+      let (la, ha) ← yulExprRange? facts a
+      let (lb, hb) ← yulExprRange? facts b
+      if ha + hb < 2 ^ 256 then some (la + lb, ha + hb) else none
+  | .sub a b => do
+      let (la, ha) ← yulExprRange? facts a
+      let (lb, hb) ← yulExprRange? facts b
+      if hb ≤ la then some (la - hb, ha - lb) else none
+  | .byte i x =>
+      -- Byte `k` (big-endian) of a literal word, over every index the bound admits.
+      match yulExprRange? facts i, x with
+      | some (li, hi), .literal c =>
+          if hi - li > 32 then some (0, 255) else
+          let vals := (List.range (hi - li + 1)).map fun k =>
+            if li + k > 31 then 0 else (c >>> ((31 - (li + k)) * 8)) &&& 0xff
+          some (vals.foldl Nat.min 255, vals.foldl Nat.max 0)
+      | _, _ => some (0, 255)
+  | .bitAnd a b =>
+      match yulExprRange? facts a, yulExprRange? facts b with
+      | some (_, ha), some (_, hb) => some (0, Nat.min ha hb)
+      | some (_, ha), none => some (0, ha)
+      | none, some (_, hb) => some (0, hb)
+      | none, none => none
+  | _ => none
+
+/-- In a terminal assembly root, the memory range `[off, off + size)` must have a static bound
+below `yulTerminalMemoryEnd`. -/
+private def checkYulTerminalMemoryRange (at_ : Json) (off size : Expr) : M Unit := do
+  let facts := (← get).yulFnsGet.rangeFacts
+  let some (_, hiOff) := yulExprRange? facts off
+    | failAt at_ "terminal inline assembly memory offset must have a static bound"
+  let some (_, hiSize) := yulExprRange? facts size
+    | failAt at_ "terminal inline assembly memory size must have a static bound"
+  unless hiOff + hiSize ≤ yulTerminalMemoryEnd do
+    failAt at_ s!"terminal inline assembly memory range may reach {hiOff + hiSize}, beyond {yulTerminalMemoryEnd}"
+
+/-- Every Yul name a `YulAssignment` in `j` targets, function bodies included. -/
+private partial def yulAssignedNames (acc : Array String) : Json → Array String
+  | j@(.obj kvs) =>
+      let acc :=
+        if optStr j "nodeType" == some "YulAssignment" then
+          match field? j "variableNames" with
+          | some (.arr vs) => vs.foldl (fun acc v => match optStr v "name" with
+              | some n => if acc.contains n then acc else acc.push n
+              | none => acc) acc
+          | _ => acc
+        else acc
+      kvs.foldl (fun acc _ v => yulAssignedNames acc v) acc
+  | .arr items => items.foldl yulAssignedNames acc
+  | _ => acc
+
 /-- An operand whose value no hoisted external call can change: a literal, a plain local, or a
 constant of the transaction. Memory, storage, returndata and balance reads are not, and neither
 is any compound expression (fail closed). -/
@@ -1968,6 +2031,11 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       let fname ← mStr (← mField (← mField j "functionName") "name")
       let args ← mArr (← mField j "arguments")
       if fname == "mload" then
+        if args.size == 1 && (← get).yulFnsGet.terminalMemory then
+          -- A terminal assembly root owns memory, which the model holds byte for byte.
+          let addr ← lowerYul args[0]! lowerUser?
+          checkYulTerminalMemoryRange j addr.expr (.literal 32)
+          return { pre := addr.pre, expr := .mload addr.expr }
         if args.size == 1 then
           if let some v ← yulMemoryArrayElementLoad? args[0]! (lowerYul · lowerUser?) then
             return v
@@ -2138,6 +2206,12 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         | failAt j s!"unsupported Yul builtin {fname}"
       unless args.size == expectedArity do
         failAt j s!"unsupported Yul builtin {fname}"
+      if fname == "keccak256" && args.size == 2 && (← get).yulFnsGet.terminalMemory then
+        let off ← lowerYul args[0]! lowerUser?
+        let size ← lowerYul args[1]! lowerUser?
+        checkYulOperandOrder j #[off, size]
+        checkYulTerminalMemoryRange j off.expr size.expr
+        return { pre := off.pre ++ size.pre, expr := .keccak256 off.expr size.expr }
       if fname == "keccak256" && args.size == 2 then
         if let some (sliceOff, sliceSize) ← yulMemoryArrayPayloadSlice? args[0]! args[1]! then
           return { pre := #[], expr := .keccak256 sliceOff sliceSize }
@@ -4033,6 +4107,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    yulDeclaredNames := e.yulDeclaredNames.push vname,
                    yulCursorOnlyNames := e.yulCursorOnlyNames.filter (· != vname) }
         yulLocals := yulLocals.insert vname binding
+        let fnEnv := (← get).yulFnsGet
+        if fnEnv.terminalMemory && !fnEnv.terminalAssigned.contains vname then
+          if let some range := yulExprRange? fnEnv.rangeFacts v.expr then
+            modify fun e => { e with yulFns := some { e.yulFnsGet with
+              rangeFacts := e.yulFnsGet.rangeFacts.insert binding range } }
         out := out ++ v.pre |>.push (.letVar binding v.expr)
     | "YulAssignment" =>
         let vars ← mArr (← mField stmt "variableNames")
@@ -4108,6 +4187,15 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           checkYulOperandOrder expr #[slotVal, valVal]
           modify fun e => { e with usedRawStorage := true }
           out := out ++ slotVal.pre ++ valVal.pre |>.push (.setStorageArrayElement rawStorageFieldName slotVal.expr valVal.expr)
+        else if fname == "mstore" && (← get).yulFnsGet.terminalMemory then
+          -- A terminal assembly root owns memory, free-memory pointer and zero slot included: no
+          -- Solidity code runs after it, so nothing relies on what it leaves there.
+          unless args.size == 2 do failAt expr "mstore requires two arguments"
+          let offVal ← lowerYul args[0]! hook
+          let valVal ← lowerYul args[1]! hook
+          checkYulOperandOrder expr #[offVal, valVal]
+          checkYulTerminalMemoryRange expr offVal.expr (.literal 32)
+          out := out ++ offVal.pre ++ valVal.pre |>.push (.mstore offVal.expr valVal.expr)
         else if fname == "mstore" then
           unless args.size == 2 do failAt expr "mstore requires two arguments"
           let envNow ← get
@@ -4188,12 +4276,24 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let addrVal ← atom (← lowerYul args[0]! hook)
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
+          if (← get).yulFnsGet.terminalMemory then
+            checkYulTerminalMemoryRange expr addrVal.expr (.literal 32)
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)
           let cleared := Expr.bitAnd (.mload wordAddr) (.bitNot byteMask)
           let newByte := Expr.shl shift (.bitAnd valVal.expr (.literal 0xff))
           out := out ++ addrVal.pre ++ valVal.pre |>.push (.mstore wordAddr (.bitOr cleared newByte))
+        else if fname == "revert" && (← get).yulFnsGet.terminalMemory then
+          unless args.size == 2 do failAt expr "revert requires two arguments"
+          let offVal ← lowerYul args[0]! hook
+          let sizeVal ← lowerYul args[1]! hook
+          checkYulOperandOrder expr #[offVal, sizeVal]
+          if (← yulNumber? args[1]!) == some 0 then
+            out := out ++ offVal.pre ++ sizeVal.pre |>.push .revertEmpty
+          else
+            checkYulTerminalMemoryRange expr offVal.expr sizeVal.expr
+            out := out ++ offVal.pre ++ sizeVal.pre |>.push (.revertMemory offVal.expr sizeVal.expr)
         else if fname == "revert" then
           unless args.size == 2 do failAt expr "revert requires two arguments"
           if (← yulNumber? args[1]!) == some 0 then
@@ -4377,6 +4477,29 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 failAt expr ("Yul mcopy is supported only for a zero size, or a literal range " ++
                   "inside the scratch words below 0x40 whose source bytes this Yul block " ++
                   "wrote on every path")
+        else if fname == "calldatacopy" && (← get).yulFnsGet.terminalMemory then
+          -- Any source offset: calldata reads past `calldatasize()` are zero on both routes. Only
+          -- the destination range expands memory.
+          unless args.size == 3 do failAt expr "calldatacopy requires three arguments"
+          let dstVal ← lowerYul args[0]! hook
+          let srcVal ← lowerYul args[1]! hook
+          let lenVal ← lowerYul args[2]! hook
+          checkYulOperandOrder expr #[dstVal, srcVal, lenVal]
+          checkYulTerminalMemoryRange expr dstVal.expr lenVal.expr
+          out := out ++ dstVal.pre ++ srcVal.pre ++ lenVal.pre
+            |>.push (.calldatacopy dstVal.expr srcVal.expr lenVal.expr)
+        else if fname == "return" && (← get).yulFnsGet.terminalMemory then
+          -- `return(off, size)` of whole words of memory, through the closed memory return.
+          unless args.size == 2 do failAt expr "return requires two arguments"
+          let some off ← yulNumber? args[0]!
+            | failAt args[0]! "terminal inline assembly return offset must be a literal"
+          let some size ← yulNumber? args[1]!
+            | failAt args[1]! "terminal inline assembly return size must be a literal"
+          unless size % 32 == 0 do
+            failAt expr "terminal inline assembly return size must be a whole number of words"
+          checkYulTerminalMemoryRange expr (.literal off) (.literal size)
+          out := out ++ #[.ecm Compiler.ECM.SolidityReturnMemory.module [.literal off, .literal size],
+            .revertEmpty]
         else if fname == "calldatacopy" then
           unless args.size == 3 do failAt expr "calldatacopy requires three arguments"
           let dstVal ← lowerYul args[0]!
@@ -5339,6 +5462,44 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
   unless wroteScratch0 do
     failAt last "Yul return(0, 32) requires a preceding scratch write at offset 0"
   return some (prefixStmts.push (.returnValues [.mload (.literal 0)]))
+
+/-- Whether `stmt` is a Yul `return(…)` or `revert(…)` call statement. -/
+private def yulIsHaltStmt (stmt : Json) : Bool :=
+  let callee := (field? stmt "expression").bind fun e =>
+    if optStr e "nodeType" == some "YulFunctionCall" then
+      (field? e "functionName").bind (optStr · "name")
+    else none
+  optStr stmt "nodeType" == some "YulExpressionStatement" &&
+    (callee == some "return" || callee == some "revert")
+
+/-- A terminal assembly root: an inline-assembly block that is the root's whole body and whose top
+level ends in `return` or `revert`, so it halts on every path and no Solidity code runs after it.
+It owns memory: no allocation precedes it (the caller checks that the root has no modifiers and no
+memory parameters), so memory at its entry holds only the free-memory pointer `0x80` on both routes
+— the prologue `mstore(64, 128)` is forced — and nothing after it relies on what it leaves there.
+The model's memory is byte-exact, so `mload`, `mstore`, `keccak256`, `calldatacopy` and `return`
+lower to their own statements over any address with a static bound below `yulTerminalMemoryEnd`.
+`none` when the block is not of that shape. -/
+private partial def lowerTerminalAssemblyRoot? (j : Json) : M (Option (Array Stmt)) := do
+  let ast ← mField j "AST"
+  if (← mKind ast) != "YulBlock" then return none
+  let stmts ← mArr (← mField ast "statements")
+  let some last := stmts.back? | return none
+  unless yulIsHaltStmt last do return none
+  if (← get).firstInlineAssembly.isNone then
+    modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
+  let refs ← mArr (← mField j "externalReferences")
+  let saved ← get
+  modify fun e =>
+    { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
+             yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
+             yulLoopExit := none, arenaState := { e.arenaState with yulScratchBase := none },
+             encodingMemory := true,
+             yulFns := some { asmEntryNames := e.yulNames, terminalMemory := true,
+                              terminalAssigned := yulAssignedNames #[] ast } }
+  let out ← lowerYulStmtSlice j stmts refs ""
+  modify fun e => { restoreYulBlockScope saved e with yulLoopExit := saved.yulLoopExit }
+  return some out
 
 private def isMsgDataNode (j : Json) : M Bool := do
   if (← mKind j) != "MemberAccess" then return false
@@ -32661,6 +32822,18 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     let final := if returns.isEmpty then Stmt.stop else
       .returnValues (retBindings.toList.map fun (b, ty) => cleanHelperResultExpr ty { pre := #[], expr := .localVar b })
     return ((rootInit ++ lowered).push final, srcParams)
+  -- A terminal assembly root (`lowerTerminalAssemblyRoot?`): the block is the whole body, after
+  -- no modifier and no memory parameter, so no allocation precedes it.
+  if mods.isEmpty && stmts.size == 1 && optStr stmts[0]! "nodeType" == some "InlineAssembly" &&
+      !(← (← mArr (← mField (← mField fn "parameters") "parameters")).anyM fun p =>
+        pure (optStr p "storageLocation" == some "memory")) then
+    let asm := stmts[0]!
+    let savedAsmYul := (← get).yulNames
+    let extPre ← bindYulExternalConstants asm
+    if let some asmStmts ← lowerTerminalAssemblyRoot? asm then
+      modify fun e => { e with yulNames := savedAsmYul }
+      return (rootInit ++ extPre ++ asmStmts, srcParams)
+    modify fun e => { e with yulNames := savedAsmYul }
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with rootPost := modPost }
   let (bodyOut, returned) ← lowerRootStatements stmts true
