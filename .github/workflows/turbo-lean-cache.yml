@@ -15,6 +15,7 @@ on:
       - 'lake-manifest.json'
       - 'lean-toolchain'
       - '.github/workflows/turbo-lean-cache.yml'
+      - 'scripts/setup_solc_import.py'
   pull_request:
     paths:
       - '.github/actions/setup-lean/**'
@@ -28,6 +29,7 @@ on:
       - 'lake-manifest.json'
       - 'lean-toolchain'
       - '.github/workflows/turbo-lean-cache.yml'
+      - 'scripts/setup_solc_import.py'
   workflow_dispatch:
     inputs:
       check_file:
