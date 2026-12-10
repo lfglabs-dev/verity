@@ -13,10 +13,12 @@ def main():
     output = parser.parse_args().output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     results = []
-    types = [(ty + '[]', None) for ty in ('uint8', 'uint128', 'uint256', 'address', 'bool', 'bytes32')]
-    types += [('int128[]', 'unsupported scalar int128'),
-              ('bytes16[]', 'unsupported scalar bytes16'),
-              ('uint128[][]', 'expected a flat struct array element'),
+    # Signed (`int8..int256`) and fixed-byte (`bytes1..bytes31`) scalar fields in
+    # `AbiSchema` are admitted since 8dafc9158 with ABI v2 validation (A/B/C parity
+    # checked by `StructParamFieldsSequence` / `storage-struct-param-fields`).
+    types = [(ty + '[]', None) for ty in ('uint8', 'uint128', 'uint256', 'address', 'bool', 'bytes32',
+                                          'int128', 'bytes16')]
+    types += [('uint128[][]', 'expected a flat struct array element'),
               ('uint128[2]', 'fixed arrays are unsupported')]
     cases = [(ty, location, '7', message) for location in ('memory', 'calldata')
              for ty, message in types]
