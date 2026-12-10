@@ -559,7 +559,7 @@ jobs:
         env:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           mapfile -t audited < <(grep -hoE '^import (Verity|Contracts|Compiler)(\.[A-Za-z0-9_]+)+' \
             PrintAxioms.lean scripts/VerityUnionAxioms.lean | awk '{print $2}' | sort -u)
           targets=(Verity Contracts "${audited[@]}")
@@ -567,15 +567,22 @@ jobs:
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
           log="${RUNNER_TEMP}/turbo-lean-build.log"
           status=0
-          # EVMYulLean's C shims are fetched and built by Lake.
-          lake build EvmYul > "${RUNNER_TEMP}/evmyul-build.log" 2>&1 || status=$?
+          # Dependencies stay with Lake, as in turbo-lean-cache.yml: EVMYulLean's C
+          # shims, and every Mathlib/Batteries/EvmYul module the project imports
+          # (mostly replays of `lake exe cache get`). turbo-lean reuses those
+          # `.olean`s and refuses to build dependencies Lake builds differently
+          # (ProofWidgets' `widgetJsAll`).
+          mapfile -t deps < <(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' \
+            Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean | awk '{print $NF}' | sort -u)
+          lake build EvmYul "${deps[@]}" > "${RUNNER_TEMP}/dependency-build.log" 2>&1 || status=$?
+          grep -E 'Build completed|error' "${RUNNER_TEMP}/dependency-build.log" | tail -n 5
           if [ "${status}" -eq 0 ]; then
             TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${CACHE_CLIENT}" --no-daemon --no-telemetry \
               --max-memory-mb $(( mem_mib * 3 / 4 )) build "${targets[@]}" \
               --trust-domain "${VERIFY_MODULE_CACHE_DOMAIN}" 2>&1 | tee "${log}"
             status=${PIPESTATUS[0]}
           else
-            tail -n 40 "${RUNNER_TEMP}/evmyul-build.log"
+            tail -n 40 "${RUNNER_TEMP}/dependency-build.log"
           fi
           {
             echo "### turbo-lean build (${#targets[@]} targets, exit ${status})"
