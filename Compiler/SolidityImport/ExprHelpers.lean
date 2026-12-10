@@ -183,6 +183,9 @@ structure YulFnEnv where
   /-- Every Yul name some `YulAssignment` of the terminal assembly block targets, function bodies
       included: a binding declared under one of these names gets no range fact. -/
   terminalAssigned : Array String := #[]
+  /-- Closed top-level Yul functions outlined into `CompilationModel` `isInternal := true`
+      helpers: maps Yul function name → `(internalHelperName, paramCount, returnCount)`. -/
+  outlinedYulFns : RBMap String (String × Nat × Nat) compare := RBMap.empty
 
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted
@@ -198,6 +201,9 @@ structure BytesStructEnv where
   usedBytesMemberStruct : Bool := false
   firstInlineAssembly : Option (Json × String × List Nat) := none
   newBytesLocals : Array Nat := #[]
+  /-- Outlined `isInternal := true` helpers emitted from closed `YulFunctionDefinition`s inside
+      terminal inline-assembly roots (`lowerTerminalAssemblyRoot?`). -/
+  outlinedYulHelpers : Array FunctionSpec := #[]
   suppressHeaderedBytes : Bool := false
   /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime
       length (or at `data` when empty) does not match solc's word-padded layout, such as

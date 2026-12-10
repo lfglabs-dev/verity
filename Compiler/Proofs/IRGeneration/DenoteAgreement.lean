@@ -93,6 +93,7 @@ mutual
 /-- No closed byte transport occurs in the statement or its nested bodies. -/
 def stmtByteFree : Stmt → Bool
   | .ecm mod _ => mod.byteTransport.isNone
+  | .internalCall .. | .internalCallAssign .. => false
   | .ite _ thenBranch elseBranch => stmtListByteFree thenBranch && stmtListByteFree elseBranch
   | .forEach _ _ body | .forEachSetBit _ _ body | .forEachWhile _ _ _ body
   | .unsafeBlock _ body => stmtListByteFree body
@@ -902,9 +903,10 @@ theorem execStmt_eq (fields : List Field) :
   | st, .revertMemory offset size, _ => execStmt_revertMemory_eq fields st offset size
   | st, .revertReturndata, _ => execStmt_revertReturndata_eq fields st
   | st, .returnReturndata, _ => execStmt_returnReturndata_eq fields st
+  | _, .internalCall .., hb | _, .internalCallAssign .., hb => by cases hb
   | _, .stop, _ | _, .returnArray .., _ | _, .returnStorageWords .., _
   | _, .returnCodeData .., _ | _, .revertEmpty, _
-  | _, .internalCall .., _ | _, .internalCallAssign .., _ | _, .rawLog .., _
+  | _, .rawLog .., _
   | _, .unsafeBlock .., _ | _, .unsafeYul .., _ | _, .matchAdt .., _ => rfl
 
 theorem execStmtList_eq (fields : List Field) :

@@ -18,6 +18,7 @@ solidity_import termIr from "Contracts/SolidityImportSmoke"
 example := termIr.covered
 
 #guard termIr.report.functions.all (·.denoteCovered)
+#guard termIr.model.functions.any (fun f => f.isInternal && f.name == "__yul_verifyLike_hashPair")
 
 /--
 error: YulTerminalAssemblyRejections.sol:8:13: YulFunctionCall: [solidity-import:unsupported] terminal inline assembly memory offset must have a static bound

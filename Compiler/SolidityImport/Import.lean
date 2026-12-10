@@ -3855,6 +3855,33 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     let args ← mArr (← mField node "arguments")
     unless args.size == fdef.params.size do
       failAt node s!"Yul function {fdef.name} takes {fdef.params.size} parameters, {args.size} given"
+    -- Outlined closed Yul helper: evaluate arguments right-to-left in the caller's scope and emit
+    -- a single `Stmt.internalCall` / `Stmt.internalCallAssign` instead of inlining the body.
+    if let some (outlinedName, _, _) := callerEnv.yulFnsGet.outlinedYulFns.find? fname then
+      let mut paramBindings : Array String := #[]
+      for p in fdef.params do
+        paramBindings := paramBindings.push (← freshFor p)
+      let mut retBindings : Array String := #[]
+      for r in fdef.returns do
+        retBindings := retBindings.push (← freshFor r)
+      let mut pre : Array Stmt := #[]
+      let callHook : YulUserCallHook := fun n e => do
+        match ← inlineCallRaw n e with
+        | some (pre, rets) =>
+            pure (some { pre, expr := match rets[0]? with
+              | some binding => Expr.localVar binding
+              | none => .literal 0 })
+        | none => pure none
+      for k in (List.range args.size).reverse do
+        let v ← lowerYul args[k]! (some callHook)
+        pre := pre ++ v.pre
+        pre := pre.push (.letVar paramBindings[k]! v.expr)
+      let argExprs := paramBindings.toList.map Expr.localVar
+      if retBindings.isEmpty then
+        pre := pre.push (.internalCall outlinedName argExprs)
+      else
+        pre := pre.push (.internalCallAssign retBindings.toList outlinedName argExprs)
+      return some (pre, retBindings)
     let bodyStmts ← mArr (← mField (← mField fdef.node "body") "statements")
     -- Fresh bindings for the parameters and for the return variables: a return variable starts at
     -- `0`, as in Yul, and keeps whatever the body assigned to it when `leave` fires.
@@ -4107,12 +4134,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    yulDeclaredNames := e.yulDeclaredNames.push vname,
                    yulCursorOnlyNames := e.yulCursorOnlyNames.filter (· != vname) }
         yulLocals := yulLocals.insert vname binding
+        out := out ++ v.pre |>.push (.letVar binding v.expr)
         let fnEnv := (← get).yulFnsGet
         if fnEnv.terminalMemory && !fnEnv.terminalAssigned.contains vname then
           if let some range := yulExprRange? fnEnv.rangeFacts v.expr then
             modify fun e => { e with yulFns := some { e.yulFnsGet with
               rangeFacts := e.yulFnsGet.rangeFacts.insert binding range } }
-        out := out ++ v.pre |>.push (.letVar binding v.expr)
     | "YulAssignment" =>
         let vars ← mArr (← mField stmt "variableNames")
         if vars.size > 1 then
@@ -5472,6 +5499,74 @@ private def yulIsHaltStmt (stmt : Json) : Bool :=
   optStr stmt "nodeType" == some "YulExpressionStatement" &&
     (callee == some "return" || callee == some "revert")
 
+/-- Collect all Yul function names called inside `j` (excluding nested function definitions' own
+shadowed names). Used to detect direct or mutual recursion before outlining. -/
+private partial def yulCalledFunNames (acc : Array String) : Json → Array String
+  | j@(.obj kvs) =>
+      let acc :=
+        if optStr j "nodeType" == some "YulFunctionCall" then
+          match (field? j "functionName").bind (optStr · "name") with
+          | some n => if acc.contains n then acc else acc.push n
+          | none => acc
+        else acc
+      kvs.foldl (fun acc _ v => yulCalledFunNames acc v) acc
+  | .arr items => items.foldl yulCalledFunNames acc
+  | _ => acc
+
+/-- Whether `j` references any identifier in `outerNames` that is not shadowed by `bound`. -/
+private partial def yulUsesOuterNames (outerNames : RBMap String Expr compare) :
+    Array String → Json → Bool
+  | bound, j@(.obj kvs) =>
+      match optStr j "nodeType" with
+      | some "YulIdentifier" =>
+          match optStr j "name" with
+          | some n => !(bound.contains n) && outerNames.contains n
+          | none => false
+      | some "YulBlock" =>
+          match field? j "statements" with
+          | some (.arr stmts) =>
+              (stmts.foldl (fun (hit, b) s =>
+                if hit then (true, b)
+                else if optStr s "nodeType" == some "YulVariableDeclaration" then
+                  let valHit := match field? s "value" with
+                    | some v => yulUsesOuterNames outerNames b v
+                    | none => false
+                  let b' := match field? s "variables" with
+                    | some (.arr vs) => vs.foldl (fun acc v =>
+                        match optStr v "name" with
+                        | some n => acc.push n
+                        | none => acc) b
+                    | _ => b
+                  (valHit, b')
+                else (yulUsesOuterNames outerNames b s, b)) (false, bound)).1
+          | _ => false
+      | some "YulFunctionDefinition" =>
+          let extra :=
+            let ps := match field? j "parameters" with
+              | some (.arr vs) => vs.filterMap (optStr · "name")
+              | _ => #[]
+            let rs := match field? j "returnVariables" with
+              | some (.arr vs) => vs.filterMap (optStr · "name")
+              | _ => #[]
+            ps ++ rs
+          match field? j "body" with
+          | some body => yulUsesOuterNames outerNames (bound ++ extra) body
+          | none => false
+      | _ => kvs.foldl (fun hit _ v => hit || yulUsesOuterNames outerNames bound v) false
+  | bound, .arr items => items.any (yulUsesOuterNames outerNames bound)
+  | _, _ => false
+
+/-- Check whether `start` can reach itself in the call graph of `topDefs`. -/
+private partial def yulCallGraphHasCycle (topDefs : RBMap String (Array String) compare)
+    (target : String) (visited : Array String) (curr : String) : Bool :=
+  match topDefs.find? curr with
+  | none => false
+  | some callees =>
+      callees.any fun next =>
+        if next == target then true
+        else if visited.contains next then false
+        else yulCallGraphHasCycle topDefs target (visited.push next) next
+
 /-- A terminal assembly root: an inline-assembly block that is the root's whole body and whose top
 level ends in `return` or `revert`, so it halts on every path and no Solidity code runs after it.
 It owns memory: no allocation precedes it (the caller checks that the root has no modifiers and no
@@ -5479,8 +5574,10 @@ memory parameters), so memory at its entry holds only the free-memory pointer `0
 — the prologue `mstore(64, 128)` is forced — and nothing after it relies on what it leaves there.
 The model's memory is byte-exact, so `mload`, `mstore`, `keccak256`, `calldatacopy` and `return`
 lower to their own statements over any address with a static bound below `yulTerminalMemoryEnd`.
+Closed top-level `YulFunctionDefinition`s are lowered once into `isInternal := true`
+`FunctionSpec`s and called via `Stmt.internalCall` / `Stmt.internalCallAssign`.
 `none` when the block is not of that shape. -/
-private partial def lowerTerminalAssemblyRoot? (j : Json) : M (Option (Array Stmt)) := do
+private partial def lowerTerminalAssemblyRoot? (j : Json) (rootName : String) : M (Option (Array Stmt)) := do
   let ast ← mField j "AST"
   if (← mKind ast) != "YulBlock" then return none
   let stmts ← mArr (← mField ast "statements")
@@ -5490,13 +5587,86 @@ private partial def lowerTerminalAssemblyRoot? (j : Json) : M (Option (Array Stm
     modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
   let refs ← mArr (← mField j "externalReferences")
   let saved ← get
+  let assigned := yulAssignedNames #[] ast
+  -- Hoist closed top-level `YulFunctionDefinition`s into `isInternal := true` helpers.
+  let mut topFdefs : Array YulFunDef := #[]
+  let mut topFrame : RBMap String YulFunDef compare := RBMap.empty
+  let mut callGraph : RBMap String (Array String) compare := RBMap.empty
+  for stmt in stmts do
+    if isYulFunDef stmt then
+      let fdef ← parseYulFunDef stmt 1
+      if topFrame.contains fdef.name then
+        failAt stmt s!"duplicate Yul function definition {fdef.name}"
+      topFrame := topFrame.insert fdef.name fdef
+      topFdefs := topFdefs.push fdef
+      let body ← mField fdef.node "body"
+      callGraph := callGraph.insert fdef.name (yulCalledFunNames #[] body)
+  let mut outlinedFns : RBMap String (String × Nat × Nat) compare := RBMap.empty
+  let mut closedFdefs : Array (YulFunDef × String) := #[]
+  for fdef in topFdefs do
+    if yulCallGraphHasCycle callGraph fdef.name #[] fdef.name then
+      failAt fdef.node s!"recursive Yul function call {fdef.name}"
+    let body ← mField fdef.node "body"
+    if !yulUsesOuterNames saved.yulNames (fdef.params ++ fdef.returns) body then
+      let baseName := s!"__yul_{rootName}_{fdef.name}"
+      let existing := (← get).outlinedYulHelpers
+      let helperName :=
+        if existing.any (·.name == baseName) then s!"{baseName}_{existing.size}"
+        else baseName
+      outlinedFns := outlinedFns.insert fdef.name (helperName, fdef.params.size, fdef.returns.size)
+      closedFdefs := closedFdefs.push (fdef, helperName)
+  -- Lower each closed top-level Yul function once into an internal `FunctionSpec`.
+  for (fdef, helperName) in closedFdefs do
+    let bodyStmts ← mArr (← mField (← mField fdef.node "body") "statements")
+    let mut retBindings : Array String := #[]
+    for r in fdef.returns do
+      retBindings := retBindings.push (← freshFor r)
+    let leaveFlag? : Option String ←
+      if bodyStmts.any yulStmtHasLeave then pure (some (← fresh)) else pure none
+    let mut calleeNames : RBMap String Expr compare := RBMap.empty
+    let mut calleeLocals : RBMap String String compare := RBMap.empty
+    for p in fdef.params do
+      calleeNames := calleeNames.insert p (.localVar p)
+      calleeLocals := calleeLocals.insert p p
+    for k in List.range fdef.returns.size do
+      calleeNames := calleeNames.insert fdef.returns[k]! (.localVar retBindings[k]!)
+      calleeLocals := calleeLocals.insert fdef.returns[k]! retBindings[k]!
+    let mut initStmts : Array Stmt := #[]
+    for r in retBindings do
+      initStmts := initStmts.push (.letVar r (.literal 0))
+    if let some flag := leaveFlag? then
+      initStmts := initStmts.push (.letVar flag (.literal 0))
+    modify fun e =>
+      { e with yulNames := calleeNames, yulScratch0 := false, yulScratch32 := false,
+               yulWrittenBytes := 0, yulBufCursors := RBMap.empty,
+               yulDeclaredNames := fdef.params ++ fdef.returns, yulCursorOnlyNames := #[],
+               yulLoopExit := none, arenaState := { e.arenaState with yulScratchBase := none },
+               encodingMemory := true,
+               yulFns := some { asmEntryNames := RBMap.empty, terminalMemory := true,
+                                terminalAssigned := assigned, outlinedYulFns := outlinedFns,
+                                leaveFlag := leaveFlag?, inFunction := true,
+                                funScopes := #[topFrame] } }
+    let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs "" false calleeLocals #[]
+      (isContinuation := false) (allowFunDefs := false)
+    let epilogue : Stmt :=
+      if retBindings.isEmpty then .stop
+      else .returnValues (retBindings.toList.map Expr.localVar)
+    let helperSpec : FunctionSpec :=
+      { name := helperName
+        params := fdef.params.toList.map fun p => { name := p, ty := .uint256 }
+        returnType := none
+        returns := fdef.returns.toList.map fun _ => .uint256
+        body := (initStmts ++ bodyOut |>.push epilogue).toList
+        isInternal := true }
+    modify fun e => { e with outlinedYulHelpers := e.outlinedYulHelpers.push helperSpec }
   modify fun e =>
-    { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
-             yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
-             yulLoopExit := none, arenaState := { e.arenaState with yulScratchBase := none },
+    { e with yulNames := saved.yulNames, yulScratch0 := false, yulScratch32 := false,
+             yulWrittenBytes := 0, yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
+             yulCursorOnlyNames := #[], yulLoopExit := none,
+             arenaState := { e.arenaState with yulScratchBase := none },
              encodingMemory := true,
-             yulFns := some { asmEntryNames := e.yulNames, terminalMemory := true,
-                              terminalAssigned := yulAssignedNames #[] ast } }
+             yulFns := some { asmEntryNames := saved.yulNames, terminalMemory := true,
+                              terminalAssigned := assigned, outlinedYulFns := outlinedFns } }
   let out ← lowerYulStmtSlice j stmts refs ""
   modify fun e => { restoreYulBlockScope saved e with yulLoopExit := saved.yulLoopExit }
   return some out
@@ -32828,9 +32998,10 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       !(← (← mArr (← mField (← mField fn "parameters") "parameters")).anyM fun p =>
         pure (optStr p "storageLocation" == some "memory")) then
     let asm := stmts[0]!
+    let rootName := (optStr fn "name").getD ""
     let savedAsmYul := (← get).yulNames
     let extPre ← bindYulExternalConstants asm
-    if let some asmStmts ← lowerTerminalAssemblyRoot? asm then
+    if let some asmStmts ← lowerTerminalAssemblyRoot? asm rootName then
       modify fun e => { e with yulNames := savedAsmYul }
       return (rootInit ++ extPre ++ asmStmts, srcParams)
     modify fun e => { e with yulNames := savedAsmYul }
@@ -34442,7 +34613,8 @@ def importSlice
            body := immutableSpecs.map fun imm => Stmt.setImmutable imm.name imm.init }
   let model : CompilationModel :=
     { name := contract, constructor := ctor, immutables := immutableSpecs, fields := sortedFields.toList,
-      errors := env.usedErrors, events := env.usedEvents.map Prod.snd, functions := specs.toList }
+      errors := env.usedErrors, events := env.usedEvents.map Prod.snd,
+      functions := specs.toList ++ env.outlinedYulHelpers.toList }
   let mut excluded : Array FnRec := #[]
   for (id, decl) in env.funs do
     unless env.included.any (·.declId == id) do

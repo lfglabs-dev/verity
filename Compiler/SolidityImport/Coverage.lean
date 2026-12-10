@@ -228,6 +228,8 @@ mutual
     | .emit _ args => exprListCovered args
     | .stop => true
     | .returnBytes _ => true
+    | .internalCall _ args => exprListCovered args
+    | .internalCallAssign _ _ args => exprListCovered args
     | .setStorage _ value => exprCovered value
     | .setStorageArrayElement _ index value => exprCovered index && exprCovered value
     | .setStructMember _ key _ value => exprCovered key && exprCovered value
@@ -1111,6 +1113,50 @@ theorem execStmt_returndataCopy_arm (oracle : DenoteOracle) (fields : List Field
                     (DenoteMemory.wordListByte state.world.returndata) dst src sz }
               else .revert
       | _, _, _ => .revert) := rfl
+
+/-- `Stmt.internalCall` dispatches an outlined `isInternal := true` helper in the caller's
+memory/storage/calldata frame via `state.internalCall`. -/
+theorem execStmt_internalCall_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (functionName : String) (args : List Expr) :
+    execStmt oracle fields state (.internalCall functionName args) =
+      (match state.internalCall, evalExprList oracle fields state args with
+      | some handler, some resolved =>
+          match handler functionName resolved state.world with
+          | .returned nextWorld _ =>
+              .continue { state with world := nextWorld }
+          | .haltedReturn nextWorld retWords retBytes obsStop =>
+              .stop { state with
+                world := nextWorld
+                observedReturnWords := retWords
+                observedReturnBytes := retBytes
+                observedStop := obsStop }
+          | .reverted => .revert
+          | .revertedWithData data => .revertWithData data
+      | _, _ => .revert) := rfl
+
+/-- `Stmt.internalCallAssign` dispatches an outlined `isInternal := true` helper and binds its
+returned words to `names` on normal return. -/
+theorem execStmt_internalCallAssign_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (names : List String) (functionName : String) (args : List Expr) :
+    execStmt oracle fields state (.internalCallAssign names functionName args) =
+      (match state.internalCall, evalExprList oracle fields state args with
+      | some handler, some resolved =>
+          match handler functionName resolved state.world with
+          | .returned nextWorld values =>
+              if values.length == names.length then
+                .continue { state with
+                  world := nextWorld
+                  bindings := bindValues state.bindings names values }
+              else .revert
+          | .haltedReturn nextWorld retWords retBytes obsStop =>
+              .stop { state with
+                world := nextWorld
+                observedReturnWords := retWords
+                observedReturnBytes := retBytes
+                observedStop := obsStop }
+          | .reverted => .revert
+          | .revertedWithData data => .revertWithData data
+      | _, _ => .revert) := rfl
 
 /-- Every function body of a model is in the slice whitelist. -/
 def modelImportCovered (model : CompilationModel) : Bool :=
