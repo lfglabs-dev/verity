@@ -462,6 +462,9 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
+      # Emit every module's `.c` like Lake does: Lake treats a non-`module`
+      # file without its `.c` as out of date even when its trace matches.
+      TURBO_LEAN_LAKE_COMPAT: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
