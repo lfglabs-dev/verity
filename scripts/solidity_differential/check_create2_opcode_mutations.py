@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -116,11 +117,11 @@ def main():
                              for name, path in modules.items()}})
         return rows
 
-    baseline = execute(out / 'baseline', input_data['steps'])
-    if any(categories(actual, source) for actual, source in zip(baseline, expected)):
-        raise HarnessError('opcode baseline does not match preserved real EVM')
     rows = []
     try:
+        baseline = execute(out / 'baseline', input_data['steps'])
+        if any(categories(actual, source) for actual, source in zip(baseline, expected)):
+            raise HarnessError('opcode baseline does not match preserved real EVM')
         for name in args.mutant or list(MUTANTS):
             module, before, after, count = MUTANTS[name]
             original = originals[module]
@@ -152,6 +153,7 @@ def main():
     finally:
         for name, source in originals.items():
             modules[name].write_text(source)
+        shutil.rmtree(work / '.lake/build', ignore_errors=True)
     if command(['git', 'rev-parse', 'HEAD']).strip() != head or command(['git', 'status', '--porcelain']).strip():
         raise HarnessError('source checkout changed during opcode mutations')
     if source_hashes != {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files}:

@@ -14,17 +14,22 @@ def main():
     # (clean words, dirty low padding reverts, returns). `bytes16[2] calldata` is the near-miss:
     # like `uint8[2] calldata` below it falls through to the scalar parameter fallback
     # (localParamType none), and bytes16 array elements are not admitted in any location (#2831).
-    cases = [(ty, ty, True) for ty in ('uint8', 'uint16', 'uint248', 'uint256', 'int256', 'int8',
+    cases = [(ty, ty, None) for ty in ('uint8', 'uint16', 'uint248', 'uint256', 'int256', 'int8',
                                        'address', 'bool', 'bytes16')]
-    cases += [('bytes16[2]', 'bytes16[2] calldata', False)]
-    cases += [('bytes', 'bytes memory', True), ('string', 'string memory', True),
-              ('uint256[]', 'uint256[] calldata', True), ('uint8[2]', 'uint8[2] calldata', False),
+    cases += [('bytes16[2]', 'bytes16[2] calldata', 'unsupported parameter type')]
+    cases += [('bytes', 'bytes memory', None), ('string', 'string memory', None),
+              ('uint256[]', 'uint256[] calldata', None),
+              ('uint8[2]', 'uint8[2] calldata', 'unsupported parameter type'),
               # Static memory arrays are decoded eagerly to memory (#2625).
-              ('uint8[2]', 'uint8[2] memory', True),
-              ('uint256[][]', 'uint256[][] calldata', False), ('bytes[2]', 'bytes[2] calldata', False)]
+              ('uint8[2]', 'uint8[2] memory', None),
+              # Nested dynamic memory arrays (`T[][] memory`) are admitted since 2b60d04b1
+              # (A/B/C parity in `nested-memory-arrays*`); `calldata` remains fail-closed.
+              ('uint256[][]', 'uint256[][] memory', None),
+              ('uint256[][]', 'uint256[][] calldata', 'unsupported location calldata for uint256[][]'),
+              ('bytes[2]', 'bytes[2] calldata', 'unsupported parameter type')]
     # Check every case before failing, so one run reports every stale control.
     failures = []
-    for index, (signature, declaration, valid) in enumerate(cases):
+    for index, (signature, declaration, expected_error) in enumerate(cases):
         directory = output / str(index)
         directory.mkdir()
         (directory / 'Fixture.sol').write_text(f'''pragma solidity 0.8.34;
@@ -44,13 +49,13 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
             text=True, capture_output=True, timeout=120)
         text = result.stdout + result.stderr
         (directory / 'check.log').write_text(text)
-        if valid:
+        if expected_error is None:
             if result.returncode or not artifact.exists():
                 failures.append(f'{signature}: positive control failed\n{text}')
                 continue
-        elif (not result.returncode or artifact.exists() or 'unsupported parameter type' not in text
+        elif (not result.returncode or artifact.exists() or expected_error not in text
               or not re.search(r'Fixture\.sol:\d+:\d+:', text)):
-            failures.append(f'{signature}: expected located unsupported-parameter rejection\n{text}')
+            failures.append(f'{signature}: expected located rejection ({expected_error})\n{text}')
             continue
         print(f'pass ABI {signature}', flush=True)
     print(output)

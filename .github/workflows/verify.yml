@@ -1481,7 +1481,9 @@ jobs:
 
       - name: Restore prepared Lean workspace build
         if: steps.local-restore-lean-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+          rm -f lean-workspace-build.tar.zst
 
       - name: Restore compiler workspace build (local)
         id: local-restore-compiler-workspace
@@ -1500,7 +1502,9 @@ jobs:
 
       - name: Restore compiler workspace build
         if: steps.local-restore-compiler-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+          rm -f lean-workspace-compiler-build.tar.zst
 
       - name: Restore generated Yul (local)
         id: local-restore-yul
@@ -1695,7 +1699,9 @@ jobs:
 
       - name: Restore prepared Lean workspace build
         if: steps.local-restore-lean-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+          rm -f lean-workspace-build.tar.zst
 
       - name: Restore compiler workspace build (local)
         id: local-restore-compiler-workspace
@@ -1714,7 +1720,9 @@ jobs:
 
       - name: Restore compiler workspace build
         if: steps.local-restore-compiler-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+          rm -f lean-workspace-compiler-build.tar.zst
 
       - name: Check preinstalled Foundry for Solidity slice comparisons
         id: preinstalled-foundry-slices
@@ -2032,7 +2040,9 @@ jobs:
 
       - name: Restore prepared Lean workspace build
         if: steps.local-restore-lean-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
+          rm -f lean-workspace-build.tar.zst
 
       - name: Restore compiler workspace build (local)
         id: local-restore-compiler-workspace
@@ -2051,7 +2061,9 @@ jobs:
 
       - name: Restore compiler workspace build
         if: steps.local-restore-compiler-workspace.outcome != 'success'
-        run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+        run: |
+          tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
+          rm -f lean-workspace-compiler-build.tar.zst
 
       - name: Restore patched smoke Yul (local)
         id: local-restore-yul-patched-smoke

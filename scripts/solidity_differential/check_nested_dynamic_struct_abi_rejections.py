@@ -16,13 +16,18 @@ interface_path='imported-types/interfaces/INestedRecord.sol'
 interface=(repo/'Contracts/SolidityImportSmoke'/interface_path).read_text()
 contract='pragma solidity 0.8.34;\nimport {NestedRecord} from "imported-types/interfaces/INestedRecord.sol";\ncontract C { function f(NestedRecord memory record) external pure returns (uint256) { return 7; } }\n'
 variants=[('canonical',interface,contract,'f(NestedRecord)',None)]
+# Signed (`int8..int256`) and fixed-byte (`bytes1..bytes31`) struct fields are
+# admitted in `AbiSchema` since 8dafc9158 with ABI v2 validation (A/B/C parity in
+# `StructParamFieldsSequence` / `storage-struct-param-fields`), so `signed-root`,
+# `signed-element`, and `bytes-element` are now positive controls verifying
+# `.explicitPrelude` ABI decoding and zero projections.
 for name,old,new,message in [
-    ('signed-root','uint256 deadline;','int256 deadline;','unsupported scalar int256'),
+    ('signed-root','uint256 deadline;','int256 deadline;',None),
     ('fixed-array','RecordItem[] items;','RecordItem[2] items;','fixed arrays are unsupported'),
     ('nested-array','RecordItem[] items;','RecordItem[][] items;','expected a flat struct array element'),
-    ('signed-element','uint256 weight;','int256 weight;','unsupported scalar int256'),
+    ('signed-element','uint256 weight;','int256 weight;',None),
     ('dynamic-element','uint256 weight;','uint256[] weight;','expected an unsigned scalar type'),
-    ('bytes-element','uint256 weight;','bytes16 weight;','unsupported scalar bytes16')]:
+    ('bytes-element','uint256 weight;','bytes16 weight;',None)]:
     if interface.count(old) != 1:
         raise RuntimeError(f'nonunique imported struct mutation anchor: {name}')
     variants.append((name,interface.replace(old,new),contract,'f(NestedRecord)',message))

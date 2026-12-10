@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 from .engine import MUTANT_BUILD_TIMEOUT, HarnessError, command, write_json
@@ -60,11 +61,11 @@ def main():
             raise HarnessError('production coherence assertions changed during mutation')
         return result.returncode, (directory / 'build.log').read_text()
 
-    code, _ = build(out / 'baseline', 'Verity.Core.Model.AccountStorageBridge')
-    if code:
-        raise HarnessError('storage conformance baseline failed')
     rows = []
     try:
+        code, _ = build(out / 'baseline', 'Verity.Core.Model.AccountStorageBridge')
+        if code:
+            raise HarnessError('storage conformance baseline failed')
         for name, (before, after) in MUTANTS.items():
             if original.count(before) != 1:
                 raise HarnessError('nonunique storage conformance anchor: ' + name)
@@ -91,6 +92,7 @@ def main():
             source.write_text(original)
     finally:
         source.write_text(original)
+        shutil.rmtree(work / '.lake/build', ignore_errors=True)
     if command(['git', 'rev-parse', 'HEAD']).strip() != head or command(['git', 'status', '--porcelain']).strip():
         raise HarnessError('source checkout changed during storage conformance mutations')
     write_json(out / 'complete.json', {'head': head, 'exit': 0, 'mutants': len(rows),
