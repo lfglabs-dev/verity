@@ -456,12 +456,15 @@ jobs:
       module_cache_staged: ${{ steps.module-scope.outputs.staged }}
     env:
       # Verity's own modules come from cas.lean.ci (turbo-lean's per-module CAS).
-      # Runs that only maintainers can start (pushes to main, manual dispatch)
-      # build in the trusted domain and publish their own branch's index through
-      # `publish-module-cache`; cas.lean.ci itself refuses any other writer.
-      # Pull requests read the default branch's index into a job-private,
-      # untrusted store and never publish.
-      VERIFY_MODULE_CACHE_DOMAIN: ${{ github.repository == 'lfglabs-dev/verity' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'trusted' || 'untrusted' }}
+      # Every run builds in a job-private store that starts empty and is
+      # discarded: turbo-lean's untrusted domain never reuses Lake-built
+      # dependency `.olean`s, so it would have to build Mathlib's closure itself
+      # and refuses ProofWidgets (as in turbo-lean-cache.yml and Th0rgal/orb).
+      # Only runs that maintainers start (pushes to main, manual dispatch) stage
+      # their modules, and `publish-module-cache` publishes them under their own
+      # branch; cas.lean.ci refuses any other writer. Pull requests read the
+      # default branch's index and never publish.
+      VERIFY_MODULE_CACHE_PUBLISH: ${{ github.repository == 'lfglabs-dev/verity' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       # The explicit cas.lean.ci pull below replaces turbo-lean.toml's GitHub
@@ -528,14 +531,14 @@ jobs:
           export TURBO_LEAN_HOME
           echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
           branches=("${DEFAULT_BRANCH}")
-          if [ "${VERIFY_MODULE_CACHE_DOMAIN}" = "trusted" ] && [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+          if [ "${VERIFY_MODULE_CACHE_PUBLISH}" = "true" ] && [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
             branches=("${GITHUB_REF_NAME}" "${DEFAULT_BRANCH}")
           fi
           report="${RUNNER_TEMP}/cas-pull.json"
           for branch in "${branches[@]}"; do
             if env -u LEANCI_CACHE_PROXY_URL "${CACHE_CLIENT}" --no-daemon --no-telemetry --json cache pull \
                 --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" --branch "${branch}" \
-                --project-dir . --trust-domain "${VERIFY_MODULE_CACHE_DOMAIN}" > "${report}" \
+                --project-dir . --trust-domain trusted > "${report}" \
               && jq -e '.source == "cas"' "${report}" >/dev/null; then
               jq -r --arg b "${branch}" '"cas.lean.ci `\($b)` index: commit \(.matched_commit // .commit) (\(.ancestor_distance // "?") commits back), \(.imported_actions) modules, \(.imported_blobs) blobs, \(.modules_materialized) materialized in \(.elapsed_ms) ms"' \
                 "${report}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -579,7 +582,7 @@ jobs:
           if [ "${status}" -eq 0 ]; then
             TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${CACHE_CLIENT}" --no-daemon --no-telemetry \
               --max-memory-mb $(( mem_mib * 3 / 4 )) build "${targets[@]}" \
-              --trust-domain "${VERIFY_MODULE_CACHE_DOMAIN}" 2>&1 | tee "${log}"
+              --trust-domain trusted 2>&1 | tee "${log}"
             status=${PIPESTATUS[0]}
           else
             tail -n 40 "${RUNNER_TEMP}/dependency-build.log"
@@ -638,12 +641,12 @@ jobs:
       - name: Check storage layout audit artifacts (#1897)
         run: make verify-storage-layout
 
-      # Trusted runs only: export the cones this job's turbo-lean built, bound to
-      # this commit's tree, for `publish-module-cache`. Pull request stores are
-      # untrusted and are never staged.
+      # Maintainer-started runs only: export the cones this job's turbo-lean
+      # built, bound to this commit's tree, for `publish-module-cache`. Pull
+      # request stores are never staged.
       - name: Read the module targets to publish
         id: module-targets
-        if: env.VERIFY_MODULE_CACHE_DOMAIN == 'trusted' && steps.module-build.outputs.ok == 'true'
+        if: env.VERIFY_MODULE_CACHE_PUBLISH == 'true' && steps.module-build.outputs.ok == 'true'
         run: |
           {
             echo 'targets<<EOF'
