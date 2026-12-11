@@ -14032,7 +14032,10 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
             failAt j "fallible enum conversion in ABI encoding argument is unsupported"
           unless (← mType args[0]!) == (← mType j) do
             failAt j "fallible enum conversion in ABI encoding argument is unsupported"
-        for arg in args do checkEncodingScalar arg ordered
+        if let some slice ← fixedBytesCalldataSliceArg? j args then
+          checkEncodingCalldataSlice slice ordered
+        else
+          for arg in args do checkEncodingScalar arg ordered
       else if optStr j "kind" == some "functionCall" then
         unless (← mArr (← mField j "names")).isEmpty do
           failAt j "effectful ABI encoding argument is unsupported"
@@ -14102,6 +14105,45 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
       else
         failAt j "effectful ABI encoding argument is unsupported"
   | _ => failAt j "effectful ABI encoding argument is unsupported"
+
+/-- The calldata slice `s` of a conversion `bytesN(s)` (also `bytesN(bytes(s))`), with `N` in
+`1..32`, or `none`. `lowerBytesToFixedBytes` lowers it: solc's range checks
+(`start <= end <= length`, a revert with empty data, not a panic), then the first `N` bytes
+of the slice, left-aligned and zero-padded when the slice is shorter than `N`. -/
+private partial def fixedBytesCalldataSliceArg? (j : Json) (args : Array Json) :
+    M (Option Json) := do
+  unless args.size == 1 && (fixedBytesWidth? (← mType j)).isSome do return none
+  let inner ← unwrapBytesConversion args[0]!
+  unless (← mKind inner) == "IndexRangeAccess" && (← mType inner) == "bytes calldata slice" do
+    return none
+  return some inner
+
+/-- An ABI-encoding argument `bytesN(s)` with `s` a calldata slice `b[start:end]`. The slice
+reads only calldata (or the memory copy of a `bytes calldata` value the importer bound to a
+buffer), which nothing in the argument list can change, so the one effect is the range
+check, which reverts with empty data. It is admitted only in an `ordered` argument list
+(the arguments of a typed external call and of `abi.encode`): there each argument is lowered
+and bound at its own position, left to right, as both solc pipelines evaluate them, so the
+range check runs after the earlier arguments' effects and reverts, and before the later
+ones'. Outside an ordered list it keeps the rejection. The base is `msg.data`, another
+slice, or an identifier of type `bytes calldata` (a calldata parameter, or a `bytes
+calldata` helper parameter bound to `msg.data`); `start` and `end` are effect-free encoding
+scalars. Any other base (a helper call, an indexed `bytes[]` element) keeps the rejection. -/
+private partial def checkEncodingCalldataSlice (j : Json) (ordered : Bool) : M Unit := do
+  unless ordered do
+    failAt j "effectful ABI encoding argument is unsupported"
+  let base ← unwrapBytesConversion (← mField j "baseExpression")
+  if ← isMsgDataNode base then
+    pure ()
+  else if (← mKind base) == "IndexRangeAccess" then
+    checkEncodingCalldataSlice base ordered
+  else if !((← mKind base) == "Identifier" && (← mType base) == "bytes calldata") then
+    failAt j "effectful ABI encoding argument is unsupported"
+  for bound in ["startExpression", "endExpression"] do
+    if let some b := (field? j bound).filter (!·.isNull) then
+      if statefulCallIn b (← get) || assignmentIn b || memoryWriteIn b (← get) then
+        failAt b "effectful ABI encoding argument is unsupported"
+      checkEncodingScalar b ordered
 
 /-- `checkEncodingScalar` for one whole argument of a typed external call (`I(a).f(...)`),
 whose argument list is ordered: each argument is lowered and bound at its own position.
