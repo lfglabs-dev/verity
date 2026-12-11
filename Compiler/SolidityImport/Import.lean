@@ -7774,7 +7774,9 @@ private partial def lowerPacked (args : Array Json) (sourceOrder : Bool := false
         pre := pre ++ refPre
         deferred := deferred.push (idx, name, slot, arg)
         continue
-    let buffer ← lowerPackedArgument arg
+    let buffer ← match ← dynamicBytesReturnCallDecl? (← stripParens arg) with
+      | some decl => lowerInterfaceDynamicBytesCall (← stripParens arg) decl
+      | none => lowerPackedArgument arg
     pre := pre ++ buffer.pre
     buffers := buffers.set! idx buffer
   for (idx, name, slot, arg) in deferred do
@@ -10889,6 +10891,83 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   if returnType == "bool" then
     pre := pre.push (.ite (.gt (.localVar result) (.literal 1)) [.revertEmpty] [])
   pure (decoded pre result)
+
+/-- The declaration called by a typed external call `I(a).f(args...)` to a `view` or `pure`
+function with exactly one `string memory` or `bytes memory` return value and positional
+arguments, or `none`. `lowerInterfaceDynamicBytesCall` lowers it. -/
+private partial def dynamicBytesReturnCallDecl? (j : Json) : M (Option Json) := do
+  unless ← isInterfaceExternalCall j do return none
+  let some names := (field? j "names").bind (·.getArr?.toOption) | return none
+  unless names.isEmpty do return none
+  let some callee := field? j "expression" | return none
+  let id ← refInt callee
+  unless id ≥ 0 do return none
+  let some decl := (← get).funs.find? id.toNat | return none
+  unless optStr decl "stateMutability" == some "view" || optStr decl "stateMutability" == some "pure" do
+    return none
+  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
+  let #[r] := rs | return none
+  let ty ← mType r
+  -- solc types a declared return parameter `string` / `bytes` (no location).
+  unless ty == "string" || ty == "bytes" || ty == "string memory" || ty == "bytes memory" do
+    return none
+  return some decl
+
+/-- `I(a).f(args...)` returning one `string memory` / `bytes memory` value, as a byte buffer
+(`dynamicBytesReturnCallDecl?`). solc 0.8.34 and 0.8.35 (via-IR) encode the selector and the
+arguments at the free pointer and `staticcall` with no output area; a failed call forwards its
+return data as the revert payload (no code-existence check: return data is expected, so an
+account without code returns nothing and fails the size check below). The return data is
+copied to the free pointer and allocated (`finalize_allocation`), then
+`abi_decode_tuple_t_string_memory_ptr_fromMemory` runs, every malformation reverting with
+empty data: fewer than 32 bytes; a head offset above `2^64 - 1`; `offset + 31 >= size`; then
+the length word at `offset` panics with `0x41` above `2^64 - 1`; a fresh array of
+`32 + roundUp32(length)` bytes is allocated (`Panic(0x41)` past 64 bits), its length stored;
+`offset + 32 + length > size` reverts; the payload is copied after the length word and the
+rest of its last word cleared. The words at the dynamic offsets are read through a reserved
+32-byte scratch word, so no unaligned memory read is assumed. The allocation sizes match
+solc's; only the free pointer the length allocation starts from may differ (by the scratch
+word and the call buffer), so a length within that distance of `2^64` may panic on one route
+and revert on the other. -/
+private partial def lowerInterfaceDynamicBytesCall (j decl : Json) : M EncodedBytes := do
+  if (← get).forwardingBytesTuple then
+    failAt j "typed external call results are unsupported in a forwarded tuple call tree"
+  let callId ← mNat (← mField j "id")
+  modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
+  let (callPre, success, _) ← lowerInterfaceCallStatus j decl false true
+  let size ← fresh
+  let copyBase ← fresh
+  let copyEnd ← fresh
+  let offset ← fresh
+  let scratch ← fresh
+  let scratchEnd ← fresh
+  let length ← fresh
+  let array ← fresh
+  let arrayEnd ← fresh
+  let roundUp (e : Expr) : Expr := .mul (.div (.add e (.literal 31)) (.literal 32)) (.literal 32)
+  let wordCount := Expr.div (.add (.localVar length) (.literal 31)) (.literal 32)
+  let data := Expr.add (.localVar array) (.literal 32)
+  let tail ← zeroByteBufferTail data (.localVar length) wordCount
+  modify fun e => { e with encodingMemory := true }
+  let pre := callPre ++ #[
+      .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],
+      .letVar size .returndataSize] ++
+    (AbiEncoding.reserve copyBase copyEnd (roundUp (.localVar size))).toArray ++ #[
+      .returndataCopy (.localVar copyBase) (.literal 0) (.localVar size),
+      .ite (.lt (.localVar size) (.literal 32)) [.revertEmpty] [],
+      .letVar offset (.mload (.localVar copyBase)),
+      .ite (.gt (.localVar offset) (.literal (2 ^ 64 - 1))) [.revertEmpty] [],
+      .ite (.lt (.add (.localVar offset) (.literal 31)) (.localVar size)) [] [.revertEmpty]] ++
+    (AbiEncoding.reserve scratch scratchEnd (.literal 32)).toArray ++ #[
+      .returndataCopy (.localVar scratch) (.localVar offset) (.literal 32),
+      .letVar length (.mload (.localVar scratch)),
+      .ite (.gt (.localVar length) (.literal (2 ^ 64 - 1))) [.panicCode (.literal 0x41)] []] ++
+    (AbiEncoding.reserve array arrayEnd (.add (roundUp (.localVar length)) (.literal 32))).toArray ++ #[
+      .mstore (.localVar array) (.localVar length),
+      .ite (.gt (.add (.add (.localVar offset) (.literal 32)) (.localVar length)) (.localVar size))
+        [.revertEmpty] [],
+      .returndataCopy data (.add (.localVar offset) (.literal 32)) (.localVar length)] ++ tail
+  return { pre, pointer := data, size := .localVar length, ownedFresh := true }
 
 /-- `address(this).code.length`, possibly parenthesized. -/
 private partial def isThisCodeLength (j : Json) : M Bool := do
