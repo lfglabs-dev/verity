@@ -96,6 +96,10 @@ jobs:
           git sparse-checkout disable
           git reset --hard HEAD
 
+      - name: Bound Lean threads by VM memory
+        shell: bash
+        run: scripts/ci_lean_threads.sh
+
       - name: Setup Lean
         uses: ./.github/actions/setup-lean
         with:
@@ -131,59 +135,17 @@ jobs:
             fi
           fi
 
-      - name: Restore cached turbo-lean CLI binary (read-only)
-        id: cache-turbo-bin
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/turbo-lean-action-bin
-          key: turbo-lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.TURBO_LEAN_COMMIT }}
-
       - name: Install pinned turbo-lean CLI binary
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7
+
+      - name: Expose turbo-lean on PATH
         shell: bash
-        env:
-          TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
           set -euo pipefail
-          CACHE_BIN_DIR="$HOME/.cache/turbo-lean-action-bin"
-          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            BIN_DIR="$CACHE_BIN_DIR"
-          else
-            # Keep PR / workflow_dispatch builds out of ~/.cache.
-            BIN_DIR="${RUNNER_TEMP}/turbo-lean-action-bin"
-          fi
-          mkdir -p "$BIN_DIR"
-          PREBUILT_BIN=$(command -v turbo-lean 2>/dev/null || true)
-          PREBUILT_COMMIT=""
-          if [ -n "$PREBUILT_BIN" ] && [ -x "$PREBUILT_BIN" ]; then
-            PREBUILT_COMMIT=$(cat "$(dirname "$PREBUILT_BIN")/../.commit" 2>/dev/null || true)
-          fi
-          if [ -n "$PREBUILT_COMMIT" ] && [ "$PREBUILT_COMMIT" = "$TURBO_LEAN_COMMIT" ]; then
-            cp "$PREBUILT_BIN" "$BIN_DIR/turbo-lean"
-            echo "$TURBO_LEAN_COMMIT" > "$BIN_DIR/.commit"
-          elif [ "$BIN_DIR" != "$CACHE_BIN_DIR" ] && [ -x "$CACHE_BIN_DIR/turbo-lean" ] && [ "$(cat "$CACHE_BIN_DIR/.commit" 2>/dev/null || true)" = "$TURBO_LEAN_COMMIT" ]; then
-            cp "$CACHE_BIN_DIR/turbo-lean" "$BIN_DIR/turbo-lean"
-            echo "$TURBO_LEAN_COMMIT" > "$BIN_DIR/.commit"
-          elif [ ! -x "$BIN_DIR/turbo-lean" ] || [ "$(cat "$BIN_DIR/.commit" 2>/dev/null || true)" != "$TURBO_LEAN_COMMIT" ]; then
-            if ! command -v cargo >/dev/null 2>&1 || ! cargo --version | grep -Eq '1\.([89][0-9]|[1-9][0-9]{2})'; then
-              if command -v rustup >/dev/null 2>&1; then
-                rustup toolchain install stable --profile minimal
-                rustup default stable
-              else
-                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
-              fi
-              export PATH="$HOME/.cargo/bin:$PATH"
-            fi
-            SRC_DIR="${RUNNER_TEMP}/turbo-lean-src"
-            rm -rf "$SRC_DIR"
-            git init -q "$SRC_DIR"
-            git -C "$SRC_DIR" fetch --depth 1 https://github.com/Th0rgal/turbo-lean.git "${TURBO_LEAN_COMMIT}"
-            git -C "$SRC_DIR" checkout -q FETCH_HEAD
-            cargo build --release --manifest-path "$SRC_DIR/Cargo.toml"
-            cp "$SRC_DIR/target/release/turbo-lean" "$BIN_DIR/turbo-lean"
-            echo "$TURBO_LEAN_COMMIT" > "$BIN_DIR/.commit"
-          fi
+          BIN_DIR="$(dirname "${{ steps.turbo-lean.outputs.binary }}")"
           echo "$BIN_DIR" >> "$GITHUB_PATH"
-          "$BIN_DIR/turbo-lean" --version
+          "${{ steps.turbo-lean.outputs.binary }}" --version
 
       - name: Restore portable .tlpack CAS bundle (read-only)
         id: cache-tlpack
@@ -284,21 +246,28 @@ jobs:
           # cone pulls in `Mathlib.FieldTheory.Minpoly.Basic`) so `turbo-lean`'s native
           # `trusted_statement_build` never aborts on an unbuilt/stale external dependency
           # and stays on the fast CAS path instead of falling back to stock `lake build`.
+          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
+          if [ "$mem_mib" -lt 7168 ]; then
+            export LEAN_NUM_THREADS=1
+          fi
+          max_mem_mb=$(( mem_mib * 3 / 4 ))
+          export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
+          echo "Effective memory bounds: MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
           MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
           EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
           if [ -n "$MATHLIB_IMPORTS" ]; then
             lake exe cache get $MATHLIB_IMPORTS || true
           fi
           lake build EvmYul $EXT_IMPORTS
-          turbo-lean --json hydrate-traces --project-dir .
-          turbo-lean --json seed-shards --project-dir . --trust-domain trusted
+          turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
+          turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
           # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
           # run it on trusted default-branch pushes where CAS is populated and persisted.
           if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            turbo-lean --json check "$CHECK_FILE" --decl "$CHECK_DECL" --project-dir .
-            turbo-lean --json check Verity/Proofs/Stdlib --project-dir .
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --project-dir .
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib --project-dir .
           fi
-          turbo-lean --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
+          turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
           # `pr-verify --mode untrusted` wipes `.lake/` (including Mathlib's 8,542
           # prebuilt `.olean`s and pre-cloned `evmyul/sha2`) and runs a cold stock
@@ -339,7 +308,7 @@ jobs:
           # `${RUNNER_TEMP}/turbo-lean-home` (and CLI binaries under `${RUNNER_TEMP}`),
           # restored `.tlpack` bundles import into the `untrusted` CAS domain on PRs, and
           # all `actions/cache/save` steps are strictly gated to `success() && trusted_cache_write == 'true'`.
-          turbo-lean --json pr-verify --base "$BASE_REF" --project-dir . --mode trusted \
+          turbo-lean --max-memory-mb "$max_mem_mb" --json pr-verify --base "$BASE_REF" --project-dir . --mode trusted \
             --exclude Contracts/SolidityImportSmoke \
             --exclude Compiler/SolidityImport/AbiByteLanes.lean \
             --exclude Compiler/SolidityImport/AbiMemory.lean \
@@ -358,13 +327,6 @@ jobs:
           set -euo pipefail
           turbo-lean --json gc --max-reclaimable-bytes 10737418240 || true
           turbo-lean --json export -o /tmp/verity-turbo-lean-cache.tlpack
-
-      - name: Save cached turbo-lean CLI binary (default-branch push only)
-        if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-turbo-bin.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/turbo-lean-action-bin
-          key: turbo-lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.TURBO_LEAN_COMMIT }}
 
       - name: Save portable .tlpack CAS bundle (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-tlpack.outputs.cache-hit != 'true' }}
