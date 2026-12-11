@@ -1116,4 +1116,293 @@ example : evenWordGuard (2 ^ 200) 4 = some (packed 0 4 5) := by decide +kernel
 
 end ForEachWhile
 
+/-! ### Closed `SolidityExtCodeSize` ECM semantics
+
+Valid single-target `SolidityExtCodeSize` calls read runtime code length from
+`state.world.accountWorld`, while malformed calls and unrelated ECM modules
+remain on the `externalCallOracle` path. -/
+
+namespace ExtCodeSizeEcm
+
+open Compiler.Proofs.IRGeneration.SourceSemantics
+
+private def failOracle : Nat → ExternalCallOutcome :=
+  fun _ => ⟨false, [], none, [0xde, 0xad]⟩
+
+private def okOracle (ret : List Nat) (post : Option Verity.ContractState := none) :
+    Nat → ExternalCallOutcome :=
+  fun _ => ⟨true, ret, post, []⟩
+
+private def worldWithCode (target : Verity.Core.Address) (bytes : List (Fin 256)) :
+    Verity.ContractState :=
+  { Verity.defaultState with
+      returndata := [99]
+      rawReturndata := some [0xaa]
+      accountWorld := fun a =>
+        if a == target then
+          { (Verity.defaultState.accountWorld a) with code := bytes }
+        else
+          Verity.defaultState.accountWorld a }
+
+private def mkRt (w : Verity.ContractState) (oracle : Nat → ExternalCallOutcome)
+    (idx : Nat := 3) : RuntimeState :=
+  { world := w
+    bindings := [("sz", 777)]
+    externalCallOracle := oracle
+    externalCallIndex := idx }
+
+private def genericStaticEcm : Compiler.ECM.ExternalCallModule :=
+  { name := "genericStaticProbe"
+    numArgs := 1
+    resultVars := ["out"]
+    writesState := false
+    readsState := true
+    axioms := []
+    compile := fun _ _ => .ok [] }
+
+private def emptySpec : CompilationModel :=
+  { name := "GenericEmpty"
+    fields := []
+    constructor := none
+    functions := [] }
+
+/-- Valid 1-target `SolidityExtCodeSize` reads empty code as `0`, preserves `world`
+(including `returndata`/`rawReturndata`) and `externalCallIndex`, even under a failing oracle. -/
+private theorem valid_extCodeSize_empty_code :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) []
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x1234]) =
+      .continue { st with bindings := bindValue st.bindings "sz" 0 } := by
+  rfl
+
+/-- Valid 1-target `SolidityExtCodeSize` reads non-empty runtime code length (`3`) from
+`state.world.accountWorld`, preserving `world` and `externalCallIndex`. -/
+private theorem valid_extCodeSize_nonempty_code :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60, 0x00, 0xf3]
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x1234]) =
+      .continue { st with bindings := bindValue st.bindings "sz" 3 } := by
+  rfl
+
+/-- Target address is masked modulo `2^160` (`Address.ofNat`), matching EVM `EXTCODESIZE`. -/
+private theorem valid_extCodeSize_masks_address_160 :
+    let addrVal := 0x1234
+    let highAddrVal := addrVal + (2 ^ 160)
+    let w := worldWithCode (Verity.Core.Address.ofNat addrVal) [0x01, 0x02]
+    let st := mkRt w failOracle 5
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal highAddrVal]) =
+      .continue { st with bindings := bindValue st.bindings "sz" 2 } := by
+  rfl
+
+/-- `execStmt`, `execStmtWithEvents`, and `execStmtWithHelpers` all agree on valid
+`SolidityExtCodeSize`. -/
+private theorem valid_extCodeSize_three_evaluators_agree :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x42) [0xfe, 0xfe, 0xfe, 0xfe]
+    let st := mkRt w failOracle 2
+    let stmt := Stmt.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x42]
+    execStmt [] st stmt = execStmtWithEvents [] [] st stmt ∧
+    execStmtWithHelpers emptySpec [] 1 st stmt = execStmt [] st stmt := by
+  refine ⟨rfl, ?_⟩
+  simp [execStmtWithHelpers, execStmt, evalExprListWithHelpers, evalExprWithHelpers,
+    evalExprList, evalExpr]
+
+private theorem malformed_extCodeSize_zero_args_uses_oracle :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60]
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") []) =
+      .revert (.raw [0xde, 0xad]) := by
+  rfl
+
+private theorem malformed_extCodeSize_two_args_uses_oracle :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60]
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x1234, .literal 0]) =
+      .revert (.raw [0xde, 0xad]) := by
+  rfl
+
+private theorem malformed_extCodeSize_metadata_mismatch_uses_oracle :
+    let badMod := { Compiler.ECM.SolidityExtCodeSize.module "sz" with writesState := true }
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60]
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm badMod [.literal 0x1234]) =
+      .revert (.raw [0xde, 0xad]) := by
+  rfl
+
+private theorem malformed_extCodeSize_arg_eval_none_reverts_empty :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60]
+    let st := mkRt w (okOracle [9]) 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.storage "missingField"]) =
+      .revert .empty := by
+  rfl
+
+private theorem unrelated_extCodeHash_uses_oracle :
+    let w := worldWithCode (Verity.Core.Address.ofNat 0x1234) [0x60]
+    let st := mkRt w failOracle 3
+    execStmt [] st (.ecm (Compiler.ECM.SolidityExtCodeHash.module "h") [.literal 0x1234]) =
+      .revert (.raw [0xde, 0xad]) := by
+  rfl
+
+private theorem unrelated_no_transport_uses_oracle :
+    let st := mkRt Verity.defaultState (okOracle [42]) 3
+    execStmt [] st (.ecm genericStaticEcm [.literal 7]) =
+      .continue
+        { st with
+            world := { Verity.defaultState with returndata := [42], rawReturndata := none }
+            bindings := bindValues st.bindings ["out"] [42]
+            externalCallIndex := 4 } := by
+  rfl
+
+private theorem isValidExtCodeSizeCall_classification :
+    isValidExtCodeSizeCall (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 1] = true ∧
+    isValidExtCodeSizeCall (Compiler.ECM.SolidityExtCodeSize.module "sz") [] = false ∧
+    isValidExtCodeSizeCall (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 1, .literal 2] = false ∧
+    isValidExtCodeSizeCall (Compiler.ECM.SolidityExtCodeHash.module "h") [.literal 1] = false ∧
+    isValidExtCodeSizeCall genericStaticEcm [.literal 1] = false := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem ecm_static_preserves_world_compat {st next : RuntimeState}
+    (hrun : execStmt [] st (.ecm genericStaticEcm [.literal 7]) = .continue next) :
+    next.world = { st.world with
+      memory := ((st.externalCallOracle st.externalCallIndex).postCallWorld.getD st.world).memory
+      calls := ((st.externalCallOracle st.externalCallIndex).postCallWorld.getD st.world).calls
+      returndata := (st.externalCallOracle st.externalCallIndex).returnValues.map wordNormalize
+      rawReturndata := none } :=
+  execStmt_ecm_static_preserves_world_modulo_memory_calls_and_returndata rfl rfl hrun
+
+private theorem ecm_static_preserves_calls_compat {st next : RuntimeState}
+    (hrun : execStmt [] st (.ecm genericStaticEcm [.literal 7]) = .continue next) :
+    next.world.calls =
+      ((st.externalCallOracle st.externalCallIndex).postCallWorld.getD st.world).calls :=
+  execStmt_ecm_static_preserves_calls rfl rfl hrun
+
+private theorem ecm_advances_call_index_compat {st next : RuntimeState}
+    (hrun : execStmt [] st (.ecm genericStaticEcm [.literal 7]) = .continue next) :
+    next.externalCallIndex = st.externalCallIndex + 1 :=
+  execStmt_ecm_advances_call_index rfl hrun
+
+private theorem ecm_binds_resultVars_compat {st next : RuntimeState}
+    (hrun : execStmt [] st (.ecm genericStaticEcm [.literal 7]) = .continue next) :
+    next.bindings =
+      bindValues st.bindings genericStaticEcm.resultVars
+        ((st.externalCallOracle st.externalCallIndex).returnValues.map wordNormalize) :=
+  execStmt_ecm_binds_resultVars rfl hrun
+
+private theorem ecm_reverts_of_receipt_failure_compat (st : RuntimeState)
+    (hfail : (st.externalCallOracle st.externalCallIndex).succeeded = false) :
+    execStmt [] st (.ecm genericStaticEcm [.literal 7]) =
+      .revert (.raw (genericStaticEcm.failedRevertBytes
+        (st.externalCallOracle st.externalCallIndex).revertData)) :=
+  execStmt_ecm_reverts_of_receipt_failure [] st genericStaticEcm [.literal 7] [7] rfl rfl hfail
+
+private theorem extCodeSizeModule_beq_self (resultVar : String) :
+    (Compiler.ECM.SolidityExtCodeSize.module resultVar ==
+      Compiler.ECM.SolidityExtCodeSize.module resultVar) = true := by
+  simp [BEq.beq, Compiler.ECM.SolidityExtCodeSize.module]
+  refine ⟨?_, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact beq_self_eq_true (some (Compiler.ECM.ByteTransport.extCodeSize resultVar))
+  · exact beq_self_eq_true [resultVar]
+
+/-- Valid `SolidityExtCodeSize` followed by `Stmt.returnReturndata` preserves `st.world`
+(including `rawReturndata`/`returndata`) and returns the exact prior returndata bytes. -/
+private theorem valid_extCodeSize_then_returnReturndata_execStmtList
+    (fields : List Field) (st : RuntimeState) (resultVar : String)
+    (targetExpr : Expr) (targetVal : Nat)
+    (htarget : evalExpr fields st targetExpr = some targetVal) :
+    let codeLen :=
+      wordNormalize (DenoteExternalCode.extCodeSize st.world (Verity.Core.Address.ofNat targetVal))
+    let expectedBytes :=
+      st.world.rawReturndata.getD (Denote.returndataRevertBytes st.world.returndata)
+    execStmtList fields st
+      [ .ecm (Compiler.ECM.SolidityExtCodeSize.module resultVar) [targetExpr],
+        .returnReturndata ] =
+      .stop { st with
+        bindings := bindValue st.bindings resultVar codeLen
+        observedReturnBytes := some expectedBytes } := by
+  have hbt : (Compiler.ECM.SolidityExtCodeSize.module resultVar).byteTransport =
+      some (.extCodeSize resultVar) := rfl
+  have hbeq := extCodeSizeModule_beq_self resultVar
+  simp [execStmtList, execStmt, evalExprList, htarget, hbt, hbeq, wordNormalize,
+    DenoteExternalCode.extCodeSize]
+
+/-- Same byte-exact `returnReturndata` preservation under `execStmtListWithEvents`. -/
+private theorem valid_extCodeSize_then_returnReturndata_execStmtListWithEvents
+    (fields : List Field) (events : List EventDef) (st : RuntimeState) (resultVar : String)
+    (targetExpr : Expr) (targetVal : Nat)
+    (htarget : evalExpr fields st targetExpr = some targetVal) :
+    let codeLen :=
+      wordNormalize (DenoteExternalCode.extCodeSize st.world (Verity.Core.Address.ofNat targetVal))
+    let expectedBytes :=
+      st.world.rawReturndata.getD (Denote.returndataRevertBytes st.world.returndata)
+    execStmtListWithEvents fields events st
+      [ .ecm (Compiler.ECM.SolidityExtCodeSize.module resultVar) [targetExpr],
+        .returnReturndata ] =
+      .stop { st with
+        bindings := bindValue st.bindings resultVar codeLen
+        observedReturnBytes := some expectedBytes } := by
+  have hbt : (Compiler.ECM.SolidityExtCodeSize.module resultVar).byteTransport =
+      some (.extCodeSize resultVar) := rfl
+  have hbeq := extCodeSizeModule_beq_self resultVar
+  simp [execStmtListWithEvents, execStmtWithEvents, evalExprList, htarget, hbt, hbeq,
+    wordNormalize, DenoteExternalCode.extCodeSize]
+
+/-- Same byte-exact `returnReturndata` preservation under `execStmtListWithHelpers`. -/
+private theorem valid_extCodeSize_then_returnReturndata_execStmtListWithHelpers
+    (spec : CompilationModel) (fields : List Field) (fuel : Nat)
+    (st : RuntimeState) (resultVar : String)
+    (targetExpr : Expr) (targetVal : Nat)
+    (htarget : evalExprWithHelpers spec fields (fuel + 1) st targetExpr = some targetVal) :
+    let codeLen :=
+      wordNormalize (DenoteExternalCode.extCodeSize st.world (Verity.Core.Address.ofNat targetVal))
+    let expectedBytes :=
+      st.world.rawReturndata.getD (Denote.returndataRevertBytes st.world.returndata)
+    execStmtListWithHelpers spec fields (fuel + 1) st
+      [ .ecm (Compiler.ECM.SolidityExtCodeSize.module resultVar) [targetExpr],
+        .returnReturndata ] =
+      .stop { st with
+        bindings := bindValue st.bindings resultVar codeLen
+        observedReturnBytes := some expectedBytes } := by
+  have hbt : (Compiler.ECM.SolidityExtCodeSize.module resultVar).byteTransport =
+      some (.extCodeSize resultVar) := rfl
+  have hbeq := extCodeSizeModule_beq_self resultVar
+  simp [execStmtListWithHelpers, execStmtWithHelpers, evalExprListWithHelpers, htarget, hbt, hbeq,
+    wordNormalize, DenoteExternalCode.extCodeSize]
+
+private def worldWithRaw (target : Verity.Core.Address) (code : List (Fin 256))
+    (raw : Option (List UInt8)) (words : List Nat) : Verity.ContractState :=
+  { Verity.defaultState with
+      returndata := words
+      rawReturndata := raw
+      accountWorld := fun a =>
+        if a == target then
+          { (Verity.defaultState.accountWorld a) with code := code }
+        else
+          Verity.defaultState.accountWorld a }
+
+private theorem concrete_raw_returndata_preserved :
+    let w := worldWithRaw (Verity.Core.Address.ofNat 0x1234) [0x60, 0x00, 0xf3]
+      (some [0xab, 0xcd, 0xef]) [99]
+    let st : RuntimeState :=
+      { world := w, bindings := [], externalCallOracle := failOracle, externalCallIndex := 7 }
+    execStmtList [] st
+      [ .ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x1234],
+        .returnReturndata ] =
+      .stop { st with
+        bindings := bindValue st.bindings "sz" 3
+        observedReturnBytes := some [0xab, 0xcd, 0xef] } := by
+  rfl
+
+private theorem concrete_word_returndata_preserved :
+    let w := worldWithRaw (Verity.Core.Address.ofNat 0x1234) [0x60, 0x00] none [0x2a]
+    let st : RuntimeState :=
+      { world := w, bindings := [], externalCallOracle := failOracle, externalCallIndex := 7 }
+    execStmtList [] st
+      [ .ecm (Compiler.ECM.SolidityExtCodeSize.module "sz") [.literal 0x1234],
+        .returnReturndata ] =
+      .stop { st with
+        bindings := bindValue st.bindings "sz" 2
+        observedReturnBytes := some (Denote.returndataRevertBytes [0x2a]) } := by
+  rfl
+
+end ExtCodeSizeEcm
+
 end Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest
