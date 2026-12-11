@@ -22969,9 +22969,33 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
       unless cs.size > 1 do
         failAt j "tuple expression requires multiple components"
       let shape? ← multiReturnSlotShape? j
-      let totalSlots := match shape? with
-        | some shape => shape.foldl (fun n s => n + if s.flatMemoryStruct then s.slots else 1) 0
-        | none => cs.size
+      -- A `bytes` / `string` component fills two target slots (pointer then size), the way a
+      -- direct `return (…, bytes(…))` of a multi-return helper does, so a component index
+      -- and the slot its first result lands in differ once a buffer expands. `slotIdx` tracks
+      -- that slot; a buffer expands only where both of its target slots are untyped buffer
+      -- slots (`none`), so a `bytes` / `string` value can never slip into a scalar target.
+      let isBufferTy : String → Bool := fun ty =>
+        ty == "bytes" || ty == "bytes memory" || ty == "bytes calldata" ||
+          ty == "string" || ty == "string memory" || ty == "string calldata" ||
+          ty.startsWith "literal_string"
+      let takesBufferSlots : Nat → String → Bool := fun slot ty =>
+        isBufferTy ty &&
+          (match expectedTypes with
+           | none => true
+           | some exp => (exp.getD slot none).isNone && (exp.getD (slot + 1) none).isNone)
+      let mut totalSlots : Nat := 0
+      for i in [:cs.size] do
+        let c := cs[i]!
+        let componentSlots := match shape? with
+          | some shape =>
+              let s := shape.getD i { slots := 1, flatMemoryStruct := false }
+              if s.flatMemoryStruct then s.slots else 1
+          | none => 1
+        let bufferExpands ← if c.isNull || componentSlots != 1 then pure false
+          else do
+            let rawTy ← mType c
+            pure (takesBufferSlots totalSlots rawTy)
+        totalSlots := totalSlots + (if bufferExpands then 2 else componentSlots)
       if let some exp := expectedTypes then
         unless totalSlots == exp.size do
           failAt j s!"tuple expression arity {totalSlots} does not match target arity {exp.size}"
@@ -22992,6 +23016,18 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           let baseTy := if rawTy.endsWith " memory" then (rawTy.dropEnd 7).toString else rawTy
           rets := rets.push (.localVar snap, baseTy)
           slotIdx := slotIdx + 1
+          continue
+        if takesBufferSlots slotIdx rawTy then
+          let isBytes := rawTy == "bytes" || rawTy == "bytes memory" || rawTy == "bytes calldata"
+          let rawBuf ← lowerEncodedBytes c
+          let buf ← if isBytes then ensureHeaderedBytes rawBuf else pure rawBuf
+          let ptrSnap ← fresh
+          let sizeSnap ← fresh
+          pre := pre ++ buf.pre
+          pre := pre.push (.letVar ptrSnap buf.pointer) |>.push (.letVar sizeSnap buf.size)
+          rets := rets.push (.localVar ptrSnap, if isBytes then "bytes" else "string")
+            |>.push (.localVar sizeSnap, "uint256")
+          slotIdx := slotIdx + 2
           continue
         if rawTy.startsWith "struct " && !rawTy.contains "[" && rawTy.endsWith " memory" then
           -- A flat memory struct component occupies one result slot per member,
@@ -23031,6 +23067,9 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           | _ => pure val.expr
         rets := rets.push (finalExpr, outTy)
         slotIdx := slotIdx + 1
+      if let some exp := expectedTypes then
+        unless rets.size == exp.size do
+          failAt j s!"lowered tuple arity {rets.size} does not match target arity {exp.size}"
       return (pre, rets)
   | "Conditional" =>
       let condNode ← mField j "condition"

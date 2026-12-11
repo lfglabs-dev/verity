@@ -780,6 +780,19 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         '--negative-control', '--output', str(output / 'forwarded-bytes-tuple-call-negative')]))
     checks.append(('forwarded-bytes-tuple-call-rejections', ['-m', 'solidity_differential.check_forwarded_bytes_tuple_call_rejections',
         '--output', str(output / 'forwarded-bytes-tuple-call-rejections')]))
+    # Conditional multi-result tuples with `bytes` / `string` components (the
+    # `SafeERC20Lib.safeTransferFrom` shape): the empty true branch, the non-empty
+    # revert-bytes and successful-call false branches, and the `E_Failed(bool, bytes)`
+    # re-revert, on both pipelines.
+    for suffix, flags in (('', []), ('-legacy', ['--no-via-ir'])):
+        checks.append((f'conditional-bytes-tuple-return{suffix}', ['-m',
+            'solidity_differential.check_conditional_bytes_tuple_return',
+            '--transactions', str(capped('check_conditional_bytes_tuple_return', transactions, 48)),
+            '--seed', str(seed), *flags, '--output',
+            str(output / f'conditional-bytes-tuple-return{suffix}')]))
+    checks.append(('conditional-bytes-tuple-return-rejections', ['-m',
+        'solidity_differential.check_conditional_bytes_tuple_return_rejections',
+        '--output', str(output / 'conditional-bytes-tuple-return-rejections')]))
     checks.append(('checked-arguments', ['-m', 'solidity_differential.check_checked_arguments',
         '--output', str(output / 'checked-arguments')]))
     checks.append(('loops-storage-guards-enum-decode', ['-m', 'solidity_differential.check_loops_storage_guards_and_enum_decode',
