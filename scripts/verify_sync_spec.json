@@ -249,7 +249,7 @@
     "changes": "ubuntu-latest",
     "checks": "ubuntu-latest",
     "timeout-watchdog": "ubuntu-latest",
-    "build": "lean-auto-max8c-max32g-ubuntu-2604",
+    "build": "lean-auto-min4c-max8c-max32g-ubuntu-2604",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
     "build-compiler-binaries": "lean-auto-max8c-max16g-ubuntu-2604",
@@ -470,7 +470,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@4e9acec3eabf4ec41f6b970204286fd891989d78"
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@3617edd349b748537c5337175abc189db44c20cf"
       },
       {
         "name": "Prebuild shared audit Lean targets",
