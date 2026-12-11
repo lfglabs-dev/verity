@@ -621,6 +621,12 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_msg_data_return', *flags,
             '--transactions', str(max(60, min(transactions, 80))), '--seed', str(seed),
             '--output', str(output / f'msg-data-return{suffix}')]))
+    for suffix, flags in (('', []), ('-solc0835', ['--solc', '0.8.35']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'calldata-slice-selector-arg{suffix}', ['-m',
+            'solidity_differential.check_calldata_slice_selector_arg', *flags,
+            '--transactions', str(max(320, min(transactions, 400))), '--seed', str(seed),
+            '--output', str(output / f'calldata-slice-selector-arg{suffix}')]))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))
