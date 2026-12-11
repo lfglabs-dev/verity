@@ -22193,15 +22193,38 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             modify fun e => { e with helperResult := savedHelperResult, helperReturnId := savedHelperReturnId, yulNames := savedAsmYul }
             out := out ++ extPre ++ asmStmts
       | "ForStatement" =>
-          out := out ++ (← lowerFor s fun body => do
+          let rootLoopBody (body : Json) : M (Array Stmt) := do
             let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
             let (lowered, _) ← lowerRootStatements statements false
-            pure lowered)
+            pure lowered
+          if ← stmtContainsBreakOrContinue (← mField s "body") then
+            -- `break` / `continue` take the inlined helper loops' exit flag (`lowerHelperLoop`):
+            -- each iteration runs only while the flag is below `2` and first resets it, a
+            -- `continue` sets `1` and a `break` `2`, the statements after one that may set it
+            -- run only while it is `0`, and a loop that may `break` stops at the next test
+            -- (`Stmt.forEachWhile`). The counter is the iteration index, so a `continue`
+            -- still advances it.
+            out := out ++ (← lowerHelperLoop s rootLoopBody)
+          else
+            let outerExit := (← get).loopExit
+            modify fun e => { e with loopExit := none }
+            let loopOut ← lowerFor s rootLoopBody
+            modify fun e => { e with loopExit := outerExit }
+            out := out ++ loopOut
       | "WhileStatement" =>
-          out := out ++ (← lowerWhile s fun body => do
+          let outerExit := (← get).loopExit
+          modify fun e => { e with loopExit := none }
+          let loopOut ← lowerWhile s fun body => do
             let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
             let (lowered, _) ← lowerRootStatements statements false
-            pure lowered)
+            pure lowered
+          modify fun e => { e with loopExit := outerExit }
+          out := out ++ loopOut
+      | "Break" | "Continue" =>
+          -- Only inside a root `for` loop lowered with an exit flag (see "ForStatement").
+          if (← get).loopExit.isNone then
+            failAt s s!"unsupported statement {← mKind s}"
+          out := out ++ (← lowerLoopExit s)
       | "IfStatement" | "TryStatement" =>
           let parts ←
             if (← mKind s) == "IfStatement" then do
@@ -22453,6 +22476,14 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
       if e.isInterrupt || e.isRuntime then throw e
       recordUnsupported sink s e
       sink.skippedDecls.modify (· ++ declaredVariables s)
+    -- In a root `for` loop with an exit flag, the statements after one that may `break` or
+    -- `continue` run only while the flag is still `0` (as `guardAfterLoopExit`).
+    if !returned && idx + 1 < stmts.size then
+      if let some flag := (← get).loopExit then
+        if ← stmtContainsBreakOrContinue s then
+          let (restOut, _) ← lowerRootStatements (stmts.extract (idx + 1) stmts.size) isTail
+          out := out.push (.ite (.eq (.localVar flag) (.literal 0)) restOut.toList [])
+          break
   pure (out, returned)
 
 private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcParam) := do
