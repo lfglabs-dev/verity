@@ -73,3 +73,4 @@ import Contracts.Smoke.IteRevertingBranchSmoke
 import Contracts.Smoke.MulDiv512BranchSmoke
 import Contracts.Smoke.ReturndataForwardSmoke
 import Contracts.Smoke.NarrowReturnValidationSmoke
+import Contracts.Smoke.EventArrayParamSmoke
