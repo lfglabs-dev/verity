@@ -10401,7 +10401,8 @@ the returned name is bound to its success bit (`1` or `0`).
 expected) or a `view` / `pure` one (`isStatic`: `staticcall`). It also returns the
 calldata allocation, at least one word long, which a caller may reuse to read the first
 return word once the call is over. -/
-private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic : Bool) :
+private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic : Bool)
+    (valueNode? : Option Json := none) :
     M (Array Stmt × String × String) := do
   let callee ← mField j "expression"
   let params ← mArr (← mField (← mField decl "parameters") "parameters")
@@ -10450,6 +10451,14 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
     else
       pure rawTarget
   let mut pre := target.pre
+  -- `I(a).f{value: v}(args)`: both pipelines evaluate the call options after the receiver
+  -- and before the arguments; the value is bound here, at that position.
+  let mut value? : Option Expr := none
+  if let some valueNode := valueNode? then
+    let value ← atom (← lowerConverted "uint256" valueNode)
+    let binding ← fresh
+    pre := pre ++ value.pre.push (.letVar binding value.expr)
+    value? := some (.localVar binding)
   let mut payloadPtr := Expr.literal 0
   let mut payloadSize := Expr.literal 0
   unless args.isEmpty do
@@ -10483,19 +10492,53 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
     pre := pre ++ #[
       .ecm (Compiler.ECM.SolidityExtCodeSize.module codeSize) [target.expr],
       .ite (.eq (.localVar codeSize) (.literal 0)) [.revertEmpty] []]
+  if let some value := value? then
+    return (pre.push (.ecm (Compiler.ECM.YulMemoryValueCall.module success)
+        [target.expr, value, .localVar dataPtr, .localVar dataSize, .literal 0, .literal 0]),
+      success, callBase)
   return (pre.push (.ecm (Compiler.ECM.YulMemoryCall.module isStatic success)
       [target.expr, .localVar dataPtr, .localVar dataSize, .literal 0, .literal 0]),
     success, callBase)
 
-private partial def lowerInterfaceVoidCallStatus (j decl : Json) : M (Array Stmt × String) := do
-  let (pre, success, _) ← lowerInterfaceCallStatus j decl true false
+private partial def lowerInterfaceVoidCallStatus (j decl : Json) (valueNode? : Option Json := none) :
+    M (Array Stmt × String) := do
+  let (pre, success, _) ← lowerInterfaceCallStatus j decl true false valueNode?
   return (pre, success)
 
 /-- `I(a).f(args...)` as a whole expression statement (see `lowerInterfaceVoidCallStatus`):
-a failed call forwards its complete return data as the revert payload. -/
-private partial def lowerInterfaceVoidCall (j decl : Json) : M (Array Stmt) := do
-  let (pre, success) ← lowerInterfaceVoidCallStatus j decl
+a failed call forwards its complete return data as the revert payload. `valueNode?` is the
+`{value: v}` call option of `lowerInterfaceValueCall?`. -/
+private partial def lowerInterfaceVoidCall (j decl : Json) (valueNode? : Option Json := none) :
+    M (Array Stmt) := do
+  let (pre, success) ← lowerInterfaceVoidCallStatus j decl valueNode?
   return pre.push (.ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [])
+
+/-- `I(a).f{value: v}(args...)` as a whole expression statement, for a `payable` interface
+function without return values: the sequence of `lowerInterfaceVoidCall` with `v` as the
+CALL's value, through the closed `YulMemoryValueCall` transport (value debit, an
+underfunded call failing without running the callee with empty return data, the value
+refunded on failure). solc (0.8.34 and 0.8.35, both pipelines) evaluates the receiver,
+then `v`, then the arguments; checks `extcodesize(a)` (an account without code reverts with
+empty data, the value unsent); and forwards a failed call's return data. `v` is converted
+to `uint256` and bound at its position. Only a single `value` option is admitted (`gas`,
+whose stipend semantics are not modelled, and `salt` keep the rejection), and `v` may not
+call a stateful function or assign. `none` when the callee is not such a call. -/
+private partial def lowerInterfaceValueCall? (j : Json) : M (Option (Array Stmt)) := do
+  let options ← mField j "expression"
+  unless (← mKind options) == "FunctionCallOptions" do return none
+  let inner ← mField options "expression"
+  let stripped := j.setObjVal! "expression" inner
+  unless ← isInterfaceExternalCall stripped do return none
+  let some decl ← interfaceVoidCallDecl? stripped | return none
+  unless optStr decl "stateMutability" == some "payable" do return none
+  let names ← mArr (← mField options "names")
+  let values ← mArr (← mField options "options")
+  unless names == #[Json.str "value"] && values.size == 1 do
+    failAt options "external call options other than a single `value` are outside this slice"
+  let valueNode := values[0]!
+  if statefulCallIn valueNode (← get) || assignmentIn valueNode then
+    failAt valueNode "an external call value with calls or assignments requires explicit evaluation-order support"
+  return some (← lowerInterfaceVoidCall stripped decl (some valueNode))
 
 /-- Extract the address-valued receiver expression of a typed interface call.
 Admits an explicit `I(addr)` conversion of an `address` or `contract` (rejecting
@@ -11078,6 +11121,95 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     out := out ++ (← bindReturndataLocal data)
   unless success.isNull do
     out := out ++ (← bindScalarLocal success (.localVar result))
+  return out
+
+/-- `(success, returndata) = target.call{value: v}(payload);`: the low-level value call of
+`lowerValueCallDeclaration`, assigned to existing locals instead of declaring them (for
+instance the named results of the enclosing function). Either component may be elided.
+`success` must be a writable `bool` local; `returndata` a rebindable `bytes memory` local (a
+named result or a non-literal local), which is rebound to the complete return data exactly as
+`bindReturndataLocal` materializes it (`0x60`'s zero-length array when there is none, else a
+fresh copy). solc evaluates the call, then assigns the components; the two targets are
+distinct locals, so the assignment order is not observable. -/
+private partial def lowerValueCallAssignment (cs : Array Json) (init member : Json) :
+    M (Array Stmt) := do
+  let callee ← mField init "expression"
+  let names ← mArr (← mField callee "names")
+  let options ← mArr (← mField callee "options")
+  unless names == #[Json.str "value"] && options.size == 1 do
+    failAt callee "low-level call options other than a single `value` are outside this slice"
+  let valueNode := options[0]!
+  let args ← mArr (← mField init "arguments")
+  let #[dataNode] := args | failAt init "low-level call takes exactly one bytes argument"
+  unless cs.size == 2 do
+    failAt init "low-level call must be assigned to (bool success, bytes memory returndata)"
+  let success := cs[0]!
+  let data := cs[1]!
+  -- Resolve both targets before lowering anything.
+  let mut successBinding : Option String := none
+  unless success.isNull do
+    unless (← mKind success) == "Identifier" && (← mType success) == "bool" do
+      failAt success "low-level call success must be assigned to a bool local"
+    let id ← refInt success
+    let env ← get
+    let value? : Option Expr := if id ≥ 0 then env.values.find? id.toNat else none
+    let some (Expr.localVar binding) := value?
+      | failAt success "low-level call success must be assigned to a writable bool local"
+    unless env.writableLocals.find? id.toNat == some binding do
+      failAt success "low-level call success must be assigned to a writable bool local"
+    successBinding := some binding
+  let mut dataBindings : Option (String × String) := none
+  unless data.isNull do
+    unless (← mKind data) == "Identifier" && (← mType data) == "bytes memory" do
+      failAt data "low-level call return data must be assigned to a bytes memory local"
+    let id ← refInt data
+    let dataName ← mStr (← mField data "name")
+    let env ← get
+    let buf? : Option EncodedBytes := if id ≥ 0 then env.byteBuffers.find? id.toNat else none
+    let some buf := buf?
+      | failAt data "only a rebindable bytes local can receive low-level call return data"
+    unless (← get).nonLiteralByteLocals.contains id.toNat && !(← get).yulNames.contains dataName do
+      failAt data "only a rebindable bytes local can receive low-level call return data"
+    let (Expr.localVar ptrBinding, Expr.localVar sizeBinding) := (buf.pointer, buf.size)
+      | failAt data "only a rebindable bytes local can receive low-level call return data"
+    dataBindings := some (ptrBinding, sizeBinding)
+  if let (some _, some _) := (successBinding, dataBindings) then
+    if (← refInt success) == (← refInt data) then
+      failAt data "duplicate or invalid target in tuple assignment"
+  let base ← mField member "expression"
+  for operand in #[base, valueNode, dataNode] do
+    if statefulCallIn operand (← get) || assignmentIn operand then
+      failAt operand "low-level call operands require explicit evaluation-order support"
+  let rawTarget ← lowerExpr base
+  let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
+  let value ← atom (← lowerConverted "uint256" valueNode)
+  let payload ← lowerEncodedBytes dataNode
+  let payloadPtr ← atom { pre := payload.pre, expr := payload.pointer }
+  let payloadSize ← atom { pre := #[], expr := payload.size }
+  let result ← fresh
+  modify fun e => { e with encodingMemory := true }
+  let mut out := target.pre ++ value.pre ++ payloadPtr.pre ++ payloadSize.pre |>.push
+    (.ecm (Compiler.ECM.YulMemoryValueCall.module result)
+      [target.expr, value.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
+  if let some (ptrBinding, sizeBinding) := dataBindings then
+    let size ← fresh
+    let pointer ← fresh
+    let array ← fresh
+    let finish ← fresh
+    let allocate := AbiEncoding.reserve array finish
+      (.add (.literal 32) (.mul (.div (.add (.localVar size) (.literal 31)) (.literal 32))
+        (.literal 32)))
+    out := out ++ #[
+      .letVar size .returndataSize,
+      .letVar pointer (.literal 0x80),
+      .ite (.eq (.localVar size) (.literal 0)) [] (allocate ++ [
+        .mstore (.localVar array) (.localVar size),
+        .assignVar pointer (.add (.localVar array) (.literal 32)),
+        .returndataCopy (.localVar pointer) (.literal 0) (.localVar size)]),
+      .assignVar ptrBinding (.localVar pointer),
+      .assignVar sizeBinding (.localVar size)]
+  if let some binding := successBinding then
+    out := out.push (.assignVar binding (.localVar result))
   return out
 
 /-- The Solady/OpenZeppelin `SafeTransferLib` sequence over a value-free low-level call:
@@ -18017,6 +18149,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         (field? callee "referencedDeclaration").bind (·.getInt?.toOption) == some (-3) then
       return ← lowerAssert statement
     if (← mKind callee) == "FunctionCallOptions" then
+      if let some stmts ← lowerInterfaceValueCall? expression then
+        return stmts
       failAt callee "external contract calls are outside this slice"
     let linkedLibraryCall ← admitLinkedLibraryCall callee
     unless (← mArr (← mField expression "names")).isEmpty do
@@ -18196,6 +18330,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     unless cs.size > 1 && cs.any (!·.isNull) do
       failAt target "tuple assignment requires multiple components"
     let right ← mField expression "rightHandSide"
+    if let some member ← lowLevelCallMember? right then
+      if (← mKind (← mField right "expression")) == "FunctionCallOptions" then
+        return ← lowerValueCallAssignment cs right member
     let mut expectedTypes : Array (Option String) := #[]
     -- The first result slot of each component: a `string` / `bytes memory`
     -- helper result takes two slots (pointer, size).
@@ -19872,6 +20009,36 @@ private partial def rejectMixedEventGuards (guarded : Array (Json × Array Nat))
   if guarded.size > 1 && (guarded.any (fun (_, ps) => ps.isEmpty) || payloads.any (· != payloads[0]!)) then
     failAt guarded[1]!.1 "event arguments whose guards revert with different payloads require explicit evaluation-order support"
 
+/-- An event argument `bytesN(d)` (`N` in `1..32`, also `bytesN(bytes(d))`) or `keccak256(d)`
+of an identifier `d` of type `bytes calldata` whose payload stays in calldata. Both read only
+calldata, which nothing in the event can change, and neither can revert: `bytesN(d)` loads
+the first word at `d`'s data offset and clears the bytes past `d.length`
+(`lowerBytesToFixedBytes`); `keccak256(d)` hashes a fresh memory copy of the payload
+(`calldataBytesBuffer`), whose allocation guards (`Panic(0x41)` past `2^64 - 1`) cannot fire
+for a payload that fits in calldata. solc (both pipelines) hashes the payload in place, at
+the free pointer, without a revert path either. Such an argument therefore commutes with
+every other argument, so the event pipelines' different evaluation orders agree. -/
+private partial def calldataBytesEventArg (argument : Json) : M Bool := do
+  let node ← stripParens argument
+  unless (← mKind node) == "FunctionCall" do return false
+  let args ← mArr (← mField node "arguments")
+  unless args.size == 1 do return false
+  let isRemoteCalldataBytes (inner : Json) : M Bool := do
+    unless (← mKind inner) == "Identifier" && (← mType inner) == "bytes calldata" do
+      return false
+    let id ← refInt inner
+    unless id ≥ 0 do return false
+    let some cb := (← get).calldataBytes.find? id.toNat | return false
+    return !cb.inMemory && !cb.isString
+  if optStr node "kind" == some "typeConversion" then
+    unless (fixedBytesWidth? (← mType node)).isSome do return false
+    return ← isRemoteCalldataBytes (← unwrapBytesConversion args[0]!)
+  if optStr node "kind" == some "functionCall" then
+    let callee ← mField node "expression"
+    unless (← mKind callee) == "Identifier" && (← refInt callee) == -8 do return false
+    return ← isRemoteCalldataBytes (← stripParens args[0]!)
+  return false
+
 private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
   let call ← mField statement "eventCall"
   unless (← mKind call) == "FunctionCall" && optStr call "kind" == some "functionCall" do
@@ -19942,6 +20109,7 @@ private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
     -- Normalization certified these scalar expressions read-only, with at most one
     -- potential panic. Its prelude cannot compete with another argument's revert.
     let reorderedReadOnly := field? call "reorderedReadOnlyArguments" == some (.bool true)
+    let calldataBytesRead ← calldataBytesEventArg argument
     -- An inlined helper reassigns its own result, parameter and local bindings. Such a write
     -- is admitted only to a binding this argument's prelude declared earlier: those are
     -- fresh, so no other argument's value reads them, and the write commutes with every
@@ -19954,14 +20122,14 @@ private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
         | .assignVar name _ => if !declared.contains name then return false
         | _ => pure ()
       return true
-    unless reorderedReadOnly || (value.pre.all (fun
+    unless reorderedReadOnly || calldataBytesRead || (value.pre.all (fun
         | .letVar _ _ | .assignVar _ _ => true
         | s => isScratch s || isGuard s) && ownWritesOnly value.pre) do
       failAt argument "event arguments currently require total scalar expressions"
-    if value.pre.any isGuard then
+    if !calldataBytesRead && value.pre.any isGuard then
       guardedArguments := guardedArguments.push argument
       guardPayloads := guardPayloads.push (argument, value.pre.foldl (fun acc s => acc ++ eventGuardPayloads s) #[])
-    if value.pre.any isScratch then
+    if !calldataBytesRead && value.pre.any isScratch then
       scratchArgument := true
     let rec directParam? : Expr → Option String
       | .param p => some p

@@ -491,6 +491,12 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_calldata_slice_selector_arg', *flags,
             '--transactions', str(max(320, min(transactions, 400))), '--seed', str(seed),
             '--output', str(output / f'calldata-slice-selector-arg{suffix}')]))
+    for name, module in (('value-call-options', 'check_value_call_options'),):
+        for suffix, flags in (('', []), ('-solc0835', ['--solc', '0.8.35']),
+                              ('-negative', ['--negative-control'])):
+            checks.append((f'{name}{suffix}', ['-m', f'solidity_differential.{module}', *flags,
+                '--transactions', str(max(320, min(transactions, 400))), '--seed', str(seed),
+                '--output', str(output / f'{name}{suffix}')]))
     checks.append(('yul-memory-call-rejections', ['-m',
         'solidity_differential.check_yul_memory_call_rejections',
         '--output', str(output / 'yul-memory-call-rejections')]))
