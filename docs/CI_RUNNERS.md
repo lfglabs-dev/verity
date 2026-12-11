@@ -20,7 +20,6 @@ GitHub Actions for lfglabs-dev/verity
   |     role: Lean proof builds, compiler binaries, profiling, turbo-lean
   |           cache checks; overflow pool for the routed jobs below
   |     runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604,
-  |              lean-auto-max4c-max8g-ubuntu-2604,
   |              lean-auto-max8c-max16g-ubuntu-2604,
   |              lean-auto-max16c-max32g-ubuntu-2604,
   |              lean-auto-max8c-max40g-ubuntu-2604,
@@ -52,7 +51,7 @@ runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```
 
-`turbo-lean-cache.yml` routes dynamically to `lean-auto-max8c-max40g-ubuntu-2604` (and `verify.yml`'s `checks` job to `lean-auto-max4c-max8g-ubuntu-2604`) on trusted
+`turbo-lean-cache.yml` routes dynamically to `lean-auto-max8c-max40g-ubuntu-2604` on trusted
 same-repository runs (falling back to `ubuntu-latest` on forks). Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
 `compiler-audits`, `foundry-gas-calibration`, `foundry`, `foundry-patched`,
 `foundry-multi-seed`)
