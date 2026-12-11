@@ -3454,6 +3454,12 @@ private def isInterfaceExternalCall (j : Json) : M Bool := do
         return false
   | none => return false
 
+/-- A `bytes[] calldata` value or parameter. solc spells its type string `bytes calldata[]
+calldata` on references and `bytes[]` on declarations, so the type identifier is matched. -/
+private def calldataBytesArrayTyped (j : Json) : Bool :=
+  ((field? j "typeDescriptions").bind (optStr · "typeIdentifier")) ==
+    some "t_array$_t_bytes_calldata_ptr_$dyn_calldata_ptr"
+
 /-- An internal function or internal function pointer (`t_function_internal_*`); events,
 errors, builtins and external functions have other type identifiers. -/
 private def internalFunctionTyped (j : Json) : Bool :=
@@ -8996,6 +9002,68 @@ private partial def lowerMsgDataBuffer : M EncodedBytes := do
         (.calldataload (.mul (.localVar copyIdx) (.literal 32)))]]
   return { pre := (alloc ++ [copyStmt]).toArray, pointer := .localVar pointer, size := .calldatasize }
 
+/-- A root `bytes[] calldata` parameter, or a helper parameter aliasing one
+(`lowerCallArgs`), named by an identifier: its declaration id and the reference's effects. -/
+private partial def rootBytesArrayParam? (j : Json) : M (Option (Nat × Array Stmt)) := do
+  let j ← stripParens j
+  unless (← mKind j) == "Identifier" do return none
+  unless calldataBytesArrayTyped j do return none
+  let id ← refInt j
+  unless id ≥ 0 do return none
+  let some mem := (← get).mems.find? id.toNat | return none
+  unless mem.calldataLocation && mem.rootArrayWord.isSome do return none
+  let some word := mem.rootArrayWord | return none
+  let some (.bytesArray _) := mem.schema.bind (·[word]?) | return none
+  return some (id.toNat, #[])
+
+/-- The ABI encoding tail of the root `bytes[] calldata` parameter `memId` (its head word is
+word `headIdx` of the encoding at `base`), as solc's
+`abi_encode_t_array$_t_bytes_calldata_ptr_$dyn_calldata_ptr`: the length, then one offset word
+per element (relative to the first offset word) and each element's tail in order, its length
+word and its bytes zero-padded to a word. Every element is read through
+`access_calldata_tail_t_bytes_calldata_ptr`'s checks (`calldataBytesTailAt`: offset within
+calldata, length at most `2^64 - 1`, payload within calldata; empty revert), in element order,
+while encoding. The offsets are recomputed, so the encoding is canonical whatever the
+calldata's own offsets. -/
+private partial def lowerBytesArrayEncodingTail (memId : Nat) (base : Expr) (headIdx : Nat)
+    (at_ : Json) : M (Array Stmt) := do
+  let some mem := (← get).mems.find? memId | failAt at_ "unknown bytes[] parameter"
+  let some word := mem.rootArrayWord | failAt at_ "expected a root bytes[] parameter"
+  let header ← fresh
+  let length ← fresh
+  let data ← fresh
+  let checks := AbiLowering.staticArrayHead (.localVar (mem.abiStem ++ "_calldata")) word 1
+    header length data
+  let arrTail ← fresh
+  let arrTailEnd ← fresh
+  let index ← fresh
+  let elemHeader ← fresh
+  let elemLength ← fresh
+  let elemData ← fresh
+  let elemTail ← fresh
+  let elemTailEnd ← fresh
+  let wordIdx ← fresh
+  let offsets := Expr.add (.localVar arrTail) (.literal 32)
+  let words := Expr.div (.add (.localVar elemLength) (.literal 31)) (.literal 32)
+  let payload := Expr.add (.localVar elemTail) (.literal 32)
+  let clear ← zeroByteBufferTail payload (.localVar elemLength) words
+  modify fun e => { e with encodingMemory := true }
+  let body : List Stmt :=
+    AbiLowering.calldataBytesTailAt (.localVar data)
+      (.add (.localVar data) (.mul (.localVar index) (.literal 32))) elemHeader elemLength elemData ++
+    AbiEncoding.reserve elemTail elemTailEnd (.add (.literal 32) (.mul words (.literal 32))) ++
+    [ .mstore (.add offsets (.mul (.localVar index) (.literal 32))) (.sub (.localVar elemTail) offsets),
+      .mstore (.localVar elemTail) (.localVar elemLength),
+      .forEach wordIdx words
+        [.mstore (.add payload (.mul (.localVar wordIdx) (.literal 32)))
+          (.calldataload (.add (.localVar elemData) (.mul (.localVar wordIdx) (.literal 32))))] ] ++
+    clear.toList
+  return checks.toArray ++
+    (AbiEncoding.reserve arrTail arrTailEnd (.add (.literal 32) (.mul (.localVar length) (.literal 32)))).toArray ++
+    #[.mstore (.add base (.literal (32 * headIdx))) (.sub (.localVar arrTail) base),
+      .mstore (.localVar arrTail) (.localVar length),
+      .forEach index (.localVar length) body]
+
 /-- `data[i]` of a root `bytes[]` parameter: its effects and element descriptor. -/
 private partial def rootBytesElement? (j : Json) : M (Option (Array Stmt × CalldataBytesParam)) := do
   unless (← mKind j) == "IndexAccess" do return none
@@ -9465,7 +9533,9 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
     let arg := args[argIdx]!
     let ty ← mType arg
     return (← isDynamicArg argIdx) || (scalarArrayElement? ty).isSome ||
-      (← dynamicStructMem? arg).isSome
+      (← dynamicStructMem? arg).isSome || (← rootBytesArrayParam? arg).isSome
+  -- `dynTails` entry of a root `bytes[] calldata` argument: this tag plus its declaration id.
+  let bytesArrayTailTag : Nat := 2 ^ 63
   if hasDynamic then
     let dynEnv ← get
     let hasDynMutation := externalArgs && args.any (fun a => statefulCallIn a dynEnv || assignmentIn a)
@@ -9525,6 +9595,19 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
         let headIdx := headWords.size
         headWords := headWords.push none
         dynTails := dynTails.push (headIdx, .inr (.inl (ptrVal.expr, sizeVal.expr)))
+      else if let some (bytesArrId, bytesArrPre) ← rootBytesArrayParam? arg then
+        -- A root `bytes[] calldata` array, re-encoded element by element in its tail below
+        -- (`lowerBytesArrayEncodingTail`), after every argument has been evaluated, as solc
+        -- encodes it. Its element checks revert with empty data; a storage sibling (read while
+        -- encoding, possibly panicking) would be ordered differently, so it is rejected.
+        for otherIdx in [:args.size] do
+          let otherTy ← mType args[otherIdx]!
+          if otherIdx != argIdx && otherTy.contains " storage" then
+            failAt args[otherIdx]! "storage ABI encoding argument beside a calldata bytes[] argument is unsupported"
+        pre := pre ++ bytesArrPre
+        let headIdx := headWords.size
+        headWords := headWords.push none
+        dynTails := dynTails.push (headIdx, .inr (.inr (bytesArrayTailTag + bytesArrId)))
       else if (scalarArrayElement? ty).isSome then
         if let some (copyPre, arrId) ← copyStorageScalarArray? arg then
           -- solc evaluates every argument before it copies the storage array
@@ -9627,6 +9710,10 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
       if let some w := headWords[idx]! then
         pre := pre.push (.mstore (.add base (.literal (32 * idx))) w)
     for (headIdx, tailItem) in dynTails do
+      if let .inr (.inr tag) := tailItem then
+        if tag ≥ bytesArrayTailTag then
+          pre := pre ++ (← lowerBytesArrayEncodingTail (tag - bytesArrayTailTag) base headIdx args[0]!)
+          continue
       match tailItem with
       | .inl (id, schema, argNode) =>
           let tailTuple ← fresh
@@ -10132,6 +10219,13 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         continue
       let buf ← lowerEncodedBytes arg
       vals := vals.push (.byteBuffer buf)
+    else if calldataBytesArrayTyped arg && (← rootBytesArrayParam? arg).isSome then
+      -- A root `bytes[] calldata` parameter passed on unchanged: calldata cannot change, so
+      -- the helper's `bytes[] calldata` parameter aliases the root array's descriptor (its
+      -- element accesses keep their lazy tail checks).
+      let some (id, pre) ← rootBytesArrayParam? arg | failAt arg "unsupported bytes[] argument"
+      let some descriptor := (← get).mems.find? id | failAt arg "unknown reference argument"
+      vals := vals.push (.memory descriptor pre)
     else if argTy.startsWith "function (" then
       let (fpre, ptr) ← lowerFnPtrInit arg
       vals := vals.push (.fnPtr ptr fpre)
@@ -11535,6 +11629,18 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           if pname != "" then
             yul := yul.insert pname bound.expr
     | .memory descriptor effects =>
+        if calldataBytesArrayTyped p then
+          -- A root `bytes[] calldata` array (`rootBytesArrayParam?`): the parameter aliases it.
+          unless descriptor.calldataLocation && descriptor.rootArrayWord.isSome do
+            failAt p "bytes[] calldata argument requires a root bytes[] calldata parameter"
+          if (bodyDirectAssignedIds body).contains pid then
+            failAt p "reassigned bytes[] calldata parameters are outside this slice"
+          pre := pre ++ effects
+          let aliased := descriptor
+          modify fun e => { e with mems := e.mems.insert pid aliased }
+          if pname != "" then
+            yul := yul.erase pname
+          continue
         unless pty.startsWith "struct " && !pty.contains "[" do
           failAt p "reference argument requires a struct parameter"
         let sid ← refInt (← mField p "typeName")
@@ -14671,8 +14777,73 @@ private partial def accessRootDecl? (j : Json) : M (Option Int) := do
   | "IndexAccess" => accessRootDecl? (← mField j "baseExpression")
   | _ => pure none
 
-/-- Shared exact loop checks; the caller supplies its own return semantics. -/
+/-- `for (uintN i = …; i < a.length && i < b.length; …)` with `a` and `b` calldata arrays the
+body never rebinds: solc tests `i < a.length` and then, only when it holds, `i < b.length`
+before every iteration. Calldata cannot change and an array's length was validated when the
+root decoded its arguments, so the test is `i < min(a.length, b.length)`, with both lengths
+read once before the loop. Returns that minimum's statements and the loop with the condition
+`i < <synthetic local bound to the minimum>`, which `lowerForCore` lowers as an unassigned
+local bound; `none` for any other condition. -/
+private partial def conjunctiveLengthBound? (s : Json) : M (Option (Array Stmt × Json)) := do
+  let init := (field? s "initializationExpression").getD .null
+  unless optStr init "nodeType" == some "VariableDeclarationStatement" do return none
+  let some cond := (field? s "condition").filter (!·.isNull) | return none
+  unless optStr cond "nodeType" == some "BinaryOperation" && optStr cond "operator" == some "&&" do
+    return none
+  let decls ← mArr (← mField init "declarations")
+  let #[d] := decls | return none
+  if d.isNull then return none
+  let counter ← mNat (← mField d "id")
+  let writes := bodyAssignedIds (← mField s "body")
+  let mut tests : Array Json := #[]
+  let mut pre : Array Stmt := #[]
+  let mut lengths : Array Expr := #[]
+  for rawSide in #[← mField cond "leftExpression", ← mField cond "rightExpression"] do
+    let side ← stripParens rawSide
+    unless optStr side "nodeType" == some "BinaryOperation" && optStr side "operator" == some "<" &&
+        (field? side "function").isNone do
+      return none
+    let lhs ← stripParens (← mField side "leftExpression")
+    unless (← mKind lhs) == "Identifier" && (← refInt lhs) == counter do return none
+    let rhs ← stripParens (← mField side "rightExpression")
+    unless (← mKind rhs) == "MemberAccess" && optStr rhs "memberName" == some "length" do return none
+    let base ← stripParens (← mField rhs "expression")
+    unless (← mKind base) == "Identifier" do return none
+    let baseTy ← mType base
+    unless baseTy.endsWith "[] calldata" do return none
+    let baseId ← refInt base
+    unless baseId ≥ 0 && !writes.contains baseId.toNat do return none
+    let len ← lowerExpr rhs
+    pre := pre ++ len.pre
+    lengths := lengths.push (cleanHelperResultExpr "uint256" len)
+    tests := tests.push side
+  let #[first, second] := lengths | return none
+  let bound ← fresh
+  pre := pre ++ #[
+    .letVar bound first,
+    .ite (.lt second (.localVar bound)) [.assignVar bound second] []]
+  let sid := 2 ^ 62 + (← get).next
+  discard fresh
+  modify fun e => { e with values := e.values.insert sid (.localVar bound) }
+  let src := (field? cond "src").getD (.str "")
+  let boundIdent := Json.mkObj [
+    ("nodeType", .str "Identifier"), ("id", toJson sid), ("name", .str bound),
+    ("referencedDeclaration", toJson sid), ("src", src),
+    ("typeDescriptions", Json.mkObj [("typeString", .str "uint256"), ("typeIdentifier", .str "t_uint256")])]
+  let test := tests[0]!.setObjVal! "rightExpression" boundIdent
+  return some (pre, s.setObjVal! "condition" test)
+
+/-- Shared exact loop checks; the caller supplies its own return semantics. A conjunction of
+two calldata length tests takes `conjunctiveLengthBound?` first. -/
 private partial def lowerFor (s : Json) (lowerBody : Json → M (Array Stmt))
+    (existingCounter : Option String := none)
+    (earlyExitGuard : Option Expr := none) : M (Array Stmt) := do
+  if let some (boundPre, bounded) ← conjunctiveLengthBound? s then
+    return boundPre ++ (← lowerForCore bounded lowerBody existingCounter earlyExitGuard)
+  lowerForCore s lowerBody existingCounter earlyExitGuard
+
+/-- `lowerFor` for a condition `counter < bound` (or `counter > bound`, decrementing). -/
+private partial def lowerForCore (s : Json) (lowerBody : Json → M (Array Stmt))
     (existingCounter : Option String := none)
     (earlyExitGuard : Option Expr := none) : M (Array Stmt) := do
   -- Only `for (uint256 i = 0; i < n; i++)` with an invariant `n` and a
@@ -20199,7 +20370,22 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
           let kind ← mKind arguments[index]!
           unless kind == "Identifier" || kind == "Literal" do
             failAt arguments[index]! "event data arguments before a guarded indexed argument must be variables or literals"
-  let payload ← lowerAbiEncodeArgs data
+  -- When every indexed argument is a variable or literal (its topic has no effect) and no
+  -- data argument calls or assigns, the data arguments are an ordered list: each is
+  -- lowered at its own position, left to right, as both solc pipelines evaluate the
+  -- non-indexed arguments of an event, so an indexed calldata read (`a[i]`, Panic 0x32) and
+  -- a `bytes[] calldata` element (`b[i]`: Panic 0x32, then the tail checks, empty revert)
+  -- fail in source order.
+  let env ← get
+  let mut topicsInert := true
+  for index in [:parameters.size] do
+    if ← mBool (← mField parameters[index]! "indexed") then
+      let kind ← mKind (← stripParens arguments[index]!)
+      unless kind == "Identifier" || kind == "Literal" do
+        topicsInert := false
+  let orderedData := topicsInert && data.size > 1 &&
+    data.all (fun a => !statefulCallIn a env && !assignmentIn a)
+  let payload ← lowerAbiEncodeArgs data (externalArgs := orderedData)
   let pointer ← atom { pre := payload.pre, expr := payload.pointer }
   let size ← atom { pre := #[], expr := payload.size }
   recordUsedEvent callee id { name, params }
