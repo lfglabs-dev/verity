@@ -166,10 +166,17 @@ alone with exactly that first error line, so it is never silently skipped. A
 corpus `dependencies` row names another sequence of the same project and
 settings (entry and imports are taken from it), so the dependency model that
 answers on the model route is validated by its own campaign in the same check.
-`check_pinned_sequence_corpus --fetch` then runs the
-positive campaign and the `drop-events` mutant for each of them; it is part of
-the stateful suite. Other benchmark-specific configurations belong in
-downstream verification repositories.
+`check_pinned_sequence_corpus --fetch` then runs, for each sequence, an
+irrelevant-context re-import check (`pinned_irrelevant_context.py`, `#2834`
+Check 5: copying the pinned sources to a temporary directory without mutating
+the cached checkout, appending one fresh `uint256` state variable and one unused
+external pure function at the end of the target contract body, proving via
+`solc`'s `storageLayout` that every original storage variable keeps its exact
+slot/offset/type while the probe takes a strictly fresh slot, and asserting
+that the normalized `CompilationModel` after stripping only the probe field is
+identical to the base import), the positive campaign, and the `drop-events`
+mutant; it is part of the stateful suite. Other benchmark-specific
+configurations belong in downstream verification repositories.
 
 # Deployment account observations
 

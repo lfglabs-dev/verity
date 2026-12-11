@@ -7,8 +7,9 @@ import unittest
 import unittest.mock
 
 from solidity_differential import check_pinned_sequence_corpus as corpus
+from solidity_differential import pinned_irrelevant_context as ctx_check
 from solidity_differential import pinned_sequence as instrument
-from solidity_differential.engine import HarnessError
+from solidity_differential.engine import ROOT, HarnessError, command
 
 
 def manifest():
@@ -109,7 +110,8 @@ class RunSequence(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.calls = []
 
-    def run_with(self, output, positive=0, mutant=1, witness=('tx',)):
+    def run_with(self, output, positive=0, mutant=1, witness=('tx',),
+                 irrelevant_context=None):
         def run(config, out, transactions, seed, attempts, mutant=None):
             self.calls.append(mutant)
             if mutant:
@@ -119,8 +121,13 @@ class RunSequence(unittest.TestCase):
                 return mutant_result
             return positive
         mutant_result = mutant
+        if irrelevant_context is None:
+            def irrelevant_context(config, out):
+                self.calls.append('irrelevant-context')
+                return {'probeSlot': 1, 'modelSha256': '0' * 64}
         return corpus.run_sequence(self.project, self.sequence, 'config.json', self.root, 128, 2449,
-                                   entry_points=lambda config, root: output, run=run)
+                                   entry_points=lambda config, root: output, run=run,
+                                   irrelevant_context=irrelevant_context)
 
     def test_incomplete_entry_points_stop_before_any_campaign(self):
         output = solc_output(self.sequence)
@@ -132,8 +139,17 @@ class RunSequence(unittest.TestCase):
 
     def test_positive_then_mutant(self):
         summary = self.run_with(solc_output(self.sequence))
-        self.assertEqual(self.calls, [None, 'drop-events'])
+        self.assertEqual(self.calls, ['irrelevant-context', None, 'drop-events'])
         self.assertEqual(summary['mutantWitness'], 1)
+        self.assertEqual(summary['irrelevantContext'], {'probeSlot': 1, 'modelSha256': '0' * 64})
+
+    def test_irrelevant_context_failure_stops_before_campaigns(self):
+        def fail_context(config, out):
+            self.calls.append('irrelevant-context')
+            raise HarnessError('irrelevant-context re-import changed normalized model')
+        with self.assertRaisesRegex(HarnessError, 'changed normalized model'):
+            self.run_with(solc_output(self.sequence), irrelevant_context=fail_context)
+        self.assertEqual(self.calls, ['irrelevant-context'])
 
     def test_divergence_and_escaped_mutant_fail(self):
         with self.assertRaisesRegex(HarnessError, 'campaign diverged'):
@@ -483,6 +499,134 @@ class ProbeDeployment(unittest.TestCase):
             self.run_probe(lambda a, s: {}, status='0x0')
         with self.assertRaisesRegex(HarnessError, 'deployment failed or moved'):
             self.run_probe(lambda a, s: {}, moved=True)
+
+
+class IrrelevantContext(unittest.TestCase):
+    """Check 5 (#2834): irrelevant-context re-import soundness and negative controls."""
+
+    def test_probe_freshness_rejects_existing_identifiers(self):
+        ctx_check.check_probe_fresh({'A.sol': {'content': 'contract A { uint256 x; }'}})
+        with self.assertRaisesRegex(HarnessError, ctx_check.PROBE):
+            ctx_check.check_probe_fresh({'A.sol': {'content': f'uint256 {ctx_check.PROBE};'}})
+        with self.assertRaisesRegex(HarnessError, ctx_check.PROBE_FUNCTION):
+            ctx_check.check_probe_fresh({'A.sol': {'content': f'function {ctx_check.PROBE_FUNCTION}() {{}}'}})
+
+    def test_check_layout_detects_shift_overlap_and_type_change(self):
+        base = {
+            'storage': [{'label': 'x', 'slot': '0', 'offset': 0, 'type': 't_uint256'}],
+            'types': {'t_uint256': {'label': 'uint256', 'encoding': 'inplace', 'numberOfBytes': '32'}},
+        }
+        good_variant = {
+            'storage': [
+                {'label': 'x', 'slot': '0', 'offset': 0, 'type': 't_uint256'},
+                {'label': ctx_check.PROBE, 'slot': '1', 'offset': 0, 'type': 't_uint256'},
+            ],
+            'types': {'t_uint256': {'label': 'uint256', 'encoding': 'inplace', 'numberOfBytes': '32'}},
+        }
+        self.assertEqual(ctx_check.check_layout(base, good_variant), 1)
+
+        shifted = copy.deepcopy(good_variant)
+        shifted['storage'][0]['slot'] = '1'
+        shifted['storage'][1]['slot'] = '0'
+        with self.assertRaisesRegex(HarnessError, 'shifted or altered'):
+            ctx_check.check_layout(base, shifted)
+
+        overlapping = copy.deepcopy(good_variant)
+        overlapping['storage'][1]['slot'] = '0'
+        with self.assertRaisesRegex(HarnessError, 'overlaps original storage layout'):
+            ctx_check.check_layout(base, overlapping)
+
+        type_changed = copy.deepcopy(good_variant)
+        type_changed['types'] = {
+            't_uint256': {'label': 'uint128', 'encoding': 'inplace', 'numberOfBytes': '16'},
+        }
+        with self.assertRaisesRegex(HarnessError, 'shifted or altered'):
+            ctx_check.check_layout(base, type_changed)
+
+    def _make_git_fixture(self, workspace_temp):
+        repo = workspace_temp / 'repo'
+        repo.mkdir()
+        source = (
+            '// SPDX-License-Identifier: MIT\n'
+            'pragma solidity 0.8.34;\n'
+            'contract Counter {\n'
+            '    uint256 private total;\n'
+            '    function bump(uint256 x) external returns (uint256) {\n'
+            '        total = total + x + 1;\n'
+            '        return total;\n'
+            '    }\n'
+            '}\n'
+        )
+        (repo / 'Counter.sol').write_text(source)
+        command(['git', '-C', repo, 'init', '-q'])
+        command(['git', '-C', repo, 'config', 'user.email', 'test@example.com'])
+        command(['git', '-C', repo, 'config', 'user.name', 'Test'])
+        command(['git', '-C', repo, 'add', 'Counter.sol'])
+        command(['git', '-C', repo, 'commit', '-q', '-m', 'init'])
+        revision = command(['git', '-C', repo, 'rev-parse', 'HEAD']).strip()
+        config_path = workspace_temp / 'config.json'
+        config_path.write_text(json.dumps({
+            'project': str(repo),
+            'revision': revision,
+            'entry': 'Counter.sol',
+            'contract': 'Counter',
+            'settings': {'evmVersion': 'osaka', 'viaIR': True,
+                         'optimizer': {'enabled': True, 'runs': 466},
+                         'metadata': {'bytecodeHash': 'none'}},
+            'signatures': ['bump(uint256)'],
+            'initialStorage': [],
+            'prefix': [{'signature': 'bump(uint256)', 'args': [1], 'sender': 0, 'expect': 'ok'}],
+            'arguments': {'bump(uint256)': [[1]]},
+        }))
+        return repo, config_path
+
+    def _fake_lean(self, directory, base_text, variant_text):
+        script = directory / 'fake_lean.py'
+        script.write_text(
+            '#!/usr/bin/env python3\n'
+            'import pathlib, sys\n'
+            f'pathlib.Path(sys.argv[2]).write_text({base_text!r})\n'
+            f'pathlib.Path(sys.argv[3]).write_text({variant_text!r})\n'
+        )
+        script.chmod(0o755)
+        return ('python3', str(script))
+
+    def test_negative_control_probe_before_original_variables_refused_by_solc_layout(self):
+        if not (ROOT / '.lake/solidity-import/solc-0.8.34').is_file():
+            self.skipTest('pinned solc-0.8.34 not installed')
+        with tempfile.TemporaryDirectory(dir=ROOT / '.lake') as temp:
+            temp_path = Path(temp)
+            _, config_path = self._make_git_fixture(temp_path)
+            with self.assertRaisesRegex(HarnessError, 'shifted or altered original storage variables'):
+                ctx_check.check_irrelevant_context(
+                    config_path, temp_path / 'out-start', probe_at='start',
+                    lean=self._fake_lean(temp_path, 'same', 'same'))
+
+    def test_negative_control_model_change_caught_and_positive_passes(self):
+        if not (ROOT / '.lake/solidity-import/solc-0.8.34').is_file():
+            self.skipTest('pinned solc-0.8.34 not installed')
+        with tempfile.TemporaryDirectory(dir=ROOT / '.lake') as temp:
+            temp_path = Path(temp)
+            repo, config_path = self._make_git_fixture(temp_path)
+            original_text = (repo / 'Counter.sol').read_text()
+
+            out_diff = temp_path / 'out-diff'
+            with self.assertRaisesRegex(HarnessError, 'irrelevant-context re-import changed normalized model'):
+                ctx_check.check_irrelevant_context(
+                    config_path, out_diff,
+                    lean=self._fake_lean(temp_path, 'fn bump { add x 1 }\n', 'fn bump { add x 2 }\n'))
+            self.assertTrue((out_diff / 'model.diff').is_file())
+            self.assertIn('-fn bump { add x 1 }', (out_diff / 'model.diff').read_text())
+            self.assertIn('+fn bump { add x 2 }', (out_diff / 'model.diff').read_text())
+
+            out_ok = temp_path / 'out-ok'
+            res = ctx_check.check_irrelevant_context(
+                config_path, out_ok,
+                lean=self._fake_lean(temp_path, 'fn bump { add x 1 }\n', 'fn bump { add x 1 }\n'))
+            self.assertEqual(res['probeSlot'], 1)
+            self.assertEqual(len(res['modelSha256']), 64)
+            # Cached base checkout was never mutated.
+            self.assertEqual((repo / 'Counter.sol').read_text(), original_text)
 
 
 if __name__ == '__main__':
