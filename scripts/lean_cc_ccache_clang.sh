@@ -29,3 +29,5 @@ else
   exec "$lean_clang" -B "$lean_prefix/bin" -fuse-ld=lld -L "$lean_prefix/lib" \
     "$@" "$lean_prefix/lib/libunwind.a"
 fi
+
+# Warm build benchmark probe
