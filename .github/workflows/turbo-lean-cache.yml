@@ -53,7 +53,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 79b09f62c2a676c2e47a6b686d7f68172d5c75f7 # main (#737 --target, #738 batch_cap + parallel Zygote, #740 CAS pool, #743 fast-auth memo)
+  TURBO_LEAN_COMMIT: 53f2fe6c02dec01967ae6cea390f8bb5d0548c38 # main (#737 --target, #738 batch_cap, #740 CAS pool, #743 fast-auth memo, #744 overlapped audit)
 
 jobs:
   turbo-lean-verify:
@@ -67,6 +67,7 @@ jobs:
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
+      TURBO_LEAN_NO_AUTO_PULL: "1"
       LAKE_ARTIFACT_CACHE: "false"
       TURBO_LEAN_MODULE_TIMEOUT_SECS: "3600"
       TURBO_LEAN_AUDIT_TIMEOUT_SECS: "1800"
@@ -137,7 +138,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@53f2fe6c02dec01967ae6cea390f8bb5d0548c38
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -174,12 +175,14 @@ jobs:
           mkdir -p "$HOME_DIR"
           echo "TURBO_LEAN_HOME=$HOME_DIR" >> "$GITHUB_ENV"
 
-      - name: Import restored .tlpack CAS bundle
+      - name: Import restored .tlpack CAS bundle and cas.lean.ci modules/cones
         shell: bash
+        continue-on-error: true
+        timeout-minutes: 10
         env:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           if [ -f /tmp/verity-turbo-lean-cache.tlpack ]; then
             if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --allow-unattested-trusted
@@ -187,6 +190,9 @@ jobs:
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --trust-domain untrusted
             fi
           fi
+          turbo-lean --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones > "${RUNNER_TEMP}/cas-pull.json" || true
+          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" || true
 
       - name: Setup pinned solc for Solidity import
         shell: bash
@@ -246,13 +252,14 @@ jobs:
           # cone pulls in `Mathlib.FieldTheory.Minpoly.Basic`) so `turbo-lean`'s native
           # `trusted_statement_build` never aborts on an unbuilt/stale external dependency
           # and stays on the fast CAS path instead of falling back to stock `lake build`.
+          ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
           if [ "$mem_mib" -lt 7168 ]; then
             export LEAN_NUM_THREADS=1
           fi
           max_mem_mb=$(( mem_mib * 3 / 4 ))
           export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
-          echo "Effective memory bounds: MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
+          echo "Effective bounds: ulimit_n=$(ulimit -n) MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
           MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
           EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
           if [ -n "$MATHLIB_IMPORTS" ]; then
