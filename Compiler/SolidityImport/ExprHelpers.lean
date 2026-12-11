@@ -741,6 +741,9 @@ def freshAbiElementStem (fields : List AbiSchema.ScalarField) : M String := do
 def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     M (Array Stmt × MemParam) := do
   if let some schema := descriptor.schema then
+    if AbiSchema.hasDynStructArray schema then
+      failAt at_ ("memory copies of structs with arrays of structs with bytes members are " ++
+        "outside this slice")
     let copyStem ← freshAbiStem schema true
     let mat := AbiRootLowering.materializeFromCalldata (descriptor.abiStem ++ "_calldata") copyStem schema
     modify fun e => { e with encodingMemory := true }

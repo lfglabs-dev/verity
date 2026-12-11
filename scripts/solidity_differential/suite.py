@@ -509,6 +509,13 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_batch_calldata_array', *flags,
             '--transactions', str(max(320, min(transactions, 400))), '--seed', str(seed),
             '--output', str(output / f'batch-calldata-array{suffix}')]))
+    for name, module in (('value-call-options', 'check_value_call_options'),
+                         ('struct-array-bytes-arg', 'check_struct_array_bytes_arg')):
+        for suffix, flags in (('', []), ('-solc0835', ['--solc', '0.8.35']),
+                              ('-negative', ['--negative-control'])):
+            checks.append((f'{name}{suffix}', ['-m', f'solidity_differential.{module}', *flags,
+                '--transactions', str(max(320, min(transactions, 400))), '--seed', str(seed),
+                '--output', str(output / f'{name}{suffix}')]))
     checks.append(('yul-memory-call-rejections', ['-m',
         'solidity_differential.check_yul_memory_call_rejections',
         '--output', str(output / 'yul-memory-call-rejections')]))

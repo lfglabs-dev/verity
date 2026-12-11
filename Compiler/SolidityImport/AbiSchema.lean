@@ -27,12 +27,24 @@ inductive Member where
   | nestedStruct (name : String) (structId : Nat) (structName : String) (members : List (String × String)) (schema : List Member)
   /-- A dynamic array of `bytes` (`bytes[]`); only produced for root parameters. -/
   | bytesArray (name : String)
+  /-- A dynamic array of a struct (declaration `structId`) whose members are unsigned
+  scalars and at least one `bytes` member (`.scalar` / `.bytesField` elements only): its
+  elements are dynamic, so the array holds one offset word per element. Admitted only as a
+  member of a calldata struct, whole, as an ABI encoding argument. -/
+  | dynStructArray (name : String) (structId : Nat) (elements : List Member)
   deriving Repr
 
 def isDynamicMember : Member → Bool
   | .scalar _ => false
   | .bytesField _ _ | .scalarArray _ | .structArray _ _ | .nestedStruct _ _ _ _ _
-  | .bytesArray _ => true
+  | .bytesArray _ | .dynStructArray _ _ _ => true
+
+/-- Whether a schema has a `dynStructArray` member, directly or in a nested struct. -/
+partial def hasDynStructArray : List Member → Bool
+  | [] => false
+  | .dynStructArray _ _ _ :: _ => true
+  | .nestedStruct _ _ _ _ sub :: rest => hasDynStructArray sub || hasDynStructArray rest
+  | _ :: rest => hasDynStructArray rest
 
 private def fail (node : Json) (message : String) : Except Failure α :=
   .error ⟨node, message⟩
@@ -136,6 +148,40 @@ def structArrayMember (resolve : Nat → Option Json) (name : String) (ty : Json
   let fields ← (← members decl).mapM (scalarField · resolveEnum)
   return .structArray name fields
 
+/-- A `bytes` struct member (an `ElementaryTypeName` `bytes`). -/
+private def isBytesMember (member : Json) : Bool :=
+  match member.getObjVal? "typeName" with
+  | .ok ty => (ty.getObjVal? "nodeType" |>.toOption) == some (.str "ElementaryTypeName") &&
+      (ty.getObjVal? "name" |>.toOption) == some (.str "bytes")
+  | .error _ => false
+
+/-- The array member `name` of a struct (`root`), for the dynamic array type node `ty`
+of a struct `S`: when `S` has a `bytes` member and every other member is an unsigned
+scalar, the `dynStructArray` of its elements; otherwise `structArrayMember` (a flat scalar
+struct, or its diagnostic). Root `S[]` parameters keep `structArrayMember`. -/
+def structMemberArray (resolve : Nat → Option Json) (name : String) (ty : Json)
+    (resolveEnum : Nat → Option Nat := fun _ => none) :
+    Except Failure Member := do
+  let dynamic? : Option (Nat × List Json) := Id.run do
+    let .ok "ArrayTypeName" := (ty.getObjVal? "nodeType").bind (·.getStr?) | return none
+    if let .ok length := ty.getObjVal? "length" then
+      unless length.isNull do return none
+    let .ok base := ty.getObjVal? "baseType" | return none
+    let .ok "UserDefinedTypeName" := (base.getObjVal? "nodeType").bind (·.getStr?) | return none
+    let .ok id := (base.getObjVal? "referencedDeclaration").bind (·.getNat?) | return none
+    let some decl := resolve id | return none
+    let .ok "StructDefinition" := (decl.getObjVal? "nodeType").bind (·.getStr?) | return none
+    let .ok items := (decl.getObjVal? "members").bind (·.getArr?) | return none
+    unless items.toList.any isBytesMember do return none
+    return some (id, items.toList)
+  let some (id, memberNodes) := dynamic? | structArrayMember resolve name ty resolveEnum
+  let elements ← memberNodes.mapM fun member => do
+    if isBytesMember member then
+      return Member.bytesField (← stringField member "name") false
+    else
+      return Member.scalar (← scalarField member resolveEnum)
+  return .dynStructArray name id elements
+
 /-- Schema for Market- and Offer-shaped roots: unsigned scalars, dynamic bytes,
 nested dynamic structs, and dynamic arrays of unsigned scalars or flat scalar
 structs. Resolves declaration ids, never textual struct names. -/
@@ -184,7 +230,7 @@ def root (resolve : Nat → Option Json) (node : Json) (seen : List Nat := [])
       if (← stringField base "nodeType") == "ElementaryTypeName" ||
           ((← stringField base "nodeType") == "UserDefinedTypeName" && isContractTypeName base) then
         return .scalarArray { name := mname, kind := ← scalarKind base }
-      structArrayMember resolve mname ty resolveEnum
+      structMemberArray resolve mname ty resolveEnum
 
 def scalarType : SolidityAbi.ScalarKind → ParamType
   | .uint width => if width.val == 31 then .uint256 else .uintN (8*(width.val+1))
@@ -201,6 +247,7 @@ mutual
     | .structArray _ fields => .array (.tuple (fields.map fun f => scalarType f.kind))
     | .nestedStruct _ _ _ _ subSchema => .tuple (memberTypeList subSchema)
     | .bytesArray _ => .array .bytes
+    | .dynStructArray _ _ elements => .array (.tuple (memberTypeList elements))
   termination_by m => sizeOf m
 
   def memberTypeList : List Member → List ParamType
