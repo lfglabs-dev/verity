@@ -50,14 +50,10 @@ private def observe (name : String) (args : List Nat) : Option (Bool × List Nat
 #guard observe "viaOtherName" [0xBEEF, 2 ^ 256 - 1] == some (false, [])
 
 -- A `_callOptionalReturn` that performs the CALL itself (the structure of OpenZeppelin 4.x) is
--- lowered through its body: a located rejection at the low-level call, whose data is a `bytes`
--- parameter rather than an `abi.encodeCall` the ordinary lowering admits.
-/--
-error: SelectorPayloadLowLevelCall.sol:17:62: Identifier: [solidity-import:unsupported] low-level call data must be abi.encodeCall of an external function with address, bool, bytes32 or uint256 parameters
-closure: SelectorPayloadLowLevelCall.send -> SelectorPayloadLowLevelCall._callOptionalReturn
-data
--/
-#guard_msgs in
+-- lowered through its body like any other helper: the payload is a `bytes` parameter rather than
+-- an `abi.encodeCall`, so the declaration takes the general value-free path
+-- (`lowerValueFreeCallDeclaration`, closed `YulMemoryCall.module false`), where `success` is an
+-- ordinary `bool` local and `returndata` is solc's `extract_returndata` buffer.
 solidity_import lowLevel from "Contracts/SolidityImportSmoke" entry "SelectorPayloadLowLevelCall.sol"
   using selectorPayloadHelperName
   contract SelectorPayloadLowLevelCall
