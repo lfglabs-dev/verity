@@ -444,7 +444,7 @@ jobs:
             --branch ${{ github.event.pull_request.base.ref || github.ref_name }}
 
   build:
-    runs-on: lean-auto-max8c-max32g-ubuntu-2604
+    runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604
     # Proof build + audit prebuilds + smoke imports (~30-45 min). The importer
     # mutation campaigns (~180 isolated snapshots, each recompiling
     # Compiler.SolidityImport.Import) moved to the sharded `import-mutations` job:
@@ -511,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@4e9acec3eabf4ec41f6b970204286fd891989d78
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@3617edd349b748537c5337175abc189db44c20cf
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py

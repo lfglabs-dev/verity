@@ -169,7 +169,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                           'changes': 'ubuntu-latest',
                           'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
-                          'build': 'lean-auto-max8c-max32g-ubuntu-2604',
+                          'build': 'lean-auto-min4c-max8c-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
                           'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'compiler-audits': 'lean-8vcpu-ubuntu-2604',
@@ -1134,7 +1134,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target of `build` (Lake only links executables and
 # must find nothing else to build), and the warning gate reads its diagnostics
 # report instead of Lake's log.
-TURBO_LEAN_REV = '4e9acec3eabf4ec41f6b970204286fd891989d78'
+TURBO_LEAN_REV = '3617edd349b748537c5337175abc189db44c20cf'
 _build_steps = SPEC['expected_step_contracts']['build']
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
 _prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build AxiomAudit VerityUnionAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -eq 0 ]; then\n  lake build PrintAxioms 2>&1 | tee -a lake-build.log\n  build_status=${PIPESTATUS[0]}\nfi\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
