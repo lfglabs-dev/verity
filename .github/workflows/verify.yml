@@ -511,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@3617edd349b748537c5337175abc189db44c20cf
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -624,7 +624,11 @@ jobs:
         run: |
           set -o pipefail
           "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
-            --branch main --project-dir . --dep-cones --keep 5 > "${RUNNER_TEMP}/cas-push.json"
+            --branch main --project-dir . --dep-cones --keep 5 \
+            --target Verity --target Contracts --target AxiomAudit --target VerityUnionAxioms \
+            --target SolidityImportSmoke --target Compiler.SolidityImport.Differential \
+            --target audit-controls --target importer-digest-test --target verity-storage-layout-report \
+            > "${RUNNER_TEMP}/cas-push.json"
           jq -c '{transport, cas}' "${RUNNER_TEMP}/cas-push.json" | tee -a "$GITHUB_STEP_SUMMARY" || tail -c 2000 "${RUNNER_TEMP}/cas-push.json"
 
       - name: Package prepared Lean workspace build

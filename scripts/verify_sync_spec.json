@@ -470,7 +470,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@3617edd349b748537c5337175abc189db44c20cf"
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7"
       },
       {
         "name": "Prebuild shared audit Lean targets",

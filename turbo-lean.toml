@@ -14,7 +14,9 @@ timeout_secs = 900
 # out: scripts/.assurance_fixtures declares axioms, uses sorry, sets checking options and
 # adds @[csimp] on purpose, which turbo-lean's soundness hygiene gate refuses, and
 # UnionAxiomsControls and PrintAxioms.lean import them; Lake builds those.
-exclude = ["experiments", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
+# packages/verity-solidcore is a standalone Lean v4.31.0 subpackage (own lakefile.lean and
+# lean-toolchain), not part of the root Lean v4.36.0 workspace.
+exclude = ["experiments", "packages/verity-solidcore", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
 
 [csimp]
 # The axiom audit's negative-control fixture: `scripts/.assurance_fixtures` declares a

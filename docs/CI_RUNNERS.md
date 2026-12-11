@@ -21,7 +21,7 @@ GitHub Actions for lfglabs-dev/verity
   |           cache checks; overflow pool for the routed jobs below
   |     runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604,
   |              lean-auto-max8c-max16g-ubuntu-2604,
-  |              lean-auto-max16c-max12g-ubuntu-2604,
+  |              lean-auto-max16c-max32g-ubuntu-2604,
   |              lean-auto-max8c-max40g-ubuntu-2604,
   |              lean-auto-max16c-max24g-ubuntu-2604
   |
@@ -46,7 +46,7 @@ The workflows route by capability, not by hostname:
 runs-on: ubuntu-latest
 runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604
 runs-on: lean-auto-max8c-max16g-ubuntu-2604
-runs-on: lean-auto-max16c-max12g-ubuntu-2604
+runs-on: lean-auto-max16c-max32g-ubuntu-2604
 runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```

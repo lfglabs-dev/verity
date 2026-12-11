@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   measure:
-    runs-on: lean-auto-max16c-max12g-ubuntu-2604
+    runs-on: lean-auto-max16c-max32g-ubuntu-2604
     timeout-minutes: 360
     env:
       # Concurrent probes: each is one `lake env lean` process over the importer
@@ -77,9 +77,15 @@ jobs:
           LEAN_NUM_THREADS: 2
           PROJECTS: ${{ inputs.projects }}
         run: |
+          mem_gib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 / 1024 ))
+          max_by_mem=$(( mem_gib / 3 ))
+          [ "$max_by_mem" -lt 1 ] && max_by_mem=1
+          effective_jobs="$COVERAGE_JOBS"
+          [ "$max_by_mem" -lt "$effective_jobs" ] && effective_jobs="$max_by_mem"
+          echo "MemTotal=${mem_gib}GiB -> running ${effective_jobs} concurrent coverage probes (cap ${COVERAGE_JOBS})"
           selection=()
           for project in $PROJECTS; do selection+=(--project "$project"); done
-          python3 scripts/solidity_import_coverage.py --fetch --jobs "$COVERAGE_JOBS" \
+          python3 scripts/solidity_import_coverage.py --fetch --jobs "$effective_jobs" \
             --timeout "$COVERAGE_PROBE_TIMEOUT" "${selection[@]}"
 
       - name: Publish Solidity import coverage
