@@ -123,8 +123,7 @@
       "checks"
     ],
     "build": [
-      "changes",
-      "checks"
+      "changes"
     ],
     "route-build": [
       "build"
@@ -229,7 +228,7 @@
     "changes": "github.event_name != 'pull_request' || github.event.action != 'closed'",
     "checks": "github.event_name != 'pull_request' || github.event.action != 'closed'",
     "timeout-watchdog": "needs.checks.result == 'success' && !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.clean_build))",
-    "build": "needs.checks.result == 'success' && needs.changes.outputs.build == 'true'",
+    "build": "needs.changes.outputs.build == 'true'",
     "build-audits": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.build == 'true'",
     "build-compiler-binaries": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.compiler == 'true'",
     "compiler-audits": "needs.checks.result == 'success' && needs.build.result == 'success' && needs.build-compiler-binaries.result == 'success' && needs.changes.outputs.compiler == 'true'",
@@ -247,9 +246,9 @@
   "expected_job_runs_on": {
     "closed-pr-cleanup": "ubuntu-latest",
     "changes": "ubuntu-latest",
-    "checks": "ubuntu-latest",
+    "checks": "${{ github.repository == 'lfglabs-dev/verity' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'lfglabs-dev/verity') && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}",
     "timeout-watchdog": "ubuntu-latest",
-    "build": "lean-auto-min4c-max8c-max32g-ubuntu-2604",
+    "build": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
     "build-compiler-binaries": "lean-auto-max8c-max16g-ubuntu-2604",
@@ -362,7 +361,7 @@
   },
   "expected_workflow_concurrency": {
     "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && format('closed-pr-cleanup-{0}-{1}', github.event.pull_request.number, github.run_id) || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'schedule' && format('schedule-{0}', github.ref) || github.ref)) }}",
-    "cancel-in-progress": "${{ github.event_name != 'schedule' && !(github.event_name == 'pull_request' && github.event.action == 'closed') }}"
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
   },
   "expected_workflow_env": {
     "SOLC_VERSION": "0.8.33",
@@ -470,7 +469,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7"
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@53f2fe6c02dec01967ae6cea390f8bb5d0548c38"
       },
       {
         "name": "Prebuild shared audit Lean targets",
