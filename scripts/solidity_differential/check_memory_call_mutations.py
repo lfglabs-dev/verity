@@ -32,7 +32,7 @@ YUL = ('solidity_differential.check_yul_memory_call', '--transactions', '64', '-
 YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value',
              '--transactions', '96', '--seed', '2531',
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
-VOID = ('solidity_differential.check_interface_void_call', '--transactions', '256', '--seed', '4219',
+VOID = ('solidity_differential.check_interface_void_call', '--transactions', '320', '--seed', '4219',
         'Contracts.SolidityImportSmoke.InterfaceVoidCallSequenceModel')
 VALUE_FREE = ('solidity_differential.check_yul_memory_call', '--variant', 'value-free',
               '--transactions', '96', '--seed', '2531',
@@ -421,6 +421,15 @@ MUTANTS = {
         '    failAt d "reassigned call return data locals are outside this slice"',
         ('rejection', 'solidity_differential.check_external_code_and_low_level_call_rejections',
          'reassigned-returndata')),
+    # An external interface call inside an internal `view` helper reads no caller storage enum,
+    # so its result is not an effectful ABI-encoding argument. Restoring the old guard makes that
+    # positive control reject again with the binary-encoding diagnostic.
+    'import-storage-enum-read-external-guard': (IMPORT,
+        'if internalCallee && env.funs.contains targetId then bodyHas targetId',
+        'if env.funs.contains targetId then bodyHas targetId',
+        positive_case('solidity_differential.check_external_code_and_low_level_call_rejections',
+                      'external-flag-argument',
+                      'effectful ABI encoding argument is unsupported')),
     'import-nonview-multi-call-kind': (IMPORT,
         '    .ecm (Compiler.ECM.YulMemoryCall.module (!isNonpayable) success)',
         '    .ecm (Compiler.ECM.YulMemoryCall.module true success)', NONVIEW),

@@ -2,6 +2,7 @@ import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
 import Compiler.SolidityImport.CallResponderMocks
+import Compiler.SolidityImport.FlagSinkMocks
 import Compiler.CompilationModel
 import Compiler.Codegen
 import Compiler.Yul.PrettyPrint
@@ -16,6 +17,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "InterfaceVo
   function relayData(address,bytes)
   function poke(address)
   function fund(address,uint128)
+  function notifyFlag(address,address)
   function signal(address,address,uint8)
   function signalWord(address,address,uint8)
   function castSignal(address,address,uint8)
@@ -48,4 +50,4 @@ def main (args : List String) : IO UInt32 := do
       Compiler.CompilationModel.SolidityImport.SequenceRunner.run
         SolidityImportSmoke.InterfaceVoidCallSequenceModel.model
         SolidityImportSmoke.InterfaceVoidCallSequenceModel.oracle args
-        (configure := Compiler.CompilationModel.SolidityImport.CallResponderMocks.configure)
+        (configure := Compiler.CompilationModel.SolidityImport.FlagSinkMocks.configure)

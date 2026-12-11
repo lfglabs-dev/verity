@@ -1422,6 +1422,11 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let (checks, expr) := AbiRootLowering.scalarRead plan (!mem.calldataLocation) idx field.kind
     return { pre := pre ++ checks.toArray, expr }
   if let some types := mem.staticTypes then
+    -- A mutable flat `memory` parameter reads its materialized member locals, so a write made
+    -- by the root or by an earlier helper is visible here.
+    if let some bindings := mem.mutableBindings then
+      let some binding := bindings[idx]? | failAt at_ "missing mutable struct member binding"
+      return { pre := pre, expr := .localVar binding }
     let modelParam := s!"{mem.param}_{idx}"
     let some ty := types[idx]? | failAt at_ "missing static tuple member type"
     let limit := match ty with
@@ -1441,6 +1446,64 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let expr := if (← get).explicitAbi then Expr.localVar modelParam else Expr.param modelParam
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
+
+/-- The Solidity type string of a node (`struct Contract.S memory` for a memory struct). -/
+private def memStructTypeString? (j : Json) : Option String :=
+  (field? j "typeDescriptions").bind (optStr · "typeString")
+
+/-- `p.m = …`, `p.m++`, `p.m--` or `delete p.m` on a memory struct of declaration
+`structId`, anywhere in the node. -/
+private partial def memStructWriteIn (structName : String) (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any (memStructWriteIn structName)
+  | .obj o =>
+      let kind := optStr j "nodeType"
+      let op := (optStr j "operator").getD ""
+      let target :=
+        if kind == some "Assignment" then field? j "leftHandSide"
+        else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+          field? j "subExpression"
+        else none
+      let own := target.any fun node =>
+        optStr node "nodeType" == some "MemberAccess" &&
+          ((field? node "expression").bind memStructTypeString?).any fun ty =>
+            ty.startsWith "struct " && ty.endsWith s!"{structName} memory"
+      own || o.foldl (fun found _ child => found || memStructWriteIn structName child) false
+  | _ => false
+
+/-- Internal function ids called anywhere in the node. -/
+private partial def internalCallIds (j : Json) (acc : List Nat) : List Nat :=
+  match j with
+  | .arr xs => xs.foldl (fun acc child => internalCallIds child acc) acc
+  | .obj o =>
+      let own :=
+        if optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          let callee := (field? j "expression").getD Json.null
+          let internal := ((field? callee "typeDescriptions").bind (optStr · "typeIdentifier")).any
+            (·.startsWith "t_function_internal_")
+          if internal then
+            match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+            | some id => id :: acc
+            | none => acc
+          else acc
+        else acc
+      o.foldl (fun acc _ child => internalCallIds child acc) own
+  | _ => acc
+
+/-- A flat memory struct of declaration `structId` is written by `body` or by any internal
+function it reaches. A root-only scan would miss a write made in a callee. -/
+private partial def memStructWriteInClosure (env : Env) (structName : String) (body : Json)
+    (seen : List Nat := []) : Bool :=
+  memStructWriteIn structName body ||
+  (internalCallIds body []).any fun id =>
+    if seen.contains id then false
+    else
+      let targetId := (resolveInContracts env env.linearizedBases.toList id).getD id
+      match env.funs.find? targetId with
+      | none => false
+      | some callee =>
+          memStructWriteInClosure env structName ((field? callee "body").getD Json.null)
+            (targetId :: seen)
 
 private def yulMemoryStructHash? (ptrNode sizeNode : Json) (lowerYulFn : Json → M Val) : M (Option Val) := do
   if (← mKind ptrNode) != "YulIdentifier" then return none
@@ -11403,7 +11466,11 @@ private def storageEnumReadGo : Nat → Env → List Nat → Json → Bool
                     else
                       match effectCallTarget? env seen callee id.toNat with
                       | some targetId =>
-                          if env.funs.contains targetId then bodyHas targetId
+                          -- An external interface call runs in its own frame and can never read
+                          -- this contract's storage enums; only its arguments can, and the
+                          -- traversal below inspects them. `bodyHas` would answer `true` for
+                          -- such a declaration (it has no body) and falsely report a read.
+                          if internalCallee && env.funs.contains targetId then bodyHas targetId
                           else internalCallee
                       | none => true
                   else false
@@ -27246,6 +27313,17 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     | .mem id pre =>
         let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
         unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        if let some bindings := mem.mutableBindings then
+          -- A root flat `S memory` parameter that shares its member locals with its helpers.
+          let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+            | failAt target s!"unknown struct member {member}"
+          let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+          if deleting then
+            return #[.assignVar binding (.literal 0)]
+          let mTy := mem.members[mIdx]!.2
+          let value ← atom (← lowerConverted mTy (← mField expression "rightHandSide"))
+          let stored := cleanHelperResultExpr mTy value
+          return value.pre.push (.assignVar binding stored)
         let some schema := mem.schema | failAt target "struct member write requires a schema-checked memory struct"
         let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
           | failAt target s!"unknown struct member {member}"
@@ -28260,6 +28338,42 @@ private partial def lowerAssignmentExpr (j : Json) : M Val := do
     failAt j "compound assignment expressions are outside this slice"
   let target ← mField j "leftHandSide"
   let right ← mField j "rightHandSide"
+  if (← mKind target) == "MemberAccess" then
+    -- `(s.m = v)` in expression position, including the inner half of a chained assignment:
+    -- evaluate the right-hand side once, convert and clean to the member type (checked
+    -- arithmetic panics before the write), snapshot the result, store it, and return the
+    -- snapshot so a later write to `s.m` in the same expression cannot change the value.
+    let member ← mStr (← mField target "memberName")
+    match ← lowerRef (← mField target "expression") with
+    | .flatStruct structLocalId =>
+        rejectByRefStructWrite structLocalId target
+        let some flat := (← get).flatStructs.find? structLocalId
+          | failAt target "unknown flat struct local"
+        let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)
+          | failAt target s!"unknown flat struct member {member}"
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := value.pre.push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | .mem id pre =>
+        let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
+        unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        let some bindings := mem.mutableBindings
+          | failAt target "assignment to a read-only memory struct member is outside this slice"
+        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+          | failAt target s!"unknown struct member {member}"
+        let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+        let mTy := mem.members[mIdx]!.2
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | _ =>
+        failAt target "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"
   unless (← mKind target) == "Identifier" do
     failAt target "assignment expressions currently require a scalar local or storage identifier"
   let id ← refInt target
@@ -32717,6 +32831,31 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     return ((rootInit ++ lowered).push final, srcParams)
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with rootPost := modPost }
+  -- A root flat `S memory` parameter written anywhere in the call closure: one local per
+  -- member, read from the head words the ABI guards validate, so a write in a helper is observed
+  -- here and by later helpers. A read-only parameter keeps its direct head-word reads, so its
+  -- model is unchanged.
+  for p in srcParams do
+    if let some mem := (← get).mems.find? p.id then
+      if mem.staticTypes.isSome && !mem.calldataLocation && mem.mutableBindings.isNone &&
+          memStructWriteInClosure (← get) mem.structName fn then
+        match mem.staticTypes with
+        | none => pure ()
+        | some types =>
+          let mut bindings : Array String := #[]
+          let mut next := (← get).next
+          for (_, i) in types.zipIdx do
+            let mut binding := s!"{p.name}_mutable_{next}"
+            next := next + 1
+            while (← get).sourceNames.contains binding do
+              binding := s!"{p.name}_mutable_{next}"
+              next := next + 1
+            bindings := bindings.push binding
+            rootInit := rootInit.push
+              (.letVar binding (.calldataload (.add (.localVar mem.headBinding) (.literal (32*i)))))
+          modify fun e =>
+            { e with next := next,
+                     mems := e.mems.insert p.id { mem with mutableBindings := some bindings } }
   let (bodyOut, returned) ← lowerRootStatements stmts true
   let mut out := rootInit ++ modStmts ++ bodyOut
   unless returned do

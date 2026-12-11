@@ -116,6 +116,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "interface-static-call",
     "interface-static-call-rejections",
     "interface-void-call",
+    "interface-void-call-flag",
     "interface-word-static-call",
     "interface-word-static-call-rejections",
     "linked-library-call",
@@ -745,6 +746,53 @@ class SolidityDifferentialTests(unittest.TestCase):
                         self.assertTrue(after, f"Selector order mismatch for {stem} at {sig}")
                         prev_idx = after[0]
         self.assertGreater(checked, 100)
+
+
+    def test_flag_plan_is_exact(self):
+        # The flag campaign's coverage is stated by construction, not left to the seed: 12
+        # successful relays, 20 expected reverts and 8 reads over exactly 40 transactions.
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.check_interface_void_call")
+            oracles = ["0x" + "11" * 20, "0x" + "22" * 20, "0x" + "33" * 20]
+            sinks = ["0x" + "44" * 20, "0x" + "55" * 20]
+            calls, expectations = module.flag_transactions(40, 7, "0x" + "00" * 20, oracles, sinks)
+            self.assertEqual(len(calls), 40)
+            self.assertEqual(len(expectations), 40)
+            kinds = {"success": 0, "revert": 0, "read": 0}
+            for call, expect in zip(calls, expectations, strict=True):
+                if expect is None:
+                    kinds["read"] += 1
+                elif expect["kind"] == "flag":
+                    kinds["success"] += 1
+                else:
+                    kinds["revert"] += 1
+            self.assertEqual(kinds, {"success": 12, "revert": 20, "read": 8})
+            for sink in sinks:
+                flags = {e["word"] for c, e in zip(calls, expectations)
+                         if e and e.get("kind") == "flag" and e.get("sink") == sink}
+                self.assertEqual(flags, {0, 1}, f"{sink} must record both true and false")
+            with self.assertRaises(Exception):
+                module.flag_transactions(41, 7, "0x" + "00" * 20, oracles, sinks)
+
+    def test_flag_campaign_refuses_an_existing_output_directory(self):
+        # A caller-supplied directory is never deleted or reused: the campaign writes fixed
+        # subpaths, so a stale tree would be indistinguishable from this run's output.
+        with tempfile.TemporaryDirectory() as directory:
+            sentinel = Path(directory) / "sentinel"
+            sentinel.write_text("keep me")
+            with importable_campaign_modules():
+                module = importlib.import_module("solidity_differential.check_interface_void_call")
+                argv = sys.argv
+                sys.argv = ["check_interface_void_call", "--part", "flag", "--transactions", "40",
+                            "--output", directory]
+                try:
+                    with self.assertRaises(SystemExit) as raised:
+                        module.main()
+                finally:
+                    sys.argv = argv
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(sentinel.read_text(), "keep me")
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["sentinel"])
 
 
 if __name__ == "__main__":
