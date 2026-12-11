@@ -58,7 +58,7 @@ env:
 jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
-    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-8vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-auto-max8c-max40g-ubuntu-2604' || 'ubuntu-latest' }}
     # 90 min sufficed at turbo-lean@497e8569 (main, run 47827763785: 67 min). At 59afe256 the
     # whole-project csimp posture pass (see NOTE on the pr-verify step) adds a sequential
     # ~380-module overlay compile after the HEAD build; run 48334082584 was cancelled at the 90

@@ -19,8 +19,11 @@ GitHub Actions for lfglabs-dev/verity
   |-- lean.ci ephemeral runners
   |     role: Lean proof builds, compiler binaries, profiling, turbo-lean
   |           cache checks; overflow pool for the routed jobs below
-  |     runs-on: lean-4vcpu-ubuntu-2604, lean-8vcpu-ubuntu-2604,
-  |              lean-16vcpu-ubuntu-2604
+  |     runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604,
+  |              lean-auto-max8c-max16g-ubuntu-2604,
+  |              lean-auto-max16c-max12g-ubuntu-2604,
+  |              lean-auto-max8c-max40g-ubuntu-2604,
+  |              lean-auto-max16c-max24g-ubuntu-2604
   |
   |-- build-medium self-hosted runners (3 hosts)
   |     role: routed jobs (audits, importer differential, import mutations,
@@ -41,13 +44,14 @@ The workflows route by capability, not by hostname:
 
 ```yaml
 runs-on: ubuntu-latest
-runs-on: lean-8vcpu-ubuntu-2604
-runs-on: lean-16vcpu-ubuntu-2604
+runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604
+runs-on: lean-auto-max8c-max16g-ubuntu-2604
+runs-on: lean-auto-max16c-max12g-ubuntu-2604
 runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```
 
-`turbo-lean-cache.yml` routes dynamically to `lean-4vcpu-ubuntu-2604` on trusted
+`turbo-lean-cache.yml` routes dynamically to `lean-auto-max8c-max40g-ubuntu-2604` on trusted
 same-repository runs (falling back to `ubuntu-latest` on forks). Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
 `compiler-audits`, `foundry-gas-calibration`, `foundry`, `foundry-patched`,
 `foundry-multi-seed`)
@@ -94,7 +98,7 @@ last pool takes the rest:
 
 The default is `build-medium`
 (`["self-hosted","linux","x64","verity","build","build-medium"]`, `slots` 3)
-then `lean-8` (`["lean-8vcpu-ubuntu-2604"]`): build-medium first while it has
+then `lean-8` (`["lean-auto-max16c-max24g-ubuntu-2604"]`): build-medium first while it has
 free runners for the whole group, lean-8 instead of queueing. A GitHub API
 error routes every group to the first pool, except a group larger than the
 first pool's `slots` (it could never fit), which takes the last pool. Adding a pool is a one-line

@@ -486,7 +486,7 @@ class CiInfraMaintenanceTests(unittest.TestCase):
                     "labels": ["self-hosted", "linux", "x64", "verity", "build", "build-medium"],
                     "slots": 3,
                 },
-                {"name": "lean-8", "labels": ["lean-8vcpu-ubuntu-2604"]},
+                {"name": "lean-8", "labels": ["lean-auto-max16c-max24g-ubuntu-2604"]},
             ],
         )
         self.assertRegex(
