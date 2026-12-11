@@ -166,7 +166,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                  "'failure')"},
  'expected_job_runs_on': {'closed-pr-cleanup': 'ubuntu-latest',
                           'changes': 'ubuntu-latest',
-                          'checks': "${{ github.repository == 'lfglabs-dev/verity' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'lfglabs-dev/verity') && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}",
+                          'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
                           'build': 'lean-auto-min8c-max16c-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
@@ -1129,28 +1129,3 @@ for _job in ('build-audits', 'importer-differential', 'compiler-audits'):
 SPEC['expected_step_contracts']['build'] = [
     st for st in SPEC['expected_step_contracts']['build'] if st.get('name') != 'Save Lake packages cache'
 ]
-
-# turbo-lean builds every Lean target of `build` (Lake only links executables and
-# must find nothing else to build), and the warning gate reads its diagnostics
-# report instead of Lake's log.
-TURBO_LEAN_REV = '53f2fe6c02dec01967ae6cea390f8bb5d0548c38'
-_build_steps = SPEC['expected_step_contracts']['build']
-_prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
-_prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build AxiomAudit VerityUnionAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -eq 0 ]; then\n  lake build PrintAxioms 2>&1 | tee -a lake-build.log\n  build_status=${PIPESTATUS[0]}\nfi\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
-_build_steps.insert(_build_steps.index(_prebuild), {
-    'name': 'Install turbo-lean',
-    'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
-})
-SPEC['expected_build_commands'] = [
-    'setup_solc_import.py',
-    'generate_print_axioms.py',
-    'check_lean_warning_regression.py --diagnostics lean-diagnostics.jsonl',
-    'generate_storage_layout_report.py --check',
-]
-SPEC['required_build_run_commands'] = [
-    'build Verity Contracts --trust-domain trusted',
-    'build AxiomAudit VerityUnionAxioms SolidityImportSmoke',
-    'lake build --no-build',
-]
-SPEC['expected_job_permissions'] = _insert_before(
-    SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})
