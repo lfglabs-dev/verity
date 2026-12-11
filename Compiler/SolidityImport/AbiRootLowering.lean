@@ -121,6 +121,11 @@ def materializeFromCalldata (calldataPointer stem : String)
              [.mstore (.add (.add (.localVar arrayPointer) (.literal 32))
                (.mul (.localVar index) (.literal 32))) (.localVar element)])] ++
           store (.localVar arrayPointer)
+      | .dynStructArray _ _ _ =>
+        -- Never materialized: the importer rejects a memory copy of a struct with such a
+        -- member before lowering (`AbiSchema.hasDynStructArray`); this decoder cannot
+        -- reach it. Fail closed if it ever does.
+        body := body ++ [.revertEmpty]
       | .nestedStruct _ _ _ _ subSchema =>
         let memberStem := stem ++ "_struct" ++ toString i
         let subCalldata := memberStem ++ "_calldata"

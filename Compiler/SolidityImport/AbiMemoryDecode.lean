@@ -18,7 +18,18 @@ importer's memory readers and ABI encoder apply unchanged.
 unsigned scalars or of flat scalar structs. -/
 def supportedMember : Member → Bool
   | .scalar _ | .scalarArray _ | .structArray _ _ => true
-  | .bytesField _ _ | .nestedStruct _ _ _ _ _ | .bytesArray _ => false
+  | .bytesField _ _ | .nestedStruct _ _ _ _ _ | .bytesArray _ | .dynStructArray _ _ _ => false
+
+/-- Members `abi.decode` decodes from memory: `supportedMember`s, `bytes` members, and arrays
+of structs whose members are unsigned scalars and `bytes` (`dynStructArray`). The wider set
+is used by `abi.decode` alone; struct results and other decoders keep `supportedMember`. -/
+def decodeSupportedMember : Member → Bool
+  | .bytesField _ isString => !isString
+  | .dynStructArray _ _ elements => elements.all fun
+      | .scalar _ => true
+      | .bytesField _ isString => !isString
+      | _ => false
+  | member => supportedMember member
 
 /-- Every generated name and statement. Names must be reserved by the importer. -/
 structure Plan where
@@ -98,6 +109,99 @@ def array (head dataEnd : Expr) (memberWord : Nat) (stem : String)
   , guard (.logicalNot (.gt (.add data (.mul length (.literal (32*elementWords)))) dataEnd))
   , .forEach (stem ++ "_index") length body ]
 
+/-- Names bound by `bytesAt` for the stem `stem`. -/
+def bytesNames (stem : String) : List String :=
+  [stem ++ "_offset", stem ++ "_header", stem ++ "_length", stem ++ "_memory", stem ++ "_next",
+   stem ++ "_data", stem ++ "_index"]
+
+/-- `abi_decode_t_bytes_memory_ptr_fromMemory` of the `bytes` whose offset, relative to
+`head`, is the word at `slot`: the 64-bit offset bound, the signed `offset + 31 < end`
+check, the length, the allocation (`Panic(0x41)` past `2^64 - 1` or on free-pointer
+overflow) of the length word and the rounded payload, the length stored, the
+`src + length <= end` check, then the payload copied and the 32 bytes after it cleared
+(solc's `copy_memory_to_memory_with_cleanup`). The pointer is `stem_memory`. -/
+def bytesAt (head slot dataEnd : Expr) (stem : String) : List Stmt :=
+  let offset := Expr.localVar (stem ++ "_offset")
+  let header := Expr.localVar (stem ++ "_header")
+  let length := Expr.localVar (stem ++ "_length")
+  let pointer := Expr.localVar (stem ++ "_memory")
+  let data := Expr.localVar (stem ++ "_data")
+  let index := Expr.localVar (stem ++ "_index")
+  let rounded := Expr.bitAnd (.add length (.literal 31)) (.bitNot (.literal 31))
+  [ .letVar (stem ++ "_offset") (.mload slot)
+  , guard (.le offset (.literal (2^64-1)))
+  , .letVar (stem ++ "_header") (.add head offset)
+  , guard (.slt (.add header (.literal 31)) dataEnd)
+  , .letVar (stem ++ "_length") (.mload header)
+  , allocationGuard (.le length (.literal (2^64-1))) ] ++
+  allocate (stem ++ "_memory") (stem ++ "_next") (.add rounded (.literal 32)) ++
+  [ .mstore pointer length
+  , .letVar (stem ++ "_data") (.add header (.literal 32))
+  , guard (.logicalNot (.gt (.add data length) dataEnd))
+  , .forEach (stem ++ "_index") (.div (.add length (.literal 31)) (.literal 32))
+      [.mstore (.add (.add pointer (.literal 32)) (.mul index (.literal 32)))
+        (.mload (.add data (.mul index (.literal 32))))]
+  , .mstore (.add (.add pointer (.literal 32)) length) (.literal 0) ]
+
+/-- Names bound by `dynStructArray` for the member stem `stem` and its elements. -/
+def dynStructArrayNames (stem : String) (elements : List Member) : List String :=
+  [stem ++ "_offset", stem ++ "_header", stem ++ "_length", stem ++ "_memory",
+   stem ++ "_next", stem ++ "_data", stem ++ "_index", stem ++ "_head", stem ++ "_source",
+   stem ++ "_element", stem ++ "_element_next"] ++
+  elements.zipIdx.flatMap fun (member, j) =>
+    match member with
+    | .bytesField _ _ => bytesNames (stem ++ "_bytes" ++ toString j)
+    | _ => []
+
+/-- `abi_decode_t_array$_t_struct$_S_$dyn_memory_ptr_fromMemory` of an array of structs with
+scalar and `bytes` members, whose offset is the member word `memberWord` of the struct at
+`head`: the 64-bit offset bound, the signed `offset + 31 < end` check, the length, the
+allocation of the length word and one pointer word per element (`Panic(0x41)`), the length
+stored, the `data + 32 * length <= end` check; then per element its 64-bit inner offset
+bound (relative to the array data), the struct's remaining-size check, a fresh allocation,
+and its members in declaration order: scalars validated, `bytes` decoded by `bytesAt`. -/
+def dynStructArray (head dataEnd : Expr) (memberWord : Nat) (stem : String)
+    (elements : List Member) : List Stmt :=
+  let offset := Expr.localVar (stem ++ "_offset")
+  let header := Expr.localVar (stem ++ "_header")
+  let length := Expr.localVar (stem ++ "_length")
+  let arrayPointer := Expr.localVar (stem ++ "_memory")
+  let data := Expr.localVar (stem ++ "_data")
+  let index := Expr.localVar (stem ++ "_index")
+  let inner := Expr.localVar (stem ++ "_head")
+  let source := Expr.localVar (stem ++ "_source")
+  let element := Expr.localVar (stem ++ "_element")
+  let slot := Expr.add (.add arrayPointer (.literal 32)) (.mul index (.literal 32))
+  let members : List Stmt := elements.zipIdx.flatMap fun (member, j) =>
+    let destination := Expr.add element (.literal (32*j))
+    match member with
+    | .scalar field =>
+        let value := Expr.mload (.add source (.literal (32*j)))
+        scalarChecks field.kind value ++ [.mstore destination value]
+    | .bytesField _ _ =>
+        let bytesStem := stem ++ "_bytes" ++ toString j
+        bytesAt source (.add source (.literal (32*j))) dataEnd bytesStem ++
+          [.mstore destination (.localVar (bytesStem ++ "_memory"))]
+    | _ => [.revertEmpty]
+  let body : List Stmt :=
+    [ .letVar (stem ++ "_head") (.mload (.add data (.mul index (.literal 32))))
+    , guard (.le inner (.literal (2^64-1)))
+    , .letVar (stem ++ "_source") (.add data inner)
+    , guard (.logicalNot (.slt (.sub dataEnd source) (.literal (32*elements.length)))) ] ++
+    allocate (stem ++ "_element") (stem ++ "_element_next") (.literal (32*elements.length)) ++
+    members ++ [.mstore slot element]
+  [ .letVar (stem ++ "_offset") (.mload (.add head (.literal (32*memberWord))))
+  , guard (.le offset (.literal (2^64-1)))
+  , .letVar (stem ++ "_header") (.add head offset)
+  , guard (.slt (.add header (.literal 31)) dataEnd)
+  , .letVar (stem ++ "_length") (.mload header)
+  , allocationGuard (.le length (.literal (2^64-1))) ] ++
+  allocate (stem ++ "_memory") (stem ++ "_next") (.add (.mul length (.literal 32)) (.literal 32)) ++
+  [ .mstore arrayPointer length
+  , .letVar (stem ++ "_data") (.add header (.literal 32))
+  , guard (.logicalNot (.gt (.add data (.mul length (.literal 32))) dataEnd))
+  , .forEach (stem ++ "_index") length body ]
+
 /-- `abi_decode_tuple_t_struct_fromMemory(base, dataEnd)` for a buffer already
 checked to hold one head word: the struct offset, the struct's head size, a
 fresh allocation bound to `stem_memory`, and every member in declaration order.
@@ -128,7 +232,16 @@ def materialize (base dataEnd : Expr) (stem : String) (schema : List Member) : P
         (arrayNames memberStem,
           array (.localVar head) dataEnd i memberStem .bool (some (fields.map (·.kind))) ++
             [.mstore destination (.localVar (memberStem ++ "_memory"))])
-    | .bytesField _ _ | .nestedStruct _ _ _ _ _ | .bytesArray _ => ([], [])
+    | .bytesField _ false =>
+        let bytesStem := stem ++ "_bytes" ++ toString i
+        (bytesNames bytesStem,
+          bytesAt (.localVar head) (.add (.localVar head) (.literal (32*i))) dataEnd bytesStem ++
+            [.mstore destination (.localVar (bytesStem ++ "_memory"))])
+    | .dynStructArray _ _ elements =>
+        (dynStructArrayNames memberStem elements,
+          dynStructArray (.localVar head) dataEnd i memberStem elements ++
+            [.mstore destination (.localVar (memberStem ++ "_memory"))])
+    | .bytesField _ true | .nestedStruct _ _ _ _ _ | .bytesArray _ => ([], [])
   { memoryPointer
     names := [offset, head, memoryPointer, next] ++ members.flatMap (·.1)
     body := prefixStmts ++ members.flatMap (·.2) }
