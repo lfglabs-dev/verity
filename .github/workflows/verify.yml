@@ -72,7 +72,7 @@ concurrency:
   # Closed-event cleanup must never cancel a PR run through concurrency before
   # its fail-closed stack guard executes.
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && format('closed-pr-cleanup-{0}-{1}', github.event.pull_request.number, github.run_id) || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'schedule' && format('schedule-{0}', github.ref) || github.ref)) }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && !(github.event_name == 'pull_request' && github.event.action == 'closed') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 env:
   SOLC_VERSION: "0.8.33"
@@ -386,7 +386,7 @@ jobs:
   checks:
     needs: changes
     if: github.event_name != 'pull_request' || github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'lfglabs-dev/verity') && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -444,14 +444,14 @@ jobs:
             --branch ${{ github.event.pull_request.base.ref || github.ref_name }}
 
   build:
-    runs-on: lean-auto-min4c-max8c-max32g-ubuntu-2604
+    runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
     # Proof build + audit prebuilds + smoke imports (~30-45 min). The importer
     # mutation campaigns (~180 isolated snapshots, each recompiling
     # Compiler.SolidityImport.Import) moved to the sharded `import-mutations` job:
     # serially they no longer fit any single-job budget.
     timeout-minutes: 120
-    needs: [changes, checks]
-    if: needs.checks.result == 'success' && needs.changes.outputs.build == 'true'
+    needs: [changes]
+    if: needs.changes.outputs.build == 'true'
     # `id-token: write` lets main pushes publish to cas.lean.ci, which accepts a
     # branch write only from a push, dispatch or schedule run on that branch.
     permissions:
@@ -511,7 +511,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@79b09f62c2a676c2e47a6b686d7f68172d5c75f7
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@53f2fe6c02dec01967ae6cea390f8bb5d0548c38
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
