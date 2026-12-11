@@ -169,12 +169,12 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                           'changes': 'ubuntu-latest',
                           'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
-                          'build': 'lean-8vcpu-ubuntu-2604',
+                          'build': 'lean-auto-max8c-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
-                          'build-compiler-binaries': 'lean-8vcpu-ubuntu-2604',
+                          'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'compiler-audits': 'lean-8vcpu-ubuntu-2604',
-                          'compiler-regressions': 'lean-8vcpu-ubuntu-2604',
-                          'lean-profile': 'lean-8vcpu-ubuntu-2604',
+                          'compiler-regressions': 'lean-auto-max8c-max16g-ubuntu-2604',
+                          'lean-profile': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'foundry-gas-calibration': 'lean-8vcpu-ubuntu-2604',
                           'foundry': 'lean-8vcpu-ubuntu-2604',
                           'foundry-patched': 'lean-8vcpu-ubuntu-2604',
@@ -853,7 +853,7 @@ SPEC['expected_job_if_conditions'].update({
 })
 
 SPEC['expected_job_runs_on'].update({
-    'build-compiler-binaries': 'lean-8vcpu-ubuntu-2604',
+    'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
 })
 
 SPEC['expected_job_timeouts'].update({
@@ -1069,7 +1069,7 @@ SPEC['routed_runs_on'] = dict(ROUTED_RUNS_ON)
 SPEC['routed_runner_jobs'] = list(ROUTED_RUNNER_JOBS)
 SPEC['expected_workflow_env']['VERIFY_ROUTE_POOLS_DEFAULT'] = (
     '[{"name":"build-medium","labels":["self-hosted","linux","x64","verity","build","build-medium"],'
-    '"slots":3},{"name":"lean-8","labels":["lean-8vcpu-ubuntu-2604"]}]')
+    '"slots":3},{"name":"lean-8","labels":["lean-auto-max16c-max24g-ubuntu-2604"]}]')
 for _router, (_after, _title, _groups) in ROUTERS.items():
     _first = _groups[0][0]
     SPEC['expected_jobs'].insert(SPEC['expected_jobs'].index(_first), _router)

@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   measure:
-    runs-on: lean-16vcpu-ubuntu-2604
+    runs-on: lean-auto-max16c-max12g-ubuntu-2604
     timeout-minutes: 360
     env:
       # Concurrent probes: each is one `lake env lean` process over the importer
