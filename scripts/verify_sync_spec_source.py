@@ -1202,6 +1202,7 @@ for _st in SPEC['expected_step_contracts']['compiler-regressions']:
         _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted'
     elif _st.get('name') == 'Build panic-code regression module':
         _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.PanicCodeRegressionTest --trust-domain trusted'
+SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
 SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})
