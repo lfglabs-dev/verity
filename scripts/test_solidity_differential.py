@@ -9,7 +9,15 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from solidity_differential.cases import generate, canonical
-from solidity_differential.engine import HarnessError, parse_evm, execute, command, run_bounded, source_compiler
+from solidity_differential.engine import (
+    HarnessError,
+    _direct_lean_invocation,
+    parse_evm,
+    execute,
+    command,
+    run_bounded,
+    source_compiler,
+)
 from solidity_differential.programs import generated_campaign, source, smaller_expressions
 from solidity_differential.reduce import reduce_failure, signature
 from solidity_differential.mutations import mutation_campaign, snapshot, release
@@ -793,6 +801,26 @@ class SolidityDifferentialTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertEqual(sentinel.read_text(), "keep me")
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["sentinel"])
+
+    def test_direct_lean_invocation_defaults_none_cwd_to_current_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root_lib = Path(directory) / ".lake" / "build" / "lib" / "lean"
+            pkg_lib = Path(directory) / ".lake" / "packages" / "evmyul" / ".lake" / "build" / "lib" / "lean"
+            root_lib.mkdir(parents=True)
+            pkg_lib.mkdir(parents=True)
+            with patch("solidity_differential.engine.shutil.which", return_value="/usr/bin/lean"), \
+                 patch("solidity_differential.engine.Path.cwd", return_value=Path(directory)):
+                argv, env = _direct_lean_invocation(
+                    ["lake", "env", "lean", "--run", "Driver.lean"],
+                    None,
+                    {"EXISTING": "1"},
+                )
+            self.assertEqual(argv, ["lean", "--run", "Driver.lean"])
+            self.assertEqual(env["EXISTING"], "1")
+            self.assertEqual(
+                env["LEAN_PATH"].split(":"),
+                [str(root_lib.resolve()), str(pkg_lib.resolve())],
+            )
 
 
 if __name__ == "__main__":
