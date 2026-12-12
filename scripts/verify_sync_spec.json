@@ -254,7 +254,7 @@
     "build-compiler-binaries": "lean-auto-max8c-max16g-ubuntu-2604",
     "route-compiler": "ubuntu-latest",
     "compiler-audits": "${{ fromJSON(needs.route-compiler.outputs.compiler_audits_runs_on) }}",
-    "compiler-regressions": "lean-auto-max8c-max16g-ubuntu-2604",
+    "compiler-regressions": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
     "lean-profile": "lean-auto-max8c-max16g-ubuntu-2604",
     "foundry-gas-calibration": "${{ fromJSON(needs.route-compiler.outputs.foundry_gas_calibration_runs_on) }}",
     "foundry": "${{ fromJSON(needs.route-compiler.outputs.foundry_runs_on) }}",
@@ -335,6 +335,10 @@
     "timeout-watchdog": {
       "actions": "read",
       "contents": "read"
+    },
+    "build": {
+      "contents": "read",
+      "id-token": "write"
     },
     "route-build": {
       "actions": "read",
@@ -457,15 +461,18 @@
           "cache-key-prefix": "lake",
           "use-sticky-disks": "${{ env.VERIFY_USE_STICKY_DISKS }}",
           "sticky-disk-key-prefix": "verify",
-          "use-build-sticky-disk": "${{ env.VERIFY_USE_STICKY_DISKS }}",
-          "build-sticky-disk-key": "verify-build-base-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ hashFiles('Verity/Core.lean') }}",
+          "use-build-sticky-disk": "false",
           "disable-lake-cache-restore": "${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}",
           "cache-primary-key": "lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"
         }
       },
       {
+        "name": "Install turbo-lean",
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b"
+      },
+      {
         "name": "Prebuild shared audit Lean targets",
-        "run": "set +e\nlake build PrintAxioms 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=PrintAxioms prebuild diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
+        "run": "set +e\naudit_args=()\nif [ \"${GITHUB_EVENT_NAME}\" = \"push\" ] && [ \"${GITHUB_REF}\" = \"refs/heads/main\" ]; then\n  audit_args=(--audit)\nfi\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms \\\n  SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report \\\n  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
       },
       {
         "name": "Upload prepared Lean workspace build",
@@ -763,7 +770,7 @@
       },
       {
         "name": "Build compiler CLI regression executable",
-        "run": "stdbuf -oL -eL lake build compiler-main-test"
+        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build compiler-main-test --trust-domain trusted"
       },
       {
         "name": "Run compiler CLI regression module",
@@ -771,11 +778,11 @@
       },
       {
         "name": "Build CompilationModel feature regression module",
-        "run": "stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest"
+        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build Compiler.CompilationModelFeatureTest --trust-domain trusted"
       },
       {
         "name": "Build panic-code regression module",
-        "run": "stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest"
+        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build Compiler.PanicCodeRegressionTest --trust-domain trusted"
       },
       {
         "name": "Bound Lean threads by VM memory",
@@ -1016,13 +1023,14 @@
   ],
   "expected_checks_other_commands": [],
   "expected_build_commands": [
-    "check_lean_warning_regression.py --log lake-build.log",
     "setup_solc_import.py",
-    "generate_print_axioms.py"
+    "generate_print_axioms.py",
+    "check_lean_warning_regression.py --diagnostics lean-diagnostics.jsonl",
+    "generate_storage_layout_report.py --check"
   ],
   "required_build_run_commands": [
-    "lake build PrintAxioms",
-    "lake build SolidityImportSmoke"
+    "build \"${audit_args[@]}\" Verity Contracts",
+    "build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms"
   ],
   "expected_build_audit_commands": [
     "check_split_package_builds.py",
@@ -1033,8 +1041,8 @@
     "check_storage_layout.py --format=markdown >> $GITHUB_STEP_SUMMARY"
   ],
   "required_build_audit_run_commands": [
-    "lake build PrintAxioms",
-    "lake env lean PrintAxioms.lean"
+    "build PrintAxioms audit-controls importer-digest-test --trust-domain trusted",
+    "lean PrintAxioms.lean"
   ],
   "expected_build_compiler_commands": [],
   "required_build_compiler_run_commands": [
@@ -1043,8 +1051,8 @@
     "gas-report",
     "--output compiler/yul",
     "--output compiler/yul-patched",
-    "lake exe gas-report --manifest packages/verity-examples/contracts.manifest > gas-report-static.tsv",
-    "lake exe gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv"
+    "./.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest > gas-report-static.tsv",
+    "./.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv"
   ],
   "expected_compiler_audit_commands": [
     "check_gas.py coverage --dir compiler/yul --dir compiler/yul-patched",
@@ -1055,7 +1063,7 @@
     "check_patch_gas_delta.py --baseline-report gas-report-static.tsv --patched-report gas-report-static-patched.tsv --min-improved-contracts 0 --summary-markdown patch-gas-delta-summary.md >> \"$GITHUB_STEP_SUMMARY\""
   ],
   "required_compiler_audit_run_commands": [
-    "lake build EvmYul"
+    "chmod +x ./.lake/build/bin/gas-report"
   ],
   "expected_foundry": {
     "shards": 4,

@@ -22,7 +22,9 @@ class Row:
 
 
 def run_gas_report(extra_args: list[str]) -> str:
-    cmd = ["lake", "exe", "gas-report", "--manifest", str(DEFAULT_MANIFEST), *extra_args]
+    direct_bin = REPO_ROOT / ".lake" / "build" / "bin" / "gas-report"
+    prefix = [str(direct_bin)] if direct_bin.is_file() else ["lake", "exe", "gas-report"]
+    cmd = [*prefix, "--manifest", str(DEFAULT_MANIFEST), *extra_args]
     proc = subprocess.run(
         cmd,
         cwd=REPO_ROOT,
