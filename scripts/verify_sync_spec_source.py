@@ -1154,7 +1154,7 @@ _prebuild['run'] = (
     '  fi\n'
     'fi\n'
     'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
-    '  build "${audit_args[@]}" AxiomAudit StorageLayoutReport \\\n'
+    '  build "${audit_args[@]}" AxiomAudit VerityUnionAxioms StorageLayoutReport \\\n'
     '  audit-controls importer-digest-test "${smoke_targets[@]}" \\\n'
     '  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\n'
     'build_status=${PIPESTATUS[0]}\n'
@@ -1179,7 +1179,7 @@ SPEC['expected_build_commands'] = [
 ]
 SPEC['required_build_run_commands'] = [
     'build "${audit_args[@]}" Verity Contracts',
-    'build "${audit_args[@]}" AxiomAudit StorageLayoutReport',
+    'build "${audit_args[@]}" AxiomAudit VerityUnionAxioms StorageLayoutReport',
 ]
 SPEC['required_build_audit_run_commands'] = [
     'build PrintAxioms audit-controls importer-digest-test --trust-domain trusted',

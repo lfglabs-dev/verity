@@ -260,6 +260,25 @@ jobs:
             fi
             lake build EvmYul $EXT_IMPORTS
           fi
+          # Materialize all cached root `.olean`s + `.turbo_verified_sources.json` into
+          # `.lake/build` (and compile any remaining leaf `Compiler.*Test` modules in parallel)
+          # so `pr-verify`'s `compute_project_transitive_csimp_posture_digest` sees
+          # `manifest_and_store_fresh` on disk (`dirty_mods = []`) instead of falling back to
+          # single-threaded `compile_overlay_modules_direct` across 700+ modules.
+          turbo-lean --max-memory-mb "$max_mem_mb" build --audit \
+            Verity Contracts Compiler \
+            --exclude Contracts/SolidityImportSmoke \
+            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
+            --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
+            --exclude scripts/VerityUnionAxioms.lean \
+            --exclude PrintAxioms.lean \
+            --exclude scripts \
+            --exclude experiments \
+            --exclude packages/verity-solidcore \
+            --trust-domain trusted || true
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
