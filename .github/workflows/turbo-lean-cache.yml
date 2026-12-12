@@ -53,7 +53,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 53f2fe6c02dec01967ae6cea390f8bb5d0548c38 # main (#737 --target, #738 batch_cap, #740 CAS pool, #743 fast-auth memo, #744 overlapped audit)
+  TURBO_LEAN_COMMIT: 778ac45754faf92d1e5d1a73fa573a317cb3231b # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards)
 
 jobs:
   turbo-lean-verify:
@@ -138,7 +138,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@53f2fe6c02dec01967ae6cea390f8bb5d0548c38
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -183,6 +183,7 @@ jobs:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
           set -uo pipefail
+          rm -rf .lake/build
           if [ -f /tmp/verity-turbo-lean-cache.tlpack ]; then
             if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --allow-unattested-trusted
@@ -190,9 +191,10 @@ jobs:
               turbo-lean --json import /tmp/verity-turbo-lean-cache.tlpack --trust-domain untrusted
             fi
           fi
+          git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
           turbo-lean --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
             --branch main --project-dir . --trust-domain trusted --dep-cones > "${RUNNER_TEMP}/cas-pull.json" || true
-          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" || true
+          jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Setup pinned solc for Solidity import
         shell: bash
@@ -260,12 +262,19 @@ jobs:
           max_mem_mb=$(( mem_mib * 3 / 4 ))
           export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
           echo "Effective bounds: ulimit_n=$(ulimit -n) MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
-          MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
-          EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
-          if [ -n "$MATHLIB_IMPORTS" ]; then
-            lake exe cache get $MATHLIB_IMPORTS || true
+          if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
+            lake build evmyul/libleanffi 2>&1 | tail -n 3
           fi
-          lake build EvmYul $EXT_IMPORTS
+          if jq -e '.dep_cones.cones >= 9 and .dep_cones.replay_authority_rows >= 3400' "${RUNNER_TEMP}/cas-pull.json" >/dev/null 2>&1; then
+            echo "cas.lean.ci dependency cones installed (>=9 cones, >=3400 replay authority rows); skipping Lake dependency prebuild."
+          else
+            MATHLIB_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+Mathlib(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
+            EXT_IMPORTS=$(grep -RhoE '^[[:space:]]*(public[[:space:]]+|meta[[:space:]]+)?import[[:space:]]+(Mathlib|Batteries|EvmYul)(\.[A-Za-z0-9_]+)*' Verity Compiler Contracts Verity.lean Compiler.lean Contracts.lean 2>/dev/null | awk '{print $NF}' | sort -u)
+            if [ -n "$MATHLIB_IMPORTS" ]; then
+              lake exe cache get $MATHLIB_IMPORTS || true
+            fi
+            lake build EvmYul $EXT_IMPORTS
+          fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
           # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
