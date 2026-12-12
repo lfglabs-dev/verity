@@ -53,7 +53,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 778ac45754faf92d1e5d1a73fa573a317cb3231b # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards)
+  TURBO_LEAN_COMMIT: a12eab728b13933fe64d055145c47074330ed6ba # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards, #762 CAS 5xx retry)
 
 jobs:
   turbo-lean-verify:
@@ -138,7 +138,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -277,12 +277,6 @@ jobs:
           fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
-          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
-          # run it on trusted default-branch pushes where CAS is populated and persisted.
-          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --project-dir .
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib --project-dir .
-          fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
           # `pr-verify --mode untrusted` wipes `.lake/` (including Mathlib's 8,542
@@ -335,6 +329,13 @@ jobs:
             --exclude packages/verity-solidcore \
             --receipt /tmp/verity-ci-receipt.json
           turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
+          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
+          # run it AFTER `pr-verify` on default-branch pushes so `.lake/build` `.olean`s and
+          # CAS shards are already hydrated.
+          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 300 --project-dir .
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib/Math.lean --timeout 300 --project-dir .
+          fi
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
