@@ -526,7 +526,7 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -uo pipefail
-          if [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
+          if [ "${VERIFY_CLEAN_BUILD}" = "true" ] || [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
             rm -rf .lake/build
           fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
@@ -645,7 +645,9 @@ jobs:
           [ "${pushed}" = "true" ]
 
       - name: Package prepared Lean workspace build
-        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
+        run: |
+          rm -rf "${TURBO_LEAN_HOME:-}" "${RUNNER_TEMP}"/cas-*.json
+          tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
 
       - name: Publish Lean workspace build locally
         id: publish-lean-workspace
