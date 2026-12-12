@@ -10,7 +10,7 @@ solc (0.8.34 and 0.8.35, via-IR): a nonpayable root reverts with empty data on a
 `msg.value` before decoding its arguments; a payable root accepts any value; empty calldata
 runs `receive()` whatever the value; calldata of one to three bytes, or an unknown selector,
 reverts with empty data (there is no `fallback`). The transactions send 0, 1, small, large
-(`10**30`, `2**128`) values from three senders, with valid calldata, empty calldata, short
+(`10**30`, `2**127 - 1`: anvil refuses values from `2**128` on) values from three senders, with valid calldata, empty calldata, short
 calldata and unknown selectors; the senders are funded with `anvil_setBalance`. The relay
 target is a real contract that accepts and echoes, or refuses with `Refused(value)`. Each
 successful transaction also records the native balances of the fixture and both targets (a
@@ -66,6 +66,9 @@ MUTANTS = {
                 'require(true, OnlyGate({sender: sender}));'),
 }
 FUNDING = 2 ** 200
+# anvil refuses to send a value of 2**128 wei or more (`Insufficient funds`), whatever the
+# balance, so the largest value sent is just below that.
+LARGE = 2 ** 127 - 1
 PAYABLE = {'deposit', 'tip', 'relay', 'receive'}
 NONPAYABLE = {'setGate', 'poke', 'creditOf', 'totalReceived'}
 
@@ -104,7 +107,7 @@ def transactions_for(count, seed, fixture, targets):
     def raw(data, value=0, sender=SENDERS[0]):
         add('receive' if not data else 'raw', data, value, sender)
 
-    values = (0, 1, 13, 10 ** 30, 2 ** 128)
+    values = (0, 1, 13, 10 ** 30, LARGE)
     # Every root and the receive path with each value, the gate unset.
     for v in values:
         call('deposit(address)', ['address'], [SENDERS[1]], v)
@@ -133,7 +136,7 @@ def transactions_for(count, seed, fixture, targets):
     call('totalReceived()')
     while len(calls) < count:
         choice = rng.randrange(10)
-        v = rng.choice([0, 0, 1, rng.getrandbits(16), 10 ** 30, rng.getrandbits(160)])
+        v = rng.choice([0, 0, 1, rng.getrandbits(16), 10 ** 30, rng.getrandbits(127)])
         s = rng.choice(SENDERS)
         if choice == 0:
             call('deposit(address)', ['address'], [rng.choice(SENDERS)], v, s)
