@@ -10739,6 +10739,8 @@ private partial def lowerInterfaceValueCall? (j : Json) : M (Option (Array Stmt)
   unless ← isInterfaceExternalCall stripped do return none
   let some decl ← interfaceVoidCallDecl? stripped | return none
   unless optStr decl "stateMutability" == some "payable" do return none
+  unless (← mArr (← mField j "names")).isEmpty do
+    failAt j "named call arguments are outside this slice"
   let names ← mArr (← mField options "names")
   let values ← mArr (← mField options "options")
   unless names == #[Json.str "value"] && values.size == 1 do
@@ -11184,6 +11186,21 @@ private partial def lowerInterfaceDynamicBytesCall (j decl : Json) : M EncodedBy
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
   let (callPre, success, _) ← lowerInterfaceCallStatus j decl false true
+  let (decodePre, _, buffer) ← decodeReturnedBytes success false
+  return { buffer with pre := callPre ++ decodePre }
+
+/-- The return data of the call whose success bit is `success`, decoded as solc's
+`abi_decode_tuple_t_string_memory_ptr_fromMemory` (`boolHead := false`, the sequence described
+at `lowerInterfaceDynamicBytesCall`) or `abi_decode_tuple_t_boolt_bytes_memory_ptr_fromMemory`
+(`boolHead := true`, measured on solc 0.8.34 and 0.8.35 via-IR). A failed call first forwards
+its return data. With `boolHead`, the head is two words: fewer than 64 bytes reverts with empty
+data, then the first word is validated as a `bool` (`validator_revert_t_bool`: above `1`
+reverts with empty data) and returned, and the second word is the offset of the `bytes` tail,
+decoded with the same checks as a single `bytes` result, in the same order. Returns the
+statements (ending with the copy of the payload), the name bound to the `bool` (with
+`boolHead`) and the payload buffer, whose `pre` is empty. -/
+private partial def decodeReturnedBytes (success : String) (boolHead : Bool) :
+    M (Array Stmt × Option String × EncodedBytes) := do
   let size ← fresh
   let copyBase ← fresh
   let copyEnd ← fresh
@@ -11197,14 +11214,22 @@ private partial def lowerInterfaceDynamicBytesCall (j decl : Json) : M EncodedBy
   let wordCount := Expr.div (.add (.localVar length) (.literal 31)) (.literal 32)
   let data := Expr.add (.localVar array) (.literal 32)
   let tail ← zeroByteBufferTail data (.localVar length) wordCount
+  let flag? ← if boolHead then some <$> fresh else pure none
   modify fun e => { e with encodingMemory := true }
-  let pre := callPre ++ #[
+  let head : Array Stmt := match flag? with
+    | none => #[
+        .ite (.lt (.localVar size) (.literal 32)) [.revertEmpty] [],
+        .letVar offset (.mload (.localVar copyBase))]
+    | some flag => #[
+        .ite (.lt (.localVar size) (.literal 64)) [.revertEmpty] [],
+        .letVar flag (.mload (.localVar copyBase)),
+        .ite (.gt (.localVar flag) (.literal 1)) [.revertEmpty] [],
+        .letVar offset (.mload (.add (.localVar copyBase) (.literal 32)))]
+  let pre := #[
       .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],
       .letVar size .returndataSize] ++
     (AbiEncoding.reserve copyBase copyEnd (roundUp (.localVar size))).toArray ++ #[
-      .returndataCopy (.localVar copyBase) (.literal 0) (.localVar size),
-      .ite (.lt (.localVar size) (.literal 32)) [.revertEmpty] [],
-      .letVar offset (.mload (.localVar copyBase)),
+      .returndataCopy (.localVar copyBase) (.literal 0) (.localVar size)] ++ head ++ #[
       .ite (.gt (.localVar offset) (.literal (2 ^ 64 - 1))) [.revertEmpty] [],
       .ite (.lt (.add (.localVar offset) (.literal 31)) (.localVar size)) [] [.revertEmpty]] ++
     (AbiEncoding.reserve scratch scratchEnd (.literal 32)).toArray ++ #[
@@ -11216,7 +11241,109 @@ private partial def lowerInterfaceDynamicBytesCall (j decl : Json) : M EncodedBy
       .ite (.gt (.add (.add (.localVar offset) (.literal 32)) (.localVar length)) (.localVar size))
         [.revertEmpty] [],
       .returndataCopy data (.add (.localVar offset) (.literal 32)) (.localVar length)] ++ tail
-  return { pre, pointer := data, size := .localVar length, ownedFresh := true }
+  return (pre, flag?, { pre := #[], pointer := data, size := .localVar length, ownedFresh := true })
+
+/-- A typed external call `C(a).f(args)` or `C(a).f{value: v}(args)` to a function returning
+exactly `(bool, bytes memory)`: `some (call, decl, options?)` with the call options stripped
+from `call` (`options?` is the `FunctionCallOptions` node). `C` may be an interface or a
+contract (the call is an external call by selector either way); the receiver may not be
+`this`, and `f` must be `external` or `public`. `none` for any other initializer.
+`lowerBoolBytesCallDeclaration` lowers it. -/
+private partial def boolBytesReturnCall? (j : Json) : M (Option (Json × Json × Option Json)) := do
+  let j := unparenJson j
+  unless optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" do
+    return none
+  let some callee := field? j "expression" | return none
+  let (call, options?) :=
+    if optStr callee "nodeType" == some "FunctionCallOptions" then
+      (j.setObjVal! "expression" ((field? callee "expression").getD .null), some callee)
+    else (j, none)
+  let some member := field? call "expression" | return none
+  unless optStr member "nodeType" == some "MemberAccess" do return none
+  let some baseRaw := field? member "expression" | return none
+  let base := unparenJson baseRaw
+  if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this" then
+    return none
+  unless (← mType base).startsWith "contract " do return none
+  let id ← refInt member
+  unless id ≥ 0 do return none
+  let env ← get
+  let some decl := env.funs.find? id.toNat | return none
+  let some cid := env.funContractId.find? id.toNat | return none
+  unless [some "interface", some "contract"].contains (env.contractKinds.find? cid) do return none
+  unless [some "external", some "public"].contains (optStr decl "visibility") do return none
+  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
+  let #[flag, data] := rs | return none
+  unless (← mType flag) == "bool" do return none
+  unless (← mType data) == "bytes" || (← mType data) == "bytes memory" do return none
+  return some (call, decl, options?)
+
+/-- `(bool success, bytes memory data) = C(a).f{value: v}(args);` (`boolBytesReturnCall?`),
+the call options optional, either component possibly elided. solc 0.8.34 and 0.8.35 (via-IR)
+evaluate the receiver, then `v`, then the arguments in source order (named arguments are
+put in declared order before lowering, `positionalNamedArguments`); encode the selector and
+the arguments at the free pointer; omit the code-existence check (return data is expected:
+an account without code returns nothing and fails the size check of the decoding); call
+with `v` (`call`, through the closed `YulMemoryValueCall` transport, when there is a `value`
+option; `staticcall` for a `view` / `pure` function, else `call` without value, through
+`YulMemoryCall`); forward a failed call's return data as the revert payload; and decode the
+return data as `(bool, bytes)` (`decodeReturnedBytes`, every malformation reverting with
+empty data, a length above `2^64 - 1` panicking with `0x41`). The `bool` is bound as a
+writable local, the `bytes` as a byte buffer (`data.length`, ABI encoding, events, returns,
+`mload(data)` / `add(data, 0x20)` in assembly); reassigning the buffer is rejected. Only a
+single `value` option is admitted, and `v` may not call a stateful function or assign. -/
+private partial def lowerBoolBytesCallDeclaration (s : Json) (decls : Array Json)
+    (call decl : Json) (options? : Option Json) : M (Array Stmt) := do
+  unless decls.size == 2 do
+    failAt s "a (bool, bytes memory) call result must be destructured as (bool success, bytes memory data)"
+  unless (← mArr (← mField call "names")).isEmpty do
+    failAt call "named call arguments are outside this slice"
+  if (← get).forwardingBytesTuple then
+    failAt call "typed external call results are unsupported in a forwarded tuple call tree"
+  let mut valueNode? : Option Json := none
+  if let some options := options? then
+    let names ← mArr (← mField options "names")
+    let values ← mArr (← mField options "options")
+    unless names == #[Json.str "value"] && values.size == 1 do
+      failAt options "external call options other than a single `value` are outside this slice"
+    let valueNode := values[0]!
+    if statefulCallIn valueNode (← get) || assignmentIn valueNode then
+      failAt valueNode "an external call value with calls or assignments requires explicit evaluation-order support"
+    valueNode? := some valueNode
+  let flagDecl := decls[0]!
+  let dataDecl := decls[1]!
+  unless flagDecl.isNull do
+    unless (← mType flagDecl) == "bool" &&
+        (optStr flagDecl "storageLocation" |>.getD "default") == "default" do
+      failAt flagDecl "the bool result of a (bool, bytes memory) call must be bound to a bool local"
+  unless dataDecl.isNull do
+    unless (← mType dataDecl) == "bytes" && optStr dataDecl "storageLocation" == some "memory" do
+      failAt dataDecl "the bytes result of a (bool, bytes memory) call must be bound to a bytes memory local"
+    if (← get).bodyAssigned.contains (← mNat (← mField dataDecl "id")) then
+      failAt dataDecl "reassigned call return data locals are outside this slice"
+  let mutability := optStr decl "stateMutability"
+  let isStatic := mutability == some "view" || mutability == some "pure"
+  let (callPre, success, _) ← lowerInterfaceCallStatus call decl false isStatic valueNode?
+  let (decodePre, flag?, buffer) ← decodeReturnedBytes success true
+  let some flag := flag? | failAt call "missing decoded bool result"
+  let mut out := callPre ++ decodePre
+  unless flagDecl.isNull do
+    out := out ++ (← bindScalarLocal flagDecl (.localVar flag))
+  unless dataDecl.isNull do
+    let name ← mStr (← mField dataDecl "name")
+    let id ← mNat (← mField dataDecl "id")
+    let pointer ← freshFor name
+    let size ← fresh
+    out := out ++ #[.letVar pointer buffer.pointer, .letVar size buffer.size]
+    let retained : EncodedBytes := { pre := #[], pointer := .localVar pointer, size := .localVar size }
+    modify fun e =>
+      { e with byteBuffers := e.byteBuffers.insert id retained,
+               nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then
+                 e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
+               yulNames := e.yulNames.erase name,
+               yulMemoryArrays := e.yulMemoryArrays.erase name,
+               yulMemoryStructs := e.yulMemoryStructs.insert name id }
+  return out
 
 /-- `address(this).code.length`, possibly parenthesized. -/
 private partial def isThisCodeLength (j : Json) : M Bool := do
@@ -20816,6 +20943,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                      yulMemoryArrays := e.yulMemoryArrays.erase name,
                      yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return out
+    if let some (call, decl, options?) ← boolBytesReturnCall? initCall then
+      return ← lowerBoolBytesCallDeclaration s decls call decl options?
     if ← isAbiDecodeCall init then
       let (decodePre, decoded) ← lowerAbiDecodeItems init
       unless decls.size == decoded.size do
@@ -23943,11 +24072,16 @@ private partial def positionalNamedArguments (declared : NamedDeclarations) :
         let written? : Option (Array String) := do
           let .arr ns ← field? j "names" | none
           ns.mapM (·.getStr?.toOption)
-        let id? := (field? j "expression").bind (field? · "referencedDeclaration")
-          |>.bind (·.getNat?.toOption)
+        -- `C(a).f{value: v}({...})`: the called function is behind the call options.
+        let options := ((field? j "expression").bind (optStr · "nodeType")) == some "FunctionCallOptions"
+        let target? := if options then (field? j "expression").bind (field? · "expression")
+          else field? j "expression"
+        let id? := target?.bind (field? · "referencedDeclaration") |>.bind (·.getNat?.toOption)
         match written?, id?.bind declared.params.get?, id? with
         | some written, some params, some id =>
-            if namedArgumentsInDeclaredOrder params written then j.setObjVal! "names" (.arr #[])
+            -- Call options only go on external calls, which name every parameter.
+            if options && written.size != params.size then j
+            else if namedArgumentsInDeclaredOrder params written then j.setObjVal! "names" (.arr #[])
             else if declared.scalarTargets.contains id || declared.externalTargets.contains id then
               reorderedArgs? declared j params written |>.getD j
             else j
