@@ -24263,7 +24263,9 @@ private def selectFunction (contract functionName : String) (written : Array Str
     for id in env.contractFuns.find? cid |>.getD #[] do
       let some fn := env.funs.find? id | continue
       if optStr fn "kind" == some "constructor" then continue
-      let name ← mStr (← mField fn "name")
+      -- `receive()` has an empty name in solc's AST; the root `function receive()` selects it.
+      let name ← if optStr fn "kind" == some "receive" then pure "receive"
+        else mStr (← mField fn "name")
       unless name == functionName do continue
       let params ← mArr (← mField (← mField fn "parameters") "parameters")
       let mut tys : Array String := #[]
@@ -24689,8 +24691,8 @@ private def importSlice
               cleanScalarWord (paramTypeToSolidityString ty) rawWord
             abiGuards := abiGuards.push (.letVar binding word)
       let body := abiGuards ++ body
-      -- A `payable` self-delegatecall reuses `msg.value` across sub-calls and imported roots
-      -- compile as nonpayable (`isPayable := false`), so reject `payable` self-delegatecall callers.
+      -- A `payable` self-delegatecall reuses `msg.value` across sub-calls, which the lowering
+      -- does not model, so reject `payable` self-delegatecall callers.
       if optStr fn "stateMutability" == some "payable" &&
           body.toList.any stmtContainsClosedSelfDelegateCall then
         (failAt fn "payable self-delegatecall is outside this slice").run' env
@@ -24761,9 +24763,12 @@ private def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
+      -- solc's `stateMutability`: a `payable` root (and `receive()`) skips the callvalue
+      -- check every other external function starts with.
+      let isPayable := optStr fn "stateMutability" == some "payable"
       specs := specs.push
         { name := functionName, params := modelParams.toList, returnType := none,
-          returns := returns.toList, isView, body := body.toList,
+          returns := returns.toList, isView, isPayable, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
           allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||

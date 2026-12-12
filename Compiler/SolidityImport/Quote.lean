@@ -311,12 +311,23 @@ def quoteFunction (f : FunctionSpec) : m Term := do
       | .unchecked => `(Compiler.ProofStatus.unchecked)
     `(({ name := $(quote obligation.name), obligation := $(quote obligation.obligation),
          proofStatus := $status } : Compiler.CompilationModel.LocalObligation))
-  `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
-       returns := $(← list (← f.returns.mapM quoteParamType)), isView := $(quote f.isView),
-       allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
-       reentrancyTrusted := $(quote f.reentrancyTrusted),
-       reentrancyAdversarial := $(quote f.reentrancyAdversarial),
-       body := $(← list (← f.body.mapM quoteStmt)), localObligations := $(← list obligations) } : Compiler.CompilationModel.FunctionSpec))
+  let body ← list (← f.body.mapM quoteStmt)
+  let returns ← list (← f.returns.mapM quoteParamType)
+  -- `isPayable` is written only when set, so a nonpayable root quotes as before.
+  if f.isPayable then
+    `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
+         returns := $returns, isView := $(quote f.isView), isPayable := true,
+         allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
+         reentrancyTrusted := $(quote f.reentrancyTrusted),
+         reentrancyAdversarial := $(quote f.reentrancyAdversarial),
+         body := $body, localObligations := $(← list obligations) } : Compiler.CompilationModel.FunctionSpec))
+  else
+    `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
+         returns := $returns, isView := $(quote f.isView),
+         allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
+         reentrancyTrusted := $(quote f.reentrancyTrusted),
+         reentrancyAdversarial := $(quote f.reentrancyAdversarial),
+         body := $body, localObligations := $(← list obligations) } : Compiler.CompilationModel.FunctionSpec))
 
 def quoteModel (model : CompilationModel) : m Term := do
   let events ← model.events.mapM fun event => do

@@ -140,8 +140,9 @@ these lowerings; names alone do not identify a builtin. The stateful harness
 provides the same transaction context to each route and compares returned ABI
 bytes. Direct, local-binding, and helper variants are separately imported and
 checked for identical observations. This remains sampled differential evidence,
-not a proof of frontend correctness. Payable entry points and unsupported context
-members fail import rather than inheriting incomplete value-transfer behavior.
+not a proof of frontend correctness. Payable entry points keep solc's missing callvalue check and are compared on the
+compiled route with non-zero values; the Denote sequence runner still rejects
+transactions with a value. Unsupported context members fail import.
 The campaign identity includes the actual imported Solidity fixture alongside
 the Lean driver and implementation artifacts, detecting local source edits or
 removal during replay. It does not defend against a malicious filesystem.
