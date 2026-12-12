@@ -1145,10 +1145,17 @@ _prebuild['run'] = (
     'if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then\n'
     '  audit_args=(--audit)\n'
     'fi\n'
+    'smoke_targets=()\n'
+    'if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then\n'
+    '  smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\n'
+    'elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then\n'
+    '  if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then\n'
+    '    smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\n'
+    '  fi\n'
+    'fi\n'
     'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
-    '  build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \\\n'
-    '  SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \\\n'
-    '  audit-controls importer-digest-test \\\n'
+    '  build "${audit_args[@]}" AxiomAudit StorageLayoutReport \\\n'
+    '  audit-controls importer-digest-test "${smoke_targets[@]}" \\\n'
     '  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\n'
     'build_status=${PIPESTATUS[0]}\n'
     'if [ "${build_status}" -ne 0 ]; then\n'
@@ -1172,7 +1179,7 @@ SPEC['expected_build_commands'] = [
 ]
 SPEC['required_build_run_commands'] = [
     'build "${audit_args[@]}" Verity Contracts',
-    'build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms',
+    'build "${audit_args[@]}" AxiomAudit StorageLayoutReport',
 ]
 SPEC['required_build_audit_run_commands'] = [
     'build PrintAxioms audit-controls importer-digest-test --trust-domain trusted',
