@@ -500,7 +500,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -547,7 +547,7 @@ jobs:
           max_mem=$(( mem_mib * 3 / 4 ))
           echo "TURBO_LEAN_MAX_MEMORY_MB=${max_mem}" >> "$GITHUB_ENV"
           audit_args=()
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${max_mem}" \
@@ -565,7 +565,7 @@ jobs:
         run: |
           set +e
           audit_args=()
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
@@ -574,12 +574,6 @@ jobs:
             audit-controls importer-digest-test \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
-          if [ "${build_status}" -eq 0 ]; then
-            TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" \
-              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-              build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log
-            build_status=${PIPESTATUS[0]}
-          fi
           if [ "${build_status}" -ne 0 ]; then
             diagnostics="$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)"
             diagnostics="${diagnostics//'%'/'%25'}"
@@ -602,13 +596,16 @@ jobs:
         run: python3 scripts/generate_storage_layout_report.py --check
 
       - name: Publish modules and dependency cones to cas.lean.ci
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         continue-on-error: true
         timeout-minutes: 60
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            unset LEANCI_CACHE_PROXY_TOKEN TURBO_LEAN_REMOTE_TOKEN
+          fi
           pushed=false
           for attempt in 1 2 3; do
             if "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
@@ -813,7 +810,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Build split Lake packages independently
         run: python3 scripts/check_split_package_builds.py
@@ -951,7 +948,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1232,7 +1229,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Configure turbo-lean compiler environment
         run: |
@@ -1946,7 +1943,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
 
       - name: Configure turbo-lean regression environment
         run: |
@@ -1959,7 +1956,7 @@ jobs:
           echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build compiler CLI regression executable
-        run: TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted
+        run: LEAN_CC="${GITHUB_WORKSPACE}/scripts/lean_cc_ccache_clang.sh" stdbuf -oL -eL lake build compiler-main-test
 
       - name: Run compiler CLI regression module
         # #2214: one phase per process. The whole suite in a single process
