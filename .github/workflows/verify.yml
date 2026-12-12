@@ -587,7 +587,7 @@ jobs:
             fi
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build "${audit_args[@]}" AxiomAudit VerityUnionAxioms StorageLayoutReport \
+            build "${audit_args[@]}" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport \
             audit-controls importer-digest-test "${smoke_targets[@]}" \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
