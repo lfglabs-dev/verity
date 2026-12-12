@@ -67,6 +67,7 @@ jobs:
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
+      TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
       LAKE_ARTIFACT_CACHE: "false"
       TURBO_LEAN_MODULE_TIMEOUT_SECS: "3600"
@@ -340,8 +341,10 @@ jobs:
           # run it AFTER `pr-verify` on default-branch pushes so `.lake/build` `.olean`s and
           # CAS shards are already hydrated.
           if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 900 --project-dir .
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib/Math.lean --decl Verity.Proofs.Stdlib.Math.CheckedArithmetic.safeAdd_isSome_iff_addNoOverflow --timeout 900 --project-dir .
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 300 --project-dir .
+            # Whole-file shard check on a `Verity.Core`-rooted proof module (`ext=0`, avoiding
+            # `ensure_project_imports_fresh`'s stock `lake build` rebuild on dep-cone Mathlib traces).
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Compiler/Proofs/EventSemantics.lean --timeout 300 --project-dir .
           fi
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
