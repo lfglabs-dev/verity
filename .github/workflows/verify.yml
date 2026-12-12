@@ -609,19 +609,29 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
-          "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
-            --branch main --project-dir . --dep-cones --keep 5 \
-            --target Verity --target Contracts \
-            --target Compiler.Autoresearch.EvmYulGasAdapter \
-            --target Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
-            --target AxiomAudit --target VerityUnionAxioms \
-            --target SolidityImportSmoke --target Compiler.SolidityImport.Differential \
-            --target StorageLayoutReport --target audit-controls --target importer-digest-test \
-            > "${RUNNER_TEMP}/cas-push.json"
+          pushed=false
+          for attempt in 1 2 3; do
+            if "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+              --branch main --project-dir . --dep-cones --keep 5 \
+              --target Verity --target Contracts \
+              --target Compiler.Autoresearch.EvmYulGasAdapter \
+              --target Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
+              --target AxiomAudit --target VerityUnionAxioms \
+              --target SolidityImportSmoke --target Compiler.SolidityImport.Differential \
+              --target StorageLayoutReport --target audit-controls --target importer-digest-test \
+              > "${RUNNER_TEMP}/cas-push.json" \
+              && jq -e '.transport == "cas"' "${RUNNER_TEMP}/cas-push.json" >/dev/null 2>&1; then
+              pushed=true
+              break
+            fi
+            echo "::warning::cas.lean.ci push attempt ${attempt} incomplete; retrying in $((attempt * 3))s"
+            sleep $((attempt * 3))
+          done
           jq -c '{transport, cas}' "${RUNNER_TEMP}/cas-push.json" | tee -a "$GITHUB_STEP_SUMMARY" || tail -c 2000 "${RUNNER_TEMP}/cas-push.json"
+          [ "${pushed}" = "true" ]
 
       - name: Package prepared Lean workspace build
-        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import
+        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
 
       - name: Publish Lean workspace build locally
         id: publish-lean-workspace
@@ -665,6 +675,10 @@ jobs:
         run: |
           if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]; then
             echo "::notice::Skipping Lake R2 cache upload (LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured)."
+            exit 0
+          fi
+          if [ "${ENABLE_LAKE_R2_UPLOAD:-false}" != "true" ] && [ ! -f .lake/build/ir/Verity.c ]; then
+            echo "::notice::Skipping Lake R2 cache upload (workspace built via turbo-lean cas.lean.ci without Lake .c traces; set ENABLE_LAKE_R2_UPLOAD=true to force Lake rebuild)."
             exit 0
           fi
           toolchain_tag="$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
@@ -814,6 +828,10 @@ jobs:
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
+          if [ -f .lake/build/lib/lean/PrintAxioms.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
+            echo "Reusing prebuilt PrintAxioms, audit-controls, and importer-digest-test from lean-workspace-build."
+            exit 0
+          fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
           export TURBO_LEAN_HOME
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
@@ -1075,10 +1093,10 @@ jobs:
             .lake/import-differential/**
 
   build-compiler-binaries:
-    # Ephemeral lean.ci runner (auto-sized within 8 vCPU / 16 GiB ceiling)
+    # Ephemeral lean.ci runner (auto-sized with 8 vCPU floor / 32 GiB ceiling)
     # builds compiler targets without serializing behind a single
     # self-hosted build-heavy host.
-    runs-on: lean-auto-max8c-max16g-ubuntu-2604
+    runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
     timeout-minutes: 360
     needs: [changes, checks, build]
     if: needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.compiler == 'true'
@@ -1383,7 +1401,7 @@ jobs:
         run: ./.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv
 
       - name: Package compiler workspace build
-        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-compiler-build.tar.zst .lake/build
+        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-compiler-build.tar.zst .lake/build .lake/packages/evmyul/.lake/build
 
       - name: Publish compiler workspace build locally
         id: publish-compiler-workspace

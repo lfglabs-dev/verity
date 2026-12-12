@@ -334,6 +334,18 @@ runs:
         echo "::error::Unable to update Lake dependencies after retries"
         exit 1
 
+    - name: Ensure EVMYulLean FFI library
+      shell: bash
+      run: |
+        if [ -d .lake/packages/evmyul ]; then
+          [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 42fa639c2ad7fb9bbd8ff32dde63eb30bc3ffd32 && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD)
+          [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD)
+          [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
+          if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
+            lake build evmyul/libleanffi 2>&1 | tail -n 3
+          fi
+        fi
+
 outputs:
   cache-hit:
     description: Whether the Lake cache was a full hit

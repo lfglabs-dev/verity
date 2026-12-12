@@ -251,7 +251,7 @@
     "build": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
-    "build-compiler-binaries": "lean-auto-max8c-max16g-ubuntu-2604",
+    "build-compiler-binaries": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
     "route-compiler": "ubuntu-latest",
     "compiler-audits": "${{ fromJSON(needs.route-compiler.outputs.compiler_audits_runs_on) }}",
     "compiler-regressions": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
