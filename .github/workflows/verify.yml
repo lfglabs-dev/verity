@@ -646,7 +646,11 @@ jobs:
 
       - name: Package prepared Lean workspace build
         run: |
-          rm -rf "${TURBO_LEAN_HOME:-}" "${RUNNER_TEMP}"/cas-*.json
+          if [ -n "${TURBO_LEAN_HOME:-}" ] && [ -d "${TURBO_LEAN_HOME}" ]; then
+            chmod -R u+w "${TURBO_LEAN_HOME}" 2>/dev/null || true
+            rm -rf "${TURBO_LEAN_HOME}" || true
+          fi
+          rm -f "${RUNNER_TEMP}"/cas-*.json || true
           tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
 
       - name: Publish Lean workspace build locally
