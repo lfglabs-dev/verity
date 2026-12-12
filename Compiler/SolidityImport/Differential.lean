@@ -95,7 +95,11 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
 placeholder selector. Success means the compiler accepts the function; it says
 nothing about agreement with Denote or solc (that is what `run` samples). -/
 def compileRoot (model : CompilationModel) (fn : FunctionSpec) :=
-  Compiler.CompilationModel.compile { model with functions := [fn] } [0x12345678] .osaka
+  -- A `fallback` / `receive` entrypoint is dispatched by kind and takes no selector, so the
+  -- compiler expects an empty selector list for it.
+  let selectors :=
+    if Compiler.CompilationModel.isInteropEntrypointName fn.name then [] else [0x12345678]
+  Compiler.CompilationModel.compile { model with functions := [fn] } selectors .osaka
 
 private def rootReportName (model : CompilationModel) (fn : FunctionSpec) : String :=
   if (model.functions.filter (·.name == fn.name)).length > 1 then

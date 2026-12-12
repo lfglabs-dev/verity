@@ -66,6 +66,10 @@ solidity_import exampleIr from "Contracts/SolidityImportSmoke" entry "Overloaded
   ["balances(address)", "credit(address,uint256)", "credit(address,uint256,uint256)"]
 #guard exampleIr.model.functions.map functionSignature ==
   ["balances(address)", "credit(address,uint256)", "credit(address,uint256,uint256)"]
+-- Two `credit` roots share one bare model name, so no one-to-one certified surface exists: the
+-- whole-contract import stays usable and claims no certificate instead of failing.
+#guard exampleLegacy.report.certifiedDispatch.isNone
+#guard exampleIr.report.certifiedDispatch.isNone
 
 -- Non-overloaded `balances` keeps its exact bare Lean accessor name!
 example := @exampleIr.balances
@@ -97,6 +101,9 @@ solidity_import wholeOneIr from "Contracts/SolidityImportSmoke" entry "Overloade
   , "ledger()" ]
 #guard wholeOneLegacy.model.functions.map functionSignature ==
   wholeOneIr.model.functions.map functionSignature
+-- The tuple overloads above are canonical in the model, the bare names still collide.
+#guard wholeOneIr.report.certifiedDispatch.isNone
+#guard wholeOneLegacy.report.certifiedDispatch.isNone
 
 -- 3. Explicit signature-qualified imports (including canonical tuple syntax `(uint256, address)`)
 --    on the 1-slot / 2-slot state-count-invariance pair under legacy and via-IR.

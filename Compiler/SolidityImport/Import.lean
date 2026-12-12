@@ -2079,6 +2079,41 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
               else
                 set savedEnv
         failAt j "unsupported Yul builtin mload"
+      if fname == "delegatecall" then
+        unless args.size == 6 do failAt j "Yul delegatecall expects 6 arguments"
+        let gasArg := args[0]!
+        let forwardsGas ← do
+          if (← mKind gasArg) != "YulFunctionCall" then pure false
+          else pure ((← mStr (← mField (← mField gasArg "functionName") "name")) == "gas" &&
+            (← mArr (← mField gasArg "arguments")).isEmpty)
+        unless forwardsGas do
+          failAt gasArg "Yul delegatecall must forward gas(); the call boundary supplies the allowance"
+        -- operands: target, input offset and size, output offset and size.
+        let operands := args.extract 1 6
+        let mut xs : Array Expr := #[]
+        for operand in operands do
+          let v ← match ← yulBytePayloadAddress? operand with
+            | some v => pure v
+            | none => lowerYul operand lowerUser?
+          unless v.pre.isEmpty do failAt operand "Yul delegatecall operands must be effect-free"
+          xs := xs.push v.expr
+        let x (i : Nat) : Expr := xs.getD i (.literal 0)
+        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+          "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
+        checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
+          "Yul delegatecall output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
+        if !(x 4 matches .literal 0) then
+          if let some (outDeclId, outPtrVar) ← yulBytePayloadTarget? operands[3]! then
+            modify fun e =>
+              let clearedBufs := match e.byteBuffers.find? outDeclId with
+                | some b => e.byteBuffers.insert outDeclId { b with hasCreationCodePrefix := false }
+                | none => e.byteBuffers
+              { e with byteBuffers := clearedBufs,
+                       initcodeTemplates := e.initcodeTemplates.filter (· != outDeclId),
+                       clobberPtrVars := e.clobberPtrVars.push outPtrVar }
+        let result ← fresh
+        return { pre := #[.ecm (Compiler.ECM.YulMemoryDelegateCall.module result) xs.toList],
+                 expr := .bitAnd (.localVar result) (.literal 1) }
       if fname == "call" || fname == "staticcall" then
         let isStatic := fname == "staticcall"
         let arity := if isStatic then 6 else 7
@@ -2184,7 +2219,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         failAt j "Yul create2 must be the whole value of a Yul assignment or variable declaration"
       let expectedArity? : Option Nat := match fname with
         | "caller" | "address" | "timestamp" | "number" | "chainid"
-        | "selfbalance" | "origin" | "calldatasize" => some 0
+        | "selfbalance" | "origin" | "calldatasize" | "callvalue" => some 0
         | "iszero" | "not" | "tload" | "sload" | "clz" => some 1
         | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "exp"
         | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
@@ -2281,6 +2316,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       | "selfbalance", #[] => pure { pre, expr := .selfBalance }
       | "origin", #[] => pure { pre, expr := .txOrigin }
       | "calldatasize", #[] => pure { pre, expr := .calldatasize }
+      | "callvalue", #[] => pure { pre, expr := .msgValue }
       -- Unreachable while the arity table above omits them: Yul basefee() / gasprice() stay
       -- rejected until a differential route pins a base fee and a gas price (#2831).
       | "basefee", #[] => pure { pre, expr := .baseFee }
@@ -4202,7 +4238,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               unless offVal.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd do
                 failAt expr "Yul mstore requires a fixed address below 0x80"
               modify fun e =>
-                { e with yulWrittenBytes := Nat.lor e.yulWrittenBytes (Nat.shiftLeft (2^32 - 1) off) }
+                { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes off 32 }
               -- A scratch word counts as written only when an mstore covers all of it.
               if off == 0 then
                 modify fun e => { e with yulScratch0 := true }
@@ -4446,6 +4482,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let srcVal ← lowerYul args[1]!
           let lenVal ← lowerYul args[2]!
           checkYulOperandOrder expr #[dstVal, srcVal, lenVal]
+          if i == 0 then
+            if let some (dst, _) := wholeCopyDelegate? stmts then
+              -- The only continuation is the matching terminal forwarder. Let ordinary
+              -- lowering check its delegate input and its ability to exit this frame.
+              out := out.push (.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst])
+              continue
           let srcCouldBeCds := match srcVal.expr with
             | .calldatasize | .localVar _ => true
             | _ => false
@@ -5280,6 +5322,21 @@ private def lowerYulFreePtrStaticCallBlock? (j : Json) (stmts refs : Array Json)
   modify fun e => { e with encodingMemory := true }
   return some (out.push assignStmt)
 
+/-- Lower only after `wholeCopyDelegate?` has checked the entire terminal block. A scalar
+target cannot read a pointer overwritten by the copy. Neither exit returns to Solidity. -/
+private def lowerWholeCopyDelegate (dst : Nat) (targetNode : Json) (result : String) : M (Array Stmt) := do
+  let target ← lowerYul targetNode
+  unless target.pre.isEmpty && (match target.expr with
+    | .literal _ | .localVar _ | .param _ | .caller | .contractAddress => true
+    | _ => false) do failAt targetNode "raw delegatecall target must be a scalar"
+  return #[.ecm Compiler.ECM.RawCalldataCopy.module [.literal dst],
+    .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
+      [target.expr, .literal dst, .calldatasize, .literal 0, .literal 0],
+    .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+    .ite (.localVar result)
+      [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .returndataSize]]
+      [.revertReturndata]]
+
 private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiExit := false) : M (Array Stmt) := do
   if (← get).firstInlineAssembly.isNone then
     modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
@@ -5291,6 +5348,31 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
   let stmts ← mArr (← mField ast "statements")
   let refs ← mArr (← mField j "externalReferences")
   let savedYulNames := (← get).yulNames
+  -- Unlike a root-tail return, an inlined helper has a Solidity continuation. Both
+  -- branches here exit the EVM frame: the zero-origin witness never reaches it.
+  if let some (0, target) := wholeCopyDelegate? stmts then
+    modify fun e => { e with encodingMemory := true }
+    return ← lowerWholeCopyDelegate 0 target (← fresh)
+  -- Match the complete assembly block, never a slice of a larger statement list.
+  -- The epilogue exits the EVM frame even when this Solidity helper was inlined.
+  if let some (sel, trailerNode, targetNode) := paddedCallBlock? stmts then
+    let trailer ← lowerYul trailerNode
+    unless trailer.pre.isEmpty && (match trailer.expr with | .literal 64 => true | _ => false) do
+      failAt trailerNode "padded calldata input requires a constant 64-byte trailer"
+    let target ← lowerYul targetNode
+    unless target.pre.isEmpty && (match target.expr with
+      | .param _ | .localVar _ | .caller | .literal _ => true
+      | _ => false) do failAt targetNode "padded calldata call requires a bound scalar target"
+    let sizeVar ← fresh
+    let result ← fresh
+    modify fun e => { e with encodingMemory := true }
+    return #[.ecm (Compiler.ECM.PaddedCalldataInput.module sizeVar) [.literal sel],
+      .ecm (Compiler.ECM.YulMemoryValueCall.module result)
+        [target.expr, .msgValue, .literal 0, .localVar sizeVar, .literal 0, .literal 0],
+      .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+      .ite (.localVar result)
+        [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 64, .sub .returndataSize (.literal 64)]]
+        [.revertReturndata]]
   let savedScratch0 := (← get).yulScratch0
   let savedScratch32 := (← get).yulScratch32
   let savedWritten := (← get).yulWrittenBytes
@@ -5403,6 +5485,61 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
     failAt last "Yul return(0, 32) requires a preceding scratch write at offset 0"
   return some (prefixStmts.push (.returnValues [.mload (.literal 0)]))
 
+/-- A terminal `return(offset, size)` of a raw memory slice: a literal range of scratch bytes this
+block wrote on every path (below `0x40`), or a zero size, which reads nothing at any offset. The
+existing `return(0, 32)` word fast path runs first, so an ordinary ABI word return is unchanged. -/
+private partial def lowerTailScratchSliceReturnAssembly? (j : Json) : M (Option (Array Stmt)) := do
+  let ast ← mField j "AST"
+  if (← mKind ast) != "YulBlock" then return none
+  let stmts ← mArr (← mField ast "statements")
+  if stmts.size < 1 then return none
+  let last := stmts.back!
+  if (← mKind last) != "YulExpressionStatement" then return none
+  let expr ← mField last "expression"
+  if (← mKind expr) != "YulFunctionCall" then return none
+  let fnNode ← mField expr "functionName"
+  if (← mKind fnNode) != "YulIdentifier" || optStr fnNode "name" != some "return" then return none
+  let args ← mArr (← mField expr "arguments")
+  unless args.size == 2 do return none
+  let some off ← yulNatLit? args[0]! | return none
+  let some size ← yulNatLit? args[1]! | return none
+  if size != 0 && !(off + size ≤ 0x40) then return none
+  if (← get).firstInlineAssembly.isNone then
+    modify fun e => { e with firstInlineAssembly := some (j, e.currentFile, e.stack) }
+  let assignedInAsm := bodyAssignedIds j
+  if !assignedInAsm.isEmpty then
+    modify fun e => { e with zeroInitLocals := e.zeroInitLocals.filter (!assignedInAsm.contains ·) }
+  let refs ← mArr (← mField j "externalReferences")
+  let savedYulNames := (← get).yulNames
+  let savedScratch0 := (← get).yulScratch0
+  let savedScratch32 := (← get).yulScratch32
+  let savedWritten := (← get).yulWrittenBytes
+  let savedCursors := (← get).yulBufCursors
+  let savedDeclared := (← get).yulDeclaredNames
+  let savedCursorOnly := (← get).yulCursorOnlyNames
+  let savedScratchBase := (← get).arenaState.yulScratchBase
+  let savedLoopExit := (← get).yulLoopExit
+  let savedYulFns := (← get).yulFns
+  modify fun e =>
+    { e with yulScratch0 := false, yulScratch32 := false, yulWrittenBytes := 0,
+             yulBufCursors := RBMap.empty, yulDeclaredNames := #[], yulCursorOnlyNames := #[],
+             yulLoopExit := none, arenaState := { e.arenaState with yulScratchBase := none },
+             yulFns := some { asmEntryNames := e.yulNames } }
+  let prefixStmts ← lowerYulStmtSlice j stmts.pop refs ""
+  let written := (← get).yulWrittenBytes
+  modify fun e =>
+    { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
+             yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
+             yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
+             yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
+             yulFns := savedYulFns,
+             arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
+  unless (List.range size).all fun k => written.testBit (off + k) do
+    failAt last ("Yul return of a memory slice requires a preceding scratch write covering " ++
+      "every returned byte")
+  return some (prefixStmts.push
+    (.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal off, .literal size]))
+
 private def isMsgDataNode (j : Json) : M Bool := do
   if (← mKind j) != "MemberAccess" then return false
   unless optStr j "memberName" == some "data" do return false
@@ -5506,9 +5643,67 @@ private partial def stmtContainsPlaceholder (s : Json) : M Bool := do
       stmtContainsPlaceholder (← mField s "body")
   | _ => pure false
 
+/-- Syntactically, whether `s` contains a `return` anywhere below it: blocks, `if`
+branches, loop bodies and `try` clauses. Mirrors `stmtContainsReturnGo`. -/
+private partial def stmtContainsReturnM (s : Json) : M Bool := do
+  match ← mKind s with
+  | "Return" => pure true
+  | "Block" | "UncheckedBlock" =>
+      (← mArr (← mField s "statements")).anyM stmtContainsReturnM
+  | "IfStatement" =>
+      let yes ← stmtContainsReturnM (← mField s "trueBody")
+      let no ← match field? s "falseBody" with
+        | some j => if j.isNull then pure false else stmtContainsReturnM j
+        | none => pure false
+      pure (yes || no)
+  | "ForStatement" | "WhileStatement" | "DoWhileStatement" =>
+      stmtContainsReturnM (← mField s "body")
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).anyM fun c => do
+        stmtContainsReturnM (← mField c "block")
+  | _ => pure false
+
+/-- Syntactically, whether `s` contains the jump statement `kind` (`"Break"` or
+`"Continue"`) without entering a nested loop body. Mirrors `stmtContainsJumpGo`. -/
+private partial def stmtContainsJumpM (kind : String) (s : Json) : M Bool := do
+  let k ← mKind s
+  if k == kind then return true
+  match k with
+  | "Block" | "UncheckedBlock" =>
+      (← mArr (← mField s "statements")).anyM (stmtContainsJumpM kind)
+  | "IfStatement" =>
+      let yes ← stmtContainsJumpM kind (← mField s "trueBody")
+      let no ← match field? s "falseBody" with
+        | some j => if j.isNull then pure false else stmtContainsJumpM kind j
+        | none => pure false
+      pure (yes || no)
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).anyM fun c => do
+        stmtContainsJumpM kind (← mField c "block")
+  | _ => pure false
+
+/-- Walk a block in statement order: `true` when a statement unconditionally reverts before
+any statement that carries a `return` (also from a loop body), a `break` or a `continue` — those
+leave a path a later revert does not cover, so the block is not unconditionally reverting.
+`childReverts` is `stmtAlwaysReverts visited`. -/
+private partial def blockAlwaysRevertsFrom (childReverts : Json → M Bool) (stmts : Array Json)
+    (index : Nat) : M Bool := do
+  if index < stmts.size then
+    let child := stmts[index]!
+    if ← childReverts child then return true
+    if (← stmtContainsReturnM child) || (← stmtContainsJumpM "Break" child) ||
+        (← stmtContainsJumpM "Continue" child) then
+      return false
+    blockAlwaysRevertsFrom childReverts stmts (index + 1)
+  else
+    return false
+
 /-- Syntactic definite revert: every path through `s` unconditionally reverts,
     including calls to builtin `revert(...)` and resolved internal/private helpers
-    whose bodies unconditionally revert. -/
+    whose bodies unconditionally revert. A block is decided in statement order — a
+    `return`, `break` or `continue` before the trailing revert leaves a path the
+    revert does not cover, so the block is not unconditionally reverting — the same
+    rule `stmtAlwaysRevertsGo` applies. -/
 private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool := do
   match ← mKind s with
   | "RevertStatement" => pure true
@@ -5525,8 +5720,7 @@ private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool :
       let fn := field? expr "functionName" |>.getD Json.null
       pure (optStr fn "nodeType" == some "YulIdentifier" && optStr fn "name" == some "revert")
   | "Block" | "UncheckedBlock" =>
-      let stmts ← mArr (← mField s "statements")
-      stmts.anyM (stmtAlwaysReverts visited)
+      blockAlwaysRevertsFrom (stmtAlwaysReverts visited) (← mArr (← mField s "statements")) 0
   | "IfStatement" =>
       let yes ← stmtAlwaysReverts visited (← mField s "trueBody")
       let no ← match field? s "falseBody" with
@@ -11519,6 +11713,13 @@ private def isTerminalReturnYulAssign (stmts : Array Json) (retName : String) : 
           optStr v "name" == some retName && yulIdentifierUses retName rhs == 0
       | _ => true
   | _ => false
+
+/-- Where a low-level call binds its two results: a declaration introduces fresh
+`bool` / `bytes memory` locals, an assignment rebinds locals the enclosing
+`(success, returndata) = ...` statement already names. -/
+private inductive CallResultBinding where
+  | declare
+  | assign
 
 set_option maxHeartbeats 2800000 in
 mutual
@@ -18391,12 +18592,35 @@ private partial def lowerExtCodeCopy (code : Json) : M EncodedBytes := do
              .letVar length (.mload (.localVar array))],
            pointer := .localVar data, size := .localVar length }
 
+/-- solc's `extract_returndata`, written into the `pointer` / `size` bindings: empty return
+data is the zero-length array at `0x60` (data at `0x80`); otherwise a fresh array of
+`roundUp(returndatasize())` bytes is allocated at the free pointer (`Panic(0x41)` past 64
+bits), its length word stored and the bytes copied after it. `declare` introduces the two
+bindings, `assign` writes ones a `bytes memory` local already has. -/
+private partial def extractReturndataInto (mode : CallResultBinding) (pointer size : String) :
+    M (Array Stmt) := do
+  let bindValue : String → Expr → Stmt := fun name value =>
+    match mode with
+    | .declare => .letVar name value
+    | .assign => .assignVar name value
+  let array ← fresh
+  let finish ← fresh
+  let allocate := AbiEncoding.reserve array finish
+    (.add (.literal 32) (.mul (.div (.add (.localVar size) (.literal 31)) (.literal 32))
+      (.literal 32)))
+  return #[
+    bindValue size .returndataSize,
+    bindValue pointer (.literal 0x80),
+    .ite (.eq (.localVar size) (.literal 0)) [] (allocate ++ [
+      .mstore (.localVar array) (.localVar size),
+      .assignVar pointer (.add (.localVar array) (.literal 32)),
+      .returndataCopy (.localVar pointer) (.literal 0) (.localVar size)])]
+
 /-- Bind the complete return data of the last call as the `bytes memory` local `d`, as
-solc's `extract_returndata`: empty return data is the zero-length array at `0x60` (data
-at `0x80`); otherwise a fresh array of `returndatasize()` bytes is allocated at the free
-pointer (`Panic(0x41)` past 64 bits), its length word stored and the bytes copied after
-it. The local is registered as a byte buffer (`d.length`, `add(d, 0x20)` / `mload(d)` in
-assembly, ABI encoding and forwarding); reassigning it is rejected. -/
+solc's `extract_returndata` does (`extractReturndataInto`). The local is registered as a
+byte buffer (`d.length`, `add(d, 0x20)` / `mload(d)` in assembly, ABI encoding and
+forwarding); reassigning it is rejected, so a local bound by a declaration is bound by no
+later assignment. -/
 private partial def bindReturndataLocal (d : Json) : M (Array Stmt) := do
   unless (← mType d) == "bytes" && optStr d "storageLocation" == some "memory" do
     failAt d "call return data must be bound to a bytes memory local"
@@ -18406,11 +18630,6 @@ private partial def bindReturndataLocal (d : Json) : M (Array Stmt) := do
     failAt d "reassigned call return data locals are outside this slice"
   let size ← fresh
   let pointer ← freshFor name
-  let array ← fresh
-  let finish ← fresh
-  let allocate := AbiEncoding.reserve array finish
-    (.add (.literal 32) (.mul (.div (.add (.localVar size) (.literal 31)) (.literal 32))
-      (.literal 32)))
   modify fun e =>
     { e with byteBuffers := e.byteBuffers.insert id
                { hasHeader := true, pre := #[], pointer := .localVar pointer, size := .localVar size },
@@ -18421,13 +18640,7 @@ private partial def bindReturndataLocal (d : Json) : M (Array Stmt) := do
              yulNames := e.yulNames.erase name,
              yulMemoryArrays := e.yulMemoryArrays.erase name,
              yulMemoryStructs := e.yulMemoryStructs.insert name id }
-  return #[
-    .letVar size .returndataSize,
-    .letVar pointer (.literal 0x80),
-    .ite (.eq (.localVar size) (.literal 0)) [] (allocate ++ [
-      .mstore (.localVar array) (.localVar size),
-      .assignVar pointer (.add (.localVar array) (.literal 32)),
-      .returndataCopy (.localVar pointer) (.literal 0) (.localVar size)])]
+  return ← extractReturndataInto .declare pointer size
 
 /-- Bind the `string memory` parameter `d` of a `catch Error(string memory d)` clause to the
 string solc's `try_decode_error_message` returns at `message`: the length word there and the
@@ -18473,6 +18686,70 @@ private partial def bindScalarLocal (d : Json) (value : Expr) : M (Array Stmt) :
              zeroInitLocals := e.zeroInitLocals.filter (· != id) }
   return #[.letVar binding value]
 
+/-- Bind a low-level call's success bit to the target local `d`: a declaration introduces
+the `bool` local (`bindScalarLocal`), an assignment rebinds one the enclosing
+`(success, returndata) = ...` statement already names, which must be a declared writable
+`bool` local. -/
+private partial def bindCallSuccess (mode : CallResultBinding) (d : Json) (value : Expr) :
+    M (Array Stmt) :=
+  match mode with
+  | .declare => bindScalarLocal d value
+  | .assign => do
+      let ty ← mType d
+      unless ty == "bool" do
+        failAt d s!"low-level call success must be assigned to a bool local, found {ty}"
+      let id ← refInt d
+      unless id ≥ 0 do
+        failAt d "low-level call success must be assigned to a bool local declared earlier"
+      let some binding := (← get).writableLocals.find? id.toNat
+        | failAt d "low-level call success must be assigned to a bool local declared earlier"
+      pure #[.assignVar binding value]
+
+/-- The `pointer` / `size` bindings of a `bytes memory` local declared earlier, which an
+assignment rebinds: it must be a rebindable byte buffer (`nonLiteralByteLocals`) whose two
+bindings are plain locals. A literal-initialised buffer (`= ""`, `= hex"..."`) keeps its
+data outside the model's allocations and is not assignable, and neither is a buffer whose
+bindings are not locals. -/
+private partial def rebindableByteLocal (d : Json) : M (String × String) := do
+  let ty ← mType d
+  unless ty == "bytes" || ty == "bytes memory" do
+    failAt d s!"call return data must be assigned to a bytes memory local, found {ty}"
+  let id ← refInt d
+  unless id ≥ 0 do
+    failAt d "call return data must be assigned to a bytes memory local declared earlier"
+  unless (← get).nonLiteralByteLocals.contains id.toNat do
+    failAt d "call return data must be assigned to a non-literal bytes memory local"
+  let some buf := (← get).byteBuffers.find? id.toNat
+    | failAt d "call return data must be assigned to a bytes memory local declared earlier"
+  let (.localVar pointer, .localVar size) := (buf.pointer, buf.size)
+    | failAt d "call return data must be assigned to a rebindable bytes memory local"
+  return (pointer, size)
+
+/-- Rebind a `bytes memory` local declared earlier to the buffer a low-level call
+materialized, as `data = <buffer>` does: both of the local's bindings are assigned. -/
+private partial def rebindCallBuffer (d : Json) (pointer size : Expr) : M (Array Stmt) := do
+  let (pointerBinding, sizeBinding) ← rebindableByteLocal d
+  modify fun e => { e with encodingMemory := true }
+  return #[.assignVar pointerBinding pointer, .assignVar sizeBinding size]
+
+/-- Bind a low-level call's return data into the target local `d`: a declaration
+materializes solc's `extract_returndata` into a fresh buffer (`bindReturndataLocal`), an
+assignment rebinds a `bytes memory` local declared earlier (`extractReturndataInto` over
+its two bindings). -/
+private partial def bindCallReturndata (mode : CallResultBinding) (d : Json) : M (Array Stmt) :=
+  match mode with
+  | .declare => bindReturndataLocal d
+  | .assign => do
+      let (pointer, size) ← rebindableByteLocal d
+      -- `extract_returndata` leaves the tail of the last word unzeroed and points an empty
+      -- answer at `0x60`, so an inline-assembly word load over the buffer is rejected
+      -- (`checkYulByteWordLoads`), exactly as for a declaration-bound buffer.
+      modify fun e =>
+        { e with encodingMemory := true,
+                 unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains pointer then
+                   e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push pointer }
+      extractReturndataInto .assign pointer size
+
 /-- `(bool success, bytes memory returndata) = target.call{value: v}(data);`, either
 component possibly omitted. solc 0.8.34 evaluates the receiver, the value and then the
 `bytes` argument; sends `data` as the complete calldata with
@@ -18483,7 +18760,8 @@ return data (`bindReturndataLocal`). Nothing reverts by itself: the caller decid
 failure means (`if (!success) revert ...`, `require(success)`, returndata forwarding).
 Only the `value` option is admitted; `gas` (whose stipend semantics are not modeled) and
 effectful operands reject. -/
-private partial def lowerValueCallDeclaration (s init member : Json) : M (Array Stmt) := do
+private partial def lowerValueCallInto (s : Json) (results : Array Json)
+    (mode : CallResultBinding) (init member : Json) : M (Array Stmt) := do
   let callee ← mField init "expression"
   let names ← mArr (← mField callee "names")
   let options ← mArr (← mField callee "options")
@@ -18492,11 +18770,10 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
   let valueNode := options[0]!
   let args ← mArr (← mField init "arguments")
   let #[dataNode] := args | failAt init "low-level call takes exactly one bytes argument"
-  let declarations ← mArr (← mField s "declarations")
-  unless declarations.size == 2 do
+  unless results.size == 2 do
     failAt s "low-level call must be destructured as (bool success, bytes memory returndata)"
-  let success := declarations[0]!
-  let data := declarations[1]!
+  let success := results[0]!
+  let data := results[1]!
   unless success.isNull do
     unless (← mType success) == "bool" do
       failAt success "low-level call success must be bound to a bool local"
@@ -18516,10 +18793,16 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     (.ecm (Compiler.ECM.YulMemoryValueCall.module result)
       [target.expr, value.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
   unless data.isNull do
-    out := out ++ (← bindReturndataLocal data)
+    out := out ++ (← bindCallReturndata mode data)
   unless success.isNull do
-    out := out ++ (← bindScalarLocal success (.localVar result))
+    out := out ++ (← bindCallSuccess mode success (.localVar result))
   return out
+
+/-- `(bool success, bytes memory returndata) = target.call{value: v}(data);` as a
+declaration, over the statement's `declarations` (`lowerValueCallInto`). -/
+private partial def lowerValueCallDeclaration (s init member : Json) : M (Array Stmt) := do
+  let declarations ← mArr (← mField s "declarations")
+  lowerValueCallInto s declarations .declare init member
 
 /-- The `abi.encodeCall(f, (args...))` payload of the Solady/OpenZeppelin optional-bool
 low-level call: the callee's `functionSelector`, the callee's parameters, and the encoded
@@ -18601,8 +18884,8 @@ private partial def lowerOptionalBoolCallSequence? (s init member : Json)
     if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then return none
   let base ← mField member "expression"
   for operand in #[base] ++ components do
-    if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then
-      return none
+    if statefulCallIn operand (← get) || assignmentIn operand ||
+        memoryWriteIn operand (← get) then return none
   -- solc evaluates the receiver, then the encoded arguments in source order.
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
@@ -18631,15 +18914,15 @@ materializes the complete return (or revert) data as solc's `extract_returndata`
 local and the caller decides what a failure means, so a 2-statement forwarding and
 optional-bool validation that follow, and every other use of either local, lower as
 ordinary statements. Effectful operands reject (evaluation order). -/
-private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Array Stmt) := do
+private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
+    (mode : CallResultBinding) (init member : Json) : M (Array Stmt) := do
   let args ← mArr (← mField init "arguments")
   unless args.size == 1 do failAt init "low-level call takes exactly one bytes argument"
   let dataNode := args[0]!
-  let declarations ← mArr (← mField s "declarations")
-  unless declarations.size == 2 do
+  unless results.size == 2 do
     failAt s "low-level call must be destructured as (bool success, bytes memory returndata)"
-  let success := declarations[0]!
-  let data := declarations[1]!
+  let success := results[0]!
+  let data := results[1]!
   unless success.isNull do
     unless (← mType success) == "bool" do
       failAt success "low-level call success must be bound to a bool local"
@@ -18659,10 +18942,16 @@ private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Ar
     (.ecm (Compiler.ECM.YulMemoryCall.module false result)
       [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
   unless data.isNull do
-    out := out ++ (← bindReturndataLocal data)
+    out := out ++ (← bindCallReturndata mode data)
   unless success.isNull do
-    out := out ++ (← bindScalarLocal success (.localVar result))
+    out := out ++ (← bindCallSuccess mode success (.localVar result))
   return out
+
+/-- `(bool success, bytes memory returndata) = target.call(data);` as a declaration, over the
+statement's `declarations` (`lowerValueFreeCallInto`). -/
+private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Array Stmt) := do
+  let declarations ← mArr (← mField s "declarations")
+  lowerValueFreeCallInto s declarations .declare init member
 
 /-- A low-level `<address>.call` declaration: the value-carrying form
 (`lowerValueCallDeclaration`) when the callee is a `FunctionCallOptions` node, else the
@@ -18801,6 +19090,142 @@ private partial def lowerLowLevelStaticcall (call member : Json) :
       .assignVar data (.add (.localVar header) (.literal 32)),
       .returndataCopy (.localVar data) (.literal 0) (.localVar size)])]
   return (pre, success, data, size)
+
+/-- Bind the two components of a low-level `staticcall` (`lowerLowLevelStaticcall` emits the
+call and materializes solc's `extract_returndata` into fresh bindings): a declaration
+introduces `bool` and `bytes memory` locals, an assignment rebinds locals the
+`(success, returndata) = ...` statement already names. -/
+private partial def lowerStaticcallInto (s : Json) (results : Array Json)
+    (mode : CallResultBinding) (call member : Json) : M (Array Stmt) := do
+  unless results.size == 2 do
+    failAt s "low-level staticcall declares (bool success, bytes memory returndata)"
+  let (callPre, success, data, size) ← lowerLowLevelStaticcall call member
+  let mut out := callPre
+  if let some d := results[0]? then
+    unless d.isNull do
+      unless (← mType d) == "bool" &&
+          (optStr d "storageLocation" |>.getD "default") == "default" do
+        failAt d "low-level staticcall success must be a bool local"
+      out := out ++ (← bindCallSuccess mode d (.localVar success))
+  if let some d := results[1]? then
+    unless d.isNull do
+      let dTy ← mType d
+      unless dTy == "bytes memory" || dTy == "bytes" do
+        failAt d s!"low-level staticcall return data must be a bytes memory local, found {dTy}"
+      match mode with
+      | .declare => do
+          unless optStr d "storageLocation" == some "memory" do
+            failAt d "low-level staticcall return data must be a bytes memory local"
+          let name ← mStr (← mField d "name")
+          let id ← mNat (← mField d "id")
+          if (← get).bodyAssigned.contains id then
+            failAt d "reassigned low-level staticcall return data is outside this slice"
+          let retained : EncodedBytes :=
+            { hasHeader := true, pre := #[], pointer := .localVar data, size := .localVar size }
+          modify fun e =>
+            { e with byteBuffers := e.byteBuffers.insert id retained,
+                     nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then
+                       e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
+                     yulNames := e.yulNames.erase name,
+                     yulMemoryArrays := e.yulMemoryArrays.erase name,
+                     yulMemoryStructs := e.yulMemoryStructs.insert name id }
+      | .assign => do
+          out := out ++ (← rebindCallBuffer d (.localVar data) (.localVar size))
+  return out
+
+/-- `address(this).delegatecall(payload)` with its results bound into the two slots
+`results`: the raw return data is copied into a fresh zeroed buffer (no length word, as the
+declaration path models it) and a declaration registers it while an assignment rebinds the
+`bytes memory` local's pair to it. -/
+private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
+    (mode : CallResultBinding) (payload : Json) : M (Array Stmt) := do
+  unless results.size == 2 do
+    failAt s "self-delegatecall must bind (bool success, bytes memory returndata)"
+  let successDecl := results[0]!
+  let dataDecl := results[1]!
+  if !successDecl.isNull then
+    unless (← mType successDecl) == "bool" &&
+        (optStr successDecl "storageLocation" |>.getD "default") == "default" do
+      failAt successDecl "self-delegatecall status binding must be a bool local"
+  if !dataDecl.isNull then
+    let dTy ← mType dataDecl
+    unless dTy == "bytes" || dTy == "bytes memory" do
+      failAt dataDecl s!"self-delegatecall returndata binding must be a bytes memory local, found {dTy}"
+  let retBinding ← fresh
+  let payloadBuf ← lowerEncodedBytes payload (encodeOnly := true)
+  let mut out := payloadBuf.pre.push
+    (.ecm (Compiler.ECM.YulMemoryDelegateCall.module retBinding)
+      [.contractAddress, payloadBuf.pointer, payloadBuf.size, .literal 0, .literal 0])
+  unless successDecl.isNull do
+    out := out ++ (← bindCallSuccess mode successDecl (.localVar retBinding))
+  unless dataDecl.isNull do
+    let retLen ← fresh
+    let retFinish ← fresh
+    let clearIdx ← fresh
+    modify fun e => { e with encodingMemory := true }
+    match mode with
+    | .declare => do
+        unless optStr dataDecl "storageLocation" == some "memory" do
+          failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
+        let dName ← mStr (← mField dataDecl "name")
+        let dId ← mNat (← mField dataDecl "id")
+        if (← get).bodyAssigned.contains dId then
+          failAt dataDecl "reassigned self-delegatecall return data is outside this slice"
+        let retPtr ← freshFor dName
+        out := out.push (.letVar retLen .returndataSize)
+        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
+        out := out.push (.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen))
+        let retained : EncodedBytes :=
+          { pre := #[], pointer := .localVar retPtr, size := .localVar retLen }
+        modify fun e =>
+          { e with byteBuffers := e.byteBuffers.insert dId retained,
+                   unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
+                   nonLiteralByteLocals := if e.nonLiteralByteLocals.contains dId then
+                     e.nonLiteralByteLocals else e.nonLiteralByteLocals.push dId,
+                   yulNames := e.yulNames.erase dName,
+                   yulMemoryArrays := e.yulMemoryArrays.erase dName,
+                   yulMemoryStructs := e.yulMemoryStructs.insert dName dId }
+    | .assign => do
+        let retPtr ← fresh
+        let (pointerBinding, sizeBinding) ← rebindableByteLocal dataDecl
+        out := out.push (.letVar retLen .returndataSize)
+        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
+        out := out ++ #[.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen),
+                         .assignVar pointerBinding (.localVar retPtr),
+                         .assignVar sizeBinding (.localVar retLen)]
+        modify fun e =>
+          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr }
+  return out
+
+/-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
+declared earlier, for the four admitted call forms: value-free `target.call(payload)`,
+value-carrying `target.call{value: v}(payload)`, `target.staticcall(payload)` and
+`address(this).delegatecall(payload)`. Either component may be omitted; a named component
+must be a declared writable `bool` / `bytes memory` local. `none` when the statement is not
+one of these shapes, so every other tuple assignment keeps its own path. -/
+private partial def lowerLowLevelCallAssignment? (s : Json) : M (Option (Array Stmt)) := do
+  let expression ← mField s "expression"
+  unless optStr expression "nodeType" == some "Assignment" &&
+      optStr expression "operator" == some "=" do
+    return none
+  let target ← mField expression "leftHandSide"
+  unless optStr target "nodeType" == some "TupleExpression" do return none
+  if ← mBool (← mField target "isInlineArray") then return none
+  let components ← mArr (← mField target "components")
+  unless components.size == 2 && components.any (!·.isNull) do return none
+  let rhs := unparenJson (← mField expression "rightHandSide")
+  unless (← mKind rhs) == "FunctionCall" && optStr rhs "kind" == some "functionCall" do
+    return none
+  if let some member ← lowLevelCallMember? rhs then
+    let callee ← mField rhs "expression"
+    if (← mKind callee) == "FunctionCallOptions" then
+      return some (← lowerValueCallInto s components .assign rhs member)
+    return some (← lowerValueFreeCallInto s components .assign rhs member)
+  if let some member ← lowLevelStaticcallMember? rhs then
+    return some (← lowerStaticcallInto s components .assign rhs member)
+  if let some payload ← selfDelegateCallArg? rhs then
+    return some (← lowerSelfDelegatecallInto s components .assign payload)
+  return none
 
 private partial def lowerCall (j : Json) : M Val := do
   let names ← mArr (← mField j "names")
@@ -24618,6 +25043,11 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
         restoreScopeEnd s
         lowerHelperFrom rest retName inTail
     | "VariableDeclarationStatement" =>
+        -- A low-level call declaration binds its whole statement sequence here too, as it
+        -- does in a void helper and in a root body.
+        if let some (callStmts, consumed) ← lowerLowLevelCallSequence? s rest then
+          let (tail, result) ← lowerHelperFrom (rest.drop consumed) retName inTail
+          return (callStmts ++ tail, result)
         let pre ← lowerLocal s
         let (tail, result) ← lowerHelperFrom rest retName inTail
         pure (pre ++ tail, result)
@@ -26748,6 +27178,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     modify fun e => { e with zeroInitLocals := e.zeroInitLocals.filter (!assignedHere.contains ·) }
   let expression ← mField statement "expression"
   let kind ← mKind expression
+  if kind == "Assignment" then
+    if let some stmts ← lowerLowLevelCallAssignment? statement then return stmts
   if kind == "FunctionCall" && optStr expression "kind" == some "functionCall" then
     let callee ← mField expression "expression"
     -- Builtin require keeps its overload set in solc's AST; its existing
@@ -29386,48 +29818,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     if init.isNull then failAt s "tuple variable declaration requires an initializer"
     let initCall := unparenJson init
     if let some member ← lowLevelStaticcallMember? initCall then
-      unless decls.size == 2 do
-        failAt s "low-level staticcall declares (bool success, bytes memory returndata)"
-      let (callPre, success, data, size) ← lowerLowLevelStaticcall initCall member
-      let mut out := callPre
-      if let some d := decls[0]? then
-        unless d.isNull do
-          let name ← mStr (← mField d "name")
-          let id ← mNat (← mField d "id")
-          let dLoc := optStr d "storageLocation" |>.getD "default"
-          unless (← mType d) == "bool" && dLoc == "default" do
-            failAt d "low-level staticcall success must be a bool local"
-          let binding ← freshFor name
-          let expr := Expr.localVar binding
-          out := out.push (.letVar binding (.localVar success))
-          modify fun e =>
-            { e with values := e.values.insert id expr,
-                     scalarTy := e.scalarTy.insert id .bool,
-                     yulNames := e.yulNames.insert name expr,
-                     yulMemoryArrays := e.yulMemoryArrays.erase name,
-                     yulMemoryStructs := e.yulMemoryStructs.erase name,
-                     writableLocals := e.writableLocals.insert id binding,
-                     zeroInitLocals := e.zeroInitLocals.filter (· != id) }
-      if let some d := decls[1]? then
-        unless d.isNull do
-          let name ← mStr (← mField d "name")
-          let id ← mNat (← mField d "id")
-          let dTy ← mType d
-          unless (optStr d "storageLocation" |>.getD "default") == "memory" &&
-              (dTy == "bytes" || dTy == "bytes memory") do
-            failAt d "low-level staticcall return data must be a bytes memory local"
-          if (← get).bodyAssigned.contains id then
-            failAt d "reassigned low-level staticcall return data is outside this slice"
-          let retained : EncodedBytes :=
-            { hasHeader := true, pre := #[], pointer := .localVar data, size := .localVar size }
-          modify fun e =>
-            { e with byteBuffers := e.byteBuffers.insert id retained,
-                     nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then
-                       e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
-                     yulNames := e.yulNames.erase name,
-                     yulMemoryArrays := e.yulMemoryArrays.erase name,
-                     yulMemoryStructs := e.yulMemoryStructs.insert name id }
-      return out
+      return ← lowerStaticcallInto s decls .declare initCall member
     if ← isAbiDecodeCall init then
       let (decodePre, decoded) ← lowerAbiDecodeItems init
       unless decls.size == decoded.size do
@@ -29522,56 +29913,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                          yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return out
     if let some payload ← selfDelegateCallArg? init then
-      unless decls.size == 2 do
-        failAt s "self-delegatecall must bind (bool success, bytes memory returndata)"
-      let successDecl := decls[0]!
-      let dataDecl := decls[1]!
-      if !successDecl.isNull then
-        unless (← mType successDecl) == "bool" &&
-            (optStr successDecl "storageLocation" |>.getD "default") == "default" do
-          failAt successDecl "self-delegatecall status binding must be a bool local"
-      if !dataDecl.isNull then
-        unless (← mType dataDecl) == "bytes" &&
-            optStr dataDecl "storageLocation" == some "memory" do
-          failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
-      let payloadBuf ← lowerEncodedBytes payload (encodeOnly := true)
-      let successVar ← if successDecl.isNull then fresh else freshFor (← mStr (← mField successDecl "name"))
-      let mut out := payloadBuf.pre.push
-        (.ecm (Compiler.ECM.YulMemoryDelegateCall.module successVar)
-          [.contractAddress, payloadBuf.pointer, payloadBuf.size, .literal 0, .literal 0])
-      if !successDecl.isNull then
-        let sName ← mStr (← mField successDecl "name")
-        let sId ← mNat (← mField successDecl "id")
-        let expr := Expr.localVar successVar
-        modify fun e =>
-          { e with values := e.values.insert sId expr,
-                   scalarTy := e.scalarTy.insert sId .bool,
-                   yulNames := e.yulNames.insert sName expr,
-                   yulMemoryArrays := e.yulMemoryArrays.erase sName,
-                   yulMemoryStructs := e.yulMemoryStructs.erase sName,
-                   writableLocals := e.writableLocals.insert sId successVar,
-                   zeroInitLocals := e.zeroInitLocals.filter (· != sId) }
-      if !dataDecl.isNull then
-        let dName ← mStr (← mField dataDecl "name")
-        let dId ← mNat (← mField dataDecl "id")
-        let retLen ← fresh
-        let retPtr ← freshFor dName
-        let retFinish ← fresh
-        let clearIdx ← fresh
-        modify fun e => { e with encodingMemory := true }
-        out := out.push (.letVar retLen .returndataSize)
-        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
-        out := out.push (.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen))
-        let retained : EncodedBytes :=
-          { pre := #[], pointer := .localVar retPtr, size := .localVar retLen }
-        modify fun e =>
-          { e with byteBuffers := e.byteBuffers.insert dId retained,
-                   unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
-                   nonLiteralByteLocals := if e.nonLiteralByteLocals.contains dId then e.nonLiteralByteLocals else e.nonLiteralByteLocals.push dId,
-                   yulNames := e.yulNames.erase dName,
-                   yulMemoryArrays := e.yulMemoryArrays.erase dName,
-                   yulMemoryStructs := e.yulMemoryStructs.insert dName dId }
-      return out
+      return ← lowerSelfDelegatecallInto s decls .declare payload
     let mut expectedTypes : Array (Option String) := #[]
     for d in decls do
       if d.isNull then
@@ -31657,11 +31999,36 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
           let savedAsmYul := env.yulNames
           let extPre ← bindYulExternalConstants s
           let mut handledScratchReturn := false
-          if stmtIsTail && env.rootPost.isEmpty && env.rootReturnTypes.size == 1 &&
+          if stmtIsTail && env.rootPost.isEmpty then
+            let block ← mArr (← mField (← mField s "AST") "statements")
+            -- Speculative matching must not consume a fresh identifier on the ordinary path.
+            let before ← get
+            let result ← fresh
+            let window? : Option (Array Stmt) ←
+              if let some (dst, targetNode) := wholeCopyDelegate? block then do
+                pure (some (← lowerWholeCopyDelegate dst targetNode result))
+              else pure (terminalInputWindow? block result)
+            if let some window := window? then
+              modify fun e =>
+                { e with
+                  yulNames := savedAsmYul
+                  encodingMemory := true
+                  firstInlineAssembly := e.firstInlineAssembly <|> some (s, e.currentFile, e.stack) }
+              out := out ++ extPre ++ window
+              returned := true
+              handledScratchReturn := true
+            else set before
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty && env.rootReturnTypes.size == 1 &&
               ["bytes32", "uint256", "uint", "int256", "int"].contains env.rootReturnTypes[0]! then
             if let some scratchStmts ← lowerTailScratchReturnAssembly? s then
               modify fun e => { e with yulNames := savedAsmYul }
               out := out ++ extPre ++ scratchStmts
+              returned := true
+              handledScratchReturn := true
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty then
+            if let some sliceStmts ← lowerTailScratchSliceReturnAssembly? s then
+              modify fun e => { e with yulNames := savedAsmYul }
+              out := out ++ extPre ++ sliceStmts
               returned := true
               handledScratchReturn := true
           if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty &&
@@ -32581,7 +32948,11 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     return ← lowerPublicVarGetter fn
   let rootId ← mNat (← mField fn "id")
   modify fun e => { e with stack := [rootId] }
-  if optStr fn "stateMutability" == some "payable" && (← get).stateVars.isEmpty then
+  -- A payable `fallback()` is admitted as a root: `msg.value` is modeled (`Expr.msgValue`) and
+  -- the flag travels into `FunctionSpec.isPayable`. The value transfer itself (the balance
+  -- movement into the account) is not modeled by this slice.
+  if optStr fn "stateMutability" == some "payable" && (← get).stateVars.isEmpty &&
+      optStr fn "kind" != some "fallback" then
     failAt fn "payable entry points require value-transfer semantics and are unsupported"
   let srcParams ← bindRoot fn
   let implemented := (field? fn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
@@ -33491,6 +33862,15 @@ private structure RootCandidate where
   implemented : Bool
   deriving Inhabited
 
+/-- Whether the linearized contract declares `receive()`. Empty calldata then routes to it on the
+EVM, so a `fallback()` root would be a different dispatch surface. -/
+private def hasEffectiveReceive (env : Env) : Bool :=
+  env.linearizedBases.any fun cid =>
+    (env.contractFuns.find? cid |>.getD #[]).any fun id =>
+      match env.funs.find? id with
+      | some fn => optStr fn "kind" == some "receive"
+      | none => false
+
 private def candidateFromFunction (env : Env) (id : Nat) (fn : Json) : M RootCandidate := do
   let name ← mStr (← mField fn "name")
   let params ← mArr (← mField (← mField fn "parameters") "parameters")
@@ -33552,21 +33932,61 @@ located diagnostic. -/
 private def selectRootWithAbi (entry contract functionName : String) (written : Array String) :
     M (Nat × String × Json × Array String × Array String) := do
   let env ← get
+  -- `fallback` names a declaration kind, not a function name: the parameterless payable
+  -- `fallback()` has an empty name and no selector, so it is selected by `kind` and every
+  -- ordinary function named `fallback` is a different declaration that must not be confused
+  -- with it.
+  let fallbackRequest := functionName == "fallback"
   let mut effective : Array RootCandidate := #[]
   for cid in env.linearizedBases do
     for id in env.contractFuns.find? cid |>.getD #[] do
       let some fn := env.funs.find? id | continue
       if optStr fn "kind" == some "constructor" then continue
       let name ← mStr (← mField fn "name")
-      unless name == functionName do continue
+      if fallbackRequest then
+        unless optStr fn "kind" == some "fallback" && name == "" do continue
+      else
+        unless name == functionName do continue
+        -- `fallback` and `receive` are dispatch kinds, not ordinary names: an ordinary function
+        -- with either spelling would compile as a special entrypoint, so it fails closed here.
+        if Compiler.CompilationModel.isInteropEntrypointName name then
+          let rootFile := env.nodeFile.find? id |>.getD entry
+          modify fun e => { e with currentFile := rootFile }
+          failAt fn s!"a function named {name} is a dispatch kind, not an ordinary entrypoint"
       let cand ← candidateFromFunction env id fn
       effective := insertEffectiveCandidate env effective cand
-    for id in env.contractPublicVars.find? cid |>.getD #[] do
-      let some varDecl := env.stateVars.find? id | continue
-      let name ← mStr (← mField varDecl "name")
-      unless name == functionName do continue
-      let cand ← candidateFromPublicVar env id varDecl
-      effective := insertEffectiveCandidate env effective cand
+    unless fallbackRequest do
+      for id in env.contractPublicVars.find? cid |>.getD #[] do
+        let some varDecl := env.stateVars.find? id | continue
+        let name ← mStr (← mField varDecl "name")
+        unless name == functionName do continue
+        if Compiler.CompilationModel.isInteropEntrypointName name then
+          let rootFile := env.nodeFile.find? id |>.getD entry
+          modify fun e => { e with currentFile := rootFile }
+          failAt varDecl s!"a public variable named {name} is a dispatch kind, not a getter"
+        let cand ← candidateFromPublicVar env id varDecl
+        effective := insertEffectiveCandidate env effective cand
+  -- The shape checks run on the effective (C3-resolved) declaration, not on every base
+  -- declaration: an overridden base fallback must not reject before the derived one is chosen.
+  if fallbackRequest then
+    for cand in effective do
+      let fn := cand.fn
+      unless optStr fn "stateMutability" == some "payable" do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "fallback() must be payable for this dispatch path"
+      unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "only a parameterless fallback() is supported"
+      unless (← mArr (← mField (← mField fn "returnParameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "a fallback() with declared returns is outside this slice"
+      if hasEffectiveReceive env then
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt fn "a contract with receive() and fallback() is outside this slice"
   let described := effective.map fun cand =>
     s!"{functionName}({String.intercalate ", " cand.canonicalTys.toList})"
   if written == #["*"] then
@@ -33613,12 +34033,25 @@ private def discoverContractRoots (entry contract : String) :
           let id ← mNat (← mField node "id")
           let k := optStr node "kind" |>.getD ""
           if k == "constructor" then continue
+          if k == "fallback" then
+            -- The one non-`function` kind whole-contract discovery admits; its shape is checked
+            -- on the effective declaration after C3 deduplication, below.
+            let cand ← candidateFromFunction env id node
+            effective := insertEffectiveCandidate env effective cand
+            continue
           unless k == "function" do
             let rootFile := env.nodeFile.find? id |>.getD entry
             modify fun e => { e with currentFile := rootFile }
             failAt node s!"whole-contract import of {contract} does not support {k} entrypoints; list imported functions explicitly"
           let vis := optStr node "visibility" |>.getD ""
           unless vis == "external" || vis == "public" do continue
+          -- An ordinary function spelled `fallback` or `receive` is a dispatch kind in the model:
+          -- compiling it would silently produce a special entrypoint.
+          let fnName ← mStr (← mField node "name")
+          if Compiler.CompilationModel.isInteropEntrypointName fnName then
+            let rootFile := env.nodeFile.find? id |>.getD entry
+            modify fun e => { e with currentFile := rootFile }
+            failAt node s!"a function named {fnName} is a dispatch kind, not an ordinary entrypoint"
           let cand ← candidateFromFunction env id node
           effective := insertEffectiveCandidate env effective cand
       | "VariableDeclaration" =>
@@ -33626,18 +34059,46 @@ private def discoverContractRoots (entry contract : String) :
           let isPublic := optStr node "visibility" == some "public"
           unless isState && isPublic do continue
           let id ← mNat (← mField node "id")
+          let varName ← mStr (← mField node "name")
+          if Compiler.CompilationModel.isInteropEntrypointName varName then
+            let rootFile := env.nodeFile.find? id |>.getD entry
+            modify fun e => { e with currentFile := rootFile }
+            failAt node s!"a public variable named {varName} is a dispatch kind, not a getter"
           let cand ← candidateFromPublicVar env id node
           effective := insertEffectiveCandidate env effective cand
       | _ => pure ()
   if effective.isEmpty then
     throwError "contract {contract} has no external or public functions to import"
+  -- The fallback's shape is checked on the effective declaration, after C3 deduplication, so an
+  -- overridden base fallback cannot reject before the derived one is chosen.
+  for cand in effective do
+    if optStr cand.fn "kind" == some "fallback" then
+      unless optStr cand.fn "stateMutability" == some "payable" do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "fallback() must be payable for this dispatch path"
+      unless (← mArr (← mField (← mField cand.fn "parameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "only a parameterless fallback() is supported"
+      unless (← mArr (← mField (← mField cand.fn "returnParameters") "parameters")).isEmpty do
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "a fallback() with declared returns is outside this slice"
+      if hasEffectiveReceive env then
+        let rootFile := env.nodeFile.find? cand.id |>.getD entry
+        modify fun e => { e with currentFile := rootFile }
+        failAt cand.fn "a contract with receive() and fallback() is outside this slice"
   let mut out : Array (Nat × String × Json × Array String × Array String) := #[]
   for cand in effective do
     unless cand.implemented do
       let rootFile := env.nodeFile.find? cand.id |>.getD entry
       modify fun e => { e with currentFile := rootFile }
       failAt cand.fn s!"function {contract}.{cand.name} has no body"
-    out := out.push (cand.id, cand.name, cand.fn, cand.tys, cand.abiParamTys)
+    -- A `fallback` declaration has an empty source name; its root name is the dispatch kind.
+    let rootName :=
+      if optStr cand.fn "kind" == some "fallback" then "fallback" else cand.name
+    out := out.push (cand.id, rootName, cand.fn, cand.tys, cand.abiParamTys)
   pure out
 
 private structure CandidateFn where
@@ -33754,7 +34215,8 @@ def importSlice
       ("runs", profile.optimizerRuns.getD 200)]),
     ("outputSelection", Json.mkObj [("*", Json.mkObj [
       ("", Json.arr #[Json.str "ast"]),
-      ("*", Json.arr #[Json.str "storageLayout", Json.str "transientStorageLayout"])])]),
+      ("*", Json.arr #[Json.str "storageLayout", Json.str "transientStorageLayout",
+        Json.str "abi", Json.str "evm.methodIdentifiers"])])]),
     ("remappings", Json.arr (remaps.map fun p => Json.str s!"{p.1}={p.2}"))]
   let settings := Json.mkObj ((if release.supportsViaIR then
     baseSettings ++ [("viaIR", Json.bool profile.viaIR)]
@@ -34280,9 +34742,13 @@ def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
+      -- Only the admitted fallback carries payability; ordinary roots keep the previous
+      -- `isPayable := false` behaviour and their own value restrictions.
+      let isPayable := optStr fn "kind" == some "fallback" &&
+        optStr fn "stateMutability" == some "payable"
       let spec : FunctionSpec :=
         { name := functionName, params := modelParams.toList, returnType := none,
-          returns := returns.toList, isView, body := body.toList,
+          returns := returns.toList, isView, isPayable, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
           allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||
@@ -34500,6 +34966,75 @@ def importSlice
       Json.mkObj [("linkedLibrariesMatchSource", Json.bool true)]
     else Json.mkObj [])
   let digest := sha256Hex digestInput.compress.toUTF8
+  -- Certify the dispatch surface against solc's own ABI and method-ID map. Only a whole-contract
+  -- import of a complete surface can be certified; a partial/explicit import or a survey cannot
+  -- claim the contract's dispatch table, so raw dispatch refuses without this. Reading the pair
+  -- stays inside this branch: a partial import must not be rejected for a surface it never claims.
+  let certified : Option CertifiedDispatch ←
+    if roots.isEmpty && !profile.collectUnsupported then do
+      -- solc keys `evm.methodIdentifiers` by the canonical signature, tuple parameters included
+      -- (`rootWrite((uint256,uint256))`). That is the only spelling `functionSignature` can be
+      -- matched against; an ABI `type` string flattens a struct to `tuple` and cannot be
+      -- reassembled, so the ABI contributes the entry count, the fallback and `receive` only.
+      -- Both are required: a solc artifact that omits either must fail here, never certify an
+      -- empty surface by default.
+      let abi ← arr (← field chosen "abi")
+      let evm ← field chosen "evm"
+      let idsObj ← field evm "methodIdentifiers"
+      let ids ← match idsObj.getObj? with
+        | .ok entries => pure entries.toList
+        | .error _ => throwError s!"{contract}: solc method identifiers are not an object"
+      let mut methods : List (String × Nat) := []
+      for (signature, selector) in ids do
+        let some hex := selector.getStr?.toOption
+          | throwError s!"{contract}: solc method identifier for {signature} is not a string"
+        let some parsed := parseSelectorHex? hex
+          | throwError s!"{contract}: solc method identifier for {signature} is not four bytes"
+        methods := (signature, parsed) :: methods
+      let mut abiFunctions := 0
+      let mut fallbackPayable : Option Bool := none
+      let mut hasReceive := false
+      for entry in abi do
+        let kind := optStr entry "type" |>.getD "function"
+        if kind == "function" then
+          abiFunctions := abiFunctions + 1
+        else if kind == "fallback" then
+          fallbackPayable := some (optStr entry "stateMutability" == some "payable")
+        else if kind == "receive" then
+          hasReceive := true
+      if hasReceive then
+        throwError s!"{contract}: receive entrypoints are not modelled; the raw dispatch surface \
+          cannot be certified"
+      let modelOrdinary := model.functions.filter fun fn =>
+        !fn.isInternal && !isInteropEntrypointName fn.name && fn.name != "fallback"
+      let modelFallback := model.functions.find? fun fn =>
+        !fn.isInternal && fn.name == "fallback"
+      let rootSignatures := modelOrdinary.map fun fn => (fn.name, functionSignature fn)
+      -- Certify a bijection only: one ABI function, one method identifier and one ordinary model
+      -- entrypoint per entry, with distinct model names and selectors, each canonical signature
+      -- present verbatim. A projected or flattened struct parameter, an overloaded root or any
+      -- other lossy mapping fails this test; the import stays usable without a certificate and
+      -- raw dispatch keeps failing closed, instead of the whole import being rejected.
+      let bijective := abiFunctions == methods.length && methods.length == modelOrdinary.length &&
+        (rootSignatures.map (·.1)).eraseDups.length == rootSignatures.length &&
+        (rootSignatures.map (fun entry => (KeccakEngine.keccak256_selector entry.2).toNat)).eraseDups.length
+          == rootSignatures.length &&
+        rootSignatures.all (fun entry => methods.any (fun method => method.1 == entry.2))
+      if !bijective then
+        pure none
+      else do
+        let mut ordinary : List (String × Nat) := []
+        for (name, signature) in rootSignatures do
+          let computed := (KeccakEngine.keccak256_selector signature).toNat
+          let some (_, abiSelector) := methods.find? (fun method => method.1 == signature)
+            | throwError s!"{contract}: solc has no method {signature} for the certified surface"
+          unless abiSelector == computed do
+            throwError s!"{contract}: solc selector for {signature} differs from the model's"
+          ordinary := ordinary ++ [(name, computed)]
+        unless fallbackPayable == modelFallback.map (·.isPayable) do
+          throwError s!"{contract}: the ABI fallback's payability differs from the model's"
+        pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))
+    else pure none
   let report : ImportReport :=
     { importerVersion, solcLongVersion := release.longVersion, solcSha256 := solcSha, settingsJson := settings.compress,
       sourceDigest := digest, contract, roots := (resolvedRoots.map (fun r => r.2.2.1)).toList,
@@ -34520,7 +35055,7 @@ def importSlice
       storageKeys := env.referenced.toList.map fun name => (name, mappingKeyNames env name),
       opaqueMembers := opaqueMembers.toList, observesPanicPayload := true,
       inferredRemappings := usedInferred.toList.map fun r => s!"{r.name}={r.path}",
-      remappingScan }
+      remappingScan, certifiedDispatch := certified }
   pure (model, report)
 
 /-- `solidity_profile osaka466 where evmVersion := "osaka" …` defines a named

@@ -184,6 +184,19 @@ partial def quoteStmt : Stmt → m Term
           unless module == Compiler.ECM.SolidityReturnMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityReturnMemory.module $quotedArgs)
+      | some .returnRawMemory =>
+          unless module == Compiler.ECM.SolidityReturnRawMemory.module do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityReturnRawMemory.module $quotedArgs)
+      | some .rawCalldataCopy =>
+          unless module == Compiler.ECM.RawCalldataCopy.module do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.RawCalldataCopy.module $quotedArgs)
+      | some (.paddedCalldataInput sizeVar) =>
+          unless module == Compiler.ECM.PaddedCalldataInput.module sizeVar do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm
+            (Compiler.ECM.PaddedCalldataInput.module $(quote sizeVar)) $quotedArgs)
       | some .revertMemory =>
           unless module == Compiler.ECM.SolidityRevertMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
@@ -320,6 +333,7 @@ def quoteFunction (f : FunctionSpec) : m Term := do
          proofStatus := $status } : Compiler.CompilationModel.LocalObligation))
   `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
        returns := $(← list (← f.returns.mapM quoteParamType)), isView := $(quote f.isView),
+       isPayable := $(quote f.isPayable),
        allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
        reentrancyTrusted := $(quote f.reentrancyTrusted),
        reentrancyAdversarial := $(quote f.reentrancyAdversarial),
@@ -368,6 +382,17 @@ def quoteReport (r : ImportReport) : m Term := do
          headWord := $(quote p.headWord), modelParam := $(quote p.modelParam),
          ignoredMembers := $(← strings p.ignoredMembers) } :
         Compiler.CompilationModel.SolidityImport.ParamProjection))
+  let cert (c : CertifiedDispatch) : m Term := do
+    let pairs ← c.ordinary.mapM fun (name, selector) =>
+      `(Prod.mk $(quote name) $(quote selector))
+    let pay ← match c.fallbackPayable with
+      | some p => `(some $(quote p))
+      | none => `(none)
+    `(({ ordinary := $(← list pairs), fallbackPayable := $pay } :
+        Compiler.CompilationModel.SolidityImport.CertifiedDispatch))
+  let certified ← match r.certifiedDispatch with
+    | some c => `(some $(← cert c))
+    | none => `(none)
   let opq (o : OpaqueMember) : m Term := do
     `(({ field := $(quote o.field), name := $(quote o.name), solcType := $(quote o.solcType),
          wordOffset := $(quote o.wordOffset), byteOffset := $(quote o.byteOffset) } :
@@ -409,7 +434,7 @@ def quoteReport (r : ImportReport) : m Term := do
        opaqueMembers := $(← list (← r.opaqueMembers.mapM opq)),
        observesPanicPayload := $(quote r.observesPanicPayload),
        inferredRemappings := $(← strings r.inferredRemappings),
-       remappingScan := $(quote r.remappingScan) } :
+       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified } :
       Compiler.CompilationModel.SolidityImport.ImportReport))
 
 end Compiler.CompilationModel.SolidityImport

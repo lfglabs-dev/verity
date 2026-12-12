@@ -665,6 +665,7 @@ mutual
         ({ st with unreachable := true }, #[])
     | .ecm mod _ =>
         if mod == Compiler.ECM.SolidityReturnMemory.module ||
+            mod == Compiler.ECM.SolidityReturnRawMemory.module ||
             mod == Compiler.ECM.SolidityRevertMemory.module then
           ({ st with unreachable := true }, #[])
         else

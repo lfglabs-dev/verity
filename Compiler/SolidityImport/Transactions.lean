@@ -38,9 +38,14 @@ def finishFrame (initial : Verity.ContractState) : StmtOutcome → Except String
   | .continue _ => .error "Denote frame fell through without an explicit return"
   | .stop final =>
       if final.observedStop then .ok ⟨true, [], final.world⟩ else
-      match final.observedReturnWords with
-      | none => .error "Denote frame stopped without an explicit return observation"
-      | some words => .ok ⟨true, words.flatMap wordBytes, final.world⟩
+      -- A byte-level return carries the exact bytes, whatever their length; the word
+      -- projection below is the older ABI path and is only consulted when no byte return ran.
+      match final.observedReturnBytes with
+      | some bytes => .ok ⟨true, bytes, final.world⟩
+      | none =>
+        match final.observedReturnWords with
+        | none => .error "Denote frame stopped without an explicit return observation"
+        | some words => .ok ⟨true, words.flatMap wordBytes, final.world⟩
   | .return value final => .ok ⟨true, wordBytes value, final.world⟩
   | .revert => .error "Denote failure has no exact revert payload"
   | .revertWithData bytes => .ok ⟨false, bytes, initial⟩

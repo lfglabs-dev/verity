@@ -28,11 +28,22 @@ namespace Compiler.CompilationModel.SolidityImport
 
 open Compiler.CompilationModel
 
-/-- The closed self-dispatch `address(this).delegatecall(...)` transport emitted by the importer. -/
+/-- The closed `delegatecall(gas(), target, ...)` transport emitted by the importer. The target is
+not part of the module's identity, so this says nothing about *which* account is delegated to. -/
 def isClosedSelfDelegateCall (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some (.yulMemoryDelegateCall resultVar) => mod == Compiler.ECM.YulMemoryDelegateCall.module resultVar
   | _ => false
+
+/-- The closed self-dispatch `address(this).delegatecall(...)` transport: the module above with
+`address(this)` as its target. The self-only CEI and `multicall`-loop exceptions may use this
+predicate and must not use `isClosedSelfDelegateCall` alone, or an arbitrary-target delegate
+would be treated as a self-call. -/
+def isClosedSelfDelegateCallTo (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) : Bool :=
+  isClosedSelfDelegateCall mod &&
+    (match args with
+     | .contractAddress :: _ => true
+     | _ => false)
 
 /-- Closed value-free low-level `CALL` transports emitted by the importer (excludes
 value-bearing `YulMemoryValueCall` and `YulMemoryDelegateCall`, which stay trailing-only). -/
@@ -89,13 +100,24 @@ def isClosedExtCodeCopy (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | some (.extCodeCopy resultVar) => mod == Compiler.ECM.SolidityExtCodeCopy.module resultVar
   | _ => false
 
-/-- The closed memory `return` transport emitted by the importer. -/
+/-- The closed memory `return` transports emitted by the importer: the ABI word return and the
+byte-exact raw slice return. Both end the frame without handing control to another account. -/
 def isClosedReturnMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some .returnMemory => mod == Compiler.ECM.SolidityReturnMemory.module
+  | some .returnRawMemory => mod == Compiler.ECM.SolidityReturnRawMemory.module
   | _ => false
 
 abbrev isClosedMemoryReturn := isClosedReturnMemory
+
+/-- Copying frame-local input neither transfers control nor changes accounts. -/
+def isClosedRawCalldataCopy (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  mod.byteTransport == some .rawCalldataCopy && mod == Compiler.ECM.RawCalldataCopy.module
+
+private def isClosedPaddedInput (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.paddedCalldataInput sizeVar) => mod == Compiler.ECM.PaddedCalldataInput.module sizeVar
+  | _ => false
 
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
@@ -154,9 +176,9 @@ zero-initialised result binding, a log by an empty branch, a memory return by
 partial def eraseClosedTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
-          isClosedExtCodeHash mod || isClosedExtCodeCopy mod then
+          isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else if isClosedRevertMemory mod then .revertEmpty
       else .ecm mod args
@@ -180,9 +202,9 @@ memory returns) by call-free statements. Every other interaction, including a lo
 partial def eraseAccountPreservingTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
-          isClosedExtCodeCopy mod then
+          isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else .ecm mod args
   | .ite cond yes no =>
@@ -318,7 +340,7 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
         no.all stmtAfterTrailingSelfDelegate
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
-      (isClosedSelfDelegateCall mod || isClosedExtCodeSize mod ||
+      (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
         isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
@@ -329,7 +351,7 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
 
 /-- `statement` or a nested body contains a closed self-delegatecall. -/
 partial def stmtContainsClosedSelfDelegateCall : Stmt → Bool
-  | .ecm mod _ => isClosedSelfDelegateCall mod
+  | .ecm mod args => isClosedSelfDelegateCallTo mod args
   | .ite _ yes no =>
       yes.any stmtContainsClosedSelfDelegateCall || no.any stmtContainsClosedSelfDelegateCall
   | .forEach _ _ body | .forEachSetBit _ _ body => body.any stmtContainsClosedSelfDelegateCall
@@ -359,7 +381,8 @@ partial def onlyTrailingLowLevelCallWindows : List Stmt → Bool
         onlyTrailingLowLevelCallWindows rest
       else match statement with
         | .ecm mod _ =>
-            !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
+            if isClosedRawCalldataCopy mod || isClosedPaddedInput mod then onlyTrailingLowLevelCallWindows rest
+            else !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
         | .ite _ yes no =>
             onlyTrailingLowLevelCallWindows yes && onlyTrailingLowLevelCallWindows no &&
               rest.all stmtAfterTrailingCall
@@ -382,7 +405,9 @@ def onlyTrailingCallReentrancyWindows (body : List Stmt) : Bool :=
 that no persistent storage writes follow them outside a storage-free `multicall` loop. -/
 partial def eraseClosedSelfDelegateCalls : Stmt → Stmt
   | .ecm mod args =>
-      if isClosedSelfDelegateCall mod then .letVar (mod.resultVars.headD "") (.literal 0) else .ecm mod args
+      if isClosedSelfDelegateCallTo mod args then
+        .letVar (mod.resultVars.headD "") (.literal 0)
+      else .ecm mod args
   | .ite cond yes no =>
       .ite cond (yes.map eraseClosedSelfDelegateCalls) (no.map eraseClosedSelfDelegateCalls)
   | .forEach name count body => .forEach name count (body.map eraseClosedSelfDelegateCalls)
@@ -438,7 +463,7 @@ def onlyClosedCallStateWindows (body : List Stmt) : Bool :=
 /-- True when a statement is a closed self-dispatch `address(this).delegatecall(...)`
 transport whose target expression is literally `.contractAddress`. -/
 def isClosedSelfDelegateStmt : Stmt → Bool
-  | .ecm mod (.contractAddress :: _) => isClosedSelfDelegateCall mod
+  | .ecm mod args => isClosedSelfDelegateCallTo mod args
   | _ => false
 
 /-- True when a statement contains a closed self-dispatch `address(this).delegatecall(...)`

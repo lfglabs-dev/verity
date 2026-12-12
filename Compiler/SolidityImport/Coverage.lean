@@ -195,6 +195,13 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
         exprListCovered args
   | some .returnMemory =>
       mod == Compiler.ECM.SolidityReturnMemory.module && args.length == 2 && exprListCovered args
+  | some .returnRawMemory =>
+      mod == Compiler.ECM.SolidityReturnRawMemory.module && args.length == 2 &&
+        exprListCovered args
+  | some .rawCalldataCopy =>
+      mod == Compiler.ECM.RawCalldataCopy.module && args.length == 1 && exprListCovered args
+  | some (.paddedCalldataInput sizeVar) =>
+      mod == Compiler.ECM.PaddedCalldataInput.module sizeVar && args.length == 1 && exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
   | some (.yulMemoryCall isStatic resultVar) =>
@@ -245,7 +252,9 @@ theorem evalExpr_calldataload_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (offset : Expr) :
     evalExpr oracle fields state (.calldataload offset) = (do
       let resolvedOffset ← evalExpr oracle fields state offset
-      some (calldataloadWord state.selector state.world.calldata resolvedOffset)) := rfl
+      match state.rawCalldata with
+      | some bytes => some (rawCalldataloadWord bytes resolvedOffset)
+      | none => some (calldataloadWord state.selector state.world.calldata resolvedOffset)) := rfl
 
 theorem evalExpr_calldatasize_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) :
@@ -558,6 +567,16 @@ theorem execStmt_ecm_returnMemory_arm (oracle : DenoteOracle) (fields : List Fie
     execStmt oracle fields state (.ecm Compiler.ECM.SolidityReturnMemory.module args) =
       (match executeByteReturnMemory oracle fields state
           Compiler.ECM.SolidityReturnMemory.module args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed raw-slice `return` arm stops with the exact bytes; an instrumentation error is a
+payload-free `.revert`. -/
+theorem execStmt_ecm_returnRawMemory_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (args : List Expr) :
+    execStmt oracle fields state (.ecm Compiler.ECM.SolidityReturnRawMemory.module args) =
+      (match executeByteReturnRawMemory oracle fields state
+          Compiler.ECM.SolidityReturnRawMemory.module args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 
@@ -1085,7 +1104,10 @@ theorem execStmt_calldatacopy_arm (oracle : DenoteOracle) (fields : List Field)
       | some dst, some src, some sz =>
           .continue { state with
             world := state.world.copyPhysicalMemory
-              (DynamicAbi.calldataPhysicalByte state.selector state.world.calldata) dst src sz }
+              (match state.rawCalldata with
+               | some bytes => rawPhysicalByte bytes
+               | none => DynamicAbi.calldataPhysicalByte state.selector state.world.calldata)
+              dst src sz }
       | _, _, _ => .revert) := rfl
 
 /-- `Stmt.returndataCopy` copies `size` bytes starting at `sourceOffset` from raw

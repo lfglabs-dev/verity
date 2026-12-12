@@ -146,6 +146,11 @@ inductive ByteTransport where
   | extCodeCopy (resultVar : String)
   /-- `return(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | returnMemory
+  /-- `return(offset, size)` of a raw memory slice: the exact bytes, whatever their length. -/
+  | returnRawMemory
+  /-- Copy the complete physical calldata of this frame (never a reconstructed ABI head). -/
+  | rawCalldataCopy
+  | paddedCalldataInput (sizeVar : String)
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
@@ -1108,6 +1113,107 @@ def module : ExternalCallModule where
 
 end SolidityReturnMemory
 
+namespace SolidityReturnRawMemory
+
+/-- `return(offset, size)` of a raw memory slice, without ABI packing: the frame ends with exactly
+the bytes in `[offset, offset + size)`, whatever their length (`some []` for a zero size). -/
+def compile (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [offset, size] => pure [.exprStmt (.call "return" [offset, size])]
+  | _ => throw "Solidity raw memory return expects an offset and a size"
+
+def module : ExternalCallModule where
+  name := "solidityReturnRawMemory"
+  numArgs := 2
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .returnRawMemory
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_return_raw_memory"
+  -- Returning hands control to no account.
+  summaryMutability := .staticcall
+
+end SolidityReturnRawMemory
+
+namespace RawCalldataCopy
+
+/-- Source and size are not parameters: neither can be changed by a model caller. -/
+def compile : List YulExpr → Except String (List YulStmt)
+  | [dst] => pure [.exprStmt (.call "calldatacopy" [dst, .lit 0, .call "calldatasize" []])]
+  | _ => throw "whole calldata copy expects a destination"
+
+/-- A closed physical-memory operation; it never invokes another account. -/
+def module : ExternalCallModule where
+  name := "rawCalldataCopy"
+  numArgs := 1
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .rawCalldataCopy
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "raw_calldata_copy"
+  summaryMutability := .staticcall
+
+end RawCalldataCopy
+
+namespace PaddedCalldataInput
+
+/-- Full initialized footprint and the strictly smaller CALL prefix. Ends are exclusive. -/
+structure Window where
+  tailLength : Nat
+  writtenEnd : Nat
+  inputEnd : Nat
+  deriving DecidableEq, Repr
+
+def rangeLimit : Nat := 2 ^ 32
+
+def window? (frameSize : Nat) : Option Window := do
+  guard (64 ≤ frameSize)
+  let n := frameSize - 64
+  let written := 164 + n + 32
+  let input := 164 + (n + 31) / 32 * 32
+  guard (input ≤ written && written ≤ rangeLimit)
+  return ⟨n, written, input⟩
+
+/-- Check the unmodified frame size before any wrapping arithmetic or memory operation. -/
+def compile (sizeVar : String) : List YulExpr → Except String (List YulStmt)
+  | [selector] => do
+    let cds := YulExpr.call "calldatasize" []
+    let n := YulExpr.ident sizeVar
+    let store := fun (dst v : YulExpr) => YulStmt.exprStmt (.call "mstore" [dst, v])
+    return [ .if_ (.call "or" [.call "lt" [cds, .lit 64],
+                   .call "gt" [cds, .lit (rangeLimit - 164 - 32 + 64)]])
+               [.exprStmt (.call "invalid" [])],
+             .let_ sizeVar (.call "sub" [cds, .lit 64]),
+             store (.lit 0) selector, store (.lit 4) (.call "address" []),
+             store (.lit 36) (.call "caller" []), store (.lit 68) (.call "callvalue" []),
+             store (.lit 100) (.lit 128), store (.lit 132) n,
+             .exprStmt (.call "calldatacopy" [.lit 164, .lit 0, n]),
+             store (.call "add" [.lit 164, n]) (.lit 0),
+             .assign sizeVar (.call "add" [.lit 164, .call "and" [.call "add" [n, .lit 31],
+               .call "not" [.lit 31]]]) ]
+  | _ => throw "padded calldata input expects one selector word"
+
+def module (sizeVar : String) : ExternalCallModule where
+  name := "paddedCalldataInput"
+  numArgs := 1
+  resultVars := [sizeVar]
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile sizeVar args
+  byteTransport := some (.paddedCalldataInput sizeVar)
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "padded_calldata_input"
+  summaryMutability := .staticcall
+
+end PaddedCalldataInput
+
 namespace SolidityRevertMemory
 
 /-- `revert(offset, size)` of an ABI-encoded buffer in memory, such as
@@ -1202,6 +1308,18 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityReturnMemory.module do
         throw "closed Solidity memory return transport metadata differs"
       SolidityReturnMemory.compile args
+  | some .returnRawMemory =>
+      unless module == SolidityReturnRawMemory.module do
+        throw "closed Solidity raw memory return transport metadata differs"
+      SolidityReturnRawMemory.compile args
+  | some .rawCalldataCopy =>
+      unless module == RawCalldataCopy.module do
+        throw "closed whole calldata copy metadata differs"
+      RawCalldataCopy.compile args
+  | some (.paddedCalldataInput sizeVar) =>
+      unless module == PaddedCalldataInput.module sizeVar do
+        throw "closed padded calldata input metadata differs"
+      PaddedCalldataInput.compile sizeVar args
   | some .revertMemory =>
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"

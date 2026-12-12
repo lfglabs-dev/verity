@@ -153,8 +153,11 @@ CASES = [
      sequence() + '\n        returndata = "";',
      (DECLARE + ')', 0, 'VariableDeclaration', 'reassigned')),
     ('call-statement', '', '', f'{CALL};', ('token.call', 0, 'MemberAccess', 'placement')),
-    ('helper-with-return', '', '', 'counter = send(token, to, amount);',
-     ('token.call', 0, 'MemberAccess', 'placement')),
+    # A scalar-returning helper body admits the same low-level call declaration a void helper
+    # and a root body admit (`lowerHelperFrom` binds the whole sequence); the declaration is no
+    # longer an `ExpressionStatement`-only placement. A non-`view`/`pure` helper still counts as
+    # a stateful operand, so sibling evaluation-order hazards stay fail-closed.
+    ('helper-with-return', '', '', 'counter = send(token, to, amount);', None),
     # An external interface call inside an internal `view` helper has no body of its own; it is
     # not a storage-enum read, so the helper's result may be ABI-encoded as a call argument.
     ('external-flag-argument', FLAG_INTERFACES, FLAG_MEMBERS, 'sinkCall(token, to);', None),
