@@ -38,7 +38,7 @@ def _direct_lean_invocation(argv, cwd, env):
     args = list(map(str, argv))
     if args[:3] != ["lake", "env", "lean"] or not shutil.which("lean"):
         return args, env
-    base = Path(cwd)
+    base = Path.cwd() if cwd is None else Path(cwd)
     root_lib = base / ".lake" / "build" / "lib" / "lean"
     if not root_lib.is_dir():
         return args, env
