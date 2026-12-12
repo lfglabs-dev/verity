@@ -461,9 +461,6 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
-      # Emit every module's `.c` and Lake `.trace`/`.hash` sidecars so downstream
-      # jobs and external Lake R2 exports reuse `.lake/build` seamlessly.
-      TURBO_LEAN_LAKE_COMPAT: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -573,10 +570,16 @@ jobs:
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
             build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \
-            SolidityImportSmoke Compiler.SolidityImport.Differential \
-            audit-controls importer-digest-test verity-storage-layout-report \
+            SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \
+            audit-controls importer-digest-test \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
+          if [ "${build_status}" -eq 0 ]; then
+            TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" \
+              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
+              build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log
+            build_status=${PIPESTATUS[0]}
+          fi
           if [ "${build_status}" -ne 0 ]; then
             diagnostics="$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)"
             diagnostics="${diagnostics//'%'/'%25'}"
@@ -613,7 +616,7 @@ jobs:
             --target Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
             --target AxiomAudit --target VerityUnionAxioms \
             --target SolidityImportSmoke --target Compiler.SolidityImport.Differential \
-            --target audit-controls --target importer-digest-test --target verity-storage-layout-report \
+            --target StorageLayoutReport --target audit-controls --target importer-digest-test \
             > "${RUNNER_TEMP}/cas-push.json"
           jq -c '{transport, cas}' "${RUNNER_TEMP}/cas-push.json" | tee -a "$GITHUB_STEP_SUMMARY" || tail -c 2000 "${RUNNER_TEMP}/cas-push.json"
 
@@ -746,7 +749,6 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
-      TURBO_LEAN_LAKE_COMPAT: "1"
     steps:
       # Audit/package checks stay below the 50 GiB build-medium cgroup cap;
       # on lean.ci the VM's memory bounds it (step after checkout).
@@ -940,7 +942,6 @@ jobs:
           echo "TURBO_LEAN_TELEMETRY=off" >> "$GITHUB_ENV"
           echo "TURBO_LEAN_NO_DAEMON=1" >> "$GITHUB_ENV"
           echo "TURBO_LEAN_NO_AUTO_PULL=1" >> "$GITHUB_ENV"
-          echo "TURBO_LEAN_LAKE_COMPAT=1" >> "$GITHUB_ENV"
           mkdir -p "${RUNNER_TEMP}/turbo-lean-mutations"
 
       # The differential controls execute EVM bytecode via forge/anvil.
@@ -1090,7 +1091,6 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
-      TURBO_LEAN_LAKE_COMPAT: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -1803,7 +1803,6 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
-      TURBO_LEAN_LAKE_COMPAT: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -1942,7 +1941,7 @@ jobs:
           echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build compiler CLI regression executable
-        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted
+        run: TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted
 
       - name: Run compiler CLI regression module
         # #2214: one phase per process. The whole suite in a single process

@@ -1147,10 +1147,16 @@ _prebuild['run'] = (
     'fi\n'
     'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
     '  build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \\\n'
-    '  SolidityImportSmoke Compiler.SolidityImport.Differential \\\n'
-    '  audit-controls importer-digest-test verity-storage-layout-report \\\n'
+    '  SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \\\n'
+    '  audit-controls importer-digest-test \\\n'
     '  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\n'
     'build_status=${PIPESTATUS[0]}\n'
+    'if [ "${build_status}" -eq 0 ]; then\n'
+    '  TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" \\\n'
+    '    --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
+    '    build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log\n'
+    '  build_status=${PIPESTATUS[0]}\n'
+    'fi\n'
     'if [ "${build_status}" -ne 0 ]; then\n'
     "  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n"
     "  diagnostics=\"${diagnostics//'%'/'%25'}\"\n"
@@ -1173,6 +1179,7 @@ SPEC['expected_build_commands'] = [
 SPEC['required_build_run_commands'] = [
     'build "${audit_args[@]}" Verity Contracts',
     'build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms',
+    'build verity-storage-layout-report --trust-domain trusted',
 ]
 SPEC['required_build_audit_run_commands'] = [
     'build PrintAxioms audit-controls importer-digest-test --trust-domain trusted',
@@ -1190,7 +1197,7 @@ SPEC['required_build_compiler_run_commands'] = [
 SPEC['required_compiler_audit_run_commands'] = ['chmod +x ./.lake/build/bin/gas-report']
 for _st in SPEC['expected_step_contracts']['compiler-regressions']:
     if _st.get('name') == 'Build compiler CLI regression executable':
-        _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted'
+        _st['run'] = 'TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted'
     elif _st.get('name') == 'Build CompilationModel feature regression module':
         _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted'
     elif _st.get('name') == 'Build panic-code regression module':

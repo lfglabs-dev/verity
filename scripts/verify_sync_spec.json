@@ -472,7 +472,7 @@
       },
       {
         "name": "Prebuild shared audit Lean targets",
-        "run": "set +e\naudit_args=()\nif [ \"${GITHUB_EVENT_NAME}\" = \"push\" ] && [ \"${GITHUB_REF}\" = \"refs/heads/main\" ]; then\n  audit_args=(--audit)\nfi\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms \\\n  SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report \\\n  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
+        "run": "set +e\naudit_args=()\nif [ \"${GITHUB_EVENT_NAME}\" = \"push\" ] && [ \"${GITHUB_REF}\" = \"refs/heads/main\" ]; then\n  audit_args=(--audit)\nfi\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms \\\n  SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \\\n  audit-controls importer-digest-test \\\n  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -eq 0 ]; then\n  TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" \\\n    --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n    build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log\n  build_status=${PIPESTATUS[0]}\nfi\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
       },
       {
         "name": "Upload prepared Lean workspace build",
@@ -770,7 +770,7 @@
       },
       {
         "name": "Build compiler CLI regression executable",
-        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build compiler-main-test --trust-domain trusted"
+        "run": "TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build compiler-main-test --trust-domain trusted"
       },
       {
         "name": "Run compiler CLI regression module",
@@ -1030,7 +1030,8 @@
   ],
   "required_build_run_commands": [
     "build \"${audit_args[@]}\" Verity Contracts",
-    "build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms"
+    "build \"${audit_args[@]}\" AxiomAudit VerityUnionAxioms PrintAxioms",
+    "build verity-storage-layout-report --trust-domain trusted"
   ],
   "expected_build_audit_commands": [
     "check_split_package_builds.py",

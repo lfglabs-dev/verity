@@ -89,7 +89,6 @@ jobs:
           TURBO_LEAN_TELEMETRY: "off"
           TURBO_LEAN_NO_DAEMON: "1"
           TURBO_LEAN_NO_AUTO_PULL: "1"
-          TURBO_LEAN_LAKE_COMPAT: "1"
         run: |
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
             lake build evmyul/libleanffi 2>&1 | tail -n 3
