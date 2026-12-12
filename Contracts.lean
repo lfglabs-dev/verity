@@ -20,3 +20,5 @@ import Contracts.CryptoHash
 import Contracts.ReentrancyExample
 import Contracts.ReentrancyRelyGuarantee
 import Contracts.LocalObligationMacroSmoke
+
+-- Ephemeral warm turbo-lean@a12eab72 + TLCP v1 benchmark probe
