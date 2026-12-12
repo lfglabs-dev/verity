@@ -224,30 +224,15 @@ jobs:
             BASE_REF="HEAD~1"
           fi
           git checkout -- lake-manifest.json
-          # Worktree-only cleanup (without touching the git index or HEAD) for two
-          # `make_head_snapshot` / `overlay_statement_sources` quirks observed in
-          # `turbo-lean@497e8569` and kept in place for the current pin (both are
-          # no-ops when the quirks are gone):
-          # 1. `lib/forge-std` (Foundry gitlink, mode 160000): `materialize_statement_tree`
-          #    skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
-          #    absent submodule directories as clean, whereas `overlay_statement_sources`
-          #    requires `meta.is_file()` for every `git ls-files --cached` entry present on
-          #    disk and cleanly skips `NotFound`.
-          # 2. `experiments` (already excluded by `turbo-lean.toml` `[project] exclude` and
-          #    CLI `--exclude experiments`, skipped in `load_and_classify_pr_from_git_scoped`
-          #    at `pr_verify.rs:3964`): in `turbo-lean@497e8569`, `make_head_snapshot()`
-          #    (`pr_verify.rs:13411`) calls `seed_trusted_statement_dependencies` (`12904`)
-          #    BEFORE `ExcludeRootEnvGuard::enter(&head_project)` (`13418`), so
-          #    `root_seed_exclude_prefix` (`7318-7338`) returns `None` inside
-          #    `/tmp/turbo-statements-.../` and scans `experiments/solidity-translation-validation/*.lean`
-          #    (which import generated `TranslationValidation*` modules not in git), triggering
-          #    `seed_trusted_dep_fallback` on `mathlib`/`Cli` -> `@evmyul/libleanffi` failure
-          #    -> stock `lake build` fallback. Removing `experiments` from the worktree causes
-          #    `overlay_statement_sources` (`12897`, `6476-6497`) to unlink those mode-100644
-          #    files from the HEAD snapshot before `seed_trusted_statement_dependencies` runs,
-          #    keeping HEAD 100% on the native CAS path (`native_ok=true, fallback=false`).
-          trap 'git checkout -- experiments packages/verity-solidcore 2>/dev/null || true' EXIT
-          rm -rf lib/forge-std experiments packages/verity-solidcore
+          # Worktree-only cleanup (without touching the git index or HEAD) for the
+          # `lib/forge-std` Foundry gitlink (mode 160000): `materialize_statement_tree`
+          # skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
+          # absent submodule directories as clean, whereas `overlay_statement_sources`
+          # requires `meta.is_file()` for every `git ls-files --cached` entry present on
+          # disk and cleanly skips `NotFound`. Keep tracked `.lean` trees (`experiments`,
+          # `packages/verity-solidcore`, excluded via CLI `--exclude`) untouched on disk so
+          # `statement_inputs_identical` stays `true` on non-Lean commits.
+          rm -rf lib/forge-std
           # Pre-fetch and build ALL imported external dependency `.olean`s (`EvmYul`,
           # `Batteries`, and every `Mathlib.*` module imported anywhere across `Verity/`,
           # `Compiler/`, and `Contracts/` — including non-default modules whose transitive
@@ -275,6 +260,25 @@ jobs:
             fi
             lake build EvmYul $EXT_IMPORTS
           fi
+          # Materialize all cached root `.olean`s + `.turbo_verified_sources.json` into
+          # `.lake/build` (and compile any remaining leaf `Compiler.*Test` modules in parallel)
+          # so `pr-verify`'s `compute_project_transitive_csimp_posture_digest` sees
+          # `manifest_and_store_fresh` on disk (`dirty_mods = []`) instead of falling back to
+          # single-threaded `compile_overlay_modules_direct` across 700+ modules.
+          turbo-lean --max-memory-mb "$max_mem_mb" build --audit \
+            Verity Contracts Compiler \
+            --exclude Contracts/SolidityImportSmoke \
+            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
+            --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
+            --exclude scripts/VerityUnionAxioms.lean \
+            --exclude PrintAxioms.lean \
+            --exclude scripts \
+            --exclude experiments \
+            --exclude packages/verity-solidcore \
+            --trust-domain trusted || true
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
@@ -322,6 +326,9 @@ jobs:
             --exclude Contracts/SolidityImportSmoke \
             --exclude Compiler/SolidityImport/AbiByteLanes.lean \
             --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
             --exclude scripts/VerityUnionAxioms.lean \
             --exclude PrintAxioms.lean \
             --exclude scripts \

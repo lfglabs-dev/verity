@@ -526,10 +526,18 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -uo pipefail
-          rm -rf .lake/build
+          if [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
+            rm -rf .lake/build
+          fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
           echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
           export TURBO_LEAN_HOME
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${VERIFY_CLEAN_BUILD}" != "true" ] \
+            && [ -f .lake/build/.turbo_verified_sources.json ] \
+            && [ -f .lake/packages/evmyul/.lake/build/lib/lean/EvmYul.olean ]; then
+            echo "Warm Setup Lean workspace restored (.turbo_verified_sources.json + EvmYul.olean present); skipping cas.lean.ci download."
+            exit 0
+          fi
           git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
           report="${RUNNER_TEMP}/cas-pull.json"
           "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
@@ -562,16 +570,25 @@ jobs:
       - name: Prebuild shared audit Lean targets
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+          IMPORTER_CHANGED: ${{ needs.changes.outputs.importer }}
+          FULL_OR_MUTATIONS_PR: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:mutations') }}
         run: |
           set +e
           audit_args=()
           if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
+          smoke_targets=()
+          if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
+            smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+          elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then
+            if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then
+              smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+            fi
+          fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \
-            SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \
-            audit-controls importer-digest-test \
+            build "${audit_args[@]}" AxiomAudit VerityUnionAxioms StorageLayoutReport \
+            audit-controls importer-digest-test "${smoke_targets[@]}" \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
           if [ "${build_status}" -ne 0 ]; then
@@ -1767,7 +1784,22 @@ jobs:
             --require-same-files compiler/yul compiler/yul-patched
 
       - name: Verify prebuilt gas-report executable
-        run: chmod +x ./.lake/build/bin/gas-report
+        run: |
+          chmod +x ./.lake/build/bin/gas-report
+          if ! ./.lake/build/bin/gas-report --help >/dev/null 2>&1; then
+            echo "::notice::Re-wrapping gas-report via lean --run for host glibc compatibility"
+            cat > ./.lake/build/bin/gas-report <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root="$(cd "$(dirname "$0")/../../.." && pwd)"
+          lean_path="${root}/.lake/build/lib/lean"
+          for d in "${root}"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          LEAN_PATH="${lean_path}" exec lean --run "${root}/Compiler/Gas/Report.lean" "$@"
+          EOF
+            chmod +x ./.lake/build/bin/gas-report
+          fi
 
       - name: Check static gas report invariants
         run: python3 scripts/check_gas.py report
