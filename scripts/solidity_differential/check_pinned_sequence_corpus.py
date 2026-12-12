@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 
 from .engine import ROOT, HarnessError, command, run_bounded, solc_compile, write_json
+from .pinned_irrelevant_context import check_irrelevant_context
 from .pinned_sequence import (argument_types, campaign, import_command,
                               load_config, pinned_sources, source_solc)
 
@@ -163,11 +164,13 @@ def check_responder_domain(output):
 
 
 def run_sequence(project, sequence, config, root, transactions, seed,
-                 entry_points=compiled_entry_points, run=campaign, rejections=check_rejections):
-    """Entry points, located rejections, then the positive campaign, then the mutant."""
+                 entry_points=compiled_entry_points, run=campaign, rejections=check_rejections,
+                 irrelevant_context=check_irrelevant_context):
+    """Entry points, located rejections, irrelevant-context re-import, positive campaign, mutant."""
     name = f'{project["id"]}:{sequence["contract"]}'
     check_entry_points(sequence, entry_points(config, root))
     rejections(config, sequence.get('rejected', []), root)
+    context_result = irrelevant_context(config, root / 'irrelevant-context')
     if run(config, root / 'positive', transactions, seed, 200) != 0:
         raise HarnessError(f'{name}: pinned A/B/C campaign diverged; '
                            f'witness in {root / "positive/reduced.json"}')
@@ -179,6 +182,7 @@ def run_sequence(project, sequence, config, root, transactions, seed,
     return {'project': project['id'], 'revision': project['commit'],
             'contract': sequence['contract'], 'transactions': transactions,
             'seed': seed, 'mutantWitness': len(reduced['transactions']),
+            'irrelevantContext': context_result,
             'rejected': [row['signature'] for row in sequence.get('rejected', [])],
             'dependencies': [row['contract'] for row in sequence.get('dependencies', [])]}
 

@@ -101,7 +101,31 @@ def body : List Stmt :=
 """
 
 
+def _workspace_lean_path() -> str | None:
+    root_lib = ROOT / ".lake" / "build" / "lib" / "lean"
+    if not root_lib.is_dir():
+        return None
+    dirs = [str(root_lib.resolve())]
+    pkgs = ROOT / ".lake" / "packages"
+    if pkgs.is_dir():
+        for pkg in sorted(pkgs.iterdir()):
+            lib = pkg / ".lake" / "build" / "lib" / "lean"
+            if lib.is_dir():
+                dirs.append(str(lib.resolve()))
+    return os.pathsep.join(dirs)
+
+
 def lean(path: Path) -> subprocess.CompletedProcess[str]:
+    lp = _workspace_lean_path()
+    if lp and shutil.which("lean"):
+        env = dict(os.environ, LEAN_PATH=lp)
+        return subprocess.run(
+            ["lean", str(path)],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
     return subprocess.run(
         ["lake", "env", "lean", str(path)],
         cwd=ROOT,
@@ -319,8 +343,16 @@ def setup() -> None:
     """Serial preparation shared by every task (builds and venvs must not race)."""
     if not SOLC.is_file():
         raise SystemExit(f"missing {SOLC}")
-    # The checks import the status driver, which `lake build SolidityImportSmoke` does not build.
-    subprocess.run(["lake", "build", "Compiler.SolidityImport.Differential"], cwd=ROOT, check=True)
+    # The checks import the status driver, which `SolidityImportSmoke` does not build.
+    turbo_bin = os.environ.get("TURBO_LEAN") or shutil.which("turbo-lean")
+    if turbo_bin:
+        subprocess.run(
+            [turbo_bin, "build", "Compiler.SolidityImport.Differential", "--trust-domain", "trusted"],
+            cwd=ROOT,
+            check=True,
+        )
+    else:
+        subprocess.run(["lake", "build", "Compiler.SolidityImport.Differential"], cwd=ROOT, check=True)
     WORK.mkdir(parents=True, exist_ok=True)
     # Provision the differential venv and pinned compilers once, before workers share them.
     subprocess.run(["sh", str(ROOT / "scripts/check_solidity_differential.sh"), "--help"],

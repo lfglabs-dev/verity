@@ -275,6 +275,11 @@ structure MemParam where
   /-- Root allocation stem preserved across `.nestedStruct` projections and pointer copies so
   `structValueRefIds` recognizes co-aliased `MemParam` views in multi-return tuples. -/
   originAbiStem : String := ""
+  /-- For a flat scalar `S memory` parameter that a reachable internal function writes: one
+  local binding per member, materialized before the body is lowered from the ABI head words.
+  Reads (`readAbiMember`) and writes then go through these locals, so a write in a helper is
+  observed by the root and by later helpers. `none` keeps the read-only lowering. -/
+  mutableBindings : Option (Array String) := none
 
 def MemParam.effectiveOriginStem (m : MemParam) : String :=
   if m.originAbiStem != "" then m.originAbiStem

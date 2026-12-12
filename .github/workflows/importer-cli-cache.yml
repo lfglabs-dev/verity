@@ -61,8 +61,17 @@ jobs:
           export LAKE_RESTORE_ARTIFACTS=true
           python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only || true
 
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+
       - name: Embed build Git SHA and build verity-import-check
         shell: bash
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+          TURBO_LEAN_TELEMETRY: "off"
+          TURBO_LEAN_NO_DAEMON: "1"
+          TURBO_LEAN_NO_AUTO_PULL: "1"
         run: |
           python3 -c '
           import os, pathlib
@@ -76,7 +85,18 @@ jobs:
           export LAKE_CONFIG=./lake-cache.toml
           export LAKE_ARTIFACT_CACHE=true
           export LAKE_RESTORE_ARTIFACTS=true
-          lake build verity-importer-check
+          [ -d .lake/packages/evmyul ] || lake update -R || true
+          if [ -d .lake/packages/evmyul ]; then
+            [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD) || true
+            [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD) || true
+            [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests || true
+            [ -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ] || lake build evmyul/libleanffi || true
+          fi
+          export TURBO_LEAN_HOME="${RUNNER_TEMP}/turbo-lean-home"
+          mkdir -p "${TURBO_LEAN_HOME}"
+          "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null 2>&1 || true
+          "${TURBO_LEAN}" build verity-importer-check --trust-domain trusted || lake build verity-importer-check
 
       - name: Package verity-import-check archive and checksum
         shell: bash

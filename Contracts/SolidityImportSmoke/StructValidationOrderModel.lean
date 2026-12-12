@@ -17,6 +17,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "StructValid
   function calldataKindsUnused(Kinds)
   function memoryKindsLate(Kinds,uint256)
   function calldataKindsLate(Kinds,uint256)
+  function memoryWrite(Pair,uint256)
 def model : CompilationModel := imported.model
 end SolidityImportSmoke.StructValidationOrderModel
 

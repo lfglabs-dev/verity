@@ -728,6 +728,47 @@
             "renounceRole(bytes32,address)": [["0x9f2df0fed2c77648de5860a4cc508cd0818c85b8b8a1ab4ceeef8d981c8956a6"], ["sender:0", "sender:1", "sender:2", 0]],
             "supportsInterface(bytes4)": [["0x01ffc9a7", "0x7965db0b", "0xffffffff", "0x00000000"]]
           }
+        },
+        {
+          "entry": "contracts/mocks/docs/access-control/MyContractOwnable.sol",
+          "contract": "MyContract",
+          "settings": {"evmVersion": "osaka", "viaIR": true, "optimizer": {"enabled": true, "runs": 466}, "metadata": {"bytecodeHash": "none"}},
+          "constructorArgs": ["sender:1"],
+          "signatures": [
+            "owner()",
+            "transferOwnership(address)",
+            "renounceOwnership()",
+            "normalThing()",
+            "specialThing()"
+          ],
+          "initialStorage": [
+            {"label": "_owner", "value": "sender:1"}
+          ],
+          "prefix": [
+            {"signature": "owner()", "args": [], "sender": 0, "expect": "ok"},
+            {"signature": "normalThing()", "args": [], "sender": 0, "expect": "ok"},
+            {"signature": "normalThing()", "args": [], "sender": 2, "expect": "ok"},
+            {"signature": "specialThing()", "args": [], "sender": 1, "expect": "ok"},
+            {"signature": "specialThing()", "args": [], "sender": 0, "expect": "revert"},
+            {"signature": "transferOwnership(address)", "args": [0], "sender": 1, "expect": "revert"},
+            {"signature": "transferOwnership(address)", "args": ["sender:2"], "sender": 0, "expect": "revert"},
+            {"signature": "transferOwnership(address)", "args": ["sender:2"], "sender": 1, "expect": "ok"},
+            {"signature": "owner()", "args": [], "sender": 1, "expect": "ok"},
+            {"signature": "specialThing()", "args": [], "sender": 1, "expect": "revert"},
+            {"signature": "specialThing()", "args": [], "sender": 2, "expect": "ok"},
+            {"signature": "renounceOwnership()", "args": [], "sender": 0, "expect": "revert"},
+            {"signature": "renounceOwnership()", "args": [], "sender": 2, "expect": "ok"},
+            {"signature": "owner()", "args": [], "sender": 2, "expect": "ok"},
+            {"signature": "specialThing()", "args": [], "sender": 2, "expect": "revert"},
+            {"signature": "transferOwnership(address)", "args": ["sender:0"], "sender": 2, "expect": "revert"}
+          ],
+          "arguments": {
+            "owner()": [],
+            "transferOwnership(address)": [["sender:0", "sender:1", "sender:2", "contract", 0]],
+            "renounceOwnership()": [],
+            "normalThing()": [],
+            "specialThing()": []
+          }
         }
       ]
     },

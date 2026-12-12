@@ -128,6 +128,7 @@ lean_lib «Assurance» where
 -- `AxiomAudit` (the fixtures hold an unimplemented `@[extern]`) and re-evaluates
 -- `native_decide` left-hand sides in the interpreter. Its name avoids Lean keywords
 -- (e.g. `axiom`): Turbo-Lean's static Lake gate reads target names token by token.
+@[default_target]
 lean_exe «audit-controls» where
   srcDir := "scripts"
   root := `AxiomAuditControls
@@ -181,6 +182,7 @@ lean_exe «compiler-main-test» where
 -- Coverage of `sourceDigest`'s importer inputs (`make lean-checks`, CI). It links
 -- only `SourceDigest` and reads `Compiler.SolidityImport.Import`'s module data from
 -- its `.olean` at run time, so that module must be built first.
+@[default_target]
 lean_exe «importer-digest-test» where
   root := `Compiler.SolidityImport.SourceDigestTest
 
@@ -199,6 +201,7 @@ lean_exe «verity-importer-check» where
 lean_lib «StorageLayoutReport» where
   globs := #[.one `StorageLayoutReport]
 
+@[default_target]
 lean_exe «verity-storage-layout-report» where
   root := `StorageLayoutReport
   supportInterpreter := true

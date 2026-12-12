@@ -34,11 +34,32 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, indent=2) + "\n")
 
 
+def _direct_lean_invocation(argv, cwd, env):
+    args = list(map(str, argv))
+    if args[:3] != ["lake", "env", "lean"] or not shutil.which("lean"):
+        return args, env
+    base = Path(cwd)
+    root_lib = base / ".lake" / "build" / "lib" / "lean"
+    if not root_lib.is_dir():
+        return args, env
+    dirs = [str(root_lib.resolve())]
+    pkgs = base / ".lake" / "packages"
+    if pkgs.is_dir():
+        for pkg in sorted(pkgs.iterdir()):
+            lib = pkg / ".lake" / "build" / "lib" / "lean"
+            if lib.is_dir():
+                dirs.append(str(lib.resolve()))
+    merged_env = dict(os.environ if env is None else env)
+    merged_env["LEAN_PATH"] = os.pathsep.join(dirs)
+    return ["lean", *args[3:]], merged_env
+
+
 def run_bounded(argv, *, cwd=WORKSPACE, timeout=180, stdin=None, env=None):
+    resolved_argv, resolved_env = _direct_lean_invocation(argv, cwd, env)
     proc = subprocess.Popen(
-        list(map(str, argv)),
+        resolved_argv,
         cwd=cwd,
-        env=env,
+        env=resolved_env,
         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

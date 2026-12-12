@@ -86,7 +86,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                         'changes': [],
                         'checks': ['changes'],
                         'timeout-watchdog': ['checks'],
-                        'build': ['changes', 'checks'],
+                        'build': ['changes'],
                         'build-audits': ['changes', 'checks', 'build'],
                         'build-compiler-binaries': ['changes', 'checks', 'build'],
                         'compiler-audits': ['changes',
@@ -125,8 +125,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                     "!(github.event_name == 'schedule' || "
                                                     "(github.event_name == 'workflow_dispatch' "
                                                     '&& inputs.clean_build))',
-                                'build': "needs.checks.result == 'success' && "
-                                         "needs.changes.outputs.build == 'true'",
+                                'build': "needs.changes.outputs.build == 'true'",
                                 'build-audits': "needs.checks.result == 'success' && "
                                                 "needs.build.result == 'success' && "
                                                 "needs.changes.outputs.build == 'true'",
@@ -169,12 +168,12 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                           'changes': 'ubuntu-latest',
                           'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
-                          'build': 'lean-8vcpu-ubuntu-2604',
+                          'build': 'lean-auto-min8c-max16c-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
-                          'build-compiler-binaries': 'lean-8vcpu-ubuntu-2604',
+                          'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'compiler-audits': 'lean-8vcpu-ubuntu-2604',
-                          'compiler-regressions': 'lean-8vcpu-ubuntu-2604',
-                          'lean-profile': 'lean-8vcpu-ubuntu-2604',
+                          'compiler-regressions': 'lean-auto-max8c-max16g-ubuntu-2604',
+                          'lean-profile': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'foundry-gas-calibration': 'lean-8vcpu-ubuntu-2604',
                           'foundry': 'lean-8vcpu-ubuntu-2604',
                           'foundry-patched': 'lean-8vcpu-ubuntu-2604',
@@ -207,7 +206,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                               'failure-hints': {'contents': 'read', 'pull-requests': 'write'}},
  'expected_workflow_permissions': {'contents': 'read'},
  'expected_workflow_concurrency': {'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && format('closed-pr-cleanup-{0}-{1}', github.event.pull_request.number, github.run_id) || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'schedule' && format('schedule-{0}', github.ref) || github.ref)) }}",
-                                   'cancel-in-progress': "${{ github.event_name != 'schedule' && !(github.event_name == 'pull_request' && github.event.action == 'closed') }}"},
+                                   'cancel-in-progress': "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"},
  'expected_workflow_env': {'SOLC_VERSION': '0.8.33',
                            'SOLC_URL': 'https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.33+commit.64118f21',
                            'SOLC_SHA256': '1274e5c4621ae478090c5a1f48466fd3c5f658ed9e14b15a0b213dc806215468',
@@ -835,7 +834,7 @@ SPEC['expected_job_needs'] = {
     'changes': [],
     'checks': ['changes'],
     'timeout-watchdog': ['checks'],
-    'build': ['changes', 'checks'],
+    'build': ['changes'],
     'build-audits': ['changes', 'checks', 'build'],
     'build-compiler-binaries': ['changes', 'checks', 'build'],
     'compiler-audits': ['changes', 'checks', 'build', 'build-compiler-binaries'],
@@ -853,7 +852,7 @@ SPEC['expected_job_if_conditions'].update({
 })
 
 SPEC['expected_job_runs_on'].update({
-    'build-compiler-binaries': 'lean-8vcpu-ubuntu-2604',
+    'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
 })
 
 SPEC['expected_job_timeouts'].update({
@@ -1069,7 +1068,7 @@ SPEC['routed_runs_on'] = dict(ROUTED_RUNS_ON)
 SPEC['routed_runner_jobs'] = list(ROUTED_RUNNER_JOBS)
 SPEC['expected_workflow_env']['VERIFY_ROUTE_POOLS_DEFAULT'] = (
     '[{"name":"build-medium","labels":["self-hosted","linux","x64","verity","build","build-medium"],'
-    '"slots":3},{"name":"lean-8","labels":["lean-8vcpu-ubuntu-2604"]}]')
+    '"slots":3},{"name":"lean-8","labels":["lean-auto-max16c-max24g-ubuntu-2604"]}]')
 for _router, (_after, _title, _groups) in ROUTERS.items():
     _first = _groups[0][0]
     SPEC['expected_jobs'].insert(SPEC['expected_jobs'].index(_first), _router)
@@ -1131,13 +1130,36 @@ SPEC['expected_step_contracts']['build'] = [
     st for st in SPEC['expected_step_contracts']['build'] if st.get('name') != 'Save Lake packages cache'
 ]
 
-# turbo-lean builds every Lean target of `build` (Lake only links executables and
-# must find nothing else to build), and the warning gate reads its diagnostics
-# report instead of Lake's log.
-TURBO_LEAN_REV = '4e9acec3eabf4ec41f6b970204286fd891989d78'
+# turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
+# to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
+# jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
+TURBO_LEAN_REV = '778ac45754faf92d1e5d1a73fa573a317cb3231b'
 _build_steps = SPEC['expected_step_contracts']['build']
+_setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
+_setup_lean['with']['use-build-sticky-disk'] = 'false'
+_setup_lean['with'].pop('build-sticky-disk-key', None)
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
-_prebuild['run'] = 'set +e\nTURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n  build AxiomAudit VerityUnionAxioms SolidityImportSmoke Compiler.SolidityImport.Differential \\\n  audit-controls importer-digest-test verity-storage-layout-report --trust-domain trusted \\\n  --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ "${build_status}" -eq 0 ]; then\n  lake build PrintAxioms 2>&1 | tee -a lake-build.log\n  build_status=${PIPESTATUS[0]}\nfi\nif [ "${build_status}" -ne 0 ]; then\n  diagnostics="$(grep -E \'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth\' lake-build.log | tail -80)"\n  diagnostics="${diagnostics//\'%\'/\'%25\'}"\n  diagnostics="${diagnostics//$\'\\n\'/\'%0A\'}"\n  diagnostics="${diagnostics//$\'\\r\'/\'%0D\'}"\n  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n  exit "${build_status}"\nfi'
+_prebuild['run'] = (
+    'set +e\n'
+    'audit_args=()\n'
+    'if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then\n'
+    '  audit_args=(--audit)\n'
+    'fi\n'
+    'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
+    '  build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \\\n'
+    '  SolidityImportSmoke Compiler.SolidityImport.Differential \\\n'
+    '  audit-controls importer-digest-test verity-storage-layout-report \\\n'
+    '  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\n'
+    'build_status=${PIPESTATUS[0]}\n'
+    'if [ "${build_status}" -ne 0 ]; then\n'
+    "  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n"
+    "  diagnostics=\"${diagnostics//'%'/'%25'}\"\n"
+    "  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n"
+    "  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n"
+    '  echo "::error title=Lean audit target diagnostics::${diagnostics}"\n'
+    '  exit "${build_status}"\n'
+    'fi'
+)
 _build_steps.insert(_build_steps.index(_prebuild), {
     'name': 'Install turbo-lean',
     'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
@@ -1149,9 +1171,30 @@ SPEC['expected_build_commands'] = [
     'generate_storage_layout_report.py --check',
 ]
 SPEC['required_build_run_commands'] = [
-    'build Verity Contracts --trust-domain trusted',
-    'build AxiomAudit VerityUnionAxioms SolidityImportSmoke',
-    'lake build --no-build',
+    'build "${audit_args[@]}" Verity Contracts',
+    'build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms',
 ]
+SPEC['required_build_audit_run_commands'] = [
+    'build PrintAxioms audit-controls importer-digest-test --trust-domain trusted',
+    'lean PrintAxioms.lean',
+]
+SPEC['required_build_compiler_run_commands'] = [
+    'verity-compiler',
+    'difftest-interpreter',
+    'gas-report',
+    '--output compiler/yul',
+    '--output compiler/yul-patched',
+    './.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest > gas-report-static.tsv',
+    './.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv',
+]
+SPEC['required_compiler_audit_run_commands'] = ['chmod +x ./.lake/build/bin/gas-report']
+for _st in SPEC['expected_step_contracts']['compiler-regressions']:
+    if _st.get('name') == 'Build compiler CLI regression executable':
+        _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted'
+    elif _st.get('name') == 'Build CompilationModel feature regression module':
+        _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted'
+    elif _st.get('name') == 'Build panic-code regression module':
+        _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.PanicCodeRegressionTest --trust-domain trusted'
+SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})

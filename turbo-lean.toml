@@ -14,7 +14,20 @@ timeout_secs = 900
 # out: scripts/.assurance_fixtures declares axioms, uses sorry, sets checking options and
 # adds @[csimp] on purpose, which turbo-lean's soundness hygiene gate refuses, and
 # UnionAxiomsControls and PrintAxioms.lean import them; Lake builds those.
-exclude = ["experiments", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
+# packages/verity-solidcore is a standalone Lean v4.31.0 subpackage (own lakefile.lean and
+# lean-toolchain), not part of the root Lean v4.36.0 workspace.
+exclude = ["experiments", "packages/verity-solidcore", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
+
+[hygiene]
+# White-box negative-control fixtures of `UnionAxiomsControls` / `PrintAxioms`: they declare
+# intentional axioms and `sorry` to test the axiom walker, so explicit `turbo-lean build`
+# compiles them uncached (without CAS entries or Lake trace stamps) while still rejecting
+# kernel-bypass options and refusing imports from any non-listed module.
+negative_control_modules = [
+  "UnionAxiomsFixture.*",
+  "UnionAxiomsControls",
+  "PrintAxioms",
+]
 
 [csimp]
 # The axiom audit's negative-control fixture: `scripts/.assurance_fixtures` declares a
@@ -134,6 +147,8 @@ trust = [
 [cache]
 auto_pull = true
 repo = "lfglabs-dev/verity"
+url = "https://cas.lean.ci"
+dep_cones = true
 tag = "turbo-lean-cache"
 
 [verify]

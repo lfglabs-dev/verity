@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   measure:
-    runs-on: lean-16vcpu-ubuntu-2604
+    runs-on: lean-auto-max16c-max32g-ubuntu-2604
     timeout-minutes: 360
     env:
       # Concurrent probes: each is one `lake env lean` process over the importer
@@ -64,8 +64,37 @@ jobs:
       - name: Coverage script unit tests
         run: PYTHONPATH=scripts python3 -m unittest scripts/test_solidity_import_coverage.py
 
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+
+      - name: Restore modules and dependency cones from cas.lean.ci
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+        run: |
+          set -uo pipefail
+          TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
+          echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
+          export TURBO_LEAN_HOME
+          rm -rf .lake/build
+          git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
+          "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones > "${RUNNER_TEMP}/cas-pull.json" || true
+
       - name: Build the importer
-        run: lake build Compiler.SolidityImport.Import
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+          TURBO_LEAN_TELEMETRY: "off"
+          TURBO_LEAN_NO_DAEMON: "1"
+          TURBO_LEAN_NO_AUTO_PULL: "1"
+          TURBO_LEAN_LAKE_COMPAT: "1"
+        run: |
+          if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
+            lake build evmyul/libleanffi 2>&1 | tail -n 3
+          fi
+          TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" "${TURBO_LEAN}" build Compiler.SolidityImport.Import --trust-domain trusted
 
       - name: Setup pinned solc releases for Solidity import
         run: python3 scripts/setup_solc_import.py --all
@@ -77,9 +106,15 @@ jobs:
           LEAN_NUM_THREADS: 2
           PROJECTS: ${{ inputs.projects }}
         run: |
+          mem_gib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 / 1024 ))
+          max_by_mem=$(( mem_gib / 3 ))
+          [ "$max_by_mem" -lt 1 ] && max_by_mem=1
+          effective_jobs="$COVERAGE_JOBS"
+          [ "$max_by_mem" -lt "$effective_jobs" ] && effective_jobs="$max_by_mem"
+          echo "MemTotal=${mem_gib}GiB -> running ${effective_jobs} concurrent coverage probes (cap ${COVERAGE_JOBS})"
           selection=()
           for project in $PROJECTS; do selection+=(--project "$project"); done
-          python3 scripts/solidity_import_coverage.py --fetch --jobs "$COVERAGE_JOBS" \
+          python3 scripts/solidity_import_coverage.py --fetch --jobs "$effective_jobs" \
             --timeout "$COVERAGE_PROBE_TIMEOUT" "${selection[@]}"
 
       - name: Publish Solidity import coverage

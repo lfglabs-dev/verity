@@ -62,7 +62,9 @@ def eventDynamicArraySource?
   | Expr.param name =>
       pure (some
         { lengthExpr := YulExpr.ident s!"{name}_length"
-          dataOffsetExpr := indexedDynamicBaseOffsetExpr dynamicSource name
+          dataOffsetExpr := match dynamicSource with
+            | .calldata => YulExpr.ident s!"{name}_data_offset"
+            | .memory => YulExpr.ident s!"{name}_offset"
           source := dynamicSource })
   | Expr.memoryArrayLength name =>
       pure (some
@@ -450,7 +452,7 @@ def compileEmit (fields : List Field) (events : List EventDef)
                 match srcExpr with
                 | Expr.param name =>
                     let dstName := s!"__evt_arg{argIdx}_dst"
-                    let srcBase := indexedDynamicBaseOffsetExpr dynamicSource name
+                    let srcBase := dynamicParamEncodingBaseExpr dynamicSource p.ty name
                     let (encStmts, encLen) ←
                       compileUnindexedAbiEncode dynamicSource p.ty srcBase (YulExpr.ident dstName) s!"__evt_arg{argIdx}"
                     pure ([
@@ -468,7 +470,7 @@ def compileEmit (fields : List Field) (events : List EventDef)
                 match srcExpr with
                 | Expr.param name =>
                     let dstName := s!"__evt_arg{argIdx}_dst"
-                    let srcBase := indexedDynamicBaseOffsetExpr dynamicSource name
+                    let srcBase := dynamicParamEncodingBaseExpr dynamicSource p.ty name
                     let (encStmts, encLen) ←
                       compileUnindexedAbiEncode dynamicSource p.ty srcBase (YulExpr.ident dstName) s!"__evt_arg{argIdx}"
                     pure ([
@@ -623,7 +625,7 @@ def compileEmit (fields : List Field) (events : List EventDef)
               match srcExpr with
               | Expr.param name =>
                   let topicName := s!"__evt_topic{idx + 1}"
-                  let srcBase := indexedDynamicBaseOffsetExpr dynamicSource name
+                  let srcBase := dynamicParamEncodingBaseExpr dynamicSource p.ty name
                   let (encodeStmts, encodeLen) ←
                     compileIndexedInPlaceEncoding dynamicSource p.ty srcBase (YulExpr.ident "__evt_ptr") s!"__evt_arg{idx}_indexed"
                   pure (encodeStmts ++ [YulStmt.let_ topicName (YulExpr.call "keccak256" [
@@ -639,7 +641,7 @@ def compileEmit (fields : List Field) (events : List EventDef)
           match srcExpr with
           | Expr.param name =>
               let topicName := s!"__evt_topic{idx + 1}"
-              let srcBase := indexedDynamicBaseOffsetExpr dynamicSource name
+              let srcBase := dynamicParamEncodingBaseExpr dynamicSource p.ty name
               let (encodeStmts, encodeLen) ←
                 compileIndexedInPlaceEncoding dynamicSource p.ty srcBase (YulExpr.ident "__evt_ptr") s!"__evt_arg{idx}_indexed"
               pure (encodeStmts ++ [YulStmt.let_ topicName (YulExpr.call "keccak256" [

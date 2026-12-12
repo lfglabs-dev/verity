@@ -19,7 +19,7 @@ import ci_route_pools as rp  # noqa: E402
 
 VERIFY_WORKFLOW = SCRIPTS.parent / ".github" / "workflows" / "verify.yml"
 MEDIUM = ["self-hosted", "linux", "x64", "verity", "build", "build-medium"]
-LEAN8 = ["lean-8vcpu-ubuntu-2604"]
+LEAN8 = ["lean-auto-max16c-max24g-ubuntu-2604"]
 LEAN4 = ["lean-4vcpu-ubuntu-2604"]
 
 

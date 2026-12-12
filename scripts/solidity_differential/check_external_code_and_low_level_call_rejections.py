@@ -16,17 +16,10 @@ MESSAGES = {
     'options': 'low-level call options other than a single `value` are outside this slice',
     'placement': ('low-level call must be a (bool success, bytes memory returndata) declaration '
                   'followed by returndata forwarding and optional-bool validation'),
-    'bind': 'low-level call must bind both success and returndata, and validate the returndata',
-    'sequence': 'low-level call must be followed by returndata forwarding and optional-bool validation',
-    'forward': ('a failed low-level call must forward its returndata: '
-                'if (!success) { assembly { revert(add(returndata, 0x20), mload(returndata)) } }'),
-    'validation': ('low-level call returndata must be validated by '
-                   'require(returndata.length == 0 || abi.decode(returndata, (bool)), ...)'),
-    'reuse': 'low-level call results are read only by the returndata forwarding and validation',
-    'encoding': ('low-level call data must be abi.encodeCall of an external function '
-                 'with address, bool, bytes32 or uint256 parameters'),
-    'param-type': 'unsupported low-level call parameter type bytes',
     'order': 'low-level call operands require explicit evaluation-order support',
+    'reassigned': 'reassigned call return data locals are outside this slice',
+    'yul-revert': ('Yul revert with revert data is supported only for a literal range below 0x40 '
+                   'that this Yul block wrote on every path'),
     'this-code': 'code length of the executing contract is unsupported outside a zero test',
     'code-read': 'external contract code reads are outside this slice',
 }
@@ -47,6 +40,15 @@ def sequence(call=CALL, declare=f'(bool success, {DECLARE})', forward=FORWARD, v
     return f'{declare} = {call};\n        {forward}\n        {validate}'
 
 
+# An internal `view` helper that calls an external interface function: it reads no storage enum
+# of this contract, so its result is not an effectful ABI-encoding argument.
+FLAG_INTERFACES = ('interface IFlag { function flag() external view returns (bool); }\n'
+                   'interface ISink { function setFlag(address to, bool flag) external; }\n')
+FLAG_MEMBERS = ('    function flagOf(address oracle) internal view returns (bool) {\n'
+                '        return IFlag(oracle).flag();\n    }\n'
+                '    function sinkCall(address target, address to) internal {\n'
+                '        ISink(target).setFlag(to, flagOf(target));\n    }\n')
+
 LIBRARY = ('library SafeCalls {\n    error Failed();\n'
            '    function push(address token, address to, uint256 amount) internal {\n'
            '        require(token.code.length > 0, Failed());\n'
@@ -60,7 +62,8 @@ CASES = [
     ('root-sequence', '', '', sequence(), None),
     ('code-length-check', '', '',
      'require(token.code.length > 0, NoCode());\n        ' + sequence(), None),
-    ('library-helper', LIBRARY, '', 'counter += 1;\n        SafeCalls.push(token, to, amount);', None),
+    ('library-helper', LIBRARY, '', 'counter += 1;\n        SafeCalls.push(token, to, amount);',
+     None),
     ('reversed-offset', '', '',
      sequence(forward=FORWARD.replace('add(returndata, 0x20)', 'add(32, returndata)')), None),
     ('string-reason', '', '',
@@ -117,39 +120,46 @@ CASES = [
      '            (bool ok2, ) = to.call{value: 1}("");\n'
      '            require(ok2, TransferFailed());\n'
      '        }', None),
+    # A value-free `target.call(payload)` declaration that is not the two-statement
+    # Solady/OpenZeppelin optional-bool sequence is an ordinary declaration: `success` is a
+    # `bool` local and `returndata` solc's `extract_returndata` buffer, so an unbound component, a
+    # caller-decided failure policy, a strict validation, a later read of either local and any
+    # `bytes` payload all lower (`lowerValueFreeCallDeclaration`, `YulMemoryCall.module false`).
     ('missing-returndata', '', '',
-     f'(bool success, ) = {CALL};\n        require(success, TransferFailed());',
-     ('(bool success, )', 0, 'VariableDeclarationStatement', 'bind')),
-    ('missing-validation', '', '', f'(bool success, {DECLARE}) = {CALL};\n        {FORWARD}',
-     ('(bool success,', 0, 'VariableDeclarationStatement', 'sequence')),
+     f'(bool success, ) = {CALL};\n        require(success, TransferFailed());', None),
+    ('missing-validation', '', '', f'(bool success, {DECLARE}) = {CALL};\n        {FORWARD}', None),
     ('strict-bool-validation', '', '',
-     sequence(validate='require(abi.decode(returndata, (bool)), TransferFailed());'),
-     ('require(abi.decode', 0, 'ExpressionStatement', 'validation')),
-    ('unchecked-success', '', '',
-     sequence(forward='require(success, TransferFailed());'),
-     ('require(success', 0, 'ExpressionStatement', 'forward')),
-    ('truncated-forward', '', '',
-     sequence(forward=FORWARD.replace('mload(returndata)', '4')),
-     ('if (!success)', 0, 'IfStatement', 'forward')),
-    ('returndata-reuse', '', '', sequence() + '\n        counter = returndata.length;',
-     ('counter = returndata.length;', 0, 'ExpressionStatement', 'reuse')),
+     sequence(validate='require(abi.decode(returndata, (bool)), TransferFailed());'), None),
+    ('unchecked-success', '', '', sequence(forward='require(success, TransferFailed());'), None),
+    ('returndata-reuse', '', '', sequence() + '\n        counter = returndata.length;', None),
     ('encode-with-selector', '', '',
      sequence(call='token.call(abi.encodeWithSelector(IToken.transfer.selector, to, amount))'),
-     ('abi.encodeWithSelector(', 0, 'FunctionCall', 'encoding')),
-    ('raw-calldata', '', '', sequence(call='token.call("")'),
-     ('""', 0, 'Literal', 'encoding')),
+     None),
+    ('encode-signature', '', '',
+     sequence(call='token.call(abi.encodeWithSignature("transfer(address,uint256)", to, amount))'),
+     None),
+    ('raw-calldata', '', '', sequence(call='token.call("")'), None),
     ('bytes-parameter', '', '',
-     sequence(call='token.call(abi.encodeCall(IToken.approveAndCall, (to, "")))'),
-     ('bytes memory data', 0, 'VariableDeclaration', 'param-type')),
+     sequence(call='token.call(abi.encodeCall(IToken.approveAndCall, (to, "")))'), None),
     ('stateful-operand', '', '',
      sequence(call='token.call(abi.encodeCall(IToken.transfer, (to, bump())))'),
-     ('bump()', 0, 'FunctionCall', 'order')),
+     ('abi.encodeCall(IToken.transfer, (to, bump()))', 0, 'FunctionCall', 'order')),
+    # Forwarding a range the block did not write (`mload(returndata)` replaced by `4`) is a
+    # Yul-level rejection: the returndata buffer is not a literal scratch range.
+    ('truncated-forward', '', '',
+     sequence(forward=FORWARD.replace('mload(returndata)', '4')),
+     ('revert(add(returndata, 0x20), 4)', 0, 'YulFunctionCall', 'yul-revert')),
+    ('reassigned-returndata', '', '',
+     sequence() + '\n        returndata = "";',
+     (DECLARE + ')', 0, 'VariableDeclaration', 'reassigned')),
     ('call-statement', '', '', f'{CALL};', ('token.call', 0, 'MemberAccess', 'placement')),
     ('helper-with-return', '', '', 'counter = send(token, to, amount);',
      ('token.call', 0, 'MemberAccess', 'placement')),
+    # An external interface call inside an internal `view` helper has no body of its own; it is
+    # not a storage-enum read, so the helper's result may be ABI-encoded as a call argument.
+    ('external-flag-argument', FLAG_INTERFACES, FLAG_MEMBERS, 'sinkCall(token, to);', None),
     ('staticcall', '', '',
-     sequence(call='token.staticcall(abi.encodeCall(IToken.transfer, (to, amount)))'),
-     None),
+     sequence(call='token.staticcall(abi.encodeCall(IToken.transfer, (to, amount)))'), None),
     ('delegatecall', '', '',
      sequence(call='token.delegatecall(abi.encodeCall(IToken.transfer, (to, amount)))'),
      ('token.delegatecall', 0, 'MemberAccess', 'external')),

@@ -182,4 +182,47 @@ theorem classifyOptionalBoolCall_decoded_le_one (success : Bool) (data : Bytes) 
         · cases hdecoded
           omega
 
+/-! ## Value-free `call(payload)` over physical memory
+
+The transport the importer emits for `(bool success, bytes memory data) = target.call(payload);`
+(`Compiler.ECM.YulMemoryCall.module false`). Everything the caller sees is the adversary's
+answer: the success bit, the complete return or revert data, and the callee's touched accesses.
+-/
+
+/-- The value-free memory-call module compares equal to itself, so the closed-transport guard of
+`executeByteYulMemoryCall` reduces for every result variable. -/
+theorem yulMemoryCall_module_beq_self (isStatic : Bool) (resultVar : String) :
+    (Compiler.ECM.YulMemoryCall.module isStatic resultVar ==
+      Compiler.ECM.YulMemoryCall.module isStatic resultVar) = true := by
+  simp [BEq.beq, Compiler.ECM.YulMemoryCall.module, List.beq]
+  repeat' apply And.intro
+  all_goals first
+    | rfl
+    | exact beq_self_eq_true _
+    | (cases isStatic <;> simp [beq_self_eq_true])
+
+/-- The value-free module selects the value-free memory-call arm. -/
+theorem executeByteYulMemoryCall_value_free_eq (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    executeByteYulMemoryCall oracle fields state
+        (Compiler.ECM.YulMemoryCall.module false resultVar) false resultVar args =
+      executeByteYulMemoryCallWithKind oracle fields state Kind.call resultVar args := by
+  simp [executeByteYulMemoryCall, yulMemoryCall_module_beq_self]
+
+/-- A memory range past the call limit is an exceptional halt: with the adversary, the gas
+allowance and the arguments present, the arm reverts with no data and touches nothing. -/
+theorem executeByteYulMemoryCallWithKind_call_of_outOfRange (oracle : DenoteOracle)
+    (fields : List Field) (state : DenoteState) (resultVar : String)
+    (target inOffset inSize : Nat)
+    (adversary : Adversary Verity.ContractState Verity.StorageKey) (gas : Nat)
+    (hadv : state.byteCallAdversary = some adversary) (hgas : state.byteCallGas = some gas)
+    (hargs : evalExprList oracle fields state
+        [.literal target, .literal inOffset, .literal inSize, .literal 0, .literal 0]
+      = some [target, inOffset, inSize, 0, 0])
+    (hrange : inSize ≠ 0 ∧ yulMemoryCallRangeLimit < inOffset + inSize) :
+    executeByteYulMemoryCallWithKind oracle fields state Kind.call resultVar
+        [.literal target, .literal inOffset, .literal inSize, .literal 0, .literal 0] =
+      .ok (.revertWithData [], []) := by
+  simp [executeByteYulMemoryCallWithKind, hadv, hgas, hargs, hrange] <;> rfl
+
 end Compiler.CompilationModel.DenoteLowLevelCall

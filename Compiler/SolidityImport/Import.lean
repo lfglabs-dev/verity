@@ -1422,6 +1422,11 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let (checks, expr) := AbiRootLowering.scalarRead plan (!mem.calldataLocation) idx field.kind
     return { pre := pre ++ checks.toArray, expr }
   if let some types := mem.staticTypes then
+    -- A mutable flat `memory` parameter reads its materialized member locals, so a write made
+    -- by the root or by an earlier helper is visible here.
+    if let some bindings := mem.mutableBindings then
+      let some binding := bindings[idx]? | failAt at_ "missing mutable struct member binding"
+      return { pre := pre, expr := .localVar binding }
     let modelParam := s!"{mem.param}_{idx}"
     let some ty := types[idx]? | failAt at_ "missing static tuple member type"
     let limit := match ty with
@@ -1441,6 +1446,64 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
     let expr := if (← get).explicitAbi then Expr.localVar modelParam else Expr.param modelParam
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
+
+/-- The Solidity type string of a node (`struct Contract.S memory` for a memory struct). -/
+private def memStructTypeString? (j : Json) : Option String :=
+  (field? j "typeDescriptions").bind (optStr · "typeString")
+
+/-- `p.m = …`, `p.m++`, `p.m--` or `delete p.m` on a memory struct of declaration
+`structId`, anywhere in the node. -/
+private partial def memStructWriteIn (structName : String) (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any (memStructWriteIn structName)
+  | .obj o =>
+      let kind := optStr j "nodeType"
+      let op := (optStr j "operator").getD ""
+      let target :=
+        if kind == some "Assignment" then field? j "leftHandSide"
+        else if kind == some "UnaryOperation" && ["++", "--", "delete"].contains op then
+          field? j "subExpression"
+        else none
+      let own := target.any fun node =>
+        optStr node "nodeType" == some "MemberAccess" &&
+          ((field? node "expression").bind memStructTypeString?).any fun ty =>
+            ty.startsWith "struct " && ty.endsWith s!"{structName} memory"
+      own || o.foldl (fun found _ child => found || memStructWriteIn structName child) false
+  | _ => false
+
+/-- Internal function ids called anywhere in the node. -/
+private partial def internalCallIds (j : Json) (acc : List Nat) : List Nat :=
+  match j with
+  | .arr xs => xs.foldl (fun acc child => internalCallIds child acc) acc
+  | .obj o =>
+      let own :=
+        if optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "functionCall" then
+          let callee := (field? j "expression").getD Json.null
+          let internal := ((field? callee "typeDescriptions").bind (optStr · "typeIdentifier")).any
+            (·.startsWith "t_function_internal_")
+          if internal then
+            match (field? callee "referencedDeclaration").bind (·.getNat?.toOption) with
+            | some id => id :: acc
+            | none => acc
+          else acc
+        else acc
+      o.foldl (fun acc _ child => internalCallIds child acc) own
+  | _ => acc
+
+/-- A flat memory struct of declaration `structId` is written by `body` or by any internal
+function it reaches. A root-only scan would miss a write made in a callee. -/
+private partial def memStructWriteInClosure (env : Env) (structName : String) (body : Json)
+    (seen : List Nat := []) : Bool :=
+  memStructWriteIn structName body ||
+  (internalCallIds body []).any fun id =>
+    if seen.contains id then false
+    else
+      let targetId := (resolveInContracts env env.linearizedBases.toList id).getD id
+      match env.funs.find? targetId with
+      | none => false
+      | some callee =>
+          memStructWriteInClosure env structName ((field? callee "body").getD Json.null)
+            (targetId :: seen)
 
 private def yulMemoryStructHash? (ptrNode sizeNode : Json) (lowerYulFn : Json → M Val) : M (Option Val) := do
   if (← mKind ptrNode) != "YulIdentifier" then return none
@@ -6710,49 +6773,6 @@ private def isOptionalBoolValidation (s : Json) (dataId : Nat) : M Bool := do
   return optStr typeNode "nodeType" == some "ElementaryTypeNameExpression" &&
     (field? typeNode "typeName").bind (optStr · "name") == some "bool"
 
-/-- `abi.encodeCall(f, (args...))` of an external function whose parameters are
-all full-word static types: its selector, parameters and argument expressions. -/
-private def lowLevelEncodeCallParts (init : Json) : M (Nat × Array Json × Array Json) := do
-  let unsupported := "low-level call data must be abi.encodeCall of an external function " ++
-    "with address, bool, bytes32 or uint256 parameters"
-  let args ← mArr (← mField init "arguments")
-  let some encoded := args[0]? | failAt init "low-level call takes one calldata argument"
-  unless args.size == 1 do failAt init "low-level call takes one calldata argument"
-  unless optStr encoded "nodeType" == some "FunctionCall" && optStr encoded "kind" == some "functionCall" do
-    failAt encoded unsupported
-  let some encoder := field? encoded "expression" | failAt encoded unsupported
-  unless optStr encoder "nodeType" == some "MemberAccess" && optStr encoder "memberName" == some "encodeCall" &&
-      (field? encoder "expression").bind (optStr · "name") == some "abi" do
-    failAt encoded unsupported
-  unless (← refInt (← mField encoder "expression")) == -1 do failAt encoded unsupported
-  let encodedArgs ← mArr (← mField encoded "arguments")
-  unless encodedArgs.size == 2 do failAt encoded unsupported
-  let function := encodedArgs[0]!
-  let id ← refInt function
-  unless id ≥ 0 do failAt function unsupported
-  let some declaration := (← get).funs.find? id.toNat
-    | failAt function "unresolved low-level call function declaration"
-  let some hex := optStr declaration "functionSelector"
-    | failAt function "low-level call function has no functionSelector"
-  unless hex.length == 8 do failAt function s!"invalid functionSelector hex length {hex.length}"
-  let mut selector := 0
-  for c in hex.toList do
-    let some digit := Compiler.Hex.hexCharToNat? c
-      | failAt function "invalid functionSelector hex digit"
-    selector := selector * 16 + digit
-  let params ← mArr (← mField (← mField declaration "parameters") "parameters")
-  for param in params do
-    let ty ← mType param
-    unless ["address", "bool", "bytes32", "uint256"].contains ty do
-      failAt param s!"unsupported low-level call parameter type {ty}"
-  let tuple := encodedArgs[1]!
-  let isTuple := optStr tuple "nodeType" == some "TupleExpression" &&
-    (field? tuple "isInlineArray").bind (·.getBool?.toOption) == some false
-  let components ← if isTuple then mArr (← mField tuple "components") else pure #[tuple]
-  unless components.size == params.size && components.all (!·.isNull) do
-    failAt tuple "low-level call arguments differ from the encoded function parameters"
-  return (selector, params, components)
-
 /-- Address of element `index` of a fixed-size memory array: `T[N] memory`
 has no length word, so element `i` lives at `pointer + 32 * i`. -/
 private def fixedMemElementAddr (arr : FixedMemArray) (index : Expr) : Expr :=
@@ -11788,7 +11808,11 @@ private def storageEnumReadGo : Nat → Env → List Nat → Json → Bool
                     else
                       match effectCallTarget? env seen callee id.toNat with
                       | some targetId =>
-                          if env.funs.contains targetId then bodyHas targetId
+                          -- An external interface call runs in its own frame and can never read
+                          -- this contract's storage enums; only its arguments can, and the
+                          -- traversal below inspects them. `bodyHas` would answer `true` for
+                          -- such a declaration (it has no body) and falsely report a read.
+                          if internalCallee && env.funs.contains targetId then bodyHas targetId
                           else internalCallee
                       | none => true
                   else false
@@ -18839,6 +18863,52 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
     out := out ++ (← bindScalarLocal success (.localVar result))
   return out
 
+/-- The `abi.encodeCall(f, (args...))` payload of the Solady/OpenZeppelin optional-bool
+low-level call: the callee's `functionSelector`, the callee's parameters, and the encoded
+tuple components. `none` for any other payload the general declaration lowering admits as
+an encoded buffer (`abi.encodeWithSelector`, `abi.encodeWithSignature`, a `bytes` local or
+parameter, a literal), and for a callee parameter outside `address`, `bool`, `bytes32` and
+`uint256` (which that lowering ABI-encodes from the declaration instead). -/
+private partial def lowLevelEncodeCallParts? (init : Json) :
+    M (Option (Nat × Array Json × Array Json)) := do
+  let args ← mArr (← mField init "arguments")
+  unless args.size == 1 do return none
+  let encoded := args[0]!
+  unless optStr encoded "nodeType" == some "FunctionCall" &&
+      optStr encoded "kind" == some "functionCall" do
+    return none
+  let some encoder := field? encoded "expression" | return none
+  unless optStr encoder "nodeType" == some "MemberAccess" &&
+      optStr encoder "memberName" == some "encodeCall" &&
+      (field? encoder "expression").bind (optStr · "name") == some "abi" do
+    return none
+  let some abi := field? encoder "expression" | return none
+  unless (field? abi "referencedDeclaration").isSome do return none
+  unless (← refInt abi) == -1 do return none
+  let encodedArgs ← mArr (← mField encoded "arguments")
+  unless encodedArgs.size == 2 do return none
+  let function := encodedArgs[0]!
+  unless (field? function "referencedDeclaration").isSome do return none
+  let id ← refInt function
+  unless id ≥ 0 do return none
+  let some declaration := (← get).funs.find? id.toNat | return none
+  let some hex := optStr declaration "functionSelector" | return none
+  unless hex.length == 8 do return none
+  let mut selector := 0
+  for c in hex.toList do
+    let some digit := Compiler.Hex.hexCharToNat? c | return none
+    selector := selector * 16 + digit
+  let params ← mArr (← mField (← mField declaration "parameters") "parameters")
+  for param in params do
+    let ty ← mType param
+    unless ["address", "bool", "bytes32", "uint256"].contains ty do return none
+  let tuple := encodedArgs[1]!
+  let isTuple := optStr tuple "nodeType" == some "TupleExpression" &&
+    (field? tuple "isInlineArray").bind (·.getBool?.toOption) == some false
+  let components ← if isTuple then mArr (← mField tuple "components") else pure #[tuple]
+  unless components.size == params.size && components.all (!·.isNull) do return none
+  return some (selector, params, components)
+
 /-- The Solady/OpenZeppelin `SafeTransferLib` sequence over a value-free low-level call:
 
     (bool success, bytes memory returndata) = target.call(abi.encodeCall(f, (args...)));
@@ -18849,42 +18919,32 @@ private partial def lowerValueCallDeclaration (s init member : Json) : M (Array 
 two lower to the closed optional-bool transport, which forwards a failed call's
 returndata, reverts empty on malformed returndata and binds the decoded `bool`
 (`1` for empty returndata); the `require` becomes the same `reason` check of that
-result. Neither local may be read anywhere else. `none` when `s` is not a
-low-level call declaration. -/
-private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json) :
-    M (Option (Array Stmt × Nat)) := do
-  let some init := (field? s "initialValue").filter (!·.isNull) | return none
-  let some member ← lowLevelCallMember? init | return none
-  let callee ← mField init "expression"
-  if (← mKind callee) == "FunctionCallOptions" then
-    return some (← lowerValueCallDeclaration s init member, 0)
+result. Neither local may be read anywhere else. `none` when the declaration is not
+this exact sequence, which then lowers as an ordinary value-free low-level call
+(`lowerValueFreeCallDeclaration`); `none` when `s` is not a low-level call
+declaration at all. -/
+private partial def lowerOptionalBoolCallSequence? (s init member : Json)
+    (following : List Json) : M (Option (Array Stmt × Nat)) := do
   let declarations ← mArr (← mField s "declarations")
-  unless declarations.size == 2 && declarations.all (!·.isNull) do
-    failAt s "low-level call must bind both success and returndata, and validate the returndata"
+  unless declarations.size == 2 && declarations.all (!·.isNull) do return none
   let success := declarations[0]!
   let data := declarations[1]!
   unless (← mType success) == "bool" && (← mType data) == "bytes" &&
       optStr data "storageLocation" == some "memory" do
-    failAt s "low-level call must bind (bool success, bytes memory returndata)"
+    return none
+  let some (selector, params, components) ← lowLevelEncodeCallParts? init | return none
   let successId ← mNat (← mField success "id")
   let dataId ← mNat (← mField data "id")
   let dataName ← mStr (← mField data "name")
-  let (selector, params, components) ← lowLevelEncodeCallParts init
-  let forward :: validation :: rest := following
-    | failAt s "low-level call must be followed by returndata forwarding and optional-bool validation"
-  unless ← isReturndataForwarding forward successId dataId dataName do
-    failAt forward ("a failed low-level call must forward its returndata: " ++
-      "if (!success) { assembly { revert(add(returndata, 0x20), mload(returndata)) } }")
-  unless ← isOptionalBoolValidation validation dataId do
-    failAt validation ("low-level call returndata must be validated by " ++
-      "require(returndata.length == 0 || abi.decode(returndata, (bool)), ...)")
+  let forward :: validation :: rest := following | return none
+  unless ← isReturndataForwarding forward successId dataId dataName do return none
+  unless ← isOptionalBoolValidation validation dataId do return none
   for later in rest do
-    if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then
-      failAt later "low-level call results are read only by the returndata forwarding and validation"
+    if jsonMentionsDecl later successId || jsonMentionsDecl later dataId then return none
   let base ← mField member "expression"
   for operand in #[base] ++ components do
     if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then
-      failAt operand "low-level call operands require explicit evaluation-order support"
+      return none
   -- solc evaluates the receiver, then the encoded arguments in source order.
   let rawTarget ← lowerExpr base
   let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
@@ -18901,6 +18961,67 @@ private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json
     (target.expr :: words.toList)
   let check ← lowerRequireWith validation fun _ => pure { pre := #[], expr := .localVar result }
   return some (pre.push call ++ check, 2)
+
+/-- `(bool success, bytes memory returndata) = target.call(data);`, either component
+possibly omitted, for a value-free call that is not the two-statement
+Solady/OpenZeppelin optional-bool sequence (`lowerOptionalBoolCallSequence?`). solc
+evaluates the receiver and then the `bytes` argument; sends `data` as the complete
+calldata with `call(gas(), target, 0, p, len, 0, 0)` through the closed value-free
+memory call; binds the success bit; and, when the second component is named,
+materializes the complete return (or revert) data as solc's `extract_returndata`
+(`bindReturndataLocal`). Nothing reverts by itself: `success` is an ordinary `bool`
+local and the caller decides what a failure means, so a 2-statement forwarding and
+optional-bool validation that follow, and every other use of either local, lower as
+ordinary statements. Effectful operands reject (evaluation order). -/
+private partial def lowerValueFreeCallDeclaration (s init member : Json) : M (Array Stmt) := do
+  let args ← mArr (← mField init "arguments")
+  unless args.size == 1 do failAt init "low-level call takes exactly one bytes argument"
+  let dataNode := args[0]!
+  let declarations ← mArr (← mField s "declarations")
+  unless declarations.size == 2 do
+    failAt s "low-level call must be destructured as (bool success, bytes memory returndata)"
+  let success := declarations[0]!
+  let data := declarations[1]!
+  unless success.isNull do
+    unless (← mType success) == "bool" do
+      failAt success "low-level call success must be bound to a bool local"
+  let base ← mField member "expression"
+  for operand in #[base, dataNode] do
+    if statefulCallIn operand (← get) || assignmentIn operand ||
+        memoryWriteIn operand (← get) then
+      failAt operand "low-level call operands require explicit evaluation-order support"
+  let rawTarget ← lowerExpr base
+  let target ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
+  let payload ← lowerEncodedBytes dataNode (encodeOnly := true)
+  let payloadPtr ← atom { pre := payload.pre, expr := payload.pointer }
+  let payloadSize ← atom { pre := #[], expr := payload.size }
+  let result ← fresh
+  modify fun e => { e with encodingMemory := true }
+  let mut out := target.pre ++ payloadPtr.pre ++ payloadSize.pre |>.push
+    (.ecm (Compiler.ECM.YulMemoryCall.module false result)
+      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
+  unless data.isNull do
+    out := out ++ (← bindReturndataLocal data)
+  unless success.isNull do
+    out := out ++ (← bindScalarLocal success (.localVar result))
+  return out
+
+/-- A low-level `<address>.call` declaration: the value-carrying form
+(`lowerValueCallDeclaration`) when the callee is a `FunctionCallOptions` node, else the
+optional-bool Solady/OpenZeppelin sequence when the declaration and the statements that
+follow it are exactly that shape (`lowerOptionalBoolCallSequence?`), else the general
+value-free declaration (`lowerValueFreeCallDeclaration`). `none` when `s` is not a
+low-level call declaration. -/
+private partial def lowerLowLevelCallSequence? (s : Json) (following : List Json) :
+    M (Option (Array Stmt × Nat)) := do
+  let some init := (field? s "initialValue").filter (!·.isNull) | return none
+  let some member ← lowLevelCallMember? init | return none
+  let callee ← mField init "expression"
+  if (← mKind callee) == "FunctionCallOptions" then
+    return some (← lowerValueCallDeclaration s init member, 0)
+  if let some fast ← lowerOptionalBoolCallSequence? s init member following then
+    return some fast
+  return some (← lowerValueFreeCallDeclaration s init member, 0)
 
 /-- The global `ecrecover(hash, v, r, s)` builtin in solc's via-IR shape: the four
 arguments are evaluated left to right, ABI-encoded at the free memory pointer
@@ -27534,6 +27655,17 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     | .mem id pre =>
         let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
         unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        if let some bindings := mem.mutableBindings then
+          -- A root flat `S memory` parameter that shares its member locals with its helpers.
+          let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+            | failAt target s!"unknown struct member {member}"
+          let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+          if deleting then
+            return #[.assignVar binding (.literal 0)]
+          let mTy := mem.members[mIdx]!.2
+          let value ← atom (← lowerConverted mTy (← mField expression "rightHandSide"))
+          let stored := cleanHelperResultExpr mTy value
+          return value.pre.push (.assignVar binding stored)
         let some schema := mem.schema | failAt target "struct member write requires a schema-checked memory struct"
         let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
           | failAt target s!"unknown struct member {member}"
@@ -28548,6 +28680,42 @@ private partial def lowerAssignmentExpr (j : Json) : M Val := do
     failAt j "compound assignment expressions are outside this slice"
   let target ← mField j "leftHandSide"
   let right ← mField j "rightHandSide"
+  if (← mKind target) == "MemberAccess" then
+    -- `(s.m = v)` in expression position, including the inner half of a chained assignment:
+    -- evaluate the right-hand side once, convert and clean to the member type (checked
+    -- arithmetic panics before the write), snapshot the result, store it, and return the
+    -- snapshot so a later write to `s.m` in the same expression cannot change the value.
+    let member ← mStr (← mField target "memberName")
+    match ← lowerRef (← mField target "expression") with
+    | .flatStruct structLocalId =>
+        rejectByRefStructWrite structLocalId target
+        let some flat := (← get).flatStructs.find? structLocalId
+          | failAt target "unknown flat struct local"
+        let some (_, mTy, binding) := flat.members.find? (fun (mName, _, _) => mName == member)
+          | failAt target s!"unknown flat struct member {member}"
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := value.pre.push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | .mem id pre =>
+        let some mem := (← get).mems.find? id | failAt target "unknown memory struct"
+        unless !mem.calldataLocation do failAt target "calldata struct members are read-only"
+        let some bindings := mem.mutableBindings
+          | failAt target "assignment to a read-only memory struct member is outside this slice"
+        let some mIdx := mem.members.findIdx? (fun (mName, _) => mName == member)
+          | failAt target s!"unknown struct member {member}"
+        let some binding := bindings[mIdx]? | failAt target "missing mutable struct member binding"
+        let mTy := mem.members[mIdx]!.2
+        let value ← atom (← lowerConverted mTy right)
+        let stored := cleanHelperResultExpr mTy value
+        let snapshot ← fresh
+        return { pre := (pre ++ value.pre).push (.letVar snapshot stored) |>.push
+                  (.assignVar binding (.localVar snapshot)),
+                 expr := .localVar snapshot }
+    | _ =>
+        failAt target "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"
   unless (← mKind target) == "Identifier" do
     failAt target "assignment expressions currently require a scalar local or storage identifier"
   let id ← refInt target
@@ -33017,6 +33185,31 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   let savedBeforeRoot ← get
   let (modStmts, modPost) ← lowerModifiers mods
   modify fun e => { e with rootPost := modPost }
+  -- A root flat `S memory` parameter written anywhere in the call closure: one local per
+  -- member, read from the head words the ABI guards validate, so a write in a helper is observed
+  -- here and by later helpers. A read-only parameter keeps its direct head-word reads, so its
+  -- model is unchanged.
+  for p in srcParams do
+    if let some mem := (← get).mems.find? p.id then
+      if mem.staticTypes.isSome && !mem.calldataLocation && mem.mutableBindings.isNone &&
+          memStructWriteInClosure (← get) mem.structName fn then
+        match mem.staticTypes with
+        | none => pure ()
+        | some types =>
+          let mut bindings : Array String := #[]
+          let mut next := (← get).next
+          for (_, i) in types.zipIdx do
+            let mut binding := s!"{p.name}_mutable_{next}"
+            next := next + 1
+            while (← get).sourceNames.contains binding do
+              binding := s!"{p.name}_mutable_{next}"
+              next := next + 1
+            bindings := bindings.push binding
+            rootInit := rootInit.push
+              (.letVar binding (.calldataload (.add (.localVar mem.headBinding) (.literal (32*i)))))
+          modify fun e =>
+            { e with next := next,
+                     mems := e.mems.insert p.id { mem with mutableBindings := some bindings } }
   let (bodyOut, returned) ←
     if isTerminalAsmCandidate then
       try

@@ -18,7 +18,8 @@ def main():
         ('fixed-bytes', 'bytes16 small;', 'Pair calldata pair', 'Pair', 'return uint256(bytes32(pair.small));', True),
         ('array-read', 'uint8[2] small;', 'Pair calldata pair', 'Pair', 'return pair.small[0];', False),
         ('collision', 'uint8 small;', 'Pair calldata pair, uint256 pair_1', 'Pair,uint256', 'return pair.small + pair_1;', False),
-        # Member writes to memory struct parameters are accepted since 103941f35.
+        # Member writes to memory struct parameters are accepted since 103941f35; solc parity of the
+        # write is checked by `memoryWrite` in StructValidationOrder.sol (check_struct_abi_programs).
         ('member-write', 'uint8 small;', 'Pair memory pair', 'Pair', 'pair.small = 3; return pair.small;', True),
     ]
     failures = []

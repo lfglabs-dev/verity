@@ -284,6 +284,13 @@ FILE_EXCEPTIONS = {
     ("Compiler/SolidityImport/StaticOracleMocks.lean", "multi-word-static-oracle-v1"): (
         "the program id of the importer's own multi-word static oracle configuration, written by "
         "the differential harness; not a name in the imported code"),
+    ("Compiler/SolidityImport/FlagSinkMocks.lean", "flag-sink-v1"): (
+        "the program id of the importer's own read-only-oracle and recording-sink configuration, "
+        "written by the differential harness; not a name in the imported code"),
+    **{("Compiler/SolidityImport/FlagSinkMocks.lean", key):
+        "the JSON key of the importer's own read-only-oracle and recording-sink configuration, "
+        "written by the differential harness; not a name in the imported code"
+       for key in ("oracles", "revertingOracles", "sinks")},
 }
 
 # Yul variable names of the registered range-read block (`extsloadRangeYulFingerprint`), read

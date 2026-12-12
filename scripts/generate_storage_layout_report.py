@@ -44,8 +44,10 @@ LEAN_EXE = "verity-storage-layout-report"
 
 def fetch_lean_json() -> dict:
     """Invoke the Lean exe and parse its stdout as JSON."""
+    direct_bin = ROOT / ".lake" / "build" / "bin" / LEAN_EXE
+    cmd = [str(direct_bin)] if direct_bin.is_file() else ["lake", "exe", LEAN_EXE]
     result = subprocess.run(
-        ["lake", "exe", LEAN_EXE],
+        cmd,
         cwd=ROOT,
         check=True,
         capture_output=True,
