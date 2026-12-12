@@ -341,7 +341,7 @@ jobs:
           # CAS shards are already hydrated.
           if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
             turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 900 --project-dir .
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib/Math.lean --timeout 1200 --project-dir .
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib/Math.lean --decl Verity.Proofs.Stdlib.Math.CheckedArithmetic.safeAdd_isSome_iff_addNoOverflow --timeout 900 --project-dir .
           fi
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
@@ -349,7 +349,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf "${TURBO_LEAN_HOME}/dep-cones"
+          chmod -R u+w "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" 2>/dev/null || true
+          rm -rf "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" || true
           turbo-lean --json gc --max-reclaimable-bytes 10737418240 || true
           turbo-lean --json export -o /tmp/verity-turbo-lean-cache.tlpack
 

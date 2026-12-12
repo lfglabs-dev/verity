@@ -848,8 +848,8 @@ jobs:
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
-          if [ -f .lake/build/lib/lean/PrintAxioms.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
-            echo "Reusing prebuilt PrintAxioms, audit-controls, and importer-digest-test from lean-workspace-build."
+          if [ -f .lake/build/lib/lean/VerityUnionAxioms.olean ] && [ -f .lake/build/lib/lean/UnionAxiomsControls.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
+            echo "Reusing prebuilt VerityUnionAxioms, UnionAxiomsControls, audit-controls, and importer-digest-test from lean-workspace-build."
             exit 0
           fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
