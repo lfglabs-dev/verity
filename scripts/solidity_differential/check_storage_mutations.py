@@ -1359,6 +1359,24 @@ MUTANTS.update({
         '      unless true do\n'
         '        failAt preStmt "a while loop variable may only be updated in the final loop statement"'),
 })
+MUTANTS.update({
+    'import-calldata-slice-selector-arg-end-bound': (
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n',
+        '    .letVar offVar offExpr,\n'),
+    'import-calldata-slice-selector-arg-short-mask': (
+        '    let stmts : Array Stmt := slicePre ++ loadRaw ++ #[\n'
+        '      .letVar word (.bitAnd (.localVar rawWord) (.literal fullMask)),\n'
+        '      .ite (.lt lenExpr (.literal byteWidth))\n',
+        '    let stmts : Array Stmt := slicePre ++ loadRaw ++ #[\n'
+        '      .letVar word (.bitAnd (.localVar rawWord) (.literal fullMask)),\n'
+        '      .ite (.lt lenExpr (.literal 0))\n'),
+    'import-calldata-slice-selector-arg-unordered-guard': (
+        '  unless ordered do\n'
+        '    failAt j "effectful ABI encoding argument is unsupported"\n'
+        '  let base ← unwrapBytesConversion (← mField j "baseExpression")\n',
+        '  let base ← unwrapBytesConversion (← mField j "baseExpression")\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1383,7 +1401,32 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 }
 
 
+# Feature campaigns on the shared A/B/C skeleton (`two_route_campaign.py`): mutant name prefix ->
+# (campaign module, transactions, seed). A mutant runs the campaign's default pipeline.
+TWO_ROUTE_MUTANT_CAMPAIGNS = {
+    'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
+}
+
+
+def run_two_route_campaign(directory, output, name, module, transactions, seed):
+    argv = [sys.executable, '-m', f'solidity_differential.{module}',
+            '--transactions', str(transactions), '--seed', str(seed), '--shrink-attempts', '60',
+            '--output', str(output)]
+    environment = dict(os.environ)
+    environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+    result = subprocess.run(argv, cwd=directory, env=environment,
+                            text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+    output.with_suffix('.log').write_text(result.stdout + result.stderr)
+    report_path = output / 'campaign.json'
+    if not report_path.exists():
+        raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+    return result.returncode, json.loads(report_path.read_text())
+
+
 def run(directory, output, name):
+    for prefix, (module, transactions, seed) in TWO_ROUTE_MUTANT_CAMPAIGNS.items():
+        if name.startswith(prefix):
+            return run_two_route_campaign(directory, output, name, module, transactions, seed)
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
                 '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
@@ -3014,6 +3057,15 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-calldata-slice-selector-arg-unordered-guard':
+        diagnostic = 'effectful ABI encoding argument is unsupported'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 start) external pure returns (bytes memory) {
+  return abi.encodePacked(bytes4(msg.data[start:]));
+ }
+}
+''')
     elif name == 'import-while-prefix-exit-guard':
         diagnostic = 'a while loop variable may only be updated in the final loop statement'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3188,7 +3240,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-return-stateful-source-guard',
                                   'import-struct-array-return-new-only-guard',
                                   'import-struct-array-return-member-kind-guard',
-                                  'import-while-prefix-exit-guard'}
+                                  'import-while-prefix-exit-guard',
+                                  'import-calldata-slice-selector-arg-unordered-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

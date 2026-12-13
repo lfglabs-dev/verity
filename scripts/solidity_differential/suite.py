@@ -694,6 +694,9 @@ def stateful_campaign(output, transactions, seed, jobs=1):
             'solidity_differential.check_msg_data_return', *flags,
             '--transactions', str(max(60, min(transactions, 80))), '--seed', str(seed),
             '--output', str(output / f'msg-data-return{suffix}')]))
+    checks.extend(pipeline_checks(output, 'calldata-slice-selector-arg',
+                                  'check_calldata_slice_selector_arg', transactions, seed, 400,
+                                  floor=320))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))

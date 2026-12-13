@@ -43,6 +43,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "bytes-member-struct",
     "calldata-narrow-array-copy",
     "calldata-narrow-array-copy-solc0810",
+    "calldata-slice-selector-arg",
+    "calldata-slice-selector-arg-legacy",
+    "calldata-slice-selector-arg-legacy-solc0834",
+    "calldata-slice-selector-arg-negative",
+    "calldata-slice-selector-arg-solc0834",
     "checked-arguments",
     "checked-oracle-mock",
     "create2-parent-opcode",
@@ -673,6 +678,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_nonview_typed_call",
             "check_try_catch_clauses",
             "check_try_named_args",
+            "check_calldata_slice_selector_arg",
         }
         for transactions in (64, 3):
             checked = set()
