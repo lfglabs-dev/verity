@@ -699,6 +699,8 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                                   floor=320))
     checks.extend(pipeline_checks(output, 'root-loop-jump', 'check_root_loop_jump', transactions,
                                   seed, 400, floor=300))
+    checks.extend(pipeline_checks(output, 'interface-string-return', 'check_interface_string_return',
+                                  transactions, seed, 400, floor=320))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))

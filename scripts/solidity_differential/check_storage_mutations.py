@@ -1417,6 +1417,36 @@ MUTANTS.update({
         '    failAt s "a for loop over a pre-declared counter must not break"\n',
         ''),
 })
+MUTANTS.update({
+    'import-interface-string-return-end-bound': (
+        '      .ite (.gt (.add (.add (.localVar offset) (.literal 32)) (.localVar length)) (.localVar size))\n'
+        '        [.revertEmpty] [],\n',
+        '      .ite (.ge (.add (.add (.localVar offset) (.literal 32)) (.localVar length)) (.localVar size))\n'
+        '        [.revertEmpty] [],\n'),
+    'import-interface-string-return-forward-revert': (
+        '      .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],\n'
+        '      .letVar size .returndataSize] ++\n',
+        '      .letVar size .returndataSize] ++\n'),
+    'import-interface-string-return-panic-code': (
+        '      .ite (.gt (.localVar length) (.literal (2 ^ 64 - 1))) [.panicCode (.literal 0x41)] []] ++\n',
+        '      .ite (.gt (.localVar length) (.literal (2 ^ 64 - 1))) [.panicCode (.literal 0x42)] []] ++\n'),
+    'import-interface-string-return-argument-order': (
+        '  for idx in List.range args.size do\n'
+        '    let arg := args[idx]!\n'
+        '    if args.size > 1 then\n'
+        '      if let some (refPre, name, slot) ← deferredStorageBytesArgument? args idx then\n',
+        '  for idx in (List.range args.size).reverse do\n'
+        '    let arg := args[idx]!\n'
+        '    if args.size > 1 then\n'
+        '      if let some (refPre, name, slot) ← deferredStorageBytesArgument? args idx then\n'),
+    'import-interface-string-return-view-guard': (
+        '  unless optStr decl "stateMutability" == some "view" || optStr decl "stateMutability" == some "pure" do\n'
+        '    return none\n'
+        '  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")\n'
+        '  let #[r] := rs | return none\n',
+        '  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")\n'
+        '  let #[r] := rs | return none\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1446,6 +1476,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
     'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
+    'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
 }
 
 
@@ -3113,6 +3144,19 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-interface-string-return-view-guard':
+        diagnostic = 'external contract calls are outside this slice'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+interface IMutator { function rename() external returns (string memory); }
+contract C {
+ address private source;
+ string private label;
+ function checked(uint256 x) external returns (uint256) {
+  label = string.concat("x", IMutator(source).rename());
+  return x;
+ }
+}
+''')
     elif name == 'import-calldata-slice-selector-arg-unordered-guard':
         diagnostic = 'effectful ABI encoding argument is unsupported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3298,7 +3342,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-return-member-kind-guard',
                                   'import-while-prefix-exit-guard',
                                   'import-calldata-slice-selector-arg-unordered-guard',
-                                  'import-root-loop-jump-predeclared-break-guard'}
+                                  'import-root-loop-jump-predeclared-break-guard',
+                                  'import-interface-string-return-view-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
