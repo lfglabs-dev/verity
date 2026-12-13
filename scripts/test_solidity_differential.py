@@ -21,7 +21,8 @@ from solidity_differential.engine import (
 from solidity_differential.programs import generated_campaign, source, smaller_expressions
 from solidity_differential.reduce import reduce_failure, signature
 from solidity_differential.mutations import mutation_campaign, snapshot, release
-from solidity_differential.suite import STORAGE_FIXTURES, run_checks, stateful_campaign
+from solidity_differential.suite import (
+    STORAGE_FIXTURES, pipeline_checks, run_checks, stateful_campaign)
 
 
 # Every check `stateful_campaign` schedules. One name per line (kept sorted,
@@ -822,6 +823,180 @@ class SolidityDifferentialTests(unittest.TestCase):
                 [str(root_lib.resolve()), str(pkg_lib.resolve())],
             )
 
+    def test_pipeline_checks_register_four_pipelines_and_a_negative_control(self):
+        with patch("solidity_differential.suite.campaign_minimum", return_value=10):
+            checks = pipeline_checks(Path("out"), "feature", "check_feature", 64, 2449, 40, floor=12)
+        self.assertEqual([name for name, _ in checks],
+                         ["feature", "feature-legacy", "feature-solc0834",
+                          "feature-legacy-solc0834", "feature-negative"])
+        flags = {}
+        for name, argv in checks:
+            self.assertEqual(argv[:2], ["-m", "solidity_differential.check_feature"])
+            self.assertEqual(argv[argv.index("--transactions") + 1], "40")
+            self.assertEqual(argv[argv.index("--output") + 1], str(Path("out") / name))
+            flags[name] = argv[2:argv.index("--transactions")]
+        self.assertEqual(flags, {"feature": [], "feature-legacy": ["--legacy"],
+                                 "feature-solc0834": ["--solc", "0.8.34"],
+                                 "feature-legacy-solc0834": ["--legacy", "--solc", "0.8.34"],
+                                 "feature-negative": ["--negative-control"]})
+        # A cap below the campaign's own minimum never lowers it.
+        with patch("solidity_differential.suite.campaign_minimum", return_value=50):
+            argv = pipeline_checks(Path("out"), "feature", "check_feature", 3, 2449, 40)[0][1]
+        self.assertEqual(argv[argv.index("--transactions") + 1], "50")
+
+    def test_two_route_driver_is_rendered_for_each_pipeline(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            anchor = 'from "Contracts/SolidityImportSmoke" entry "F.sol"'
+            template = f"solidity_import imported {anchor}\n  {module.PROFILE}\n  contract C\n"
+            for version, commit in (("0.8.35", "0.8.35+commit.47b9dedd"),
+                                    ("0.8.34", "0.8.34+commit.80d5c536")):
+                for legacy in (False, True):
+                    with self.subTest(version=version, legacy=legacy):
+                        rendered = module.render_driver(template, anchor, Path("/work/dir"),
+                                                        version, legacy)
+                        self.assertIn(f'solc := "{commit}"', rendered)
+                        self.assertIn(f'viaIR := {"false" if legacy else "true"}', rendered)
+                        self.assertIn('from "/work/dir" entry "Sequence.sol"', rendered)
+                        self.assertNotIn("Contracts/SolidityImportSmoke", rendered)
+            for broken in (template + template, template.replace(module.PROFILE, "")):
+                with self.assertRaises(HarnessError):
+                    module.render_driver(broken, anchor, Path("/work/dir"), "0.8.35", False)
+
+    def test_two_route_negative_control_site_must_be_unique(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            self.assertEqual(module.apply_mutant("a b a", ("b", "c")), "a c a")
+            for missing in (("a", "x"), ("zzz", "x")):
+                with self.assertRaises(HarnessError):
+                    module.apply_mutant("a b a", missing)
+
+    def test_two_route_shrinker_skips_candidates_the_oracle_cannot_answer(self):
+        # A deletion on which route B leaves its oracle domain has no verdict: it is not a
+        # reduction, and it does not end the run. Anything else that fails still propagates.
+        domain = HarnessError(
+            "tool_failure (1): lake env lean --run Driver.lean in.json out.json\n"
+            "uncaught exception: byte call request outside adversary domain")
+
+        def divergence(transactions):
+            ids = [tx["id"] for tx in transactions]
+            if "setup" not in ids:
+                raise domain  # without its setup the call has a target the oracle does not know
+            return [{"signature": "mismatch"}] if "bug" in ids else []
+
+        sequence = [{"id": name} for name in ("setup", "noise", "bug", "tail")]
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            from solidity_differential.stateful import shrink_sequence
+            with self.assertRaises(HarnessError):
+                shrink_sequence(sequence, divergence)
+            reduced = shrink_sequence(sequence, module.answerable(divergence))
+            self.assertEqual([tx["id"] for tx in reduced["transactions"]], ["setup", "bug"])
+            self.assertTrue(reduced["deletion_minimal"])
+
+            def broken(transactions):
+                raise HarnessError("tool_failure (1): lake env lean --run Driver.lean\n"
+                                   "uncaught exception: something else")
+
+            with self.assertRaises(HarnessError):
+                module.answerable(broken)(sequence)
+            with self.assertRaises(HarnessError):  # a sequence that does not diverge stays an error
+                shrink_sequence(sequence[:2], module.answerable(divergence))
+
+    def test_two_route_replay_triple_reduces_through_the_oracle_domain(self):
+        def replay(transactions, adapters):
+            ids = [tx["id"] for tx in transactions]
+            if "setup" not in ids:
+                raise HarnessError("tool_failure (1): lake env lean --run Driver.lean\n"
+                                   "uncaught exception: byte call request outside adversary domain")
+            return {"divergences": [{"signature": "mismatch"}] if "bug" in ids else []}
+
+        calls = [{"id": name} for name in ("setup", "noise", "bug")]
+        built = {"helpers": [], "sourceCode": "0x", "compiledCode": "0x", "runtimes": [],
+                 "driver": Path("Driver.lean")}
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            with patch.object(module, "EVM", lambda *args, **kwargs: None), \
+                    patch.object(module, "Denote", lambda *args, **kwargs: None), \
+                    patch.object(module, "replay_three_routes", replay):
+                result, reduced = module.replay_triple(
+                    Path("unused"), "tag", calls, built, "0x00", [], module.Setup(), 50)
+            self.assertEqual(len(result["divergences"]), 1)
+            self.assertEqual([tx["id"] for tx in reduced["transactions"]], ["setup", "bug"])
+
+    def test_two_route_plans_keep_aligned_calls_aligned(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            target = "0x" + "00" * 20
+            aligned = module.Plan(target, 2, aligned=True)
+            call = aligned.raw("f", bytes(4 + 64))
+            self.assertEqual((call["args"], call["blockNumber"], call["value"]), ([0, 0], 4, "0x0"))
+            with self.assertRaises(HarnessError):
+                aligned.raw("f", bytes(4 + 5))
+            free = module.Plan(target, 0, aligned=False)
+            self.assertNotIn("args", free.raw("f", bytes(4 + 5)))
+            self.assertEqual(free.raw("g", bytes(4), value=255)["value"], "0xff")
+            self.assertEqual([c["id"] for c in free.calls], ["0", "1"])
+
+    def test_two_route_helpers_are_compiled_by_their_pinned_solc_on_every_pipeline(self):
+        with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            work = Path(tmp)
+            fixture, driver, mock = work / "F.sol", work / "D.lean", work / "H.sol"
+            fixture.write_text("contract C {}")
+            driver.write_text('solidity_import imported from "Contracts/SolidityImportSmoke" '
+                              f'entry "F.sol"\n  {module.PROFILE}\n  contract C\n  function f()\n')
+            mock.write_text("pragma solidity 0.8.34;\ncontract H {}")
+            campaign = module.Campaign(
+                "x", "scope", fixture, driver, "C", lambda *args: [], 1, 1,
+                helpers=(module.Helper("H.sol", "H"),), helper_sources={"H.sol": mock})
+            requests = []
+
+            def fake_solc(request, directory, output, solc):
+                requests.append((sorted(request["sources"]), request["settings"]["viaIR"],
+                                 Path(solc).name))
+                artifact = {"evm": {"bytecode": {"object": "00"},
+                                    "deployedBytecode": {"object": "11"},
+                                    "methodIdentifiers": {"f()": "26121ff0"}}}
+                return {"contracts": {name: {"C": artifact, "H": artifact}
+                                      for name in request["sources"]}}
+
+            for version, legacy in (("0.8.35", False), ("0.8.35", True), ("0.8.34", False),
+                                    ("0.8.34", True)):
+                with self.subTest(version=version, legacy=legacy):
+                    requests.clear()
+                    with patch.object(module, "solc_compile", fake_solc):
+                        built = module.build(work / f"out-{version}-{legacy}", campaign, version,
+                                             legacy, model=False)
+                    # The fixture is built by the pipeline under test, the mock by the pinned solc.
+                    self.assertEqual(requests, [(["Sequence.sol"], not legacy, f"solc-{version}"),
+                                                (["H.sol"], True, "solc-0.8.34")])
+                    self.assertEqual((built["helpers"], built["runtimes"]), (["0x00"], ["0x11"]))
+
+    def test_two_route_campaign_routes_are_never_silently_a_c_only(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            campaign = module.Campaign(
+                "x", "scope", Path("f.sol"), Path("d.lean"), "C",
+                lambda count, seed, target, accounts, aligned: [{"id": "0"}], 1, 1)
+            args = (4, 1, "0x00", [])
+
+            def routes(campaign, setup):
+                return [(tag, routes) for tag, routes, _ in
+                        module.campaign_passes(campaign, setup, *args)]
+
+            # A fixture without callees runs A/B/C, and A/C on raw calldata when asked.
+            self.assertEqual(routes(campaign, module.Setup()), [("aligned", "ABC")])
+            self.assertEqual(routes(campaign._replace(raw=True), module.Setup()),
+                             [("aligned", "ABC"), ("raw", "AC")])
+            # Helpers need a Denote environment, or a written reason to run A/C only.
+            helped = campaign._replace(helpers=(module.Helper("h.sol", "H"),))
+            with self.assertRaises(HarnessError):
+                module.campaign_passes(helped, module.Setup(), *args)
+            self.assertEqual(routes(helped, module.Setup(environment={"program": "p"})),
+                             [("aligned", "ABC")])
+            reasoned = helped._replace(no_b_reason="the helper has no Denote program")
+            self.assertEqual(routes(reasoned, module.Setup()), [("raw", "AC")])
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,6 +89,35 @@ storage and reduce to a single replayed transaction. The scalar campaign generat
 replays and reduces any observed A/B/C divergence. No current adapter-only result discharges these gates.
 
 
+## Shared campaign skeleton (`two_route_campaign.py`)
+
+An importer feature that needs a fixture contract replayed against real callees (responders,
+oracles, policies) defines a `Campaign` in a `check_<feature>.py` module and calls
+`two_route_campaign.main(CAMPAIGN, __doc__)`. The skeleton compiles the fixture with solc (A),
+runs the model driver's `compile` command and compiles the generated Yul (C), deploys the
+`Helper` contracts after the fixture at nonces 1, 2, ..., and replays every transaction on
+owned anvil nodes, comparing status, return / revert data, logs and touched storage. With a
+Denote environment (`Setup.environment`) the word-aligned plan also runs on Denote (B); a
+`raw` campaign adds an A/C plan with arbitrary calldata. A campaign without an environment
+must give `no_b_reason`, which is written into `campaign.json` and `summary.json` and printed
+with the verdict: A/C-only evidence is never silent.
+
+The four pipelines are solc 0.8.35 (the default) and 0.8.34, each via-IR or `--legacy`; the
+driver template's one profile literal and source anchor are rewritten for the pipeline, so the
+importer asks the same compiler and pipeline as route A. `--negative-control` replaces route C
+with solc's bytecode for the fixture with the campaign's one source mutation (`Campaign.mutant`)
+applied; it passes only when the routes diverge. `suite.pipeline_checks` registers the five
+variants (`name`, `-legacy`, `-solc0834`, `-legacy-solc0834`, `-negative`) of a module, and each
+must also be listed in `EXPECTED_CAMPAIGN_CHECKS` (`scripts/test_solidity_differential.py`).
+
+A divergence is found on the whole sequence and then shrunk to a deletion-minimal one. A
+byte call that route B's program does not answer stops the Lean driver with "byte call request
+outside adversary domain" (an out-of-domain request is never a Solidity revert, so the model has
+no verdict for it). On the whole sequence that is a harness error, never a detection. On a
+shrink candidate, a deletion that leaves the domain (the setup transaction that gave a call its
+target, say) simply does not reproduce the divergence and is skipped (`answerable`); any other
+failure of a candidate replay still ends the run.
+
 ## Event observations
 
 The event fixture emits `Changed(uint256 indexed previous,uint256 next)` on a
