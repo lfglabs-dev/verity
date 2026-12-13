@@ -31750,12 +31750,16 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             out := out ++ extPre ++ asmStmts
       | "ForStatement" =>
           let outer := (← get).loopExit
-          let init := (field? s "initializationExpression").getD .null
           let fBody ← mField s "body"
           let hasBreak ← stmtContainsLoopJump "Break" fBody
           let hasContinue ← stmtContainsLoopJump "Continue" fBody
-          let isCursor := isCursorForInitOut init
-          if (isCursor && (hasBreak || hasContinue)) || (!hasBreak && hasContinue) then
+          -- A body that may `break` or `continue` runs under the exit flag, as in an inlined
+          -- helper loop (`lowerHelperLoop`): each iteration runs only while the flag is below 2
+          -- and first resets it, `continue` sets 1, `break` sets 2, the statements after one that
+          -- may jump run only while the flag is 0 (`lowerRootStatements`), and a loop that may
+          -- `break` stops at its next test (`earlyExitGuard`). Every counter shape of `lowerFor`
+          -- takes the guard; a counter declared before the loop keeps its rejection.
+          if hasBreak || hasContinue then
             let flag ← fresh
             let guard : Option Expr := if hasBreak then some (.lt (.localVar flag) (.literal 2)) else none
             let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do

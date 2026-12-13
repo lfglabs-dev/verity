@@ -666,14 +666,19 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-nested-memory-array-return-offset',
                    'import-nested-memory-array-helper-result',
                    'import-calldata-slice-selector-arg-end-bound',
-                   'import-calldata-slice-selector-arg-short-mask')
+                   'import-calldata-slice-selector-arg-short-mask',
+                   'import-root-loop-jump-flag-reset',
+                   'import-root-loop-jump-nested-flag',
+                   'import-root-loop-jump-break-code',
+                   'import-root-loop-jump-rest-guard')
 
 # Removing an order guard must change a located rejection to admission.
 GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
                  'import-struct-array-return-delete-guard', 'import-struct-array-return-stateful-source-guard',
                  'import-struct-array-return-new-only-guard', 'import-struct-array-return-member-kind-guard',
                  'import-while-prefix-exit-guard',
-                 'import-calldata-slice-selector-arg-unordered-guard')
+                 'import-calldata-slice-selector-arg-unordered-guard',
+                 'import-root-loop-jump-predeclared-break-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of
