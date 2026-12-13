@@ -74,6 +74,23 @@ def capped(module, transactions, cap, floor=0):
     return max(floor, campaign_minimum(module), min(transactions, cap))
 
 
+# The variants of a `two_route_campaign` module: its default pipeline (solc 0.8.35, via-IR),
+# solc 0.8.35 legacy, solc 0.8.34 via-IR and legacy, then the negative control.
+PIPELINE_VARIANTS = (('', []), ('-legacy', ['--legacy']), ('-solc0834', ['--solc', '0.8.34']),
+                     ('-legacy-solc0834', ['--legacy', '--solc', '0.8.34']),
+                     ('-negative', ['--negative-control']))
+
+
+def pipeline_checks(output, name, module, transactions, seed, cap, floor=0):
+    """The five checks registered for one `two_route_campaign` module (`name` plus each of
+    `PIPELINE_VARIANTS`), all at the same capped transaction count."""
+    count = str(capped(module, transactions, cap, floor))
+    return [(f'{name}{suffix}', ['-m', f'solidity_differential.{module}', *flags,
+                                 '--transactions', count, '--seed', str(seed),
+                                 '--output', str(output / f'{name}{suffix}')])
+            for suffix, flags in PIPELINE_VARIANTS]
+
+
 def stateful_campaign(output, transactions, seed, jobs=1):
     if transactions < 3:
         raise HarnessError('stateful campaign requires at least three transactions')
