@@ -1377,6 +1377,46 @@ MUTANTS.update({
         '  let base ← unwrapBytesConversion (← mField j "baseExpression")\n',
         '  let base ← unwrapBytesConversion (← mField j "baseExpression")\n'),
 })
+MUTANTS.update({
+    'import-root-loop-jump-flag-reset': (
+        '            let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do\n'
+        '              modify fun e => { e with loopExit := some flag }\n'
+        '              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]\n'
+        '              let (lowered, _) ← lowerRootStatements statements false\n'
+        '              modify fun e => { e with loopExit := outer }\n'
+        '              pure #[.ite (.lt (.localVar flag) (.literal 2))\n'
+        '                (.assignVar flag (.literal 0) :: lowered.toList) []]\n',
+        '            let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do\n'
+        '              modify fun e => { e with loopExit := some flag }\n'
+        '              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]\n'
+        '              let (lowered, _) ← lowerRootStatements statements false\n'
+        '              modify fun e => { e with loopExit := outer }\n'
+        '              pure #[.ite (.lt (.localVar flag) (.literal 2))\n'
+        '                lowered.toList []]\n'),
+    'import-root-loop-jump-nested-flag': (
+        '            let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do\n'
+        '              modify fun e => { e with loopExit := some flag }\n'
+        '              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]\n'
+        '              let (lowered, _) ← lowerRootStatements statements false\n'
+        '              modify fun e => { e with loopExit := outer }\n',
+        '            let loopStmts ← lowerFor s (earlyExitGuard := guard) fun body => do\n'
+        '              modify fun e => { e with loopExit := some flag }\n'
+        '              let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]\n'
+        '              let (lowered, _) ← lowerRootStatements statements false\n'
+        '              modify fun e => { e with loopExit := some flag }\n'),
+    'import-root-loop-jump-break-code': (
+        '          out := out.push (.assignVar flag (.literal (if kind == "Continue" then 1 else 2)))\n',
+        '          out := out.push (.assignVar flag (.literal (if kind == "Continue" then 1 else 1)))\n'),
+    'import-root-loop-jump-rest-guard': (
+        '            out := out.push (.ite (.eq (.localVar flag) (.literal 0)) restOut.toList [])\n'
+        '            return (out, false)\n',
+        '            out := out ++ restOut\n'
+        '            return (out, false)\n'),
+    'import-root-loop-jump-predeclared-break-guard': (
+        '  if ← stmtContainsLoopJump "Break" (← mField s "body") then\n'
+        '    failAt s "a for loop over a pre-declared counter must not break"\n',
+        ''),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1405,6 +1445,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 # (campaign module, transactions, seed). A mutant runs the campaign's default pipeline.
 TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
+    'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
 }
 
 
@@ -3057,6 +3098,21 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-root-loop-jump-predeclared-break-guard':
+        diagnostic = 'a for loop over a pre-declared counter must not break'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ uint256 private hits;
+ function checked(uint256 n) external returns (uint256) {
+  uint256 i;
+  for (i = 0; i < n; ++i) {
+   if (i == 2) break;
+  }
+  hits = i;
+  return hits;
+ }
+}
+''')
     elif name == 'import-calldata-slice-selector-arg-unordered-guard':
         diagnostic = 'effectful ABI encoding argument is unsupported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3241,7 +3297,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-return-new-only-guard',
                                   'import-struct-array-return-member-kind-guard',
                                   'import-while-prefix-exit-guard',
-                                  'import-calldata-slice-selector-arg-unordered-guard'}
+                                  'import-calldata-slice-selector-arg-unordered-guard',
+                                  'import-root-loop-jump-predeclared-break-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

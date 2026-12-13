@@ -92,6 +92,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "general-while-helper-continue-legacy-solc0838",
     "general-while-helper-continue-negative",
     "general-while-helper-continue-solc0838",
+    "root-loop-jump",
+    "root-loop-jump-legacy",
+    "root-loop-jump-legacy-solc0834",
+    "root-loop-jump-negative",
+    "root-loop-jump-solc0834",
     "struct-string-copy-delete",
     "struct-string-copy-delete-legacy",
     "struct-string-copy-delete-legacy-solc0828",
@@ -679,6 +684,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_try_catch_clauses",
             "check_try_named_args",
             "check_calldata_slice_selector_arg",
+            "check_root_loop_jump",
         }
         for transactions in (64, 3):
             checked = set()

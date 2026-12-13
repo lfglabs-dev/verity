@@ -35,7 +35,10 @@ def main():
             ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i += 2) {} return 0;', None),
             ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i += flag) {} return 0;', 'a for loop must increment its counter by a positive integer constant'),
             ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i += 0) {} return 0;', 'a for loop stride must be positive'),
-            ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i++) { break; } return 0;', 'unsupported statement Break'),
+            # A `break` is imported (the loop runs under the exit flag, `check_root_loop_jump.py`); the nearest
+            # shape that stays rejected is the same loop with an inclusive bound.
+            ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i++) { break; } return 0;', None),
+            ('uint128[]', location, 'BODY:for (uint256 i = 0; i <= box.values.length; i++) { break; } return 0;', 'condition must be counter < bound'),
             ('uint128[]', location, 'BODY:for (uint256 i = 0; i < box.values.length; i++) { assembly { mstore(0, 0) } } return 0;',
              None if location == 'calldata' else 'unsupported statement InlineAssembly'),
         ]

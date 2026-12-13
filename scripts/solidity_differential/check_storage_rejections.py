@@ -319,7 +319,14 @@ def main():
         ('for-counter-write', '', 'for (uint256 i = 0; i < 3; i++) { i = 2; } return x;', 'uint256', 'counter must not be assigned'),
         ('for-bound-write', '', 'uint256 n = x; for (uint256 i = 0; i < n; i++) { n = 0; } return x;', 'uint256', 'bound must be a literal'),
         ('for-nested-bound-step', '', 'uint256 n = x; for (uint256 i = 0; i < n; i++) { for (uint256 j = 0; j < 1; n++) {} } return x;', 'uint256', 'bound must be a literal'),
-        ('for-break', '', 'for (uint256 i = 0; i < 3; i++) { break; } return x;', 'uint256', 'unsupported statement Break'),
+        # A root counter `for` loop may `break` (alone, or with `continue`): it runs under the exit flag and is
+        # backed by A/B/C (`check_root_loop_jump.py`), so these two controls are positive. The nearest shapes
+        # that stay rejected follow, each with its own located diagnostic.
+        ('for-break', '', 'for (uint256 i = 0; i < 3; i++) { break; } return x;', 'uint256', None),
+        ('for-break-and-continue', '', 'uint256 s; for (uint256 i = 0; i < x; i++) { if (i == 2) { continue; } if (i == 5) { break; } s += i; } return s;', 'uint256', None),
+        ('for-break-inclusive-bound', '', 'for (uint256 i = 0; i <= 3; i++) { break; } return x;', 'uint256', 'condition must be counter < bound'),
+        ('for-break-predeclared-counter', '', 'uint256 i; for (i = 0; i < 3; i++) { if (i == 2) { break; } } return i;', 'uint256', 'a for loop over a pre-declared counter must not break'),
+        ('for-break-narrow-counter-wide-bound', '', 'for (uint8 i = 0; i < x; i++) { if (i == 1) { break; } } return x;', 'uint256', 'a uint8 for loop counter with a wider bound requires a body without return, break or continue'),
         ('for-continue', '', 'for (uint256 i = 0; i < 3; i++) { continue; } return x;', 'uint256', None),
         ('for-predeclared-counter', '', 'uint256 n = x % 10; uint256 i = 7; uint256 s; for (i = 0; i < n; i++) { s += i; } return s * 100 + i;', 'uint256', None),
         ('for-predeclared-counter-nonzero-start', '', 'uint256 i; for (i = 1; i < 3; i++) {} return i;', 'uint256', None),
