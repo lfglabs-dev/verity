@@ -92,6 +92,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "general-while-helper-continue-legacy-solc0838",
     "general-while-helper-continue-negative",
     "general-while-helper-continue-solc0838",
+    "interface-string-return",
+    "interface-string-return-legacy",
+    "interface-string-return-legacy-solc0834",
+    "interface-string-return-negative",
+    "interface-string-return-solc0834",
     "root-loop-jump",
     "root-loop-jump-legacy",
     "root-loop-jump-legacy-solc0834",
@@ -685,6 +690,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_try_named_args",
             "check_calldata_slice_selector_arg",
             "check_root_loop_jump",
+            "check_interface_string_return",
         }
         for transactions in (64, 3):
             checked = set()
