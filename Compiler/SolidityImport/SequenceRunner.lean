@@ -134,15 +134,18 @@ def certifiedSourceDispatch (model : CompilationModel)
     !fn.isInternal && !isInteropEntrypointName fn.name
   let mut entries : List (Nat × FunctionSpec) := []
   let mut seen : List Nat := []
-  for (name, selector) in cert.ordinary do
-    let candidates := externalFns.filter fun fn => fn.name == name
-    let [fn] := candidates | throw s!"certified entrypoint {name} does not resolve uniquely"
+  for entry in cert.ordinary do
+    let candidates := externalFns.filter fun fn => fn.name == entry.name
+    let [fn] := candidates | throw s!"certified entrypoint {entry.name} does not resolve uniquely"
     let computed := (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
-    unless computed == selector do
-      throw s!"certified selector for {name} differs from the model's"
-    if seen.contains selector then throw s!"certified selector for {name} is duplicated"
-    seen := selector :: seen
-    entries := entries ++ [(selector, fn)]
+    unless computed == entry.selector do
+      throw s!"certified selector for {entry.name} differs from the model's"
+    unless fn.isPayable == entry.isPayable do
+      throw s!"certified payability for {entry.name} differs from the model's"
+    if seen.contains entry.selector then
+      throw s!"certified selector for {entry.name} is duplicated"
+    seen := entry.selector :: seen
+    entries := entries ++ [(entry.selector, fn)]
   let modelOrdinary := externalFns.filter fun fn => fn.name != "fallback"
   unless modelOrdinary.length == cert.ordinary.length do
     throw "certified surface omits an ordinary entrypoint"
