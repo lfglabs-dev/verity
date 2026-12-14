@@ -39,6 +39,13 @@ solidity_import wholeFallbackOnly from "Contracts/SolidityImportSmoke" entry "Fa
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract FallbackOnly
 
+-- A stateful contract with a payable ordinary entrypoint. Ordinary roots are modelled nonpayable,
+-- so this whole-contract import must not certify its dispatch surface: a certified raw transaction
+-- could otherwise reach `deposit()` with value attached while the model rejects it.
+solidity_import payableOrdinary from "Contracts/SolidityImportSmoke" entry "PayableOrdinaryDeposit.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract PayableOrdinaryDeposit
+
 private def model : CompilationModel := whole.model
 private def fallbackModel : CompilationModel := wholeFallback.model
 
@@ -196,12 +203,35 @@ private def setupError : Except String Lean.Json → Option String
         | some cert => (SequenceRunner.certifiedSourceDispatch wholeFallbackOnly.model cert).isOk
         | none => false)
 
+-- A payable ordinary entrypoint withholds the certificate: solc reports `deposit()` payable while
+-- the model models ordinary roots as nonpayable, and the two cannot be reconciled here.
+#guard payableOrdinary.report.certifiedDispatch.isNone
+#guard payableOrdinary.model.functions.any (fun fn => fn.name == "deposit" && !fn.isPayable)
+
+-- Raw execution against that model refuses at setup even with value attached, so a raw transaction
+-- can never reach a payable entrypoint the model believes is nonpayable.
+private def payableRaw : Except String Lean.Json :=
+  SequenceRunner.execute payableOrdinary.model SolidityImport.Differential.oracle
+    (Lean.Json.mkObj [
+      ("account", Lean.Json.str "1"), ("storage", Lean.Json.arr #[]),
+      ("transactions", Lean.Json.arr #[Lean.Json.mkObj [
+        ("id", Lean.Json.str "payable"), ("sender", Lean.Json.str "2"),
+        ("target", Lean.Json.str "1"), ("value", Lean.Json.str "7"),
+        ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+        ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+        ("data", Lean.Json.str "0x00000000")]])])
+    (certifiedDispatch := payableOrdinary.report.certifiedDispatch)
+
+-- The adapter refuses a value-carrying raw transaction before dispatch (`model adapter does not yet
+-- account for value transfers`), so it fails closed rather than reaching the payable entrypoint.
+#guard (setupError payableRaw).isSome
+
 -- The complete tuple surface is certified one entry per ABI method, in model order, and resolves
 -- against the model: a canonical tuple signature is eligible, not a blanket `none`.
 #guard wholeStruct.report.certifiedDispatch.map (·.ordinary.length) == some 4
 #guard wholeStruct.report.certifiedDispatch.map (·.fallbackPayable) == some none
 #guard wholeStruct.report.certifiedDispatch.map
-  (fun cert => cert.ordinary.map (fun entry => entry.1))
+  (fun cert => cert.ordinary.map (fun entry => entry.name))
   == some ["rootWrite", "rootWriteB", "rootRead", "read"]
 #guard (match wholeStruct.report.certifiedDispatch with
         | some cert => (SequenceRunner.certifiedSourceDispatch wholeStruct.model cert).isOk
@@ -212,12 +242,21 @@ private def setupError : Except String Lean.Json → Option String
 private def tamperedRefused (cert : CertifiedDispatch) : Bool :=
   (SequenceRunner.certifiedSourceDispatch model cert).isOk == false
 
-#guard tamperedRefused { ordinary := [("named", 0)], fallbackPayable := none }
+#guard tamperedRefused { ordinary := [{ name := "named", selector := 0, isPayable := false }],
+                         fallbackPayable := none }
 #guard tamperedRefused { ordinary := [], fallbackPayable := some true }
-#guard tamperedRefused { ordinary := [("named", selNamed), ("edge1169", selEdge)],
+#guard tamperedRefused { ordinary := [{ name := "named", selector := selNamed, isPayable := false },
+                                      { name := "edge1169", selector := selEdge, isPayable := false }],
                          fallbackPayable := none }
 #guard (SequenceRunner.certifiedSourceDispatch model
-  { ordinary := [("named", selNamed), ("edge1169", selEdge)], fallbackPayable := some true }).isOk
+  { ordinary := [{ name := "named", selector := selNamed, isPayable := false },
+                 { name := "edge1169", selector := selEdge, isPayable := false }],
+    fallbackPayable := some true }).isOk
+-- A tampered payability flag is refused too: `named` is nonpayable in the model, so a certificate
+-- that claims otherwise must not resolve.
+#guard tamperedRefused { ordinary := [{ name := "named", selector := selNamed, isPayable := true },
+                                      { name := "edge1169", selector := selEdge, isPayable := false }],
+                         fallbackPayable := some true }
 
 -- The physical `calldatacopy` on a raw frame: `Stmt.calldatacopy` copies the payload's own bytes,
 -- zero-filling past EOF, and `SolidityReturnRawMemory` returns exactly the copied window.
