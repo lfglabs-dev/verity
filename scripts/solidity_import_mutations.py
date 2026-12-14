@@ -679,7 +679,10 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-value-call-options-value-dropped',
                    'import-value-call-options-assignment-value-dropped',
                    'import-bool-bytes-call-value-dropped',
-                   'import-bool-bytes-call-flag-binding')
+                   'import-bool-bytes-call-flag-binding',
+                   'import-batch-calldata-array-tail-offset',
+                   'import-batch-calldata-array-padding-clear',
+                   'import-batch-calldata-array-length-bound')
 
 # Removing an order guard must change a located rejection to admission.
 GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
@@ -693,7 +696,10 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-value-call-options-option-guard',
                  'import-value-call-options-event-builtin-guard',
                  'import-bool-bytes-call-named-guard',
-                 'import-bool-bytes-call-operand-guard')
+                 'import-bool-bytes-call-operand-guard',
+                 'import-batch-calldata-array-storage-sibling-guard',
+                 'import-batch-calldata-array-calldata-bound-guard',
+                 'import-batch-calldata-array-event-effect-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of
