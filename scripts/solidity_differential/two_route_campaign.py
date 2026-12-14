@@ -25,6 +25,7 @@ source mutation applied (`Campaign.mutant`), which must diverge from solc's orig
 import argparse
 import hashlib
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from typing import Callable, NamedTuple, Optional
@@ -91,7 +92,9 @@ class Campaign(NamedTuple):
     campaign A/C only and says why Denote cannot run it; `lean_command` replaces the Denote
     adapter's Lean invocation (for a larger interpreter stack); `signatures` maps a root the
     driver lists by the source name of a struct parameter (`f(Batch, uint256)`) to its ABI
-    signature (`f((uint256,bytes),uint256)`), the key of solc's method identifiers.
+    signature (`f((uint256,bytes),uint256)`), the key of solc's method identifiers. `functions`
+    is for a hand-written driver (no `solidity_import`, so no source anchor or profile to
+    rewrite): the ABI signatures of the external functions of its model, in model order.
     """
     name: str
     scope: str
@@ -110,6 +113,7 @@ class Campaign(NamedTuple):
     check: Optional[Callable] = None
     lean_command: Optional[tuple] = None
     signatures: dict = {}
+    functions: Optional[tuple] = None
 
 
 def selector(signature):
@@ -135,15 +139,22 @@ class Plan:
                         selector(signature) + encode(list(types), list(values)) + extra,
                         value=value, sender=sender)
 
-    def raw(self, name, data, *, value=0, sender=SENDER):
+    def raw(self, name, data, *, value=0, sender=SENDER, default=False):
+        """A call with this calldata. `default` marks a call that selects no function of the
+        model (empty calldata, or a selector it does not have): it reaches `receive`, `fallback`
+        or a bare revert, and Denote may run it with empty calldata too."""
         index = len(self.calls)
         call = {'id': str(index), 'function': name, 'sender': sender, 'target': self.target,
                 'data': '0x' + data.hex(), 'value': hex(value),
                 'timestamp': 1000000100 + index, 'blockNumber': self.first_block + index}
         if len(data) >= 4 and (len(data) - 4) % 32 == 0:
             call['args'] = [int.from_bytes(data[i:i + 32], 'big') for i in range(4, len(data), 32)]
+        elif default and not data:
+            call['args'] = []
         elif self.aligned:
             raise HarnessError('a word-aligned plan holds a call with unaligned calldata')
+        if default:
+            call['default'] = True
         self.calls.append(call)
         return call
 
@@ -206,7 +217,9 @@ def build(directory, campaign, solc_version, legacy, model=True):
     anchor = f'from "Contracts/SolidityImportSmoke" entry "{Path(campaign.fixture).name}"'
     (directory / 'Sequence.sol').write_text(source)
     driver = directory / 'Driver.lean'
-    driver.write_text(render_driver(template, anchor, directory, solc_version, legacy))
+    # A hand-written driver names no source and no profile: it is run as it is.
+    driver.write_text(template if campaign.functions is not None
+                      else render_driver(template, anchor, directory, solc_version, legacy))
     selection = ['evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']
     contracts = solc_compile({
         'language': 'Solidity',
@@ -216,7 +229,8 @@ def build(directory, campaign, solc_version, legacy, model=True):
     helper_contracts = compile_helpers(directory, campaign)
     fixture = contracts['Sequence.sol'][campaign.contract]
     identifiers = fixture['evm']['methodIdentifiers']
-    functions = driver_functions(template, campaign.signatures)
+    functions = (list(campaign.functions) if campaign.functions is not None
+                 else driver_functions(template, campaign.signatures))
     if sorted(functions) != sorted(identifiers):
         raise HarnessError('the model driver must import every external function of the fixture')
     compiled = None
@@ -435,8 +449,68 @@ def main(campaign, description):
     return 0
 
 
+def main_variants(name, campaigns, description):
+    """`main` for a feature whose fixture comes in several variants, one `Campaign` per name in
+    `campaigns` (each with its own contract and driver, the same transactions budget, seed and
+    scope). Every variant runs in `<output>/<variant>`, a failing one does not stop the others, and
+    the run fails if any variant does (for the negative control: if any variant does not
+    diverge). `<output>/campaign.json` merges the variants' reports in the shape the mutation
+    drivers read (`transactions`, `divergences`, `passes` keyed `<variant>/<pass>`), and
+    `<output>/reduced.json` is the first divergent variant's witness."""
+    first = next(iter(campaigns.values()))
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('--transactions', type=int, default=first.minimum)
+    parser.add_argument('--seed', type=int, default=first.seed)
+    parser.add_argument('--shrink-attempts', type=int, default=200)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--solc', choices=SOLC_VERSIONS, default=SOLC_VERSIONS[0])
+    parser.add_argument('--legacy', action='store_true', help='legacy (non-via-IR) pipeline')
+    parser.add_argument('--negative-control', action='store_true',
+                        help='replace the compiled route with the mutated source; must diverge')
+    args = parser.parse_args()
+    if args.transactions < first.minimum:
+        parser.error(f'at least {first.minimum} transactions cover every shape')
+    output = (args.output.resolve() if args.output else
+              Path(tempfile.mkdtemp(prefix=f'{name}-', dir='.lake')).resolve())
+    output.mkdir(parents=True, exist_ok=args.output is None)
+    label = f'{name} (solc {args.solc}, {"legacy" if args.legacy else "via-IR"})'
+    reports, failed = {}, []
+    for variant, campaign in campaigns.items():
+        passed, reports[variant] = run(output / variant, campaign, args.transactions, args.seed,
+                                       args.shrink_attempts, args.solc, args.legacy,
+                                       args.negative_control)
+        if not passed:
+            failed.append(variant)
+    merged = {'campaign': name, 'solc': args.solc, 'legacy': args.legacy,
+              'negativeControl': args.negative_control, 'seed': args.seed,
+              'variants': list(campaigns), 'passes': {
+                  f'{variant}/{tag}': value for variant, report in reports.items()
+                  for tag, value in report['passes'].items()}}
+    summarize(merged)
+    write_json(output / 'campaign.json', merged)
+    for variant in failed:
+        if (output / variant / 'reduced.json').exists() and not args.negative_control:
+            shutil.copyfile(output / variant / 'reduced.json', output / 'reduced.json')
+            break
+    if failed:
+        raise SystemExit(f'{label}: variants {failed}: '
+                         + ('the negative control did not diverge' if args.negative_control
+                            else 'routes diverge') + f': {output}')
+    routes = '/'.join(sorted({p['routes'] for r in reports.values() for p in r['passes'].values()}))
+    write_json(output / 'summary.json', {
+        'passed': True, 'campaign': name, 'solc': args.solc, 'legacy': args.legacy,
+        'negativeControl': args.negative_control, 'transactions': args.transactions,
+        'seed': args.seed, 'routes': routes, 'variants': list(campaigns),
+        'noBReason': first.no_b_reason, 'scope': first.scope})
+    print(f'{label}, variants {"/".join(campaigns)}: '
+          + ('negative control diverges' if args.negative_control
+             else f'routes agree ({routes})') + f': {output}')
+    return 0
+
+
 __all__ = ['Campaign', 'Helper', 'Plan', 'Setup', 'EMPTY', 'SENDER', 'SOLC_VERSIONS', 'address',
-           'digest', 'main', 'render_driver', 'require_statuses', 'run', 'selector']
+           'digest', 'main', 'main_variants', 'render_driver', 'require_statuses', 'run',
+           'selector']
 
 if __name__ == '__main__':
     sys.exit('two_route_campaign is a library: run a feature campaign module instead')

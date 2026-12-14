@@ -686,7 +686,12 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-struct-array-bytes-arg-memory-offset-bound',
                    'import-struct-array-bytes-arg-memory-head-fit',
                    'import-struct-array-bytes-arg-element-offsets',
-                   'import-struct-array-bytes-arg-calldata-element-signed')
+                   'import-struct-array-bytes-arg-calldata-element-signed',
+                   'payable-dispatch-credit-dropped',
+                   'payable-dispatch-rollback-keeps-credit',
+                   'payable-dispatch-callvalue-check-dropped',
+                   'payable-dispatch-receive-any-calldata',
+                   'payable-dispatch-empty-fallback')
 
 # Removing an order guard must change a located rejection to admission.
 GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',

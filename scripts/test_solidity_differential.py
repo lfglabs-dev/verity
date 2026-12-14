@@ -117,6 +117,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "struct-array-bytes-arg-legacy-solc0834",
     "struct-array-bytes-arg-negative",
     "struct-array-bytes-arg-solc0834",
+    "payable-dispatch",
+    "payable-dispatch-legacy",
+    "payable-dispatch-legacy-solc0834",
+    "payable-dispatch-negative",
+    "payable-dispatch-solc0834",
     "root-loop-jump",
     "root-loop-jump-legacy",
     "root-loop-jump-legacy-solc0834",
@@ -717,6 +722,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_bool_bytes_call",
             "check_batch_calldata_array",
             "check_struct_array_bytes_arg",
+            "check_payable_dispatch",
         }
         for transactions in (64, 3):
             checked = set()
@@ -1084,6 +1090,155 @@ class SolidityDifferentialTests(unittest.TestCase):
                              [("aligned", "ABC")])
             reasoned = helped._replace(no_b_reason="the helper has no Denote program")
             self.assertEqual(routes(reasoned, module.Setup()), [("raw", "AC")])
+
+    def test_two_route_plans_mark_calls_that_select_no_function(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            plan = module.Plan("0x" + "00" * 20, 0, aligned=True)
+            # Empty calldata is a call of an aligned plan only as a call that selects no function.
+            with self.assertRaises(HarnessError):
+                plan.raw("empty", b"")
+            call = plan.raw("empty", b"", value=3, default=True)
+            self.assertEqual((call["data"], call["args"], call["default"], call["value"]),
+                             ("0x", [], True, "0x3"))
+            call = plan.raw("unknown", bytes.fromhex("deadbeef") + bytes(32), default=True)
+            self.assertEqual((call["args"], call["default"]), ([0], True))
+            self.assertNotIn("default", plan.raw("f", bytes(4)))
+            # Unaligned calldata stays an error of an aligned plan, default or not.
+            with self.assertRaises(HarnessError):
+                plan.raw("short", b"\x01", default=True)
+            free = module.Plan("0x" + "00" * 20, 0, aligned=False)
+            call = free.raw("short", b"\x01\x02", default=True)
+            self.assertEqual((call["default"], "args" in call), (True, False))
+
+    def test_denote_adapter_sends_a_call_that_selects_no_function_without_a_selector(self):
+        with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:
+            denote = importlib.import_module("solidity_differential.denote")
+            # Empty calldata has no selector; any other default call keeps the one it has.
+            self.assertIsNone(denote._calldata({"data": "0x", "args": [], "default": True}))
+            self.assertEqual(denote._calldata({"data": "0xdeadbeef", "args": [], "default": True}),
+                             str(0xdeadbeef))
+            for broken in ({"data": "0x", "args": []},
+                           {"data": "0x", "args": [1], "default": True},
+                           {"data": "0x01", "args": [], "default": True}):
+                with self.subTest(broken=broken), self.assertRaises(HarnessError):
+                    denote._calldata(broken)
+            work = Path(tmp)
+            driver = work / "Driver.lean"
+            driver.write_text("def main := pure 0")
+            sent = {}
+
+            def fake_command(argv, **kwargs):
+                sent.update(json.loads(Path(argv[-2]).read_text()))
+                Path(argv[-1]).write_text(json.dumps([
+                    {"id": tx["id"], "status": "revert", "data": "0x", "touched": [],
+                     "storage": [], "events": []} for tx in sent["transactions"]]))
+
+            account = "0x" + "00" * 20
+            base = {"args": [], "sender": "0x" + "11" * 20, "target": account, "timestamp": 1,
+                    "blockNumber": 2}
+            calls = [{**base, "id": "0", "function": "empty", "value": "0x5", "data": "0x",
+                      "default": True},
+                     {**base, "id": "1", "function": "f()", "value": "0x0", "data": "0x26121ff0"}]
+            adapter = denote.SequenceAdapter(work / "run", driver, account,
+                                             identity=SimpleNamespace(verify=lambda: None))
+            with patch.object(denote, "command", fake_command):
+                adapter(calls, [[], []])
+            empty, selected = sent["transactions"]
+            self.assertEqual((empty["calldataLength"], empty["defaultDispatch"], empty["value"]),
+                             ("0", True, "5"))
+            self.assertNotIn("selector", empty)
+            self.assertEqual(selected["selector"], str(0x26121ff0))
+            self.assertNotIn("defaultDispatch", selected)
+            self.assertNotIn("calldataLength", selected)
+
+    def test_two_route_hand_written_driver_is_used_as_it_is(self):
+        with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            work = Path(tmp)
+            fixture, driver = work / "F.sol", work / "D.lean"
+            fixture.write_text("contract C {}")
+            text = "def main (args : List String) : IO UInt32 := pure 0\n"
+            driver.write_text(text)
+
+            def fake_solc(request, directory, output, solc):
+                artifact = {"evm": {"bytecode": {"object": "00"},
+                                    "deployedBytecode": {"object": "11"},
+                                    "methodIdentifiers": {"f()": "26121ff0"}}}
+                return {"contracts": {name: {"C": artifact} for name in request["sources"]}}
+
+            campaign = module.Campaign("x", "scope", fixture, driver, "C", lambda *args: [], 1, 1,
+                                       functions=("f()",))
+            for legacy in (False, True):
+                with self.subTest(legacy=legacy), patch.object(module, "solc_compile", fake_solc):
+                    built = module.build(work / f"out-{legacy}", campaign, "0.8.35", legacy,
+                                         model=False)
+                    # No source anchor and no profile to rewrite: the driver is copied as written.
+                    self.assertEqual(built["driver"].read_text(), text)
+                    self.assertEqual(built["functions"], ["f()"])
+            # The listed functions are still every external function of the fixture.
+            with patch.object(module, "solc_compile", fake_solc):
+                for functions in (("f()", "g()"), ()):
+                    with self.subTest(functions=functions), self.assertRaises(HarnessError):
+                        module.build(work / "out-wrong", campaign._replace(functions=functions),
+                                     "0.8.35", False, model=False)
+
+    def test_two_route_variants_merge_their_reports_and_every_variant_must_pass(self):
+        with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            campaigns = {name: module.Campaign(name, "scope", Path("f.sol"), Path("d.lean"), "C",
+                                                lambda *args: [], 10, 7)
+                         for name in ("a", "b")}
+            diverging = set()
+            negative = []
+
+            def fake_run(directory, campaign, transactions, seed, shrink, solc, legacy,
+                         negative_control=False):
+                directory.mkdir(parents=True, exist_ok=True)
+                negative.append(negative_control)
+                divergent = (campaign.name in diverging) != negative_control
+                if campaign.name in diverging:
+                    (directory / "reduced.json").write_text("[]")
+                report = {"campaign": campaign.name, "noBReason": None, "passes": {
+                    "aligned": {"routes": "ABC", "transactions": [{"id": campaign.name}],
+                                "divergences": [{"id": campaign.name}] if divergent else []}}}
+                module.summarize(report)
+                return (divergent if negative_control else not divergent), report
+
+            def run_main(output, *flags):
+                argv = ["x", "--output", str(Path(tmp) / output), *flags]
+                with patch.object(module, "run", fake_run), patch.object(sys, "argv", argv):
+                    return module.main_variants("feature", campaigns, "doc")
+
+            self.assertEqual(run_main("pass"), 0)
+            merged = json.loads((Path(tmp) / "pass" / "campaign.json").read_text())
+            self.assertEqual(sorted(merged["passes"]), ["a/aligned", "b/aligned"])
+            self.assertEqual((merged["transactions"], merged["divergences"]),
+                             ([{"id": "a"}, {"id": "b"}], []))
+            summary = json.loads((Path(tmp) / "pass" / "summary.json").read_text())
+            self.assertEqual((summary["passed"], summary["routes"], summary["variants"]),
+                             (True, "ABC", ["a", "b"]))
+            # A divergent variant fails the run, but the other variants still run, and its
+            # witness is the one the mutation driver reads.
+            diverging.add("a")
+            with self.assertRaises(SystemExit) as raised:
+                run_main("fail")
+            self.assertIn("variants ['a']", str(raised.exception))
+            merged = json.loads((Path(tmp) / "fail" / "campaign.json").read_text())
+            self.assertEqual([d["id"] for d in merged["divergences"]], ["a"])
+            self.assertEqual(sorted(merged["passes"]), ["a/aligned", "b/aligned"])
+            self.assertTrue((Path(tmp) / "fail" / "reduced.json").exists())
+            # The negative control must diverge in every variant.
+            diverging.clear()
+            self.assertEqual(run_main("negative-ok", "--negative-control"), 0)
+            self.assertEqual(negative[-2:], [True, True])
+            with patch.object(module, "run", lambda *args, **kwargs: (False, {
+                    "passes": {}, "noBReason": None, "transactions": [], "divergences": []})), \
+                    patch.object(sys, "argv", ["x", "--output", str(Path(tmp) / "negative-bad"),
+                                               "--negative-control"]):
+                with self.assertRaises(SystemExit) as raised:
+                    module.main_variants("feature", campaigns, "doc")
+            self.assertIn("the negative control did not diverge", str(raised.exception))
 
 if __name__ == "__main__":
     unittest.main()

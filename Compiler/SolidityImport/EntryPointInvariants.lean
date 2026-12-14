@@ -30,7 +30,9 @@ theorem finishFrame_failed_world (initial : Verity.ContractState)
       rfl
 
 /-- The rollback point includes the transaction-local reset, whose invariant
-preservation is an explicit obligation rather than an implicit assumption. -/
+preservation is an explicit obligation rather than an implicit assumption. It is the world
+before the call's value moved (`beginTransaction`): a frame that holds the value
+(`enterFrame`) gives it back on a revert. -/
 theorem executeBody_failed_world (oracle : DenoteOracle) (fields : List Field)
     (before : Verity.ContractState) (bindings : Env) (body : List Stmt)
     (errors : List ErrorDef) (result : FrameResult)
@@ -42,8 +44,9 @@ theorem executeBody_failed_world (oracle : DenoteOracle) (fields : List Field)
 
 /-- One obligation for every public entry point. This includes successful and
 rich-reverting frames and the transaction-local reset performed by executeBody.
-ABI decoding, dispatch, value transfer, and environment installation are not
-claimed here: arguments and the initial world are explicit. -/
+ABI decoding, dispatch, the `callvalue` check of a function that is not payable, the
+debit of the caller and environment installation are not claimed here: arguments and the
+initial world are explicit. -/
 def AllEntryPointsPreserve (oracle : DenoteOracle) (model : CompilationModel)
     (invariant : Verity.ContractState → Prop)
     (immutables : String → Verity.Core.Uint256 := fun _ => 0) : Prop :=

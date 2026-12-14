@@ -15,7 +15,8 @@ def isTransientKey : Verity.StorageKey → Bool
 
 /-- Start a fresh top-level frame while preserving persistent world state.
 The caller supplies the explicit transaction environment in `world` first.
-Value transfers, dispatch and ABI decoding are separate adapter obligations. -/
+Dispatch and ABI decoding are separate adapter obligations; the call's value is credited by
+`enterFrame`, and this world is what a reverting frame rolls back to. -/
 def beginTransaction (world : Verity.ContractState) : Verity.ContractState :=
   let fresh := world.withStorageWords fun key =>
     if isTransientKey key then 0 else world.storageWords key
@@ -25,6 +26,24 @@ def beginTransaction (world : Verity.ContractState) : Verity.ContractState :=
     returndata := []
     events := []
     calls := [] }
+
+/-- The call's value, credited to the executing account before its code runs. The EVM moves
+`msg.value` to the callee as part of the call, so a payable function reads its own payment in
+`address(this).balance`; both views of the account's balance take it (`selfBalance`, which the
+statements read, and the account entry the `CREATE` paths debit). A frame that reverts gives the
+value back, which is why the rollback point of `executeBody` is not this world. -/
+def creditCallValue (world : Verity.ContractState) : Verity.ContractState :=
+  let account := world.accountWorld world.thisAddress
+  { world with
+    selfBalance := world.selfBalance + world.msgValue
+    accountWorld := Verity.Core.AccountWorld.write world.accountWorld world.thisAddress
+      { account with balance := account.balance + world.msgValue } }
+
+/-- The world a top-level frame runs its code in: a fresh frame (`beginTransaction`) that holds
+the call's value (`creditCallValue`). A transaction with `msgValue = 0` enters the world of
+`beginTransaction`. -/
+def enterFrame (world : Verity.ContractState) : Verity.ContractState :=
+  creditCallValue (beginTransaction world)
 
 structure FrameResult where
   success : Bool
@@ -45,7 +64,10 @@ def finishFrame (initial : Verity.ContractState) : StmtOutcome → Except String
   | .revert => .error "Denote failure has no exact revert payload"
   | .revertWithData bytes => .ok ⟨false, bytes, initial⟩
 
-/-- Execute a body through Denote, after installing fresh frame-local state.
+/-- Execute a body through Denote, after installing fresh frame-local state and crediting the
+call's value (`enterFrame`). A reverting frame rolls back to `beginTransaction world`, the world
+before the value moved: the persistent state the next transaction starts from keeps no value of
+a failed call.
 This function is a frame runner, not yet a full ABI/dispatch transaction runner.
 `immutables` are the deployed contract's immutable values: fixed at deployment, so a caller
 that runs several transactions passes the same function to each. The frame's selector is
@@ -59,9 +81,22 @@ def executeBody (oracle : DenoteOracle) (fields : List Field)
     Except String FrameResult :=
   let initial := beginTransaction world
   finishFrame initial (execStmtList oracle fields
-    { world := initial, bindings, errors, immutable := immutables, selector := initial.selector,
+    { world := enterFrame world, bindings, errors, immutable := immutables,
+      selector := initial.selector,
       byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
       selfDelegate := byteCalls.selfDelegate } body)
+
+@[simp] theorem enterFrame_storage (world : Verity.ContractState) (key : Verity.StorageKey) :
+    (enterFrame world).storageWords key = (beginTransaction world).storageWords key := rfl
+
+@[simp] theorem enterFrame_msgValue (world : Verity.ContractState) :
+    (enterFrame world).msgValue = world.msgValue := rfl
+
+@[simp] theorem enterFrame_selector (world : Verity.ContractState) :
+    (enterFrame world).selector = world.selector := rfl
+
+@[simp] theorem enterFrame_events (world : Verity.ContractState) :
+    (enterFrame world).events = [] := rfl
 
 @[simp] theorem beginTransaction_storage (world : Verity.ContractState) (slot : Nat) :
     (beginTransaction world).storageWords (.slot slot) = world.storageWords (.slot slot) := rfl

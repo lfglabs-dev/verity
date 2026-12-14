@@ -709,6 +709,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'struct-array-bytes-arg', 'check_struct_array_bytes_arg',
                                   transactions, seed, 400, floor=320))
+    # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
+    # also its cap.
+    checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
+                                  transactions, seed, 200))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))

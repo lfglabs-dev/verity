@@ -122,8 +122,9 @@ executor; `traceStraightLine_agrees` proves equality of the complete outcome,
 including the resulting world and rich revert bytes, whenever tracing succeeds.
 The transaction wrapper clears transient storage and frame-local observations,
 commits successful execution, and restores the initial world on rich reverts.
-Unsupported statements, foreign storage observations and value transfers fail
-the scalar adapter. Named events with uint256 parameters are encoded from the
+Unsupported statements and foreign storage observations fail the scalar adapter;
+a call's value is credited to the executing account at frame entry (see the
+validation instrument on value-bearing calls and default entry points). Named events with uint256 parameters are encoded from the
 actual Denote emission and the model declaration: signature Keccak topic, indexed
 word topics, and unindexed word data. The current executor retains emission
 arguments in source order, so the observation layer partitions them using the
@@ -2701,6 +2702,44 @@ evidence (`check_bool_bytes_call.py`, over replies of several sizes, heads and m
 reverting replies, view replies, an account without code and underfunded value calls;
 `check_batch_calldata_array.py` and `check_struct_array_bytes_arg.py` compare what the callees
 recorded, as storage, across the routes).
+
+### Validation instrument: value-bearing calls and default entry points
+
+`Transactions.executeBody` and `executeTracedBody` run a top-level body in `enterFrame world`:
+`beginTransaction world` (a fresh frame, the persistent world kept) with the call's value
+credited to the executing account (`creditCallValue`: `selfBalance`, which the statements read,
+and the balance of the account entry, which the `CREATE` paths debit, both gain `msgValue`). A
+reverting frame rolls back to `beginTransaction world`, the world before the value moved, so
+`executeBody_failed_world` and the `resetPreserves` obligations of `EntryPointInvariants` keep
+their statements; a successful frame keeps the value. The model credits the callee only: the
+caller's debit, whether the sender holds the value, and the transfer of value to a frame
+below the top one (credited to `selfBalance` only, as before) are not part of it, and the
+differential harness funds the sender on the EVM routes, so an underfunded sender is outside
+the validated domain. `Denote.denoteFunction` is unchanged: it starts from the world it is given,
+and `SequenceRunner` hands it `creditCallValue initial` after its own revert checks.
+
+`SequenceRunner` is an independent statement of the dispatcher, not a use of the compiled one,
+and is validated against it and against solc: a transaction whose calldata selects a function of
+the model runs it, after the revert that a nonzero value gives a function that is not `payable`
+(empty revert data, nothing credited, no storage touched); a transaction with `defaultDispatch`
+(calldata that selects no function of the model, checked against the model's selectors) runs
+`receive` when the calldata is empty (`calldataLength` `0`), else `fallback` (which also takes
+empty calldata when there is no `receive`), else reverts with empty data, with the same revert for a
+nonzero value sent to an entry point that is not payable. The runner rejects, with a located
+message, a default call whose selector is a function of the model, empty calldata that is not a
+default call, argument words or a length other than zero with empty calldata, and a model with two
+`receive` or two `fallback` functions; `receive` and `fallback` are never reached by name.
+The public `denoteFunction` derives `calldatasize` from the selector and the argument words (four
+bytes plus whole words), so the body of an entry point reached with empty calldata cannot read
+`calldatasize()` or `msg.data` consistently with the traced frame: that is outside the validated
+domain, and the fixtures of this instrument do not read them. The validation is
+`PayableDispatchSequence` (four contracts: neither default entry point, `fallback` only,
+`receive` only, and both with a `fallback` that is not payable), whose hand-written models run
+A/B/C against solc and the Verity-compiled model (`check_payable_dispatch.py`, with an
+independent model of the fixture and of solc's dispatcher on every call), `PayableDispatchChecks`
+(the dispatch tables of the four models and the frame itself) and the controls of
+`check_denote_rejections.py`. It establishes the semantics of the sequence instrument, nothing about
+any deployed contract.
 
 ### Imported `<address>.code.length` and optional-bool low-level calls
 

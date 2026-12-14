@@ -97,6 +97,9 @@ SOLC_AST_FIELD_VALUES = {
     "payable", "private", "public", "pure", "storage", "string", "structConstructorCall",
     "transient", "typeConversion", "unicodeString", "view", "virtual",
     "mutable",
+    # A `FunctionDefinition`'s `kind` for the special functions, also the names the compilation model
+    # reserves for its receive and fallback entry points (the sequence runner finds them by these).
+    "fallback", "receive",
     # A `TryCatchClause`'s `errorName`: solc admits only "", "Error" and "Panic" (any other name
     # is "Invalid catch clause name"), so these select a clause kind, not a user name.
     "Error", "Panic",
@@ -231,6 +234,8 @@ IMPORTER_JSON_KEYS = {
     "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
     "selfBalance", "selfCode", "transactions",
+    # A call that selects no function of the model, and the zero length of its empty calldata.
+    "calldataLength", "defaultDispatch",
 }
 
 ALLOWED_IDENTIFIERS = (

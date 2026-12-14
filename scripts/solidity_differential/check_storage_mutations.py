@@ -97,8 +97,8 @@ MUTANTS.update({
     # Dispatches every overload call to the first FunctionSpec sharing `name` instead of the
     # 4-byte selector match: diverges on `credit(address,uint256,uint256)` (#3052).
     'sequence-overloaded-first-candidate': (
-        '    let fn := selected.1\n',
-        '    let fn := candidates.headD selected.1\n'),
+        '        pure (some selected.1)\n',
+        '        pure (some (candidates.headD selected.1))\n'),
     # Allows a base contract's virtual implementation to overwrite a derived contract's
     # override during C3 candidate collection: diverges on overridden `compute(uint256)` (#3052).
     'import-overloaded-inheritance-override-dedup': (
@@ -1568,6 +1568,31 @@ MUTANTS.update({
         '          fail ty "ABI schema: string fields in arrays of structs inside a struct are unsupported"\n',
         ''),
 })
+MUTANTS.update({
+    # S-1: the call's value is credited at frame entry, and a revert gives it back.
+    'payable-dispatch-credit-dropped': (
+        '  { world with\n'
+        '    selfBalance := world.selfBalance + world.msgValue\n'
+        '    accountWorld := Verity.Core.AccountWorld.write world.accountWorld world.thisAddress\n'
+        '      { account with balance := account.balance + world.msgValue } }\n',
+        '  world\n'),
+    'payable-dispatch-rollback-keeps-credit': (
+        '  let initial := beginTransaction world\n'
+        '  let traced ← traceStraightLine oracle fields\n',
+        '  let initial := enterFrame world\n'
+        '  let traced ← traceStraightLine oracle fields\n'),
+    # S-2: a value sent to a function that is not payable reverts; `receive` runs on empty
+    # calldata only, and `fallback` also on empty calldata when there is no `receive`.
+    'payable-dispatch-callvalue-check-dropped': (
+        '      | some fn => value != 0 && !fn.isPayable\n',
+        '      | some _ => false\n'),
+    'payable-dispatch-receive-any-calldata': (
+        '    else fallbacks.head?\n',
+        '    else receives.head?.orElse fun _ => fallbacks.head?\n'),
+    'payable-dispatch-empty-fallback': (
+        'if emptyCalldata then receives.head?.orElse fun _ => fallbacks.head?\n',
+        'if emptyCalldata then receives.head?\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1602,6 +1627,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
+    'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
 }
 
 
@@ -3568,6 +3594,9 @@ solidity_import tested from "{target}" entry "Fixture.sol"
 
 def mutation_source(directory, name):
     return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-'))
+                                  else 'Compiler/SolidityImport/Transactions.lean' if name == 'payable-dispatch-credit-dropped'
+                                  else 'Compiler/SolidityImport/TransactionAccess.lean' if name == 'payable-dispatch-rollback-keeps-credit'
+                                  else 'Compiler/SolidityImport/SequenceRunner.lean' if name.startswith('payable-dispatch-')
                                   else 'Compiler/SolidityImport/Quote.lean' if name == 'import-modulo-quote'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-empty-array-bytes-calldata-tail-bound'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith(('import-narrow-copy-clean-', 'import-abi-scalar-validation-'))
