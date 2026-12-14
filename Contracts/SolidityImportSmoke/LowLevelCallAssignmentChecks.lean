@@ -64,9 +64,18 @@ namespace SolidityImportSmoke.LowLevelCallAssignmentChecks
         fn.localObligations.any (·.name == "solidity_trailing_low_level_call_reentrancy")
   | none => false
 
+-- A header-consuming use of the rebound returndata (`abi.encode(ret)`) imports as the same
+-- trailing reentrancy window, so the A/B/C campaign can compare it against solc.
+#guard match LowLevelCallAssignmentSequenceModel.model.functions.find? (·.name == "delegatedEncode") with
+  | some fn =>
+      fn.reentrancyTrusted && !fn.reentrancyAdversarial &&
+        fn.localObligations.any (·.name == "solidity_trailing_low_level_call_reentrancy")
+  | none => false
+
 -- The imported root set is the one the A/B/C campaign drives: every assignment shape is a
 -- root of the model, not an inlined helper.
 private def rootNames : List String := LowLevelCallAssignmentSequenceModel.model.functions.map (·.name)
-#guard ["forward", "successOnly", "dataOnly", "callValue", "probeStatic", "reuse", "forwarded", "delegated"].all rootNames.contains
+#guard ["forward", "successOnly", "dataOnly", "callValue", "probeStatic", "reuse", "forwarded",
+        "delegated", "delegatedEncode"].all rootNames.contains
 
 end SolidityImportSmoke.LowLevelCallAssignmentChecks

@@ -377,6 +377,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "early-return-helper-rejections",
     "terminal-forward",
     "terminal-forward-rejections",
+    "terminal-input-window-rejections",
     "byte-exact-return",
     "byte-exact-return-rejections",
     "fallback-root-rejections",

@@ -19288,7 +19288,13 @@ private partial def rebindableByteLocal (d : Json) : M (String × String) := do
 materialized, as `data = <buffer>` does: both of the local's bindings are assigned. -/
 private partial def rebindCallBuffer (d : Json) (pointer size : Expr) : M (Array Stmt) := do
   let (pointerBinding, sizeBinding) ← rebindableByteLocal d
-  modify fun e => { e with encodingMemory := true }
+  -- The buffer now holds solc's `extract_returndata`: the tail of the last word is unzeroed and an
+  -- empty answer points at `0x60`, so the pointer takes the same word-load barrier as a
+  -- declaration-bound one.
+  modify fun e =>
+    { e with encodingMemory := true,
+             unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains pointerBinding then
+               e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push pointerBinding }
   return #[.assignVar pointerBinding pointer, .assignVar sizeBinding size]
 
 /-- Bind a low-level call's return data into the target local `d`: a declaration
@@ -19838,15 +19844,10 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
                    yulMemoryArrays := e.yulMemoryArrays.erase dName,
                    yulMemoryStructs := e.yulMemoryStructs.insert dName dId }
     | .assign => do
-        let retPtr ← fresh
-        let (pointerBinding, sizeBinding) ← rebindableByteLocal dataDecl
-        out := out.push (.letVar retLen .returndataSize)
-        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
-        out := out ++ #[.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen),
-                         .assignVar pointerBinding (.localVar retPtr),
-                         .assignVar sizeBinding (.localVar retLen)]
-        modify fun e =>
-          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr }
+        -- A rebind writes into a `bytes memory` local the source declared, whose consumers read the
+        -- length word before the data, so the buffer has to be solc's `extract_returndata` rather
+        -- than a packed copy. The declaration path keeps its unheadered buffer.
+        out := out ++ (← bindCallReturndata .assign dataDecl)
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
@@ -36184,8 +36185,8 @@ def importSlice
             | throwError s!"{contract}: solc has no method {signature} for the certified surface"
           unless abiSelector == computed do
             throwError s!"{contract}: solc selector for {signature} differs from the model's"
-          let payable := (abiPayability.find? (fun entry => entry.1 == signature)).map (·.2)
-            |>.getD false
+          let some (_, payable) := abiPayability.find? (fun entry => entry.1 == signature)
+            | throwError s!"{contract}: solc's ABI has no payability for {signature}"
           ordinary := ordinary ++ [{ name := name, selector := computed, isPayable := payable }]
         unless fallbackPayable == modelFallback.map (·.isPayable) do
           throwError s!"{contract}: the ABI fallback's payability differs from the model's"

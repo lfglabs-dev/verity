@@ -580,6 +580,26 @@ theorem execStmt_ecm_returnRawMemory_arm (oracle : DenoteOracle) (fields : List 
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 
+/-- The closed raw-calldata copy arm copies the frame's own calldata; an instrumentation error is a
+payload-free `.revert`. -/
+theorem execStmt_ecm_rawCalldataCopy_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (args : List Expr) :
+    execStmt oracle fields state (.ecm Compiler.ECM.RawCalldataCopy.module args) =
+      (match executeRawCalldataCopy oracle fields state
+          Compiler.ECM.RawCalldataCopy.module args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed padded-calldata-input arm materializes the padded call argument; an instrumentation
+error is a payload-free `.revert`. -/
+theorem execStmt_ecm_paddedCalldataInput_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (sizeVar : String) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.PaddedCalldataInput.module sizeVar) args) =
+      (match executePaddedCalldataInput oracle fields state
+          (Compiler.ECM.PaddedCalldataInput.module sizeVar) sizeVar args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
 /-- The closed memory `revert` arm reverts with the buffer's bytes; an
 instrumentation error is a payload-free `.revert`. -/
 theorem execStmt_ecm_revertMemory_arm (oracle : DenoteOracle) (fields : List Field)

@@ -107,8 +107,21 @@ contract LowLevelCallAssignmentFixture {
         return (ok, ret.length);
     }
 
+    // A header-consuming use of the rebound returndata: `abi.encode` writes the length word that
+    // sits before the data pointer, so an unheadered buffer would encode a wrong length.
+    function delegatedEncode(bytes memory payload) external returns (uint256, bytes32) {
+        bool ok;
+        bytes memory ret;
+        (ok, ret) = address(this).delegatecall(payload);
+        bytes memory encoded = abi.encode(ret);
+        return (encoded.length, keccak256(encoded));
+    }
+
     // The callee the `delegated` roots dispatch to: pure, so a caller may return after it.
     function ping(uint256 a) external pure returns (uint256) {
         return a + 1;
     }
+
+    // A void self-callee, so a `delegatecall` to it succeeds with empty returndata.
+    function noop() external {}
 }

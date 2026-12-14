@@ -1,4 +1,5 @@
 """Near misses must fail in Solidity import, not in solc, parsing, or the test driver."""
+import argparse
 from pathlib import Path
 import subprocess
 import tempfile
@@ -39,7 +40,12 @@ CASES = {
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
     root = Path.cwd()
+    output = args.output if args.output is not None else root / '.lake' / 'terminal-input-window'
+    output.mkdir(parents=True, exist_ok=True)
     for name, (body, message) in CASES.items():
         with tempfile.TemporaryDirectory(dir=root / '.lake') as tmp:
             path = Path(tmp)
@@ -69,6 +75,7 @@ def main():
     subprocess.run(['lake', 'env', 'lean', 'Contracts/SolidityImportSmoke/PaddedCalldataInputChecks.lean'],
                    check=True, timeout=180, cwd=root)
     print('short-frame: halted before the call')
+    print(f'terminal input window rejections passed: {output}')
 
 
 if __name__ == '__main__':

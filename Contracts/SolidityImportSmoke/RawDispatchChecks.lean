@@ -222,9 +222,25 @@ private def payableRaw : Except String Lean.Json :=
         ("data", Lean.Json.str "0x00000000")]])])
     (certifiedDispatch := payableOrdinary.report.certifiedDispatch)
 
--- The adapter refuses a value-carrying raw transaction before dispatch (`model adapter does not yet
--- account for value transfers`), so it fails closed rather than reaching the payable entrypoint.
-#guard (setupError payableRaw).isSome
+-- The adapter refuses a value-carrying raw transaction before dispatch, so it fails closed rather
+-- than reaching the payable entrypoint.
+#guard setupError payableRaw == some "model adapter does not yet account for value transfers"
+
+-- Without value the withheld certificate is what stops it: the same payload at 0 wei is refused by
+-- raw mode's certificate gate, not by the value check.
+private def payableZeroValueRaw : Except String Lean.Json :=
+  SequenceRunner.execute payableOrdinary.model SolidityImport.Differential.oracle
+    (Lean.Json.mkObj [
+      ("account", Lean.Json.str "1"), ("storage", Lean.Json.arr #[]),
+      ("transactions", Lean.Json.arr #[Lean.Json.mkObj [
+        ("id", Lean.Json.str "payableZero"), ("sender", Lean.Json.str "2"),
+        ("target", Lean.Json.str "1"), ("value", Lean.Json.str "0"),
+        ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+        ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+        ("data", Lean.Json.str "0xd0e30db0")]])])
+    (certifiedDispatch := payableOrdinary.report.certifiedDispatch)
+
+#guard setupError payableZeroValueRaw == some "raw mode requires a certified dispatch surface"
 
 -- The complete tuple surface is certified one entry per ABI method, in model order, and resolves
 -- against the model: a canonical tuple signature is eligible, not a blanket `none`.
