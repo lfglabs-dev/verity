@@ -11,6 +11,8 @@ interface IAssignmentProbe {
     function probe(uint256 a) external returns (bytes32);
 }
 
+struct Box { uint256 tag; bytes data; }
+
 contract LowLevelCallAssignmentFixture {
     // `IAssignmentProbe.probe.selector`.
     bytes4 internal constant PROBE = 0x12345678;
@@ -107,14 +109,15 @@ contract LowLevelCallAssignmentFixture {
         return (ok, ret.length);
     }
 
-    // A header-consuming use of the rebound returndata: `abi.encode` writes the length word that
-    // sits before the data pointer, so an unheadered buffer would encode a wrong length.
-    function delegatedEncode(bytes memory payload) external returns (uint256, bytes32) {
+    // A header-consuming use of the rebound returndata: storing it into a memory struct's `bytes`
+    // member binds the buffer header, which physically reads the length word at `pointer - 32`,
+    // so an unheadered buffer would read the wrong length.
+    function delegatedBox(bytes memory payload) external returns (uint256, bytes32) {
         bool ok;
         bytes memory ret;
         (ok, ret) = address(this).delegatecall(payload);
-        bytes memory encoded = abi.encode(ret);
-        return (encoded.length, keccak256(encoded));
+        Box memory b = Box(1, ret);
+        return (b.data.length, keccak256(b.data));
     }
 
     // The callee the `delegated` roots dispatch to: pure, so a caller may return after it.

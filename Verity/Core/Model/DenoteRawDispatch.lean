@@ -372,3 +372,51 @@ theorem denoteRawWithWorld_revert_restores (oracle : DenoteOracle) (spec : Compi
       simp only [hcred] at h
       exact denoteSelectedWithWorld_revert_restores oracle spec _ _ _ _ _ _ immutables byteCalls
         result _ (Except.ok.inj h) hf
+
+/-- A contract with no fallback rejects a payload shorter than four bytes, and rejects it as an
+exact empty revert rather than a decode of a padded word. -/
+theorem denoteRaw_short_no_fallback_reverts (oracle : DenoteOracle) (spec : CompilationModel)
+    (d : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
+    (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
+    (immutables : String → Verity.Core.Uint256)
+    (hlen : bytes.length < 4) (hfb : d.fallback = none) :
+    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
+      result.success = false ∧ result.revertData = some [] := by
+  obtain ⟨msg, hsel⟩ := d.selectRaw_short_no_fallback bytes hlen hfb
+  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
+  · rw [denoteRaw]
+    simp [denoteRawWithWorld, planRaw, hsel]
+  · simp [emptyRevert, revertedResult]
+  · simp [emptyRevert, revertedResult]
+
+/-- A nonzero value is refused before binding or execution when the selected entrypoint is not
+payable. -/
+theorem denoteRaw_nonpayable_value_reverts (oracle : DenoteOracle) (spec : CompilationModel)
+    (d : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
+    (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
+    (immutables : String → Verity.Core.Uint256) (fn : FunctionSpec)
+    (hsel : d.selectRaw bytes = .ok (.fallback fn))
+    (hpay : fn.isPayable = false) (hvalue : tx.msgValue ≠ 0) :
+    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
+      result.success = false ∧ result.revertData = some [] := by
+  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
+  · rw [denoteRaw]
+    simp [denoteRawWithWorld, planRaw, hsel, hpay, hvalue]
+  · simp [emptyRevert, revertedResult]
+  · simp [emptyRevert, revertedResult]
+
+/-- A frame entered through raw bytes reports the payload's own length. -/
+theorem withRawFrame_calldataSize (state : DenoteState) (bytes : List UInt8) :
+    (withRawFrame state bytes).world.calldataSize = Verity.Core.Uint256.ofNat bytes.length := rfl
+
+/-- A raw frame carries no word-shaped calldata: the raw view is the single source of truth. -/
+theorem withRawFrame_calldata (state : DenoteState) (bytes : List UInt8) :
+    (withRawFrame state bytes).world.calldata = [] := rfl
+
+/-- A raw frame's selector is absent below four bytes: `0` here means "no selector", not selector
+zero. -/
+theorem withRawFrame_selector_short (state : DenoteState) (bytes : List UInt8)
+    (hlen : bytes.length < 4) : (withRawFrame state bytes).selector = 0 := by
+  simp [withRawFrame, hlen]
+
+end Compiler.CompilationModel.Denote
