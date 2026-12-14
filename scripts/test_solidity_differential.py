@@ -107,6 +107,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "bool-bytes-call-legacy-solc0834",
     "bool-bytes-call-negative",
     "bool-bytes-call-solc0834",
+    "batch-calldata-array",
+    "batch-calldata-array-legacy",
+    "batch-calldata-array-legacy-solc0834",
+    "batch-calldata-array-negative",
+    "batch-calldata-array-solc0834",
     "root-loop-jump",
     "root-loop-jump-legacy",
     "root-loop-jump-legacy-solc0834",
@@ -705,6 +710,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_interface_string_return",
             "check_value_call_options",
             "check_bool_bytes_call",
+            "check_batch_calldata_array",
         }
         for transactions in (64, 3):
             checked = set()

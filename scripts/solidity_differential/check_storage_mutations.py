@@ -1493,6 +1493,29 @@ MUTANTS.update({
         '      failAt operand "effectful operands in a typed external (bool, bytes memory) call are outside this slice"\n',
         ''),
 })
+MUTANTS.update({
+    'import-batch-calldata-array-tail-offset': (
+        '(.sub (.localVar elemTail) offsets),\n',
+        '(.sub (.localVar elemTail) (.localVar arrTail)),\n'),
+    'import-batch-calldata-array-padding-clear': (
+        '    clear.toList\n  return checks.toArray ++',
+        '    []\n  return checks.toArray ++'),
+    'import-batch-calldata-array-length-bound': (
+        '    .ite (.lt second (.localVar bound)) [.assignVar bound second] []]',
+        '    .ite (.gt second (.localVar bound)) [.assignVar bound second] []]'),
+    'import-batch-calldata-array-storage-sibling-guard': (
+        '        for otherIdx in [:args.size] do\n'
+        '          let otherTy ← mType args[otherIdx]!\n'
+        '          if otherIdx != argIdx && otherTy.contains " storage" then\n'
+        '            failAt args[otherIdx]! "storage ABI encoding argument beside a calldata bytes[] argument is unsupported"\n',
+        ''),
+    'import-batch-calldata-array-calldata-bound-guard': (
+        '    unless baseTy.endsWith "[] calldata" do return none\n',
+        ''),
+    'import-batch-calldata-array-event-effect-guard': (
+        '    data.all (fun a => !statefulCallIn a env && !assignmentIn a)\n',
+        '    data.all (fun _ => true)\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1525,6 +1548,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
     'import-value-call-options-': ('check_value_call_options', 192, 2449),
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
+    'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
 }
 
 
@@ -3276,6 +3300,45 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-batch-calldata-array-storage-sibling-guard':
+        diagnostic = 'storage ABI encoding argument beside a calldata bytes[] argument is unsupported'
+        signature = 'checked(bytes[])'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ string private label;
+ function checked(bytes[] calldata payloads) external view returns (bytes32) {
+  return keccak256(abi.encode(payloads, label));
+ }
+}
+''')
+    elif name == 'import-batch-calldata-array-calldata-bound-guard':
+        diagnostic = 'a for loop condition must be counter < bound'
+        signature = 'checked(uint256[],uint256[])'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256[] memory a, uint256[] memory b) external pure returns (uint256 n) {
+  for (uint256 i = 0; i < a.length && i < b.length; ++i) {
+   n += a[i] + b[i];
+  }
+ }
+}
+''')
+    elif name == 'import-batch-calldata-array-event-effect-guard':
+        diagnostic = 'effectful ABI encoding argument is unsupported'
+        signature = 'checked(bytes[],uint256)'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ event E(uint256 indexed index, uint256 count, bytes data);
+ uint256 private counter;
+ function bump() internal returns (uint256) {
+  counter += 1;
+  return counter;
+ }
+ function checked(bytes[] calldata payloads, uint256 i) external {
+  emit E(i, bump(), payloads[i]);
+ }
+}
+''')
     elif name == 'import-calldata-slice-selector-arg-unordered-guard':
         diagnostic = 'effectful ABI encoding argument is unsupported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3467,7 +3530,10 @@ def mutation_campaign(output, selected=None):
                                   'import-value-call-options-option-guard',
                                   'import-value-call-options-event-builtin-guard',
                                   'import-bool-bytes-call-named-guard',
-                                  'import-bool-bytes-call-operand-guard'}
+                                  'import-bool-bytes-call-operand-guard',
+                                  'import-batch-calldata-array-storage-sibling-guard',
+                                  'import-batch-calldata-array-calldata-bound-guard',
+                                  'import-batch-calldata-array-event-effect-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
