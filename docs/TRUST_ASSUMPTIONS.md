@@ -123,7 +123,14 @@ including the resulting world and rich revert bytes, whenever tracing succeeds.
 The transaction wrapper clears transient storage and frame-local observations,
 commits successful execution, and restores the initial world on rich reverts.
 Unsupported statements, foreign storage observations and value transfers fail
-the scalar adapter. Named events with uint256 parameters are encoded from the
+the scalar adapter. The raw transaction entry is gated the same way: it runs only
+against a dispatch surface certified from solc's own `evm.methodIdentifiers` and
+ABI on the same pinned compilation, re-checked against the model before execution
+(name resolution, selector equality, payability equality, no duplicate
+selectors). Certification is withheld for a partial or explicit import, a survey,
+a projected or overloaded surface, and any contract whose ordinary entrypoint is
+payable, because ordinary roots are modelled nonpayable; a value-carrying raw
+transaction is refused outright until the adapter accounts for value transfers. Named events with uint256 parameters are encoded from the
 actual Denote emission and the model declaration: signature Keccak topic, indexed
 word topics, and unindexed word data. The current executor retains emission
 arguments in source order, so the observation layer partitions them using the
