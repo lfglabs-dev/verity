@@ -20,7 +20,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "LowLevelCal
   function forwarded(address,uint256)
   function payloadAfterAllocation(address,uint256)
   function delegated(bytes)
-  function delegatedEncode(bytes)
+  function delegatedBox(bytes)
   function ping(uint256)
   function noop()
   function calls()

@@ -2626,7 +2626,7 @@ Trust boundary changes:
     failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
 - `payable` callers containing a self-delegatecall are rejected at import: a `payable` batch
   loop reuses `msg.value` across every sub-call, which the lowering does not model.
-- External targets (`target.delegatecall(...)`) and call options (`{gas: ...}`) reject.
+- Solidity-level external targets (`target.delegatecall(...)`, a `delegatecall` on anything other than `address(this)`) and call options (`{gas: ...}`) reject.
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
   a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
   (`stmtAfterTrailingSelfDelegate` / `stmtAfterTrailingCall`).
@@ -2635,9 +2635,10 @@ Trust boundary changes:
   or after the self-delegatecall, and no non-closed interactions) is admitted under
   `onlySelfDelegatePostCheckWindows` (checked by the importer, not proved). Such functions
   carry `reentrancyAdversarial` (never `reentrancyTrusted`), `allowPostInteractionWrites`, and
-  the unchecked obligation `solidity_post_call_state_access`. Arbitrary-target
-  `YulMemoryDelegateCall` and persistent `SSTORE` writes or logs after self-delegatecall stay
-  rejected.
+  the unchecked obligation `solidity_post_call_state_access`. An arbitrary-target
+  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it is admitted only
+  in terminal forwarding shapes through inline assembly, never with post-call state checks), and
+  persistent `SSTORE` writes or logs after a self-delegatecall stay rejected.
 - Parameterized `tload`/`tstore` wrappers (such as UDVT `TransientSlot` libraries used by
   `ReentrancyGuardTransient`) are admitted in closures with Solidity `transient` state
   variables only when the lowered slot expression resolves to a hashed constant base

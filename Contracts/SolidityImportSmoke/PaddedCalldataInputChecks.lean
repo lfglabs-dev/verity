@@ -83,6 +83,10 @@ private def rawOutcome (selfBal value : Nat) (ok : Bool) (ret : List UInt8) :
 #guard rawOutcome 10 10 false [0xde, 0, 0xad] == some (false, 10, some [0xde, 0, 0xad])
 -- A credit past `2^256` fails closed instead of wrapping.
 #guard rawOutcome (2 ^ 256 - 1) 7 true [] == none
+-- The callee succeeds, but its short (< 64-byte) return makes the outer frame revert: the incoming
+-- 7-wei credit and every callee effect roll back to the frame it entered (0 → 0, 10 → 10).
+#guard rawOutcome 0 7 true [1] == some (false, 0, some [])
+#guard rawOutcome 10 7 true [1] == some (false, 10, some [])
 
 -- Exercise the maximum extent without allocating a multi-gigabyte frame.
 open Compiler.ECM.PaddedCalldataInput in

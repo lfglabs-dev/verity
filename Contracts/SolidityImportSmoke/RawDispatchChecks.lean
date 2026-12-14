@@ -242,6 +242,24 @@ private def payableZeroValueRaw : Except String Lean.Json :=
 
 #guard setupError payableZeroValueRaw == some "raw mode requires a certified dispatch surface"
 
+-- A non-forwarding payable fallback keeps the incoming value: the raw transaction credits 7 wei to
+-- the executing account and the body never spends it.
+private def fallbackValueOutcome : Option (Bool × Nat × Nat) :=
+  let bytes : List UInt8 := [0x01, 0x02, 0x03, 0x04]
+  let world : Verity.ContractState := { Verity.defaultState with selfBalance := 0 }
+  let tx : DenoteTransaction :=
+    { sender := 2, msgValue := 7, thisAddress := 1, blockTimestamp := 0, blockNumber := 1
+      chainId := 0, blobBaseFee := 0, txOrigin := 2, functionSelector := 0, args := [] }
+  match denoteRawWithWorld SolidityImport.Differential.oracle fallbackModel
+      { entries := [], fallback := fallbackModel.functions.find? (fun fn => fn.name == "fallback") }
+      bytes tx world with
+  | .ok (result, finalWorld) =>
+      some (result.success, finalWorld.selfBalance.val,
+        (finalWorld.accountWorld finalWorld.thisAddress).balance.val)
+  | .error _ => none
+
+#guard fallbackValueOutcome == some (true, 7, 7)
+
 -- The complete tuple surface is certified one entry per ABI method, in model order, and resolves
 -- against the model: a canonical tuple signature is eligible, not a blanket `none`.
 #guard wholeStruct.report.certifiedDispatch.map (·.ordinary.length) == some 4
