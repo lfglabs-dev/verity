@@ -112,6 +112,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "batch-calldata-array-legacy-solc0834",
     "batch-calldata-array-negative",
     "batch-calldata-array-solc0834",
+    "struct-array-bytes-arg",
+    "struct-array-bytes-arg-legacy",
+    "struct-array-bytes-arg-legacy-solc0834",
+    "struct-array-bytes-arg-negative",
+    "struct-array-bytes-arg-solc0834",
     "root-loop-jump",
     "root-loop-jump-legacy",
     "root-loop-jump-legacy-solc0834",
@@ -711,6 +716,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_value_call_options",
             "check_bool_bytes_call",
             "check_batch_calldata_array",
+            "check_struct_array_bytes_arg",
         }
         for transactions in (64, 3):
             checked = set()
@@ -1010,6 +1016,49 @@ class SolidityDifferentialTests(unittest.TestCase):
                     self.assertEqual(requests, [(["Sequence.sol"], not legacy, f"solc-{version}"),
                                                 (["H.sol"], True, "solc-0.8.34")])
                     self.assertEqual((built["helpers"], built["runtimes"]), (["0x00"], ["0x11"]))
+
+    def test_two_route_roots_taking_structs_are_matched_by_their_abi_signature(self):
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            template = ('solidity_import imported from "a" entry "F.sol"\n  contract C\n'
+                        "  function put(Batch, uint256)\n  function get()\n")
+            self.assertEqual(module.driver_functions(template, {}),
+                             ["put(Batch, uint256)", "get()"])
+            mapped = {"put(Batch, uint256)": "put((uint256,bytes),uint256)"}
+            self.assertEqual(module.driver_functions(template, mapped),
+                             ["put((uint256,bytes),uint256)", "get()"])
+
+    def test_two_route_build_still_requires_every_external_function(self):
+        with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            work = Path(tmp)
+            fixture, driver = work / "F.sol", work / "D.lean"
+            fixture.write_text("contract C {}")
+            driver.write_text('solidity_import imported from "Contracts/SolidityImportSmoke" '
+                              f'entry "F.sol"\n  {module.PROFILE}\n  contract C\n'
+                              "  function put(S)\n")
+            campaign = module.Campaign("x", "scope", fixture, driver, "C", lambda *args: [], 1, 1)
+
+            def fake_solc(identifiers):
+                artifact = {"evm": {"bytecode": {"object": "00"},
+                                    "deployedBytecode": {"object": "11"},
+                                    "methodIdentifiers": identifiers}}
+                return lambda request, directory, output, solc: {
+                    "contracts": {name: {"C": artifact} for name in request["sources"]}}
+
+            ident = {"put((uint256))": "01020304", "get()": "26121ff0"}
+            mapped = campaign._replace(signatures={"put(S)": "put((uint256))"})
+            # The struct root is renamed, and a function the driver omits is still an error.
+            with patch.object(module, "solc_compile", fake_solc({"put((uint256))": "01020304"})):
+                built = module.build(work / "mapped", mapped, "0.8.35", False, model=False)
+            self.assertEqual(built["functions"], ["put((uint256))"])
+            with patch.object(module, "solc_compile", fake_solc(ident)):
+                with self.assertRaises(HarnessError):
+                    module.build(work / "omitted", mapped, "0.8.35", False, model=False)
+            # Without the mapping the source name of a struct is not an ABI signature.
+            with patch.object(module, "solc_compile", fake_solc({"put((uint256))": "01020304"})):
+                with self.assertRaises(HarnessError):
+                    module.build(work / "unmapped", campaign, "0.8.35", False, model=False)
 
     def test_two_route_campaign_routes_are_never_silently_a_c_only(self):
         with importable_campaign_modules():

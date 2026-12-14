@@ -12296,6 +12296,8 @@ private partial def lowerRef (j : Json) : M Ref := do
               modify fun e => { e with calldataBytes := e.calldataBytes.insert sid desc }
               return .calldataBytes sid pre
           if let some (.dynamicStructArray _ fields) := schema[memberIndex]? then
+            unless mem.rootArrayWord == some memberIndex do
+              failAt j "indexing an array of structs with bytes members inside a struct is outside this slice"
             -- `xs[i]` of an array of dynamic structs: the bounds check, then
             -- (calldata) `access_calldata_tail_t_struct` on the element's head
             -- word, relative to the array data, or (memory) the element pointer.
@@ -12665,6 +12667,10 @@ private partial def lowerRef (j : Json) : M Ref := do
                 if let some (.structArray _ _) := schema[i]? then
                   return .abiArray id i pre
                 if let some (.scalarArray _) := schema[i]? then
+                  return .abiArray id i pre
+                -- Admitted whole, as an ABI encoding argument, and for `.length`; indexing it is
+                -- rejected where the index is lowered.
+                if let some (.dynamicStructArray _ _) := schema[i]? then
                   return .abiArray id i pre
                 if let some (.bytesField _ _) := schema[i]? then
                   return .abiBytesField id i pre
@@ -15719,7 +15725,7 @@ private partial def lowerAbiDecodeItems (j : Json) : M (Array Stmt × Array AbiD
     failAt typeArg "abi.decode of a dynamic struct requires it as the only target type"
   let decodesDynamicStruct := items.any fun
     | .dynamicStruct _ _ _ schema => schema.any fun
-        | .scalarArray _ | .structArray _ _ => true
+        | .scalarArray _ | .structArray _ _ | .dynamicStructArray _ _ => true
         | _ => false
     | _ => false
   let (srcPre, fromCalldata, basePtr, lenExpr) ← lowerAbiDecodeDataSource args[0]! callee
@@ -15996,6 +16002,66 @@ private partial def lowerBytesArrayEncodingTail (memId : Nat) (base : Expr) (hea
     clear.toList
   return checks.toArray ++
     (AbiEncoding.reserve arrTail arrTailEnd (.add (.literal 32) (.mul (.localVar length) (.literal 32)))).toArray ++
+    #[.mstore (.add base (.literal (32 * headIdx))) (.sub (.localVar arrTail) base),
+      .mstore (.localVar arrTail) (.localVar length),
+      .forEach index (.localVar length) body]
+
+/-- The ABI encoding tail of an array of structs with `bytes` members that is member word
+`memberIndex` of the calldata or memory struct `memId` (its length and data bindings `length`
+and `data` were bound at the argument's position; its head word is word `headIdx` of the encoding
+at `base`), as solc's `abi_encode_t_array$_t_struct$_S_$dyn_{calldata,memory}_ptr`: the length,
+one offset word per element (relative to the first offset word), then each element encoded in
+order as a dynamic struct (`lowerEncodedMemBody`). A calldata element is reached through
+`calldata_access_t_struct$_S_$_calldata_ptr`: its offset, relative to the array data, must leave
+room for the struct head (signed; empty revert), and each field is then validated as it is
+encoded. The offsets are recomputed, so the encoding is canonical whatever the calldata's own
+offsets. -/
+private partial def lowerDynamicStructArrayEncodingTail (memId : Nat) (length data : String)
+    (sid : Nat) (elements : List AbiSchema.Member) (base : Expr) (headIdx : Nat) (at_ : Json) :
+    M (Array Stmt) := do
+  let some mem := (← get).mems.find? memId | failAt at_ "unknown ABI root"
+  let elementHeadBytes := 32 * elements.length
+  let arrTail ← fresh
+  let arrTailEnd ← fresh
+  let index ← fresh
+  let offsets := Expr.add (.localVar arrTail) (.literal 32)
+  let subStem ← freshAbiStem elements (!mem.calldataLocation)
+  let subId := 1000000000 + (← get).next
+  let structName := ((← get).structs.find? sid).bind (optStr · "name") |>.getD ""
+  let subMem : MemParam :=
+    { structId := sid
+      param := s!"{mem.param}_element"
+      structName
+      members := (elements.map fun (member : AbiSchema.Member) => match member with
+        | .scalar field => (field.name, "")
+        | .bytesField name _ => (name, "bytes")
+        | _ => ("", "")).toArray
+      staticTypes := none
+      calldataLocation := mem.calldataLocation
+      headBinding := ""
+      schema := some elements
+      abiStem := subStem }
+  modify fun e => { e with next := e.next + 1, mems := e.mems.insert subId subMem,
+                           encodingMemory := true }
+  let slot := Expr.add (.localVar data) (.mul (.localVar index) (.literal 32))
+  let mut body : List Stmt := []
+  if mem.calldataLocation then
+    let relative ← fresh
+    body := [
+      .letVar relative (.calldataload slot),
+      AbiLowering.guard (.slt (.localVar relative)
+        (.sub (.sub .calldatasize (.localVar data)) (.literal (elementHeadBytes - 1)))),
+      .letVar (subStem ++ "_calldata") (.add (.localVar data) (.localVar relative))]
+  else
+    body := [.letVar (subStem ++ "_memory") (.mload slot)]
+  let elemTuple ← fresh
+  let elemTupleEnd ← fresh
+  body := body ++ AbiEncoding.reserve elemTuple elemTupleEnd (.literal elementHeadBytes) ++
+    [.mstore (.add offsets (.mul (.localVar index) (.literal 32)))
+      (.sub (.localVar elemTuple) offsets)]
+  body := body ++ (← lowerEncodedMemBody subId (.localVar elemTuple) at_).toList
+  return (AbiEncoding.reserve arrTail arrTailEnd
+      (.add (.literal 32) (.mul (.localVar length) (.literal 32)))).toArray ++
     #[.mstore (.add base (.literal (32 * headIdx))) (.sub (.localVar arrTail) base),
       .mstore (.localVar arrTail) (.localVar length),
       .forEach index (.localVar length) body]
@@ -16729,11 +16795,40 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
       | _ => pure false
     set savedProbe
     return res
+  -- `s.m`, a member of a calldata or memory struct whose type is an array of structs with `bytes`
+  -- members (`AbiSchema.Member.dynamicStructArray`): its root, member word, the member
+  -- reference's effects, and the element's declaration id and fields. With `probe` the state the
+  -- reference lowering changed is restored (the caller only asks whether it is such an argument).
+  let dynStructArrayArg? (arg : Json) (probe : Bool) :
+      M (Option (Nat × Nat × Array Stmt × Nat × List AbiSchema.Member)) := do
+    let ty ← mType arg
+    unless ty.startsWith "struct " && ty.contains "[" do return none
+    unless (← mKind arg) == "MemberAccess" do return none
+    let saved ← get
+    let found : Option (Nat × Nat × Array Stmt × Nat × List AbiSchema.Member) ← try
+        match ← lowerRef arg with
+        | .abiArray id memberIndex effects =>
+            match (← get).mems.find? id with
+            | some mem =>
+                match mem.schema.bind (·[memberIndex]?) with
+                | some (.dynamicStructArray _ fields) =>
+                    if mem.rootArrayWord == some memberIndex then pure none
+                    else do
+                      let sid ← abiElementStructId mem memberIndex arg
+                      pure (if sid ≥ 0 then some (id, memberIndex, effects, sid.toNat, fields)
+                        else none)
+                | _ => pure none
+            | none => pure none
+        | _ => pure none
+      catch _ => pure none
+    if probe then set saved
+    return found
   let hasDynamic ← (List.range args.size).anyM fun argIdx => do
     let arg := args[argIdx]!
     let ty ← mType arg
     return (← isDynamicArg argIdx) || (scalarArrayElement? ty).isSome ||
-      (← isDynamicStructArg arg) || (← rootBytesArrayParam? arg).isSome
+      (← isDynamicStructArg arg) || (← rootBytesArrayParam? arg).isSome ||
+      (← dynStructArrayArg? arg true).isSome
   -- `dynTails` entry of a root `bytes[] calldata` argument: this tag plus its declaration id.
   let bytesArrayTailTag : Nat := 2 ^ 63
   if hasDynamic then
@@ -16755,6 +16850,9 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
     let mut pre : Array Stmt := #[]
     let mut headWords : Array (Option Expr) := #[]
     let mut dynTails : Array (Nat × Sum (Nat × List AbiSchema.Member × Json) (Sum (Expr × Expr) Nat)) := #[]
+    -- Arrays of structs with `bytes` members, by `dynTails` index: the root, the array's length
+    -- and data bindings, the element struct and fields, and the argument.
+    let mut structArrayTails : Array (Nat × Nat × String × String × Nat × List AbiSchema.Member × Json) := #[]
     -- Storage `bytes` / `string` reads deferred to encoding time (`deferredStorageBytesArgument?`):
     -- the `dynTails` index, the head index, the field, the slot and the argument.
     let mut deferred : Array (Nat × Nat × String × Expr × Json) := #[]
@@ -16831,6 +16929,45 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
         let headIdx := headWords.size
         headWords := headWords.push none
         dynTails := dynTails.push (headIdx, .inr (.inr (bytesArrayTailTag + bytesArrId)))
+      else if let some (arrId, arrMember, refPre, elemSid, elemFields) ←
+          dynStructArrayArg? arg false then
+        -- `s.m`, an array of structs with `bytes` members, as a whole argument. solc evaluates
+        -- the member access at the argument's position (calldata: the `access_calldata_tail`
+        -- offset and length checks; memory: the array pointer) and reads, checks and copies the
+        -- elements while encoding, after every argument; every such check reverts with empty
+        -- data. A sibling that writes state or memory would run before those reads, and a
+        -- storage `bytes` / `string` sibling is read while encoding, so such siblings are rejected.
+        let env ← get
+        if let some other := args.find? fun a => assignmentIn a || statefulCallIn a env then
+          failAt other ("state-changing ABI encoding argument beside an array of structs " ++
+            "with bytes members is unsupported")
+        for otherIdx in [:args.size] do
+          let otherTy ← mType args[otherIdx]!
+          if otherIdx != argIdx && otherTy.contains " storage" then
+            failAt args[otherIdx]! ("storage ABI encoding argument beside an array of structs " ++
+              "with bytes members is unsupported")
+        let some mem := (← get).mems.find? arrId | failAt arg "unknown ABI root"
+        if !mem.calldataLocation &&
+            (args.extract (argIdx + 1) args.size).any (memoryWriteIn · (← get)) then
+          failAt arg ("memory array of structs with bytes members ABI encoding argument before " ++
+            "a memory-writing sibling is unsupported")
+        let length ← fresh
+        let data ← fresh
+        if mem.calldataLocation then
+          let header ← fresh
+          pre := pre ++ refPre ++ (AbiLowering.staticArrayHead
+            (.localVar (mem.abiStem ++ "_calldata")) arrMember 1 header length data).toArray
+        else
+          let array ← fresh
+          pre := pre ++ refPre ++ #[
+            .letVar array (mem.memoryMemberWord arrMember),
+            .letVar length (.mload (.localVar array)),
+            .letVar data (.add (.localVar array) (.literal 32))]
+        let headIdx := headWords.size
+        headWords := headWords.push none
+        structArrayTails := structArrayTails.push
+          (dynTails.size, arrId, length, data, elemSid, elemFields, arg)
+        dynTails := dynTails.push (headIdx, .inr (.inl (.literal 0, .literal 0)))
       else if (scalarArrayElement? ty).isSome then
         if let some (copyPre, arrId) ← copyStorageScalarArray? arg then
           -- solc evaluates every argument before it copies the storage array
@@ -16980,7 +17117,15 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
     for idx in [:headWords.size] do
       if let some w := headWords[idx]! then
         pre := pre.push (.mstore (.add base (.literal (32 * idx))) w)
+    let mut tailCounter : Nat := 0
     for (headIdx, tailItem) in dynTails do
+      let tailIdx := tailCounter
+      tailCounter := tailCounter + 1
+      if let some (_, arrId, length, data, elemSid, elemFields, argNode) :=
+          structArrayTails.find? (fun entry => entry.1 == tailIdx) then
+        pre := pre ++ (← lowerDynamicStructArrayEncodingTail arrId length data elemSid elemFields
+          base headIdx argNode)
+        continue
       if let .inr (.inr tag) := tailItem then
         if tag ≥ bytesArrayTailTag then
           pre := pre ++ (← lowerBytesArrayEncodingTail (tag - bytesArrayTailTag) base headIdx args[0]!)
@@ -31880,6 +32025,9 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
               failAt p "enum struct parameter under ABI coder v1 is outside this slice"
             pure (some schema)
         | .error failure => failAt failure.node failure.message
+      if loc == "memory" && (schema.map AbiSchema.hasDynamicStructArrayMember).getD false then
+        failAt p ("memory struct parameters with arrays of structs with bytes members are " ++
+          "outside this slice")
       let isBytesStruct := (← bytesStructSchema? sid.toNat).isSome
       if (isBytesStruct || schema.any schemaHasBytesMember) && loc == "memory" then
         modify fun e => { e with usedBytesMemberStruct := true }

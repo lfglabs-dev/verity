@@ -2680,7 +2680,9 @@ tables, an account without code and an EOA).
 
 `recording-reply-responder-v1` (`CallResponderMocks.lean`) is the Denote twin of
 `RecordingReplyResponder.sol`, for campaigns whose contract decodes the return data of a typed
-external call (`(bool, bytes memory)` results, `BoolBytesCallSequence`). Every call to a
+external call (`(bool, bytes memory)` results, `BoolBytesCallSequence`) and for campaigns that
+only need real callees that answer or revert and record what they were sent
+(`BatchCalldataArraySequence`, `StructArrayBytesArgSequence`). Every call to a
 configured account is answered with one raw reply of at most 256 bytes held in the account's
 storage (the first `length` bytes of eight stored words), returned or reverted with exactly as
 stored, so a campaign can answer with any well-formed or malformed return data. A recording
@@ -2696,7 +2698,9 @@ never to the executing contract or a reserved precompile. `respondWithReply_stat
 proves that a `STATICCALL` commits only the world it started from. The mock establishes
 nothing about any deployed contract; its agreement with the Solidity responder is differential
 evidence (`check_bool_bytes_call.py`, over replies of several sizes, heads and malformations,
-reverting replies, view replies, an account without code and underfunded value calls).
+reverting replies, view replies, an account without code and underfunded value calls;
+`check_batch_calldata_array.py` and `check_struct_array_bytes_arg.py` compare what the callees
+recorded, as storage, across the routes).
 
 ### Imported `<address>.code.length` and optional-bool low-level calls
 

@@ -900,11 +900,15 @@ partial def schemaHasBytesMember (schema : List AbiSchema.Member) : Bool :=
   schema.any fun
     | .bytesField _ false => true
     | .nestedStruct _ _ _ _ subSchema => schemaHasBytesMember subSchema
+    | .dynamicStructArray _ fields => schemaHasBytesMember fields
     | _ => false
 
 def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     M (Array Stmt × MemParam) := do
   if let some schema := descriptor.schema then
+    -- The struct-member arrays of structs with `bytes` fields are read in place, never copied.
+    if descriptor.rootArrayWord.isNone && AbiSchema.hasDynamicStructArrayMember schema then
+      failAt at_ "memory copies of structs with arrays of structs with bytes members are outside this slice"
     let copyStem ← freshAbiStem schema true
     let mat := AbiRootLowering.materializeFromCalldata (descriptor.abiStem ++ "_calldata") copyStem schema
     modify fun e =>

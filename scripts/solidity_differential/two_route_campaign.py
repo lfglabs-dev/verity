@@ -89,7 +89,9 @@ class Campaign(NamedTuple):
     `check(rows, calls)` gets route A's observations and the transactions and raises
     `HarnessError` for a run that did not exercise what it claims to. `no_b_reason` makes the
     campaign A/C only and says why Denote cannot run it; `lean_command` replaces the Denote
-    adapter's Lean invocation (for a larger interpreter stack).
+    adapter's Lean invocation (for a larger interpreter stack); `signatures` maps a root the
+    driver lists by the source name of a struct parameter (`f(Batch, uint256)`) to its ABI
+    signature (`f((uint256,bytes),uint256)`), the key of solc's method identifiers.
     """
     name: str
     scope: str
@@ -107,6 +109,7 @@ class Campaign(NamedTuple):
     raw: bool = False
     check: Optional[Callable] = None
     lean_command: Optional[tuple] = None
+    signatures: dict = {}
 
 
 def selector(signature):
@@ -143,6 +146,12 @@ class Plan:
             raise HarnessError('a word-aligned plan holds a call with unaligned calldata')
         self.calls.append(call)
         return call
+
+
+def driver_functions(template, signatures):
+    """The roots a model driver imports, as ABI signatures: a root listed with the source name of
+    a struct parameter is renamed by `signatures`, every other root is taken as listed."""
+    return [signatures.get(root, root) for root in roots(template)]
 
 
 def render_driver(template, anchor, directory, solc_version, legacy):
@@ -207,7 +216,7 @@ def build(directory, campaign, solc_version, legacy, model=True):
     helper_contracts = compile_helpers(directory, campaign)
     fixture = contracts['Sequence.sol'][campaign.contract]
     identifiers = fixture['evm']['methodIdentifiers']
-    functions = roots(template)
+    functions = driver_functions(template, campaign.signatures)
     if sorted(functions) != sorted(identifiers):
         raise HarnessError('the model driver must import every external function of the fixture')
     compiled = None

@@ -14,11 +14,14 @@ malformation. The struct is materialized in solc's memory layout, so the
 importer's memory readers and ABI encoder apply unchanged.
 -/
 
-/-- Members decoded here: unsigned/enum scalars, dynamic `bytes`, and dynamic
-arrays of unsigned scalars or of flat scalar structs. -/
+/-- Members decoded here: unsigned/enum scalars, dynamic `bytes`, dynamic
+arrays of unsigned scalars or of flat scalar structs, and dynamic arrays of
+structs whose fields are scalars or `bytes`. -/
 def supportedMember : Member → Bool
   | .scalar _ | .bytesField _ false | .scalarArray _ | .structArray _ _ => true
-  | .bytesField _ true | .nestedStruct _ _ _ _ _ | .bytesArray _ | .dynamicStructArray _ _ => false
+  | .dynamicStructArray _ fields =>
+      fields.all fun | .scalar _ | .bytesField _ false => true | _ => false
+  | .bytesField _ true | .nestedStruct _ _ _ _ _ | .bytesArray _ => false
 
 /-- Every generated name and statement. Names must be reserved by the importer. -/
 structure Plan where
@@ -135,6 +138,66 @@ def bytes (head dataEnd : Expr) (memberWord : Nat) (stem : String)
         (load (.add data (.mul index (.literal 32))))]
   , .mstore (.add (.add bytesPointer (.literal 32)) length) (.literal 0) ]
 
+/-- Names bound by `dynamicStructArray` for the member stem `stem`: those of `array` (whose
+`_source`, `_element` and `_element_next` serve the elements), the element's head offset
+and those of each `bytes` field of the elements. -/
+def dynamicStructArrayNames (stem : String) (fields : List Member) : List String :=
+  arrayNames stem ++ [stem ++ "_inner"] ++
+    fields.zipIdx.flatMap fun (field, j) =>
+      match field with
+      | .bytesField _ false => bytesNames (stem ++ "_field" ++ toString j)
+      | _ => []
+
+/-- `abi_decode_t_array$_t_struct$_S_$dyn_memory_ptr_fromMemory` of the array of dynamic
+structs whose offset is the member word `memberWord` of the struct at `head`, `fields` being
+scalars and `bytes` fields. The offset is bounded by `2^64 - 1` and the length word must be
+available (signed); a length above `2^64 - 1` panics (`0x41`) and the pointer array is
+allocated before the check that one offset word per element is in the buffer. Then, element by
+element in order: the element's offset (relative to the first offset word) is bounded by
+`2^64 - 1`, its head must fit in the buffer (signed), it is allocated, and its fields are
+validated and stored in declaration order, a `bytes` field decoded by `bytes`. -/
+def dynamicStructArray (head dataEnd : Expr) (memberWord : Nat) (stem : String)
+    (fields : List Member) : List Stmt :=
+  let offset := Expr.localVar (stem ++ "_offset")
+  let header := Expr.localVar (stem ++ "_header")
+  let length := Expr.localVar (stem ++ "_length")
+  let arrayPointer := Expr.localVar (stem ++ "_memory")
+  let data := Expr.localVar (stem ++ "_data")
+  let index := Expr.localVar (stem ++ "_index")
+  let inner := Expr.localVar (stem ++ "_inner")
+  let source := Expr.localVar (stem ++ "_source")
+  let element := Expr.localVar (stem ++ "_element")
+  let slot := Expr.add (.add arrayPointer (.literal 32)) (.mul index (.literal 32))
+  let fieldStmts : List Stmt := fields.zipIdx.flatMap fun (field, j) =>
+    let destination := Expr.add element (.literal (32*j))
+    match field with
+    | .scalar f =>
+        let value := Expr.mload (.add source (.literal (32*j)))
+        scalarChecks f.kind value ++ [.mstore destination value]
+    | .bytesField _ false =>
+        let fieldStem := stem ++ "_field" ++ toString j
+        bytes source dataEnd j fieldStem false ++
+          [.mstore destination (.localVar (fieldStem ++ "_memory"))]
+    | _ => []
+  let body : List Stmt :=
+    [ .letVar (stem ++ "_inner") (.mload (.add data (.mul index (.literal 32))))
+    , guard (.le inner (.literal (2^64-1)))
+    , .letVar (stem ++ "_source") (.add data inner)
+    , guard (.logicalNot (.slt (.sub dataEnd source) (.literal (32*fields.length)))) ] ++
+    allocate (stem ++ "_element") (stem ++ "_element_next") (.literal (32*fields.length)) ++
+    fieldStmts ++ [.mstore slot element]
+  [ .letVar (stem ++ "_offset") (.mload (.add head (.literal (32*memberWord))))
+  , guard (.le offset (.literal (2^64-1)))
+  , .letVar (stem ++ "_header") (.add head offset)
+  , guard (.slt (.add header (.literal 31)) dataEnd)
+  , .letVar (stem ++ "_length") (.mload header)
+  , allocationGuard (.le length (.literal (2^64-1))) ] ++
+  allocate (stem ++ "_memory") (stem ++ "_next") (.add (.mul length (.literal 32)) (.literal 32)) ++
+  [ .mstore arrayPointer length
+  , .letVar (stem ++ "_data") (.add header (.literal 32))
+  , guard (.logicalNot (.gt (.add data (.mul length (.literal 32))) dataEnd))
+  , .forEach (stem ++ "_index") length body ]
+
 /-- `abi_decode_tuple_t_struct_fromMemory(base, dataEnd)` for a buffer already
 checked to hold one head word: the struct offset, the struct's head size, a
 fresh allocation bound to `stem_memory`, and every member in declaration order.
@@ -170,7 +233,11 @@ def materialize (base dataEnd : Expr) (stem : String) (schema : List Member) : P
         (arrayNames memberStem,
           array (.localVar head) dataEnd i memberStem .bool (some (fields.map (·.kind))) ++
             [.mstore destination (.localVar (memberStem ++ "_memory"))])
-    | .bytesField _ true | .nestedStruct _ _ _ _ _ | .bytesArray _ | .dynamicStructArray _ _ =>
+    | .dynamicStructArray _ fields =>
+        (dynamicStructArrayNames memberStem fields,
+          dynamicStructArray (.localVar head) dataEnd i memberStem fields ++
+            [.mstore destination (.localVar (memberStem ++ "_memory"))])
+    | .bytesField _ true | .nestedStruct _ _ _ _ _ | .bytesArray _ =>
         ([], [])
   { memoryPointer
     names := [offset, head, memoryPointer, next] ++ members.flatMap (·.1)
