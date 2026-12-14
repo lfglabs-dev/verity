@@ -303,8 +303,8 @@ def assignment_transactions_for(count, seed, caller, responders):
         add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
         add('delegated(bytes)', ['bytes'], [ping_payload(a)])
         # Header-consuming uses: nonempty returndata (a word) and empty returndata (a void callee).
-        add('delegatedEncode(bytes)', ['bytes'], [ping_payload(a)])
-        add('delegatedEncode(bytes)', ['bytes'], [noop_payload()])
+        add('delegatedBox(bytes)', ['bytes'], [ping_payload(a)])
+        add('delegatedBox(bytes)', ['bytes'], [noop_payload()])
     # An underfunded `call{value: v}`: the transfer fails before the target runs.
     add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
         [targets[0], VALUE_INITIAL_BALANCE + 1, 7])
@@ -335,7 +335,7 @@ def assignment_transactions_for(count, seed, caller, responders):
             add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
         elif choice == 8:
             add('delegated(bytes)', ['bytes'], [ping_payload(a)])
-            add('delegatedEncode(bytes)', ['bytes'],
+            add('delegatedBox(bytes)', ['bytes'],
                 [noop_payload() if a % 2 else ping_payload(a)])
         else:
             add('lastLength()', [], [])
