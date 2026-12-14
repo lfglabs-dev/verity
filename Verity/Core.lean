@@ -2673,6 +2673,12 @@ def getStorage (s : StorageSlot Uint256) : Contract Uint256 :=
 def setStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () (state.writeSlot s.slot value)
 
+def getTransientStorage (s : StorageSlot Uint256) : Contract Uint256 :=
+  fun state => ContractResult.success (state.readTransient s.slot) state
+
+def setTransientStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
+  fun state => ContractResult.success () (state.writeTransient s.slot value)
+
 def getPackedStorage (s : StorageSlot Uint256) (offset width : Nat) : Contract Uint256 :=
   fun state =>
     ContractResult.success
@@ -2708,6 +2714,15 @@ def setPackedTransientStorage (s : StorageSlot Uint256) (offset width : Nat)
 
 @[simp] theorem setStorage_run (s : StorageSlot Uint256) (value : Uint256) (state : ContractState) :
   (setStorage s value).run state = ContractResult.success () (state.writeSlot s.slot value) := rfl
+
+@[simp] theorem getTransientStorage_run (s : StorageSlot Uint256) (state : ContractState) :
+  (getTransientStorage s).run state = ContractResult.success (state.transientStorage s.slot) state := rfl
+
+@[simp] theorem getTransientStorage_run_snd (s : StorageSlot Uint256) (state : ContractState) :
+  ((getTransientStorage s).run state).snd = state := rfl
+
+@[simp] theorem setTransientStorage_run (s : StorageSlot Uint256) (value : Uint256) (state : ContractState) :
+  (setTransientStorage s value).run state = ContractResult.success () (state.writeTransient s.slot value) := rfl
 
 -- Storage operations for Address (routed through the canonical lens API)
 def getStorageAddr (s : StorageSlot Address) : Contract Address :=
