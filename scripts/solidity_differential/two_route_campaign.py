@@ -161,8 +161,10 @@ class Plan:
 
 def driver_functions(template, signatures):
     """The roots a model driver imports, as ABI signatures: a root listed with the source name of
-    a struct parameter is renamed by `signatures`, every other root is taken as listed."""
-    return [signatures.get(root, root) for root in roots(template)]
+    a struct parameter is renamed by `signatures`, every other root is taken as listed. `receive()`
+    is the receive entrypoint, not a function: solc's method identifiers do not list it and the
+    compiler takes no selector for it, so it is left out."""
+    return [signatures.get(root, root) for root in roots(template) if root != 'receive()']
 
 
 def render_driver(template, anchor, directory, solc_version, legacy):

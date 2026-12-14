@@ -1,4 +1,11 @@
-"""Reject unsupported context near misses with located importer diagnostics."""
+"""Reject unsupported context near misses with located importer diagnostics.
+
+A `payable` root reading `msg.value` (or returning a constant) is no near miss any more: solc's
+`stateMutability` sets the imported root's `isPayable`, so the two payable cases are positive
+controls that must import and import *payable* (the importer used to reject them, "payable entry
+points require value-transfer semantics", in a contract without state variables). The payable
+shape that stays rejected, a payable self-delegatecall caller, is pinned by
+`SelfDelegateAndRawSlotEip712Checks` and the `import-payable-root-self-delegatecall-guard` mutant."""
 from pathlib import Path
 import re
 import subprocess
@@ -16,8 +23,8 @@ def main():
         ('number', 'uint256', 'block.number', 'view', None),
         ('chainid', 'uint256', 'block.chainid', 'view', None),
         ('timestamp', 'uint256', 'block.timestamp', 'view', None),
-        ('value', 'uint256', 'msg.value', 'payable', 'payable'),
-        ('payable-constant', 'uint256', '1', 'payable', 'payable'),
+        ('value', 'uint256', 'msg.value', 'payable', None),
+        ('payable-constant', 'uint256', '1', 'payable', None),
         ('basefee', 'uint256', 'block.basefee', 'view', None),
         ('prevrandao', 'uint256', 'block.prevrandao', 'view', 'unsupported block context member prevrandao'),
         ('coinbase', 'address', 'block.coinbase', 'view', 'unsupported block context member coinbase'),
@@ -60,7 +67,9 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
                 'contract C { function safe() external pure returns (uint256) { return 1; }')
             (directory / 'Fixture.sol').write_text(source)
             driver.write_text(driver.read_text().replace('  function checked()',
-                '  function safe()\n  function checked()'))
+                '  function safe()\n  function checked()') +
+                '\n#guard tested.model.functions.map (fun f => (f.name, f.isPayable)) ==\n'
+                '  [("safe", false), ("checked", true)]\n')
         artifact = directory / 'Check.olean' 
         result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],
                                 cwd=root, text=True, capture_output=True, timeout=120)
@@ -72,8 +81,6 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
         elif (result.returncode == 0 or artifact.exists() or expected not in text or
               not re.search(r'Fixture\.sol:\d+:\d+:', text)):
             raise RuntimeError(f'{name}: expected located importer rejection {expected!r}\n{text}')
-        if mutability == 'payable' and 'closure: C.checked' not in text:
-            raise RuntimeError(f'{name}: payable rejection names the wrong root\n{text}')
         print(f'pass environment-{name}', flush=True)
     print(output)
 

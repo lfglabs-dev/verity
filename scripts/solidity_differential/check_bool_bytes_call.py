@@ -25,9 +25,9 @@ so agreement is never vacuous, and the check refuses a plan that misses a callee
 outcome (decoded, empty revert, `Panic(0x41)`, forwarded revert data, bubbled revert data,
 `FailedCall()`, the guards of `dispatch`).
 
-The campaign runs A/B/C on word-aligned calldata (every `bytes` is padded to words). Imported
-roots compile as nonpayable at this revision, so no transaction sends a value; call values come
-from the fixture's balance. `--negative-control` replaces the compiled route with solc's
+The campaign runs A/B/C on word-aligned calldata (every `bytes` is padded to words). The fixture's
+roots are not payable, so no transaction sends a value; call values come from the fixture's
+balance. `--negative-control` replaces the compiled route with solc's
 bytecode for the fixture with one more wei sent by `relayPositional`, which must diverge.
 """
 import random

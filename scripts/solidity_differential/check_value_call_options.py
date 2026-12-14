@@ -22,8 +22,9 @@ in Denote), payable fallbacks answering every call with a configured word, succe
 that record the call count, the calldata size, its first four words and `callvalue()` in their
 storage, so a wrong value, selector or argument order is compared; plus an account without code
 and the sender EOA. The fixture holds a balance (`Setup.self_balance`), so call values come from
-parameters. Imported roots compile as nonpayable at this revision, so no transaction sends a
-value: `msg.value` is always zero.
+parameters. `wrap` is the one payable root among the imported ones (it is imported payable, as
+solc compiles it), but no transaction sends it a value: `msg.value` is always zero here
+(`check_payable_root.py` sends values to payable roots).
 
 Every call is pinned where solc's answer can be stated independently of the routes (the order
 probe, the account without code, an underfunded call, a failing callee), the check refuses a

@@ -33346,8 +33346,6 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     return ← lowerPublicVarGetter fn
   let rootId ← mNat (← mField fn "id")
   modify fun e => { e with stack := [rootId] }
-  if optStr fn "stateMutability" == some "payable" && (← get).stateVars.isEmpty then
-    failAt fn "payable entry points require value-transfer semantics and are unsupported"
   let srcParams ← bindRoot fn
   let implemented := (field? fn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
   let some body := (field? fn "body").filter (!·.isNull)
@@ -34264,8 +34262,18 @@ private structure RootCandidate where
   implemented : Bool
   deriving Inhabited
 
+/-- The name a root function is selected by. solc's AST gives `receive()` an empty name (its `kind`
+is `receive`), so the root `function receive()` selects it; the model function it becomes is named
+`receive`, which the compilation model treats as its receive entrypoint (no selector, empty
+calldata, payable). A `fallback` keeps its empty name and no root selects it. -/
+private def rootFunctionName (fn : Json) : M String := do
+  if optStr fn "kind" == some "receive" then
+    return "receive"
+  else
+    mStr (← mField fn "name")
+
 private def candidateFromFunction (env : Env) (id : Nat) (fn : Json) : M RootCandidate := do
-  let name ← mStr (← mField fn "name")
+  let name ← rootFunctionName fn
   let params ← mArr (← mField (← mField fn "parameters") "parameters")
   let mut tys : Array String := #[]
   let mut abiParamTys : Array String := #[]
@@ -34330,7 +34338,7 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
     for id in env.contractFuns.find? cid |>.getD #[] do
       let some fn := env.funs.find? id | continue
       if optStr fn "kind" == some "constructor" then continue
-      let name ← mStr (← mField fn "name")
+      let name ← rootFunctionName fn
       unless name == functionName do continue
       let cand ← candidateFromFunction env id fn
       effective := insertEffectiveCandidate env effective cand
@@ -34973,8 +34981,9 @@ def importSlice
               cleanScalarWord (paramTypeToSolidityString ty) rawWord
             abiGuards := abiGuards.push (.letVar binding word)
       let body := abiGuards ++ body
-      -- A `payable` self-delegatecall reuses `msg.value` across sub-calls and imported roots
-      -- compile as nonpayable (`isPayable := false`), so reject `payable` self-delegatecall callers.
+      -- A `payable` self-delegatecall reuses `msg.value` across sub-calls, which the lowering does
+      -- not model (every sub-call would see the same payment), so reject `payable` self-delegatecall
+      -- callers.
       if optStr fn "stateMutability" == some "payable" &&
           body.toList.any stmtContainsClosedSelfDelegateCall then
         (failAt fn "payable self-delegatecall is outside this slice").run' env
@@ -35053,9 +35062,12 @@ def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
+      -- solc's `stateMutability`: a `payable` root (and `receive()`) skips the callvalue check that
+      -- every other external function starts with. A payable root is never compiled nonpayable.
+      let isPayable := optStr fn "stateMutability" == some "payable"
       let spec : FunctionSpec :=
         { name := functionName, params := modelParams.toList, returnType := none,
-          returns := returns.toList, isView, body := body.toList,
+          returns := returns.toList, isView, isPayable, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
           allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||

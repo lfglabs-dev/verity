@@ -713,6 +713,8 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
                                   transactions, seed, 200))
+    checks.extend(pipeline_checks(output, 'payable-root', 'check_payable_root',
+                                  transactions, seed, 400, floor=260))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))
