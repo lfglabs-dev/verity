@@ -203,7 +203,6 @@ turbo-lean --json fast-check F.lean --decl NAME                           # Coun
 turbo-lean --json check F.lean --decl NAME --project-dir .                # Incremental declaration check
 turbo-lean --json eval F.lean --project-dir . --timeout-ms 30000          # Deterministic warm #eval driver
 turbo-lean --json worktree-dedup --project-dir .                          # Multi-worktree CAS hardlink deduplication
-turbo-lean --json accelerators --project-dir .                            # List configured tactic & SIMD accelerators
 turbo-lean --json pr-verify --base origin/main --project-dir .            # Incremental PR + in-kernel axiom check
 turbo-lean --json verify-receipt .lake/turbo-receipt.json                 # Verify a pr-verify cryptographic receipt
 python3 scripts/check_proof_length.py                                     # Verify all proofs <= 50 lines
