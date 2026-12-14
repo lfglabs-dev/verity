@@ -400,8 +400,9 @@ def buildTracedSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationMo
                     return (ok, postWorld, data, traced.touched.eraseDups)
           | _ :: _ :: _ => .error "ambiguous self-delegatecall selector"
 
-/-- Execute and retain accesses even when the frame rolls back. The returned
-world is suitable as the persistent input to the next transaction. -/
+/-- Execute and retain accesses even when the frame rolls back. The frame holds the call's value
+(`enterFrame`); a reverting frame rolls back to `beginTransaction world`, the world before the
+value moved. The returned world is suitable as the persistent input to the next transaction. -/
 def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
     (world : Verity.ContractState) (bindings : Env) (body : List Stmt)
     (events : List EventDef := []) (errors : List ErrorDef := []) (selector : Nat := 0)
@@ -410,7 +411,7 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
     Except String TracedFrameResult := do
   let initial := beginTransaction world
   let traced ← traceStraightLine oracle fields
-    { world := initial, bindings, errors, selector, immutable := immutables,
+    { world := enterFrame world, bindings, errors, selector, immutable := immutables,
       byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
       selfDelegate := byteCalls.selfDelegate } body events
   let frame ← finishFrame initial traced.outcome

@@ -33,13 +33,13 @@ def invariant (world : Verity.ContractState) : Prop :=
 theorem zero_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings zeroEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginTransaction before) [0] 0⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 0⟩ := by
   rfl
 
 theorem one_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings oneEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginTransaction before) [0] 1⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 1⟩ := by
   rfl
 
 theorem failed_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
@@ -188,7 +188,7 @@ theorem reentrant_answer_keeps
 theorem one_step (oracle : DenoteOracle) (before : Verity.ContractState) :
     CalleeEntryPointSequence model (fun _ => 0) keepsStorage (fun o _ _ => o = oracle)
       (fun _ => True) before
-      (writeUintFieldSlots fields "stored" (beginTransaction before) [0] 1) :=
+      (writeUintFieldSlots fields "stored" (enterFrame before) [0] 1) :=
   .step before before _ rfl oracle {} trivial oneEntry (by simp [model]) rfl rfl [] rfl _
     (one_exec oracle before [])
     (.empty _)
@@ -196,9 +196,9 @@ theorem one_step (oracle : DenoteOracle) (before : Verity.ContractState) :
 /-! Transient storage across a callback (EIP-1153). `inner` writes `42` exactly when transient
 slot 0 holds `1`. Called back from a frame whose transaction stored `1` there, as by an outer
 `tstore(0, 1)` before an external call, it writes `42` on the EVM. A fresh transaction never does,
-so callbacks explained by top-level steps (`CalleeEntryPointSequence`, through
-`beginTransaction`) could never write `42`, and an invariant `stored ≠ 42` would have been
-provable for an answer the EVM gives. -/
+so callbacks explained by top-level steps (`CalleeEntryPointSequence`, through `enterFrame`,
+which starts from `beginTransaction`) could never write `42`, and an invariant `stored ≠ 42`
+would have been provable for an answer the EVM gives. -/
 
 def innerEntry : FunctionSpec :=
   { name := "inner", params := [], returnType := none
@@ -236,7 +236,7 @@ theorem callback_reads_caller_transient (oracle : DenoteOracle) :
 theorem inner_fresh_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings innerEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], beginTransaction before⟩ := by
+      .ok ⟨true, [], enterFrame before⟩ := by
   rfl
 
 /-- Top-level transactions start with empty transient storage, so no sequence of them writes

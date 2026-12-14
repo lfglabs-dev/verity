@@ -102,6 +102,20 @@ private def pair (j : Json) : Except String (Nat × Nat) := do
   | [a, b] => return (← word a, ← word b)
   | _ => throw "expected pair of decimal words"
 
+/-- The entry point of a call that selects no function of `model`: `receive` for empty calldata,
+`fallback` for any other call, and `fallback` for empty calldata too when there is no
+`receive` (the compiled dispatcher's `defaultDispatchCase`). `none`: the call reverts with
+empty data. -/
+private def defaultEntry (model : CompilationModel) (emptyCalldata : Bool) :
+    Except String (Option FunctionSpec) := do
+  let special (name : String) :=
+    model.functions.filter fun fn => !fn.isInternal && fn.name == name
+  let receives := special "receive"
+  let fallbacks := special "fallback"
+  unless receives.length ≤ 1 && fallbacks.length ≤ 1 do throw "ambiguous model entry point"
+  return if emptyCalldata then receives.head?.orElse fun _ => fallbacks.head?
+    else fallbacks.head?
+
 /-- Replay one pinned initial storage world through real Denote execution. -/
 def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     (byteCalls : ByteCallEnvironment := {}) : Except String Json := do
@@ -253,23 +267,38 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     if ident.isEmpty || ids.contains ident then throw "nonempty unique model transaction ids required"
     ids := ident :: ids
     let name ← transaction.getObjValAs? String "function"
-    let candidates := externalFns.filter fun fn =>
-      fn.name == name || functionSignature fn == name
-    if candidates.isEmpty then throw s!"model function must resolve uniquely: {name}"
+    -- A call that selects no function of the model (`defaultDispatch`): empty calldata, which has
+    -- no selector (`calldataLength` 0), or a selector the model does not have.
+    let defaultDispatch := (transaction.getObjValAs? Bool "defaultDispatch").toOption.getD false
+    let emptyCalldata ← match transaction.getObjVal? "calldataLength" with
+      | .error _ => pure false
+      | .ok length =>
+          unless (← word length) == 0 do throw "model calldata length must be zero when given"
+          pure true
+    unless !emptyCalldata || defaultDispatch do throw "empty calldata selects no model function"
     let args ← (← (← transaction.getObjVal? "args").getArr?).toList.mapM word
-    let selector ← getWord transaction "selector"
+    unless !emptyCalldata || args.isEmpty do throw "empty calldata has no argument words"
+    let selector ← if emptyCalldata then pure 0 else getWord transaction "selector"
     unless selector < 2^32 do throw "model selector exceeds four bytes"
-    let [selected] := dispatch.filter (fun entry => entry.2 == selector)
-      | throw "source calldata selector does not resolve to a model function"
-    unless selected.1.name == name || functionSignature selected.1 == name do
-      throw "source calldata selector differs from model function"
-    let fn := selected.1
+    let entry : Option FunctionSpec ←
+      if defaultDispatch then do
+        unless emptyCalldata || (dispatch.filter (fun entry => entry.2 == selector)).isEmpty do
+          throw "default dispatch declared for calldata that selects a model function"
+        defaultEntry model emptyCalldata
+      else do
+        let candidates := externalFns.filter fun fn =>
+          fn.name == name || functionSignature fn == name
+        if candidates.isEmpty then throw s!"model function must resolve uniquely: {name}"
+        let [selected] := dispatch.filter (fun entry => entry.2 == selector)
+          | throw "source calldata selector does not resolve to a model function"
+        unless selected.1.name == name || functionSignature selected.1 == name do
+          throw "source calldata selector differs from model function"
+        pure (some selected.1)
     let sender ← getWord transaction "sender"
     unless sender < 2^160 do throw "model sender exceeds address width"
     let target ← getWord transaction "target"
     unless target == account do throw "foreign model target not supported by scalar adapter"
     let value ← getWord transaction "value"
-    unless value == 0 do throw "model adapter does not yet account for value transfers"
     let timestamp ← getWord transaction "timestamp"
     let number ← getWord transaction "blockNumber"
     let observed ← (← (← transaction.getObjVal? "observe").getArr?).toList.mapM pair
@@ -281,15 +310,31 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
       { sender, txOrigin := sender, thisAddress := account, msgValue := value,
         blockTimestamp := timestamp, blockNumber := number, chainId := 31337,
         functionSelector := selector, args }
-    let initial := beginTransaction (withTransactionContext world tx)
-    let publicResult := denoteFunction oracle model fn tx initial (byteCalls := publicByteCalls)
-      (immutables := immutables)
+    let context := withTransactionContext world tx
+    let initial := beginTransaction
+      (if emptyCalldata then { context with calldataSize := 0 } else context)
+    -- No entry point, or a value sent to one that is not payable: the dispatcher reverts with
+    -- empty data before any code runs, so no value moves.
+    let reverts : Bool := match entry with
+      | none => true
+      | some fn => value != 0 && !fn.isPayable
+    let publicResult : DenoteResult :=
+      match entry with
+      | some fn =>
+          if reverts then revertedResult oracle model initial
+          else denoteFunction oracle model fn tx (creditCallValue initial)
+            (byteCalls := publicByteCalls) (immutables := immutables)
+      | none => revertedResult oracle model initial
     let result : TracedFrameResult ←
-      match bindExternalParams selector fn.bindingParams args with
+      match entry with
       | none => pure ⟨⟨false, [], initial⟩, []⟩
-      | some bindings =>
-          executeTracedBody oracle (effectiveFields model) initial
-            bindings fn.body model.events model.errors selector tracedByteCalls immutables
+      | some fn =>
+          if reverts then pure ⟨⟨false, [], initial⟩, []⟩ else
+          match bindExternalParams selector fn.bindingParams args with
+          | none => pure ⟨⟨false, [], initial⟩, []⟩
+          | some bindings =>
+              executeTracedBody oracle (effectiveFields model) initial
+                bindings fn.body model.events model.errors selector tracedByteCalls immutables
     unless result.frame.success == publicResult.success do
       throw "traced execution status differs from public Denote"
     if publicResult.success then

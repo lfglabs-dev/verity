@@ -17,11 +17,16 @@ def _uint(value):
 
 
 def _calldata(tx):
-    """Require one identical complete payload for EVM and Denote execution."""
+    """Require one identical complete payload for EVM and Denote execution: a selector and whole
+    words, or, for a call that selects no function (`default`), no calldata at all (`None`)."""
     data = tx.get('data')
     if not isinstance(data, str) or not re.fullmatch(r'0x[0-9a-f]*', data):
         raise HarnessError('canonical source calldata required')
     raw = bytes.fromhex(data[2:]) if len(data) % 2 == 0 else b''
+    if tx.get('default') is True and not raw and data == '0x':
+        if tx.get('args') != []:
+            raise HarnessError('source calldata differs from model argument words')
+        return None
     if len(raw) < 4 or (len(raw) - 4) % 32:
         raise HarnessError('stateful Denote requires word-aligned source calldata')
     words = [int.from_bytes(raw[i:i+32], 'big') for i in range(4, len(raw), 32)]
@@ -129,14 +134,23 @@ class SequenceAdapter:
                 raise HarnessError('model function and argument array required')
             if not isinstance(tx['value'], str) or not re.fullmatch(r'0x(?:0|[1-9a-f][0-9a-f]*)', tx['value']):
                 raise HarnessError('canonical transaction value quantity required')
-            converted.append({'id': tx['id'], 'function': tx['function'],
-                'args': [_uint(arg) for arg in tx['args']], 'selector': _calldata(tx),
+            # Arguments first, then the payload: a word that is no `uint256` is reported as such, whatever the payload.
+            args = [_uint(arg) for arg in tx['args']]
+            selector = _calldata(tx)
+            converted.append({'id': tx['id'], 'function': tx['function'], 'args': args,
                 'sender': str(int(_bytes(tx['sender'], 20), 16)),
                 'target': str(int(_bytes(tx['target'], 20), 16)),
                 'value': _uint(int(tx['value'], 16)),
                 'timestamp': _uint(tx['timestamp']), 'blockNumber': _uint(tx['blockNumber']),
                 'observe': [[str(int(_bytes(owner, 20), 16)), str(int(_bytes(slot, 32), 16))]
                             for owner, slot in slots]})
+            if selector is not None:
+                converted[-1]['selector'] = selector
+            else:
+                converted[-1]['calldataLength'] = '0'
+            if tx.get('default') is True:
+                # The calldata selects no function: `receive`, `fallback` or a bare revert.
+                converted[-1]['defaultDispatch'] = True
             if 'observeAccounts' in tx:
                 # Deployment plans are discovered from EVM traces, never by the model.
                 if not isinstance(tx['observeAccounts'], list):

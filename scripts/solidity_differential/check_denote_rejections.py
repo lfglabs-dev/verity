@@ -20,8 +20,24 @@ def main():
     rows = adapter([valid], [[]])
     if rows[0]['status'] != 'ok' or rows[0]['storage'][0][2] != '0x' + format(7, '064x'):
         raise HarnessError('positive Denote rejection-test control failed')
+    # A value sent to a function that is not payable is the dispatcher's empty revert (the
+    # `callvalue` check runs before the body), not an adapter error, and nothing of it is kept; a
+    # call that selects no function of a model without `receive` and `fallback` reverts the same
+    # way, whatever it carries.
+    nothing = {'id': '0', 'status': 'revert', 'data': '0x', 'touched': [], 'storage': [],
+               'events': []}
+    for name, changes in (
+            ('value-to-nonpayable', {'value': '0x1'}),
+            ('empty-default-call', {'default': True, 'data': '0x', 'args': []}),
+            ('empty-default-call-with-value', {'default': True, 'data': '0x', 'args': [],
+                                               'value': '0x5'}),
+            ('unmatched-default-call', {'default': True, 'data': '0xdeadbeef', 'args': []}),
+            ('unmatched-default-call-with-arguments',
+             {'default': True, 'data': '0xdeadbeef' + format(7, '064x'), 'args': [7]})):
+        rows = adapter([{**valid, **changes}], [[]])
+        if rows != [nothing]:
+            raise HarnessError(f'{name}: the dispatcher revert differs: {rows}')
     cases = [
-        ('value-transfer', {'value': '0x1'}, [], 'does not yet account for value transfers'),
         ('foreign-target', {'target': foreign}, [], 'foreign model target'),
         ('foreign-observation', {}, [[foreign, slot]], 'foreign storage observation'),
         ('unknown-function', {'function': 'missing'}, [], 'must resolve uniquely'),
@@ -32,6 +48,13 @@ def main():
          'selector does not resolve to a model function'),
         ('word-overflow', {'args': [1 << 256]}, [], 'uint256 integer'),
         ('duplicate-identity', {}, [], 'unique model transaction ids'),
+        # Calldata that selects a function is not a default call, and empty calldata selects none.
+        ('default-dispatch-of-a-selected-function', {'default': True}, [],
+         'default dispatch declared for calldata that selects a model function'),
+        ('empty-calldata-without-default', {'data': '0x', 'args': []}, [],
+         'word-aligned source calldata'),
+        ('empty-default-call-with-arguments', {'default': True, 'data': '0x', 'args': [7]}, [],
+         'differs from model argument words'),
     ]
     receipts = []
     for name, changes, slots, diagnostic in cases:
@@ -55,7 +78,7 @@ def main():
         raise HarnessError(f'truncated calldata observation differs: {rows}')
     write_json(output / 'truncated-calldata.json', {'transaction': truncated, 'rows': rows})
     write_json(output / 'rejections.json', receipts)
-    print(f'Positive Denote control and {len(cases)} precise rejections passed: {output}')
+    print(f'Positive Denote controls and {len(cases)} precise rejections passed: {output}')
 
 
 if __name__ == '__main__':
