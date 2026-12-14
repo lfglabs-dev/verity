@@ -42,6 +42,33 @@ warns on `stderr` if local `Compiler/SolidityImport` or
 `Compiler/CompilationModel` sources differ from the commit that built the
 binary.
 
+### External consumer projects (without cloning `mathlib4`)
+
+To use `solidity_import` (`import Compiler.SolidityImport.Import`) from a
+separate Lean repository without cloning `evmyul` or `mathlib4`, require the
+Mathlib-free `packages/verity-core` subpackage in your project's `lakefile.toml`:
+
+```toml
+[[require]]
+name = "verity-core"
+git = "https://github.com/lfglabs-dev/verity.git"
+rev = "<pinned-verity-sha>"
+subDir = "packages/verity-core"
+```
+
+Install the checksum-pinned `solc` into your consumer project's `.lake/solidity-import/`:
+
+```sh
+python3 .lake/packages/verity-core/scripts/setup_solc_import.py \
+  --version 0.8.34 --output .lake/solidity-import/solc-0.8.34
+```
+
+`solidity_import` resolves both `lakefile.lean` and `lakefile.toml` package
+roots and automatically finds `.lake/packages/verity-core` when computing
+`sourceDigest`, so imported models produce the same `sourceDigest` as inside
+the root `verity` repository. If your proofs also import `Mathlib`- or
+`EvmYul`-backed modules, depend on the root `verity` package instead.
+
 ## Usage
 
 ```lean
