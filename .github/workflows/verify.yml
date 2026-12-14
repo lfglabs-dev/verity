@@ -608,6 +608,10 @@ jobs:
           done
           LEAN_PATH="${lean_path}" ./.lake/build/bin/audit-controls
           LEAN_PATH="${lean_path}" ./.lake/build/bin/importer-digest-test
+          # Exercise the CLI's temporary import environment even without a native binary.
+          # A synthetic Import.olean must never shadow the checkout during source hashing.
+          LEAN_PATH="${lean_path}" lean --run Compiler/ImportCheckMain.lean \
+            Contracts/SolidityImportSmoke/AbiCanonicality.sol --json
 
       - name: Check storage layout audit artifacts (#1897)
         run: python3 scripts/generate_storage_layout_report.py --check
