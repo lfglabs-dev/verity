@@ -30,8 +30,9 @@ inductive Member where
   /-- A dynamic array of dynamic flat structs (`S[]` where `S` has a `bytes` or
   `string` field): every field is a `scalar` or a `bytesField`. The ABI layout
   has one head offset per element, relative to the array data, and a tail per
-  element. Only produced for root parameters (`structArrayMember` with
-  `dynamicFields := true`). -/
+  element. Produced for root parameters and for members of a struct
+  (`structArrayMember` with `dynamicFields := true`); the member of a struct
+  has `bytes` fields only. -/
   | dynamicStructArray (name : String) (fields : List Member)
   deriving Repr
 
@@ -39,6 +40,16 @@ def isDynamicMember : Member → Bool
   | .scalar _ => false
   | .bytesField _ _ | .scalarArray _ | .structArray _ _ | .nestedStruct _ _ _ _ _
   | .bytesArray _ | .dynamicStructArray _ _ => true
+
+/-- Whether a schema has a `dynamicStructArray` member, directly or in a nested struct. For
+the schema of a struct that is an array of structs with `bytes` fields as a member of that
+struct; the schema of a root `S[]` parameter (the root tuple of that one array) has one too. -/
+partial def hasDynamicStructArrayMember : List Member → Bool
+  | [] => false
+  | .dynamicStructArray _ _ :: _ => true
+  | .nestedStruct _ _ _ _ sub :: rest =>
+      hasDynamicStructArrayMember sub || hasDynamicStructArrayMember rest
+  | _ :: rest => hasDynamicStructArrayMember rest
 
 private def fail (node : Json) (message : String) : Except Failure α :=
   .error ⟨node, message⟩
@@ -265,7 +276,14 @@ def root (resolve : Nat → Option Json) (node : Json) (seen : List Nat := [])
           ((← stringField base "nodeType") == "UserDefinedTypeName" &&
             (isContractTypeName base || isUdvtTypeName base resolveUdvt)) then
         return .scalarArray { name := mname, kind := ← scalarKind base resolveEnum resolveUdvt }
-      structArrayMember resolve mname ty resolveEnum (resolveUdvt := resolveUdvt)
+      let element ← structArrayMember resolve mname ty resolveEnum (dynamicFields := true)
+        (resolveUdvt := resolveUdvt)
+      -- A struct member that is an array of structs with `bytes` fields; `string` fields of its
+      -- elements (same ABI encoding, other diagnostics and readers) stay outside this slice.
+      if let .dynamicStructArray _ fields := element then
+        if fields.any (fun f => match f with | .bytesField _ true => true | _ => false) then
+          fail ty "ABI schema: string fields in arrays of structs inside a struct are unsupported"
+      return element
 
 def scalarType : SolidityAbi.ScalarKind → ParamType
   | .uint width => if width.val == 31 then .uint256 else .uintN (8*(width.val+1))

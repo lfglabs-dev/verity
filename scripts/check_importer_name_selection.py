@@ -208,7 +208,7 @@ YUL_KEYWORDS = {"break", "case", "continue", "default", "for", "function", "if",
 # fields; theorem-family tags it attaches; and its own syntax keywords.
 IMPORTER_BINDINGS = {
     "$", "_$", "__solidity_value", "_array", "_bytes", "_calldata", "_data",
-    "_element", "_element_next", "_head", "_header", "_index", "_len", "_length", "_memory",
+    "_element", "_element_next", "_field", "_head", "_header", "_index", "_inner", "_len", "_length", "_memory",
     "_memory_ptr_$dyn_memory_ptr", "_next", "_offset", "_source", "_struct", "_val", "arr_len",
     "arr_ptr", "array", "bytes_copy", "bytes_ptr", "key1", "key2", "param", "raw_slot", "ret_struct", "str_ptr",
     "struct_param", "node", "denote_prefix", "denote_step", "solidity_closed_transport_cei",

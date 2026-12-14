@@ -707,6 +707,8 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'batch-calldata-array', 'check_batch_calldata_array',
                                   transactions, seed, 400, floor=320))
+    checks.extend(pipeline_checks(output, 'struct-array-bytes-arg', 'check_struct_array_bytes_arg',
+                                  transactions, seed, 400, floor=320))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))

@@ -1516,6 +1516,58 @@ MUTANTS.update({
         '    data.all (fun a => !statefulCallIn a env && !assignmentIn a)\n',
         '    data.all (fun _ => true)\n'),
 })
+MUTANTS.update({
+    'import-struct-array-bytes-arg-memory-offset-bound': (
+        '    , guard (.le inner (.literal (2^64-1)))\n',
+        ''),
+    'import-struct-array-bytes-arg-memory-head-fit': (
+        '.slt (.sub dataEnd source) (.literal (32*fields.length))',
+        '.slt (.sub dataEnd source) (.literal 0)'),
+    'import-struct-array-bytes-arg-element-offsets': (
+        '      (.sub (.localVar elemTuple) offsets)]\n',
+        '      (.sub (.localVar elemTuple) (.localVar arrTail))]\n'),
+    'import-struct-array-bytes-arg-calldata-element-signed': (
+        '      AbiLowering.guard (.slt (.localVar relative)\n'
+        '        (.sub (.sub .calldatasize (.localVar data)) (.literal (elementHeadBytes - 1)))),\n',
+        '      AbiLowering.guard (.lt (.localVar relative)\n'
+        '        (.sub (.sub .calldatasize (.localVar data)) (.literal (elementHeadBytes - 1)))),\n'),
+    'import-struct-array-bytes-arg-index-guard': (
+        '            unless mem.rootArrayWord == some memberIndex do\n'
+        '              failAt j "indexing an array of structs with bytes members inside a struct is outside this slice"\n',
+        ''),
+    'import-struct-array-bytes-arg-memory-param-guard': (
+        '      if loc == "memory" && (schema.map AbiSchema.hasDynamicStructArrayMember).getD false then\n'
+        '        failAt p ("memory struct parameters with arrays of structs with bytes members are " ++\n'
+        '          "outside this slice")\n',
+        ''),
+    'import-struct-array-bytes-arg-sibling-guard': (
+        '        if let some other := args.find? fun a => assignmentIn a || statefulCallIn a env then\n'
+        '          failAt other ("state-changing ABI encoding argument beside an array of structs " ++\n'
+        '            "with bytes members is unsupported")\n',
+        ''),
+    'import-struct-array-bytes-arg-storage-sibling-guard': (
+        '        for otherIdx in [:args.size] do\n'
+        '          let otherTy ← mType args[otherIdx]!\n'
+        '          if otherIdx != argIdx && otherTy.contains " storage" then\n'
+        '            failAt args[otherIdx]! ("storage ABI encoding argument beside an array of structs " ++\n'
+        '              "with bytes members is unsupported")\n',
+        ''),
+    'import-struct-array-bytes-arg-copy-guard': (
+        '    if descriptor.rootArrayWord.isNone && AbiSchema.hasDynamicStructArrayMember schema then\n'
+        '      failAt at_ "memory copies of structs with arrays of structs with bytes members are outside this slice"\n',
+        ''),
+    'import-struct-array-bytes-arg-memory-write-guard': (
+        '        if !mem.calldataLocation &&\n'
+        '            (args.extract (argIdx + 1) args.size).any (memoryWriteIn · (← get)) then\n'
+        '          failAt arg ("memory array of structs with bytes members ABI encoding argument before " ++\n'
+        '            "a memory-writing sibling is unsupported")\n',
+        ''),
+    'import-struct-array-bytes-arg-string-guard': (
+        '      if let .dynamicStructArray _ fields := element then\n'
+        '        if fields.any (fun f => match f with | .bytesField _ true => true | _ => false) then\n'
+        '          fail ty "ABI schema: string fields in arrays of structs inside a struct are unsupported"\n',
+        ''),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1549,6 +1601,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-value-call-options-': ('check_value_call_options', 192, 2449),
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
+    'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
 }
 
 
@@ -3339,6 +3392,107 @@ contract C {
  }
 }
 ''')
+    elif name.startswith('import-struct-array-bytes-arg-') and name.endswith('-guard'):
+        prelude = '''pragma solidity 0.8.34;
+struct Entry {
+ address account;
+ uint96 amount;
+ bytes data;
+}
+struct Batch {
+ uint256 nonce;
+ Entry[] entries;
+}
+'''
+        signature = 'checked(Batch)'
+        if name.endswith('-index-guard'):
+            diagnostic = 'indexing an array of structs with bytes members inside a struct is outside this slice'
+            body = '''contract C {
+ function checked(Batch calldata batch) external pure returns (uint256) {
+  return batch.entries[0].amount;
+ }
+}
+'''
+        elif name.endswith('-memory-param-guard'):
+            diagnostic = 'memory struct parameters with arrays of structs with bytes members are outside this slice'
+            body = '''contract C {
+ function checked(Batch memory batch) external pure returns (uint256) {
+  return batch.nonce;
+ }
+}
+'''
+        elif name.endswith('-storage-sibling-guard'):
+            # A calldata array beside a storage `string` is rejected earlier (the storage read and the
+            # element checks have no common order); the memory array is the shape only this guard stops.
+            diagnostic = 'storage ABI encoding argument beside an array of structs with bytes members is unsupported'
+            body = '''contract C {
+ string private label;
+ function checked(bytes memory payload) external view returns (bytes memory) {
+  Batch memory batch = abi.decode(payload, (Batch));
+  return abi.encode(batch.entries, label);
+ }
+}
+'''
+            signature = 'checked(bytes)'
+        elif name.endswith('-sibling-guard'):
+            # `abi.encode` rejects a state-changing sibling beside any dynamic argument already, and a
+            # state-changing helper beside a calldata array is rejected as a reverting helper; a typed
+            # external call orders its arguments and admits an increment, so there this guard is the only one.
+            diagnostic = 'state-changing ABI encoding argument beside an array of structs with bytes members is unsupported'
+            body = '''interface ISink {
+ function take(Entry[] calldata entries, uint256 extra) external;
+}
+contract C {
+ ISink private sink;
+ uint256 private counter;
+ function checked(Batch calldata batch) external {
+  sink.take(batch.entries, counter++);
+ }
+}
+'''
+        elif name.endswith('-memory-write-guard'):
+            diagnostic = 'memory array of structs with bytes members ABI encoding argument before a memory-writing sibling is unsupported'
+            body = '''contract C {
+ function touch(Batch memory batch) internal pure returns (uint256) {
+  batch.nonce += 1;
+  return batch.nonce;
+ }
+ function checked(bytes memory payload) external pure returns (bytes memory) {
+  Batch memory batch = abi.decode(payload, (Batch));
+  return abi.encode(batch.entries, touch(batch));
+ }
+}
+'''
+            signature = 'checked(bytes)'
+        elif name.endswith('-string-guard'):
+            diagnostic = 'string fields in arrays of structs inside a struct are unsupported'
+            body = '''struct Named {
+ address account;
+ string label;
+}
+struct Roster {
+ uint256 nonce;
+ Named[] names;
+}
+contract C {
+ function checked(Roster calldata roster) external pure returns (bytes memory) {
+  return abi.encode(roster.names);
+ }
+}
+'''
+            signature = 'checked(Roster)'
+        else:
+            diagnostic = 'memory copies of structs with arrays of structs with bytes members are outside this slice'
+            body = '''contract C {
+ function copy(Batch memory batch) internal pure returns (uint256) {
+  return batch.nonce;
+ }
+ function checked(Batch calldata batch) external pure returns (uint256) {
+  return copy(batch);
+ }
+}
+'''
+        (target / 'Fixture.sol').write_text(prelude + body)
     elif name == 'import-calldata-slice-selector-arg-unordered-guard':
         diagnostic = 'effectful ABI encoding argument is unsupported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3424,7 +3578,11 @@ def mutation_source(directory, name):
                                                                                                 'import-synthetic-gap-footprint',
                                                                                                 'import-struct-string-copy-tail-cleanup')
                                   else 'Compiler/SolidityImport/ExprHelpers.lean' if name in ('import-encoding-arg-super-revert-guard',
-                                                                                              'import-yul-block-mulmod-tstore-narrow-local-guard')
+                                                                                              'import-yul-block-mulmod-tstore-narrow-local-guard',
+                                                                                              'import-struct-array-bytes-arg-copy-guard')
+                                  else 'Compiler/SolidityImport/AbiMemoryDecode.lean' if name in ('import-struct-array-bytes-arg-memory-offset-bound',
+                                                                                                  'import-struct-array-bytes-arg-memory-head-fit')
+                                  else 'Compiler/SolidityImport/AbiSchema.lean' if name == 'import-struct-array-bytes-arg-string-guard'
                                   else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
@@ -3533,7 +3691,14 @@ def mutation_campaign(output, selected=None):
                                   'import-bool-bytes-call-operand-guard',
                                   'import-batch-calldata-array-storage-sibling-guard',
                                   'import-batch-calldata-array-calldata-bound-guard',
-                                  'import-batch-calldata-array-event-effect-guard'}
+                                  'import-batch-calldata-array-event-effect-guard',
+                                  'import-struct-array-bytes-arg-index-guard',
+                                  'import-struct-array-bytes-arg-memory-param-guard',
+                                  'import-struct-array-bytes-arg-sibling-guard',
+                                  'import-struct-array-bytes-arg-storage-sibling-guard',
+                                  'import-struct-array-bytes-arg-copy-guard',
+                                  'import-struct-array-bytes-arg-memory-write-guard',
+                                  'import-struct-array-bytes-arg-string-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

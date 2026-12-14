@@ -682,7 +682,11 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-bool-bytes-call-flag-binding',
                    'import-batch-calldata-array-tail-offset',
                    'import-batch-calldata-array-padding-clear',
-                   'import-batch-calldata-array-length-bound')
+                   'import-batch-calldata-array-length-bound',
+                   'import-struct-array-bytes-arg-memory-offset-bound',
+                   'import-struct-array-bytes-arg-memory-head-fit',
+                   'import-struct-array-bytes-arg-element-offsets',
+                   'import-struct-array-bytes-arg-calldata-element-signed')
 
 # Removing an order guard must change a located rejection to admission.
 GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
@@ -699,7 +703,14 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-bool-bytes-call-operand-guard',
                  'import-batch-calldata-array-storage-sibling-guard',
                  'import-batch-calldata-array-calldata-bound-guard',
-                 'import-batch-calldata-array-event-effect-guard')
+                 'import-batch-calldata-array-event-effect-guard',
+                 'import-struct-array-bytes-arg-index-guard',
+                 'import-struct-array-bytes-arg-memory-param-guard',
+                 'import-struct-array-bytes-arg-sibling-guard',
+                 'import-struct-array-bytes-arg-storage-sibling-guard',
+                 'import-struct-array-bytes-arg-copy-guard',
+                 'import-struct-array-bytes-arg-memory-write-guard',
+                 'import-struct-array-bytes-arg-string-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of
