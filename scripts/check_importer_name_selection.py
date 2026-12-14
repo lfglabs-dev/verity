@@ -229,6 +229,8 @@ IMPORTER_JSON_KEYS = {
     "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
     "selfBalance", "selfCode", "transactions",
+    # Lake `lake-manifest.json` schema keys and dependency types (`SourceDigest.lean`).
+    "dir", "git", "packages", "packagesDir", "path", "subDir",
 }
 
 ALLOWED_IDENTIFIERS = (

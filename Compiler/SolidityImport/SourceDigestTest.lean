@@ -117,14 +117,18 @@ def checkEditChangesOneEntry (env : Environment) : IO Unit := do
       fail s!"editing a file left the digest input unchanged: {after.compress}"
 
 /-- 4. `importSlice` frames `importerSourcesJson` as the digest's `importerSources`,
-not a hand-written file list. Read from the source because `importSlice` is
-private and needs solc. -/
+delegates source-root resolution to `resolveImporterSourceRoot`, and package-root
+discovery to `findPackageRoot`. -/
 def checkImportFramesSources : IO Unit := do
   let text ← IO.FS.readFile ((← IO.currentDir) / "Compiler/SolidityImport/Import.lean")
   let has (needle : String) := (text.splitOn needle).length > 1
   unless has "let importerSources ← importerSourcesJson (← getEnv) sourceRoot" &&
       has "(\"importerSources\", importerSources)" do
     fail s!"Import.lean no longer frames importerSourcesJson as importerSources"
+  unless has "resolveImporterSourceRoot pkgRoot activeOlean?" do
+    fail s!"Import.lean no longer delegates importerSourceRoot to resolveImporterSourceRoot"
+  unless has "findPackageRoot startDir" do
+    fail s!"Import.lean no longer delegates packageRoot to findPackageRoot"
   if has "moduleText sourceRoot" then
     fail s!"Import.lean reads importer sources by hand again (moduleText)"
 
@@ -188,7 +192,141 @@ def checkHostSha256 : IO Unit := do
       unless ((toString e).splitOn s!"the SHA-256 tool {tool.path} failed").length > 1 do
         fail s!"unexpected tool failure message: {e}"
 
-/-- Runs the five checks, each on its own as the former per-check commands did, on
+private def writeFakeVerityTree (dir : System.FilePath) (importContent : String) : IO Unit := do
+  IO.FS.createDirAll (dir / "Compiler" / "SolidityImport")
+  IO.FS.createDirAll (dir / "packages" / "verity-core")
+  IO.FS.writeFile (dir / "lakefile.lean") "package «verity»\n"
+  IO.FS.writeFile (dir / "packages" / "verity-core" / "lakefile.lean") "package «verity-core»\n"
+  IO.FS.writeFile (dir / "Compiler" / "SolidityImport" / "Import.lean") importContent
+
+private def writeFakeOlean (pkgDir : System.FilePath) : IO System.FilePath := do
+  let p := pkgDir / ".lake" / "build" / "lib" / "lean" / "Compiler" / "SolidityImport" / "Import.olean"
+  IO.FS.createDirAll (p.parent.getD ".")
+  IO.FS.writeFile p "fake-olean"
+  return p
+
+/-- 6. Active importer source-root and package-root resolution across Lake layouts:
+`lakefile.lean` / `lakefile.toml`, migration with stale `.lake/packages/verity`,
+relative/absolute `path` deps, custom `packagesDir`, ambiguity, shadowing `.olean`,
+and missing active sources. -/
+def checkSourceRootResolution (env : Environment) : IO Unit := do
+  unless unquoteLakePackageName "«verity-core»" == "verity-core" &&
+      unquoteLakePackageName "verity" == "verity" do
+    fail "unquoteLakePackageName failed"
+  IO.FS.withTempDir fun tmp => do
+    -- (a) `findPackageRoot` supports both `lakefile.lean` and `lakefile.toml`
+    for (name, lf) in [("lean-proj", "lakefile.lean"), ("toml-proj", "lakefile.toml")] do
+      let proj := tmp / name
+      let nested := proj / "src" / "sub"
+      IO.FS.createDirAll nested
+      IO.FS.writeFile (proj / lf) ""
+      match ← findPackageRoot nested with
+      | .ok got =>
+        let exp ← IO.FS.realPath proj
+        unless got == exp do fail s!"findPackageRoot ({lf}): got {got}, expected {exp}"
+      | .error e => fail s!"findPackageRoot ({lf}) failed: {e}"
+
+    -- (b) Repo root + shadowing `.olean` rejection
+    let repoA := tmp / "repoA"
+    let repoB := tmp / "repoB"
+    writeFakeVerityTree repoA "-- repoA"
+    writeFakeVerityTree repoB "-- repoB"
+    let oleanA ← writeFakeOlean repoA
+    let oleanB ← writeFakeOlean repoB
+    match ← resolveImporterSourceRoot repoA (some oleanA) with
+    | .ok got =>
+      unless got == (← IO.FS.realPath repoA) do fail s!"repo root mismatch: {got}"
+    | .error e => fail s!"repo root failed: {e}"
+    match ← resolveImporterSourceRoot repoA (some oleanB) with
+    | .ok got => fail s!"shadowing olean should have failed closed, got {got}"
+    | .error _ => pure ()
+
+    -- (c) Migration: stale `.lake/packages/verity` vs active `.lake/packages/verity-core`
+    let mig := tmp / "mig-consumer"
+    IO.FS.createDirAll mig
+    IO.FS.writeFile (mig / "lakefile.toml") "name = \"mig\"\n"
+    let staleDir := mig / ".lake" / "packages" / "verity"
+    let activeDir := mig / ".lake" / "packages" / "verity-core"
+    writeFakeVerityTree staleDir "-- stale-v1"
+    writeFakeVerityTree activeDir "-- active-v1"
+    let activeOlean ← writeFakeOlean (activeDir / "packages" / "verity-core")
+    let staleOlean ← writeFakeOlean staleDir
+    IO.FS.writeFile (mig / "lake-manifest.json")
+      "{\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"git\",\"name\":\"«verity-core»\",\"subDir\":\"packages/verity-core\"}]}"
+    let activeReal ← IO.FS.realPath activeDir
+    let resolved ← match ← resolveImporterSourceRoot mig (some activeOlean) with
+      | .ok r => pure r
+      | .error e => fail s!"migration resolve failed: {e}"
+    unless resolved == activeReal do
+      fail s!"migration resolved to {resolved}, expected active {activeReal}"
+    let before ← importerSourcesJson env resolved
+    -- Editing stale checkout must NOT affect digest
+    IO.FS.writeFile (staleDir / "Compiler" / "SolidityImport" / "Import.lean") "-- stale-v2"
+    let afterStale ← importerSourcesJson env resolved
+    unless before == afterStale do
+      fail "editing stale .lake/packages/verity changed active digest"
+    -- Editing active checkout MUST affect digest
+    IO.FS.writeFile (activeDir / "Compiler" / "SolidityImport" / "Import.lean") "-- active-v2"
+    let afterActive ← importerSourcesJson env resolved
+    unless before != afterActive do
+      fail "editing active .lake/packages/verity-core did not change digest"
+    -- Shadowing olean from stale checkout must fail closed
+    match ← resolveImporterSourceRoot mig (some staleOlean) with
+    | .ok got => fail s!"stale olean mismatch should have failed closed, got {got}"
+    | .error _ => pure ()
+
+    -- (d) Relative and absolute `path` dependencies
+    for (tag, dirVal) in [("rel", "../repoA/packages/verity-core"),
+                          ("abs", ((← IO.FS.realPath repoA) / "packages" / "verity-core").toString)] do
+      let pProj := tmp / s!"path-{tag}"
+      IO.FS.createDirAll pProj
+      IO.FS.writeFile (pProj / "lakefile.toml") s!"name = \"path-{tag}\"\n"
+      IO.FS.writeFile (pProj / "lake-manifest.json")
+        (Json.mkObj [("packages", Json.arr #[
+          Json.mkObj [("type", Json.str "path"), ("name", Json.str "«verity-core»"), ("dir", Json.str dirVal)]
+        ])]).compress
+      match ← resolveImporterSourceRoot pProj none with
+      | .ok got =>
+        unless got == (← IO.FS.realPath repoA) do
+          fail s!"path-{tag} resolved to {got}, expected {repoA}"
+      | .error e => fail s!"path-{tag} failed: {e}"
+
+    -- (e) Custom `packagesDir`
+    let customProj := tmp / "custom-deps"
+    IO.FS.createDirAll customProj
+    IO.FS.writeFile (customProj / "lakefile.toml") "name = \"custom\"\n"
+    let customPkg := customProj / "deps" / "verity-core"
+    writeFakeVerityTree customPkg "-- custom"
+    IO.FS.writeFile (customProj / "lake-manifest.json")
+      "{\"packagesDir\":\"deps\",\"packages\":[{\"type\":\"git\",\"name\":\"verity-core\",\"subDir\":\"packages/verity-core\"}]}"
+    match ← resolveImporterSourceRoot customProj none with
+    | .ok got =>
+      unless got == (← IO.FS.realPath customPkg) do fail s!"custom packagesDir resolved to {got}"
+    | .error e => fail s!"custom packagesDir failed: {e}"
+
+    -- (f) Ambiguous manifest (both `verity` and `verity-core` listed) fails closed
+    let ambProj := tmp / "ambiguous"
+    IO.FS.createDirAll ambProj
+    IO.FS.writeFile (ambProj / "lakefile.toml") "name = \"amb\"\n"
+    writeFakeVerityTree (ambProj / ".lake" / "packages" / "verity") "-- v"
+    writeFakeVerityTree (ambProj / ".lake" / "packages" / "verity-core") "-- vc"
+    IO.FS.writeFile (ambProj / "lake-manifest.json")
+      "{\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"git\",\"name\":\"verity\"},{\"type\":\"git\",\"name\":\"«verity-core»\",\"subDir\":\"packages/verity-core\"}]}"
+    match ← resolveImporterSourceRoot ambProj none with
+    | .ok got => fail s!"ambiguous manifest should have failed closed, got {got}"
+    | .error _ => pure ()
+
+    -- (g) Missing active source fails closed
+    let missProj := tmp / "missing"
+    IO.FS.createDirAll missProj
+    IO.FS.writeFile (missProj / "lakefile.toml") "name = \"miss\"\n"
+    IO.FS.writeFile (missProj / "lake-manifest.json")
+      "{\"packagesDir\":\".lake/packages\",\"packages\":[{\"type\":\"git\",\"name\":\"«verity-core»\",\"subDir\":\"packages/verity-core\"}]}"
+    match ← resolveImporterSourceRoot missProj none with
+    | .ok got => fail s!"missing source should have failed closed, got {got}"
+    | .error _ => pure ()
+
+/-- Runs the six checks, each on its own as the former per-check commands did, on
 the environment of a file importing `importerRootModule` (its module data: the
 import closure). Prints each failure; returns whether all held. -/
 def runChecks : IO Bool := do
@@ -199,7 +337,8 @@ def runChecks : IO Bool := do
       ("2 (importer directory)", checkImporterDirectory env),
       ("3 (one edit, one entry)", checkEditChangesOneEntry env),
       ("4 (Import.lean frames the input)", checkImportFramesSources),
-      ("5 (host SHA-256 tool)", checkHostSha256)] do
+      ("5 (host SHA-256 tool)", checkHostSha256),
+      ("6 (active source-root resolution)", checkSourceRootResolution env)] do
     try check catch e =>
       IO.eprintln s!"importer-digest-test: check {name}: {e}"
       ok := false

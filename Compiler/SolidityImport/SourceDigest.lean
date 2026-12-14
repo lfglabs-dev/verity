@@ -104,4 +104,127 @@ def importerSourcesJson (env : Environment) (sourceRoot : FilePath) : IO Json :=
   let hashes ← sha256Files (rels.map fun (rel : String) => sourceRoot / rel)
   return Json.mkObj ((rels.zip hashes).toList.map fun (rel, h) => (rel, Json.str h))
 
+/-- Walk up from `startDir` to the nearest directory containing `lakefile.lean`
+or `lakefile.toml`. Fails closed when no package root exists. -/
+def findPackageRoot (startDir : FilePath) : IO (Except String FilePath) := do
+  let mut pkg ←
+    try IO.FS.realPath startDir
+    catch _ => pure startDir
+  while !(← (pkg / "lakefile.lean").pathExists) && !(← (pkg / "lakefile.toml").pathExists) do
+    let some parent := pkg.parent | return .error "package root not found"
+    if parent == pkg then return .error "package root not found"
+    pkg := parent
+  return .ok pkg
+
+/-- Strip Lake's guillemet quoting (`«verity-core»` ↦ `verity-core`). -/
+def unquoteLakePackageName (name : String) : String :=
+  let s := name.trimAscii.toString
+  if s.startsWith "«" && s.endsWith "»" then
+    ((s.drop 1).dropEnd 1).toString
+  else
+    s
+
+private def resolveRelativePath (base : FilePath) (p : FilePath) : FilePath :=
+  if p.isAbsolute then p else base / p
+
+private def hasImporterSource (dir : FilePath) : IO Bool :=
+  (dir / "Compiler/SolidityImport/Import.lean").pathExists
+
+/-- Resolve the Verity source root from a Lake package directory (either the
+repo root itself or a `packages/<subpkg>` directory whose `srcDir` is `../..`). -/
+def sourceRootFromPackageDir (pkgDir : FilePath) : IO (Option FilePath) := do
+  if ← hasImporterSource pkgDir then
+    return some (← IO.FS.realPath pkgDir)
+  let parentRoot := pkgDir / ".." / ".."
+  if ← hasImporterSource parentRoot then
+    return some (← IO.FS.realPath parentRoot)
+  return none
+
+/-- Resolve the active Verity source root from the `.olean` path returned by
+`Lean.findOLean` by walking up to the enclosing Lake package directory. -/
+def sourceRootFromOleanPath (oleanPath : FilePath) : IO (Option FilePath) := do
+  let some startDir := oleanPath.parent | return none
+  match ← findPackageRoot startDir with
+  | .ok pkgDir => sourceRootFromPackageDir pkgDir
+  | .error _ => return none
+
+/-- Resolve the active importer source root from `pkgRoot / "lake-manifest.json"`,
+honoring `packagesDir`, git `subDir`, guillemet-quoted package names, and
+relative/absolute `path` dependencies. Fails closed on malformed manifests or
+when multiple distinct importer source trees are listed. -/
+def sourceRootFromManifest (pkgRoot : FilePath) : IO (Except String (Option FilePath)) := do
+  let manifestPath := pkgRoot / "lake-manifest.json"
+  unless ← manifestPath.pathExists do
+    return .ok none
+  let raw ← IO.FS.readFile manifestPath
+  let json ← match Json.parse raw with
+    | .ok j => pure j
+    | .error e => return .error s!"invalid lake-manifest.json at {manifestPath}: {e}"
+  let packagesDir :=
+    match json.getObjValAs? String "packagesDir" with
+    | .ok d => if d.isEmpty then ".lake/packages" else d
+    | .error _ => ".lake/packages"
+  let pkgs ← match json.getObjVal? "packages" with
+    | .ok (.arr items) => pure items
+    | .ok _ => return .error s!"invalid lake-manifest.json at {manifestPath}: packages is not an array"
+    | .error _ => return .ok none
+  let mut found : Array FilePath := #[]
+  for entry in pkgs do
+    let pkgType := (entry.getObjValAs? String "type").toOption.getD ""
+    let candidateDir? : Option FilePath :=
+      if pkgType == "git" then
+        match (entry.getObjValAs? String "name").toOption with
+        | none => none
+        | some rawName =>
+          let pkgName := unquoteLakePackageName rawName
+          let baseDir := resolveRelativePath pkgRoot (FilePath.mk packagesDir) / pkgName
+          match (entry.getObjValAs? String "subDir").toOption with
+          | some sub => if sub.isEmpty then some baseDir else some (baseDir / sub)
+          | none => some baseDir
+      else if pkgType == "path" then
+        match (entry.getObjValAs? String "dir").toOption with
+        | none => none
+        | some dirStr => some (resolveRelativePath pkgRoot (FilePath.mk dirStr))
+      else
+        none
+    if let some pkgDir := candidateDir? then
+      if let some root ← sourceRootFromPackageDir pkgDir then
+        unless found.contains root do
+          found := found.push root
+  if found.size > 1 then
+    return .error s!"ambiguous importer source root in {manifestPath}: {found.toList}"
+  return .ok found[0]?
+
+/-- Resolve the active importer source root for `pkgRoot`, cross-checking
+`lake-manifest.json` against the active `Import.olean` path when available.
+Fails closed on missing, ambiguous, or mismatched source roots. -/
+def resolveImporterSourceRoot
+    (pkgRoot : FilePath) (activeOlean? : Option FilePath := none) : IO (Except String FilePath) := do
+  let oleanRoot? ← match activeOlean? with
+    | none => pure none
+    | some oleanPath =>
+      match ← sourceRootFromOleanPath oleanPath with
+      | some root => pure (some root)
+      | none =>
+        return .error s!"importer source missing for active olean: {oleanPath}"
+  if ← hasImporterSource pkgRoot then
+    let root ← IO.FS.realPath pkgRoot
+    if let some oRoot := oleanRoot? then
+      if oRoot != root then
+        return .error s!"importer source mismatch: package root is {root}, but active Import.olean is from {oRoot}"
+    return .ok root
+  let manifestRoot? ← match ← sourceRootFromManifest pkgRoot with
+    | .ok r => pure r
+    | .error e => return .error e
+  match manifestRoot?, oleanRoot? with
+  | some mRoot, some oRoot =>
+    if mRoot == oRoot then
+      return .ok mRoot
+    else
+      return .error s!"importer source mismatch: lake-manifest.json resolves to {mRoot}, but active Import.olean is from {oRoot}"
+  | some mRoot, none => return .ok mRoot
+  | none, some oRoot => return .ok oRoot
+  | none, none =>
+    return .error s!"importer source missing: could not resolve active Compiler/SolidityImport/Import.lean from {pkgRoot}"
+
 end Compiler.CompilationModel.SolidityImport

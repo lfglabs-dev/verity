@@ -33400,18 +33400,18 @@ private def verifyCompiler (release : SolcRelease) (compiler : System.FilePath) 
   | .ok sha256 => return sha256
   | .error e => throwError "cannot compute the SHA-256 of {compiler}: {e}"
 
-/-- Verity itself stores the importer next to its lakefile. A downstream package
-stores that checkout at `.lake/packages/verity` (or `.lake/packages/verity-core`
-when consuming the Mathlib-free `packages/verity-core` subpackage). The digest
-must hash those sources in either layout. -/
+/-- Resolve the active importer source root from `pkgRoot`, `lake-manifest.json`,
+and the active `Import.olean` search path (`SourceDigest.resolveImporterSourceRoot`).
+Fails closed on missing, ambiguous, or shadowing source trees. -/
 private def importerSourceRoot (pkgRoot : System.FilePath) : MetaM System.FilePath := do
-  if ← (pkgRoot / "Compiler/SolidityImport/Import.lean").pathExists then
-    return pkgRoot
-  for rel in #[".lake/packages/verity", ".lake/packages/verity-core"] do
-    let dep := pkgRoot / rel
-    if ← (dep / "Compiler/SolidityImport/Import.lean").pathExists then
-      return dep
-  throwError "importer source missing: {pkgRoot / "Compiler/SolidityImport/Import.lean"}"
+  let activeOlean? ←
+    try
+      pure (some (← Lean.findOLean importerRootModule))
+    catch _ =>
+      pure none
+  match ← resolveImporterSourceRoot pkgRoot activeOlean? with
+  | .ok root => return root
+  | .error e => throwError "{e}"
 
 private def FnRec.toImported (f : FnRec) : ImportedFunction :=
   { contract := f.contract, name := f.name, declId := f.declId, paramTypes := f.paramTypes.toList }
@@ -34573,12 +34573,10 @@ private opaque evalReport (n : Name) : TermElabM ImportReport
 
 /-- The directory holding the importing package's `lakefile.lean` or `lakefile.toml`. -/
 private def packageRoot : CommandElabM System.FilePath := do
-  let mut pkg := (← IO.FS.realPath (← getFileName)).parent.getD "."
-  while !(← (pkg / "lakefile.lean").pathExists) && !(← (pkg / "lakefile.toml").pathExists) do
-    let some parent := pkg.parent | throwError "package root not found"
-    if parent == pkg then throwError "package root not found"
-    pkg := parent
-  return pkg
+  let startDir := (← IO.FS.realPath (← getFileName)).parent.getD "."
+  match ← findPackageRoot startDir with
+  | .ok pkg => return pkg
+  | .error e => throwError "{e}"
 
 /-! ## Typed accessors
 

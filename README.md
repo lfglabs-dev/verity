@@ -47,7 +47,7 @@ LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 
 ### Downstream external projects (without cloning `mathlib4`)
 
-If your external Lean project only imports `Verity.Core`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit:
+If your external Lean project only imports `Verity.Core`, `Verity.EVM.*`, `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), set your project's `lean-toolchain` to match `packages/verity-core/lean-toolchain` (`leanprover/lean4:v4.36.0`), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit, and run `lake update`:
 
 ```toml
 [[require]]
@@ -55,6 +55,11 @@ name = "verity-core"
 git = "https://github.com/lfglabs-dev/verity.git"
 rev = "<pinned-verity-sha>"
 subDir = "packages/verity-core"
+```
+
+```sh
+lake update
+lake build
 ```
 
 Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
