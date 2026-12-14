@@ -12,9 +12,11 @@ set_option hygiene false
 attribute [verity_unfold_simps]
   Verity.msgSender Verity.msgValue Verity.baseFee Verity.gasPrice
   Verity.getStorageAddr Verity.getStorage Verity.setStorage Verity.setStorageAddr
+  Verity.getTransientStorage Verity.setTransientStorage
   Verity.getMapping Verity.setMapping Verity.setMapping2 Verity.getMappingUint
   Verity.setMappingUint Verity.getMapping2
   Verity.ContractState.readSlot Verity.ContractState.writeSlot
+  Verity.ContractState.readTransient Verity.ContractState.writeTransient
   Verity.ContractState.readAddrSlot Verity.ContractState.writeAddrSlot
   Verity.ContractState.readMap Verity.ContractState.writeMap
   Verity.ContractState.readMapUint Verity.ContractState.writeMapUint

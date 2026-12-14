@@ -265,6 +265,17 @@ private def mkFieldFrameConjunct (field : StorageFieldDecl) : CommandElabM Term 
   let slotLit : Term := ⟨Syntax.mkNumLit (toString field.slotNum)⟩
   match field.ty with
   | .scalar _ =>
+      if field.isTransient then
+        match field.ty with
+        | .scalar (.adt _ maxFields) =>
+            let mut body : Term ← `(Verity.Specs.sameTransientSlot $slotLit s s')
+            for idx in List.range maxFields do
+              let payloadSlot : Term := ⟨Syntax.mkNumLit (toString (field.slotNum + idx + 1))⟩
+              body ← `($body ∧ Verity.Specs.sameTransientSlot $payloadSlot s s')
+            pure body
+        | _ =>
+            `(Verity.Specs.sameTransientSlot $slotLit s s')
+      else
       -- For scalar uint256 (or any scalar): s'.storage slot = s.storage slot
       -- For scalar address (or address newtype): s'.storageAddr slot = s.storageAddr slot
       -- We use the right accessor based on the scalar type
@@ -329,6 +340,7 @@ def mkFrameDefCommand
     @[simp] theorem $frameRflName (s : Verity.ContractState) : $frameName s s := by
       unfold $frameName
       simp [Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+            Verity.Specs.sameTransientSlot,
             Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage])
 
   -- Mixin modifiers / include hosts bind a Lean guard that the generated
@@ -353,8 +365,10 @@ def mkFrameDefCommand
         intros
         unfold $frameName $fnIdent
         simp [$[$fieldSimpLemmas],*, msgSender, getStorageAddr, getStorage, setStorage, setStorageAddr,
+          getTransientStorage, setTransientStorage, getPackedTransientStorage, setPackedTransientStorage,
           getMapping, setMapping, setMapping2, getMappingUint, setMappingUint,
           getMapping2, ContractState.readSlot, ContractState.writeSlot,
+          ContractState.readTransient, ContractState.writeTransient,
           ContractState.readAddrSlot, ContractState.writeAddrSlot,
           ContractState.readMap, ContractState.writeMap, ContractState.readMapUint,
           ContractState.writeMapUint, ContractState.readMap2, ContractState.writeMap2,
@@ -363,6 +377,7 @@ def mkFrameDefCommand
           Verity.require, Verity.pure, Verity.bind, Bind.bind, Pure.pure,
           Contract.run, ContractResult.snd, ContractResult.fst,
           Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+          Verity.Specs.sameTransientSlot,
           Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage])
     pure #[frameCmd, frameRflCmd, frameHoldsCmd]
 

@@ -41,6 +41,13 @@ def sameStorageSlot (slot : Nat) (s s' : ContractState) : Prop :=
 @[simp] theorem sameStorageSlot_rfl (slot : Nat) (s : ContractState) :
     sameStorageSlot slot s s := rfl
 
+/-- One transient storage slot is unchanged. -/
+def sameTransientSlot (slot : Nat) (s s' : ContractState) : Prop :=
+  s'.transientStorage slot = s.transientStorage slot
+
+@[simp] theorem sameTransientSlot_rfl (slot : Nat) (s : ContractState) :
+    sameTransientSlot slot s s := rfl
+
 /-- Address storage is unchanged. -/
 def sameStorageAddr (s s' : ContractState) : Prop :=
   s'.storageAddr = s.storageAddr

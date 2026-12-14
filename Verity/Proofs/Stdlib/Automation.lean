@@ -77,8 +77,11 @@ def verity_simp_set : List Lean.Name := [
 
 attribute [verity_unfold_simps]
   msgSender msgValue baseFee gasPrice getStorageAddr getStorage setStorage setStorageAddr
+  getTransientStorage setTransientStorage
   getMapping setMapping setMapping2 getMappingUint setMappingUint getMapping2
-  ContractState.readSlot ContractState.writeSlot ContractState.readAddrSlot
+  ContractState.readSlot ContractState.writeSlot
+  ContractState.readTransient ContractState.writeTransient
+  ContractState.readAddrSlot
   ContractState.writeAddrSlot ContractState.readMap ContractState.writeMap
   ContractState.readMapUint ContractState.writeMapUint ContractState.readMap2
   ContractState.writeMap2

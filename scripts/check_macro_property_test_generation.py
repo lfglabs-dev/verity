@@ -64,6 +64,10 @@ EXCLUDED_CONTRACTS = {
     "ScalarByteSpillSmoke",
     "InheritedStorageStructPackedBase",
     "InheritedStorageStructPackedChild",
+    # Transient storage parity (unpacked Uint256/Int256/Address and packed transient
+    # slots against Solidity) is covered on chain by test/TransientStorageParitySmoke.t.sol;
+    # generated persistent-slot getter stubs do not model EIP-1153 transient storage.
+    "TransientStorageExecutableSmoke",
     # The generated no-revert stub cannot currently fund the contract before
     # exercising `callWithValue`; Lean/Yul/trust-report tests cover this ECM.
     "CallWithValueSmoke",
