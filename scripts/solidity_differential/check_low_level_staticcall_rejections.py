@@ -24,6 +24,9 @@ MESSAGES = {
     'assign-delegatecall-reassigned':
         'reassigned self-delegatecall return data is outside this slice',
     'zero-slot': 'Yul word load from a default-empty or struct bytes buffer is outside this slice',
+    # A self-delegatecall rebind now materializes solc's `extract_returndata`, so its pointer is
+    # a call-return-data buffer and takes that word-load barrier first.
+    'call-return-data': 'Yul word load from low-level staticcall return data is outside this slice',
     'payload': 'low-level staticcall payload must be bytes memory, found {found}',
     'yul-mload': 'Yul word load from low-level staticcall return data is outside this slice',
     'effectful-abi': 'effectful ABI encoding argument is unsupported',
@@ -118,7 +121,7 @@ CASES = [
      'bytes memory r; bool s; bytes memory p = abi.encodeWithSelector(C.g.selector); '
      'if (h != bytes32(0)) { (s, r) = address(this).delegatecall(p); } '
      'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
-     ('mload(add(r, 0x20))', 'zero-slot', 'YulFunctionCall', {})),
+     ('mload(add(r, 0x20))', 'call-return-data', 'YulFunctionCall', {})),
     # Declaration/assignment exclusivity also holds for the self-delegatecall declaration.
     ('assignment-delegatecall-declaration-reassigned',
      'bytes memory p = abi.encodeWithSelector(C.g.selector); '

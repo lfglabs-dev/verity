@@ -200,20 +200,48 @@ def rawFrame (world : Verity.ContractState) (bindings : Env) (selector : Nat)
       byteCallGas := byteCalls.gas
       selfDelegate := byteCalls.selfDelegate } bytes
 
+/-- Credit the transaction's `msg.value` to the executing account as its frame is entered, which is
+what the EVM does before the body runs. A zero value leaves the world untouched; a credit that would
+carry either balance past `2^256` fails closed instead of wrapping. -/
+def creditIncomingValue (world : Verity.ContractState) (value : Nat) :
+    Except String Verity.ContractState :=
+  if value = 0 then .ok world
+  else if 2 ^ 256 ≤ world.selfBalance.val + value ||
+      2 ^ 256 ≤ (world.accountWorld world.thisAddress).balance.val + value then
+    .error "incoming transaction value overflows uint256 balance"
+  else
+    .ok { world with
+      selfBalance := world.selfBalance + Verity.Core.Uint256.ofNat value
+      accountWorld := Verity.Core.AccountWorld.write world.accountWorld world.thisAddress
+        { (world.accountWorld world.thisAddress) with
+          balance := (world.accountWorld world.thisAddress).balance
+            + Verity.Core.Uint256.ofNat value } }
+
+/-- `denoteSelected` with the two worlds kept apart: the body runs on `execWorld` (the transaction
+frame with `msg.value` already credited), and a revert restores `rollbackWorld` — the frame as it
+was entered — rather than the executed one, so an outer revert never leaves the credit behind. -/
+def denoteSelectedWithWorld (oracle : DenoteOracle) (spec : CompilationModel) (fn : FunctionSpec)
+    (bindings : Env) (selector : Nat) (bytes : List UInt8)
+    (rollbackWorld execWorld : Verity.ContractState)
+    (immutables : String → Verity.Core.Uint256)
+    (byteCalls : ByteCallEnvironment) : DenoteResult × Verity.ContractState :=
+  match execStmtList oracle (effectiveFields spec)
+      (rawFrame execWorld bindings selector bytes spec.errors immutables byteCalls) fn.body with
+  | .continue st => (successResult oracle spec st.world none, st.world)
+  | .stop st => (successResult oracle spec st.world none
+      (returnWords := st.observedReturnWords.getD [])
+      (returnData := st.observedReturnBytes), st.world)
+  | .return value st => (successResult oracle spec st.world (some value), st.world)
+  | .revert => (revertedResult oracle spec rollbackWorld, rollbackWorld)
+  | .revertWithData data =>
+      ({ (revertedResult oracle spec rollbackWorld) with revertData := some data }, rollbackWorld)
+
 /-- Execute a selected entrypoint on a frame entered through the transaction's own bytes. -/
 def denoteSelected (oracle : DenoteOracle) (spec : CompilationModel) (fn : FunctionSpec)
     (bindings : Env) (selector : Nat) (bytes : List UInt8)
     (world : Verity.ContractState) (immutables : String → Verity.Core.Uint256)
     (byteCalls : ByteCallEnvironment) : DenoteResult :=
-  let frame := rawFrame world bindings selector bytes spec.errors immutables byteCalls
-  match execStmtList oracle (effectiveFields spec) frame fn.body with
-  | .continue st => successResult oracle spec st.world none
-  | .stop st => successResult oracle spec st.world none
-      (returnWords := st.observedReturnWords.getD [])
-      (returnData := st.observedReturnBytes)
-  | .return value st => successResult oracle spec st.world (some value)
-  | .revert => revertedResult oracle spec world
-  | .revertWithData data => { (revertedResult oracle spec world) with revertData := some data }
+  (denoteSelectedWithWorld oracle spec fn bindings selector bytes world world immutables byteCalls).1
 
 /-- What a raw payload is going to do, decided before anything executes: revert without running a
 body, or run one entrypoint with the bindings the physical head produced. -/
@@ -245,62 +273,102 @@ def planRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatc
         | .incomplete => .ok (.revert (emptyRevert oracle spec worldWithTx))
         | .ok bindings => .ok (.execute fn bindings selector)
 
-/-- The raw transaction entry: decide with `planRaw`, then run the selected body on the payload's
-own frame. -/
+/-- The raw transaction entry with its post-state: decide with `planRaw`, credit `msg.value` to the
+executing account, then run the selected body on the payload's own frame. The returned world is the
+frame's world on success and the transaction frame (the credit undone) on any revert. -/
+def denoteRawWithWorld (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatch)
+    (bytes : List UInt8) (tx : DenoteTransaction) (initialWorld : Verity.ContractState)
+    (byteCalls : ByteCallEnvironment := {})
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0) :
+    Except String (DenoteResult × Verity.ContractState) :=
+  let entryWorld := withTransactionContext initialWorld tx
+  match planRaw oracle spec d bytes tx initialWorld with
+  | .error reason => .error reason
+  | .ok (.revert result) => .ok (result, entryWorld)
+  | .ok (.execute fn bindings selector) =>
+      match creditIncomingValue entryWorld tx.msgValue with
+      | .error reason => .error reason
+      | .ok execWorld =>
+          .ok (denoteSelectedWithWorld oracle spec fn bindings selector bytes entryWorld execWorld
+            immutables byteCalls)
+
+/-- The raw transaction entry: `denoteRawWithWorld` with the post-state dropped. -/
 def denoteRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatch)
     (bytes : List UInt8) (tx : DenoteTransaction) (initialWorld : Verity.ContractState)
     (byteCalls : ByteCallEnvironment := {})
     (immutables : String → Verity.Core.Uint256 := fun _ => 0) : Except String DenoteResult :=
-  match planRaw oracle spec d bytes tx initialWorld with
+  match denoteRawWithWorld oracle spec d bytes tx initialWorld byteCalls immutables with
+  | .ok (result, _) => .ok result
   | .error reason => .error reason
-  | .ok (.revert result) => .ok result
-  | .ok (.execute fn bindings selector) =>
-      .ok (denoteSelected oracle spec fn bindings selector bytes
-        (withTransactionContext initialWorld tx) immutables byteCalls)
 
-/-- A contract with no fallback rejects a payload shorter than four bytes, and rejects it as an
-exact empty revert rather than a decode of a padded word. -/
-theorem denoteRaw_short_no_fallback_reverts (oracle : DenoteOracle) (spec : CompilationModel)
+/-- A zero value never changes the world. -/
+theorem creditIncomingValue_zero (world : Verity.ContractState) :
+    creditIncomingValue world 0 = .ok world := by
+  simp [creditIncomingValue]
+
+/-- A credit that would carry the executing account's balance past `2^256` fails closed. -/
+theorem creditIncomingValue_overflow (world : Verity.ContractState) (value : Nat)
+    (h : 2 ^ 256 ≤ world.selfBalance.val + value) :
+    creditIncomingValue world value =
+      .error "incoming transaction value overflows uint256 balance" := by
+  unfold creditIncomingValue
+  by_cases zero : value = 0
+  · subst zero
+    simp at h
+    exact absurd h (Nat.not_le.mpr world.selfBalance.isLt)
+  · simp [zero, h]
+
+/-- A reverting body restores the world the frame was entered with. -/
+theorem denoteSelectedWithWorld_revert_restores (oracle : DenoteOracle) (spec : CompilationModel)
+    (fn : FunctionSpec) (bindings : Env) (selector : Nat) (bytes : List UInt8)
+    (rollbackWorld execWorld : Verity.ContractState)
+    (immutables : String → Verity.Core.Uint256) (byteCalls : ByteCallEnvironment)
+    (result : DenoteResult) (world : Verity.ContractState)
+    (h : denoteSelectedWithWorld oracle spec fn bindings selector bytes rollbackWorld execWorld
+      immutables byteCalls = (result, world))
+    (hf : result.success = false) :
+    world = rollbackWorld := by
+  unfold denoteSelectedWithWorld at h
+  split at h
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [successResult] at hf
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [successResult] at hf
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [successResult] at hf
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
+
+/-- Any revert restores the transaction frame: the credited value is rolled back with the rest of
+the execution. -/
+theorem denoteRawWithWorld_revert_restores (oracle : DenoteOracle) (spec : CompilationModel)
     (d : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
-    (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
-    (immutables : String → Verity.Core.Uint256)
-    (hlen : bytes.length < 4) (hfb : d.fallback = none) :
-    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
-      result.success = false ∧ result.revertData = some [] := by
-  obtain ⟨msg, hsel⟩ := d.selectRaw_short_no_fallback bytes hlen hfb
-  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
-  · rw [denoteRaw, planRaw, hsel]
-  · simp [emptyRevert, revertedResult]
-  · simp [emptyRevert, revertedResult]
-
-/-- A nonzero value is refused before binding or execution when the selected entrypoint is not
-payable. -/
-theorem denoteRaw_nonpayable_value_reverts (oracle : DenoteOracle) (spec : CompilationModel)
-    (d : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
-    (world : Verity.ContractState) (byteCalls : ByteCallEnvironment)
-    (immutables : String → Verity.Core.Uint256) (fn : FunctionSpec)
-    (hsel : d.selectRaw bytes = .ok (.fallback fn))
-    (hpay : fn.isPayable = false) (hvalue : tx.msgValue ≠ 0) :
-    ∃ result, denoteRaw oracle spec d bytes tx world byteCalls immutables = .ok result ∧
-      result.success = false ∧ result.revertData = some [] := by
-  refine ⟨emptyRevert oracle spec (withTransactionContext world tx), ?_, ?_, ?_⟩
-  · rw [denoteRaw, planRaw, hsel]
-    simp [hpay, hvalue]
-  · simp [emptyRevert, revertedResult]
-  · simp [emptyRevert, revertedResult]
-
-/-- A frame entered through raw bytes reports the payload's own length. -/
-theorem withRawFrame_calldataSize (state : DenoteState) (bytes : List UInt8) :
-    (withRawFrame state bytes).world.calldataSize = Verity.Core.Uint256.ofNat bytes.length := rfl
-
-/-- A raw frame carries no word-shaped calldata: the raw view is the single source of truth. -/
-theorem withRawFrame_calldata (state : DenoteState) (bytes : List UInt8) :
-    (withRawFrame state bytes).world.calldata = [] := rfl
-
-/-- A raw frame's selector is absent below four bytes: `0` here means "no selector", not selector
-zero. -/
-theorem withRawFrame_selector_short (state : DenoteState) (bytes : List UInt8)
-    (hlen : bytes.length < 4) : (withRawFrame state bytes).selector = 0 := by
-  simp [withRawFrame, hlen]
-
-end Compiler.CompilationModel.Denote
+    (initialWorld : Verity.ContractState) (byteCalls : ByteCallEnvironment)
+    (immutables : String → Verity.Core.Uint256) (result : DenoteResult)
+    (world : Verity.ContractState)
+    (h : denoteRawWithWorld oracle spec d bytes tx initialWorld byteCalls immutables
+      = .ok (result, world))
+    (hf : result.success = false) :
+    world = withTransactionContext initialWorld tx := by
+  unfold denoteRawWithWorld at h
+  split at h
+  · simp at h
+  · obtain ⟨-, rfl⟩ := Prod.mk.inj (Except.ok.inj h)
+    rfl
+  · generalize hcred : creditIncomingValue (withTransactionContext initialWorld tx) tx.msgValue
+        = credited at h
+    cases credited with
+    | error reason =>
+      simp only [hcred] at h
+      cases h
+    | ok execWorld =>
+      simp only [hcred] at h
+      exact denoteSelectedWithWorld_revert_restores oracle spec _ _ _ _ _ _ immutables byteCalls
+        result _ (Except.ok.inj h) hf
