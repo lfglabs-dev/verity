@@ -33401,14 +33401,16 @@ private def verifyCompiler (release : SolcRelease) (compiler : System.FilePath) 
   | .error e => throwError "cannot compute the SHA-256 of {compiler}: {e}"
 
 /-- Verity itself stores the importer next to its lakefile. A downstream package
-stores that checkout at `.lake/packages/verity`. The digest must hash those
-sources in either layout. -/
+stores that checkout at `.lake/packages/verity` (or `.lake/packages/verity-core`
+when consuming the Mathlib-free `packages/verity-core` subpackage). The digest
+must hash those sources in either layout. -/
 private def importerSourceRoot (pkgRoot : System.FilePath) : MetaM System.FilePath := do
   if ← (pkgRoot / "Compiler/SolidityImport/Import.lean").pathExists then
     return pkgRoot
-  let dep := pkgRoot / ".lake/packages/verity"
-  if ← (dep / "Compiler/SolidityImport/Import.lean").pathExists then
-    return dep
+  for rel in #[".lake/packages/verity", ".lake/packages/verity-core"] do
+    let dep := pkgRoot / rel
+    if ← (dep / "Compiler/SolidityImport/Import.lean").pathExists then
+      return dep
   throwError "importer source missing: {pkgRoot / "Compiler/SolidityImport/Import.lean"}"
 
 private def FnRec.toImported (f : FnRec) : ImportedFunction :=
@@ -34569,10 +34571,10 @@ private unsafe def evalReportUnsafe (n : Name) : TermElabM ImportReport :=
 @[implemented_by evalReportUnsafe]
 private opaque evalReport (n : Name) : TermElabM ImportReport
 
-/-- The directory holding the importing package's `lakefile.lean`. -/
+/-- The directory holding the importing package's `lakefile.lean` or `lakefile.toml`. -/
 private def packageRoot : CommandElabM System.FilePath := do
   let mut pkg := (← IO.FS.realPath (← getFileName)).parent.getD "."
-  while !(← (pkg / "lakefile.lean").pathExists) do
+  while !(← (pkg / "lakefile.lean").pathExists) && !(← (pkg / "lakefile.toml").pathExists) do
     let some parent := pkg.parent | throwError "package root not found"
     if parent == pkg then throwError "package root not found"
     pkg := parent

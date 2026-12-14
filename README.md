@@ -45,6 +45,20 @@ LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 .lake/build/bin/verity-import-check ./my-foundry-repo
 ```
 
+### Downstream external projects (without cloning `mathlib4`)
+
+If your external Lean project only imports `Verity.Core`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit:
+
+```toml
+[[require]]
+name = "verity-core"
+git = "https://github.com/lfglabs-dev/verity.git"
+rev = "<pinned-verity-sha>"
+subDir = "packages/verity-core"
+```
+
+Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
+
 ## Where things are
 
 | Path | Contents |
