@@ -2574,7 +2574,11 @@ Trust boundary changes:
   existing located rejections.
 - Inline-assembly value calls inherit the exact `YulMemoryValueCall` balance/refund and
   trailing-call reentrancy boundary above (`isClosedLowLevelCall`, `stmtAfterTrailingCall`);
-  `delegatecall` remains rejected.
+  `delegatecall` is not part of that value-call family: an inline-assembly
+  `delegatecall(gas(), target, in, inSize, out, outSize)` lowers through
+  `YulMemoryDelegateCall.module` and runs against the explicit byte-call adversary with the
+  caller, `msg.value` and storage context preserved, while the Solidity-level external
+  `target.delegatecall(...)` stays rejected.
 - Compilation keeps `proofStatus := .assumed`. The evidence is `LowLevelReturnDataChecks`
   and the A/B/C campaign `check_low_level_returndata.py` (solc bytecode, Lean Denote,
   Verity Yul) against recording, reverting, underfunded and empty-code targets; it is
@@ -2640,6 +2644,54 @@ Trust boundary changes:
   and negative guards), the A/B/C campaign `check_self_delegate_call`, and the 4-cell A/B/C
   campaign `check_self_delegate_batch` (`0.8.34`/`0.8.38` × `via-IR`/`legacy` + negative
   control).
+
+### Imported raw transaction dispatch and its assumed ECMs
+
+`Verity/Core/Model/DenoteRawDispatch.lean` runs a transaction whose calldata is raw bytes rather
+than `4 + 32*n` words: `SourceDispatch.selectRaw` selects by the physical four-byte prefix (a
+shorter payload reaches the fallback, or reverts with exactly `0x` when there is none),
+`planRaw` refuses a value a nonpayable entrypoint cannot accept, `decodeRaw` binds the physical
+ABI head, and `denoteSelected` executes the selected body on the payload's own frame. Raw mode
+runs only against a `CertifiedDispatch` — a surface certified from solc's own
+`evm.methodIdentifiers` and ABI on the same pinned compilation, re-checked against the model by
+`SequenceRunner.certifiedSourceDispatch` (name resolution, selector equality, payability
+equality, no duplicate selectors) — so a partial import, a survey, a projected or overloaded
+surface, and a contract whose ordinary entrypoint is payable (ordinary roots are modelled
+nonpayable) carry no certificate and are refused.
+
+Incoming value: `denoteRawWithWorld` credits `tx.msgValue` to the executing account
+(`creditIncomingValue`, which fails closed with `incoming transaction value overflows uint256
+balance` rather than wrapping past `2^256`) before the body runs, and `denoteSelectedWithWorld`
+restores the transaction frame on any revert — `denoteRawWithWorld_revert_restores` proves that a
+reverted raw transaction leaves the world exactly as it was entered, so the credit is rolled back
+with the rest of the execution. `denoteRaw` drops the post-state for callers that do not need it.
+`PaddedCalldataInputChecks` pins a 7-wei forwarding call from a zero balance, the same call
+reverting (0 → 0 and 10 → 10) and the overflow refusal.
+
+Three ECMs back the raw paths and keep `proofStatus := .assumed`; each is pinned by an `rfl`
+coverage lemma in `Compiler/SolidityImport/Coverage.lean`:
+
+- **`SolidityReturnRawMemory.module`** — a terminal inline-assembly `return(offset, size)` over a
+  literal slice of scratch bytes the block wrote on every path below `0x40` (or a zero size at
+  any literal offset) returns those physical bytes without ABI packing
+  (`execStmt_ecm_returnRawMemory_arm`). A nonempty range whose natural end exceeds
+  `yulMemoryCallRangeLimit` is an exceptional halt with no return data — never an allocation, a
+  truncation into a success or an empty return. `EntryPointInvariants.finishFrame_failed_world`
+  keeps a failed frame's world. The observed bytes land in `observedReturnBytes`.
+- **`RawCalldataCopy.module`** — a fixed `calldatacopy(dst, 0, calldatasize())` copies the frame's
+  own calldata into memory (`execStmt_ecm_rawCalldataCopy_arm`). It is admitted only on a raw
+  frame whose calldata is present and whose size matches, and a range past
+  `yulMemoryCallRangeLimit` halts as above.
+- **`PaddedCalldataInput.module`** — materializes one fixed ABI/memory layout for the padded
+  calldata call: `[0..4)` selector, `[4..36)` `address()`, `[36..68)` `caller()`, `[68..100)`
+  `callvalue()`, `[100..132)` offset `128`, `[132..164)` `n = calldatasize() - 64`,
+  `[164..164+n)` the raw calldata copy, and `[164+n..164+n+32)` a trailing zero word, returning
+  `164 + ceil32(n)` (`execStmt_ecm_paddedCalldataInput_arm`). Preconditions are checked, not
+  assumed: `64 ≤ frameSize`, `164 + n + 32 ≤ rangeLimit = 2^32`, a compiled `invalid()` guard
+  before the wrapping arithmetic and memory writes, a raw frame, and
+  `PaddedCallInputBounds.fullPadStoreExtendsPastInput`. The importer admits it only for the
+  constant 64-byte trailer shape it can prove unwritten (`Yul mstore requires a fixed address`
+  otherwise).
 
 ### Validation instrument: imported-model static responder
 

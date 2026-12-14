@@ -37,6 +37,8 @@ ASSIGN_FIXTURE = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSeque
 ASSIGN_DRIVER = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequenceModel.lean')
 # `ping(uint256)` of the assignment fixture: the selector its `delegatecall` roots dispatch to.
 PING = keccak(text='ping(uint256)')[:4]
+# `noop()` of the assignment fixture: a void self-callee, so the delegatecall returns no data.
+NOOP = keccak(text='noop()')[:4]
 RESPONDER = Path('Contracts/SolidityImportSmoke/ExternalCodeAndLowLevelCallResponder.sol')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 RECEIVER = '0x' + '00' * 19 + '99'
@@ -282,6 +284,9 @@ def assignment_transactions_for(count, seed, caller, responders):
     def ping_payload(a):
         return PING + a.to_bytes(32, 'big')
 
+    def noop_payload():
+        return NOOP
+
     # Every target through every assignment shape. The whole answer matrix is covered by a
     # deterministic prefix; the seeded random calls then widen the calldata and the values.
     for index, target in enumerate(targets):
@@ -297,6 +302,9 @@ def assignment_transactions_for(count, seed, caller, responders):
             [target, targets[(index + 1) % len(targets)], a])
         add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
         add('delegated(bytes)', ['bytes'], [ping_payload(a)])
+        # Header-consuming uses: nonempty returndata (a word) and empty returndata (a void callee).
+        add('delegatedEncode(bytes)', ['bytes'], [ping_payload(a)])
+        add('delegatedEncode(bytes)', ['bytes'], [noop_payload()])
     # An underfunded `call{value: v}`: the transfer fails before the target runs.
     add('callValue(address,uint256,uint256)', ['address', 'uint256', 'uint256'],
         [targets[0], VALUE_INITIAL_BALANCE + 1, 7])
@@ -327,6 +335,8 @@ def assignment_transactions_for(count, seed, caller, responders):
             add('payloadAfterAllocation(address,uint256)', ['address', 'uint256'], [target, a])
         elif choice == 8:
             add('delegated(bytes)', ['bytes'], [ping_payload(a)])
+            add('delegatedEncode(bytes)', ['bytes'],
+                [noop_payload() if a % 2 else ping_payload(a)])
         else:
             add('lastLength()', [], [])
     return calls
