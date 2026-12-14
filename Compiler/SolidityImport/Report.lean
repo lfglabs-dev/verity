@@ -143,13 +143,23 @@ def FunctionStatus.toText (st : FunctionStatus) : String :=
       s!"status {st.function} unsupported constructs {st.unsupported.length} denoteCovered false compilerProof {st.compilerProof.toText}" ::
       (st.unsupported.map UnsupportedConstruct.toText ++ shortcuts)
 
+/-- One certified ordinary entrypoint: the model function name, its four-byte selector, and the
+payability solc's own ABI reports for it. A raw transaction to a payable ordinary entrypoint may
+carry value, so the certificate has to carry that fact and the runner checks it against the
+model. -/
+structure CertifiedEntry where
+  name : String
+  selector : Nat
+  isPayable : Bool
+  deriving Repr, BEq
+
 /-- The source dispatch surface certified against solc's own ABI and method-ID map on the same
 pinned compilation. Only a whole-contract import of a complete surface carries one: a partial or
 explicit import cannot claim the contract's dispatch table, and a survey (`collectUnsupported`) is
 not an import. -/
 structure CertifiedDispatch where
-  /-- Ordinary entrypoints as `(model function name, four-byte selector)`, in model order. -/
-  ordinary : List (String × Nat)
+  /-- Ordinary entrypoints in model order. -/
+  ordinary : List CertifiedEntry
   /-- `some payable` when the contract declares a fallback, `none` when it has none. -/
   fallbackPayable : Option Bool := none
   deriving Repr, BEq

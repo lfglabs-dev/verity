@@ -19786,9 +19786,11 @@ private partial def lowerStaticcallInto (s : Json) (results : Array Json)
   return out
 
 /-- `address(this).delegatecall(payload)` with its results bound into the two slots
-`results`: the raw return data is copied into a fresh zeroed buffer (no length word, as the
-declaration path models it) and a declaration registers it while an assignment rebinds the
-`bytes memory` local's pair to it. -/
+`results`. The return data is materialized exactly as solc's `extract_returndata` does for a
+low-level call (`extractReturndataInto`): a fresh array carries the length word and the local's
+pointer names the data after it, so `.length`, ABI encoding and forwarding all read the same
+header. A declaration registers the buffer, an assignment rebinds the `bytes memory` local's
+pair and marks it assigned, so a second rebind fails closed. -/
 private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
     (mode : CallResultBinding) (payload : Json) : M (Array Stmt) := do
   unless results.size == 2 do
@@ -19811,42 +19813,21 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
   unless successDecl.isNull do
     out := out ++ (← bindCallSuccess mode successDecl (.localVar retBinding))
   unless dataDecl.isNull do
-    let retLen ← fresh
-    let retFinish ← fresh
-    let clearIdx ← fresh
-    modify fun e => { e with encodingMemory := true }
     match mode with
     | .declare => do
-        unless optStr dataDecl "storageLocation" == some "memory" do
-          failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
-        let dName ← mStr (← mField dataDecl "name")
+        -- Keep the self-delegatecall diagnostic: a declaration-bound buffer may not be reassigned.
         let dId ← mNat (← mField dataDecl "id")
         if (← get).bodyAssigned.contains dId then
           failAt dataDecl "reassigned self-delegatecall return data is outside this slice"
-        let retPtr ← freshFor dName
-        out := out.push (.letVar retLen .returndataSize)
-        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
-        out := out.push (.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen))
-        let retained : EncodedBytes :=
-          { pre := #[], pointer := .localVar retPtr, size := .localVar retLen }
-        modify fun e =>
-          { e with byteBuffers := e.byteBuffers.insert dId retained,
-                   unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
-                   nonLiteralByteLocals := if e.nonLiteralByteLocals.contains dId then
-                     e.nonLiteralByteLocals else e.nonLiteralByteLocals.push dId,
-                   yulNames := e.yulNames.erase dName,
-                   yulMemoryArrays := e.yulMemoryArrays.erase dName,
-                   yulMemoryStructs := e.yulMemoryStructs.insert dName dId }
+    | .assign => pure ()
+    out := out ++ (← bindCallReturndata mode dataDecl)
+    match mode with
+    | .declare => pure ()
     | .assign => do
-        let retPtr ← fresh
-        let (pointerBinding, sizeBinding) ← rebindableByteLocal dataDecl
-        out := out.push (.letVar retLen .returndataSize)
-        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
-        out := out ++ #[.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen),
-                         .assignVar pointerBinding (.localVar retPtr),
-                         .assignVar sizeBinding (.localVar retLen)]
-        modify fun e =>
-          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr }
+        -- The rebind rewrote the local's pair, so a later assignment must not rebind it again
+        -- from the declaration's stale record.
+        let dId ← mNat (← mField dataDecl "id")
+        modify fun e => { e with bodyAssigned := e.bodyAssigned.insert dId }
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
@@ -34907,6 +34888,27 @@ private def parseSelectorHex? (text : String) : Option Nat := do
   guard (digits.length == 8)
   pure (digits.foldl (fun acc d => acc * 16 + d) 0)
 
+/-- Canonical Solidity ABI type of one solc ABI input entry, tuple components included:
+`tuple` becomes `(T1,…,Tn)`, `tuple[]` becomes `(T1,…,Tn)[]` and `tuple[N]` keeps its suffix.
+`none` for a shape this importer cannot spell canonically, which withholds certification. -/
+private partial def abiInputCanonicalType? (input : Json) : Option String := do
+  let ty ← optStr input "type"
+  if ty == "tuple" || ty == "tuple[]" || (ty.startsWith "tuple[" && ty.endsWith "]") then
+    let comps ← (field? input "components").bind (fun j => j.getArr?.toOption)
+    let parts ← comps.toList.mapM abiInputCanonicalType?
+    let base := "(" ++ String.intercalate "," parts ++ ")"
+    if ty == "tuple" then pure base
+    else if ty == "tuple[]" then pure (base ++ "[]")
+    else pure (base ++ ty.drop 5)
+  else pure ty
+
+/-- Canonical signature of one solc ABI function entry, or `none` when it cannot be spelled. -/
+private def abiFunctionSignature? (entry : Json) : Option String := do
+  let name ← optStr entry "name"
+  let inputs ← (field? entry "inputs").bind (fun j => j.getArr?.toOption)
+  let tys ← inputs.toList.mapM abiInputCanonicalType?
+  pure s!"{name}({String.intercalate "," tys})"
+
 /-- Canonical Solidity ABI parameter type string (`(uint256,address)`, `uint8`, `address`, …)
 derived from a solc AST `typeName` node using bounded recursion. -/
 private def canonicalAbiTypeOfNode (env : Env) : Nat → Json → M String
@@ -36113,10 +36115,19 @@ def importSlice
       let mut abiFunctions := 0
       let mut fallbackPayable : Option Bool := none
       let mut hasReceive := false
+      -- Payability of every ABI function entry, keyed by its canonical signature. Ordinary roots
+      -- are modelled nonpayable, so certification must refuse a surface where solc says otherwise.
+      let mut abiPayability : List (String × Bool) := []
+      let mut abiSpellable := true
       for entry in abi do
         let kind := optStr entry "type" |>.getD "function"
         if kind == "function" then
           abiFunctions := abiFunctions + 1
+          match abiFunctionSignature? entry with
+          | some signature =>
+              abiPayability :=
+                (signature, optStr entry "stateMutability" == some "payable") :: abiPayability
+          | none => abiSpellable := false
         else if kind == "fallback" then
           fallbackPayable := some (optStr entry "stateMutability" == some "payable")
         else if kind == "receive" then
@@ -36134,22 +36145,29 @@ def importSlice
       -- present verbatim. A projected or flattened struct parameter, an overloaded root or any
       -- other lossy mapping fails this test; the import stays usable without a certificate and
       -- raw dispatch keeps failing closed, instead of the whole import being rejected.
+      let payabilityMatches := abiSpellable && modelOrdinary.all fun fn =>
+        match abiPayability.find? (fun entry => entry.1 == functionSignature fn) with
+        | some (_, payable) => fn.isPayable == payable
+        | none => false
       let bijective := abiFunctions == methods.length && methods.length == modelOrdinary.length &&
         (rootSignatures.map (·.1)).eraseDups.length == rootSignatures.length &&
         (rootSignatures.map (fun entry => (KeccakEngine.keccak256_selector entry.2).toNat)).eraseDups.length
           == rootSignatures.length &&
-        rootSignatures.all (fun entry => methods.any (fun method => method.1 == entry.2))
+        rootSignatures.all (fun entry => methods.any (fun method => method.1 == entry.2)) &&
+        payabilityMatches
       if !bijective then
         pure none
       else do
-        let mut ordinary : List (String × Nat) := []
+        let mut ordinary : List CertifiedEntry := []
         for (name, signature) in rootSignatures do
           let computed := (KeccakEngine.keccak256_selector signature).toNat
           let some (_, abiSelector) := methods.find? (fun method => method.1 == signature)
             | throwError s!"{contract}: solc has no method {signature} for the certified surface"
           unless abiSelector == computed do
             throwError s!"{contract}: solc selector for {signature} differs from the model's"
-          ordinary := ordinary ++ [(name, computed)]
+          let payable := (abiPayability.find? (fun entry => entry.1 == signature)).map (·.2)
+            |>.getD false
+          ordinary := ordinary ++ [{ name := name, selector := computed, isPayable := payable }]
         unless fallbackPayable == modelFallback.map (·.isPayable) do
           throwError s!"{contract}: the ABI fallback's payability differs from the model's"
         pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))
