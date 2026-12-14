@@ -761,12 +761,14 @@ private def withImporterEnv (verityRoot : FilePath) (k : Environment → IO α) 
         }
         Lean.saveModuleData oleanPath mod stubData
       let prevSearchPath ← Lean.searchPathRef.get
-      Lean.searchPathRef.set [stubDir]
-      try
-        let env ← Lean.importModules #[{ module := `Compiler.SolidityImport.Import }] {} (loadExts := false)
-        k env
+      -- Only the header import needs stubs. The survey resolves the active importer
+      -- sources with Lean.findOLean and must never see a synthetic Import.olean.
+      let env ← try
+        Lean.searchPathRef.set [stubDir]
+        Lean.importModules #[{ module := `Compiler.SolidityImport.Import }] {} (loadExts := false)
       finally
         Lean.searchPathRef.set prevSearchPath
+      k env
     return .ok val
   catch e =>
     return .error (toString e)
