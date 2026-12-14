@@ -260,4 +260,16 @@ example (s : ContractState) (v : Uint256) :
       ((TransientStorageExecutableSmoke.setPersisted v).run s).snd :=
   TransientStorageExecutableSmoke.setPersisted_frame_holds v s
 
+-- A persistent write preserves transient storage at the same numeric slot.
+example (s : ContractState) (v : Uint256) :
+    Verity.Specs.sameTransientSlot 100 s
+      ((TransientStorageExecutableSmoke.setPersisted v).run s).snd := by
+  verity_frame_auto [TransientStorageExecutableSmoke.setPersisted, TransientStorageExecutableSmoke.persisted]
+
+-- A transient write preserves the other transient fields.
+example (s : ContractState) (v : Uint256) :
+    Verity.Specs.sameTransientSlot 101 s
+      ((TransientStorageExecutableSmoke.setFlag v).run s).snd := by
+  verity_auto [TransientStorageExecutableSmoke.setFlag, TransientStorageExecutableSmoke.flag]
+
 end Contracts.Smoke

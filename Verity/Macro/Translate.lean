@@ -2719,10 +2719,9 @@ private def executableFieldWordWrite (field : Ident) (isTransient : Bool)
   | none, false => `(_root_.Verity.setStorage $slotTerm $word)
   | none, true => `(_root_.Verity.setTransientStorage $slotTerm $word)
 
-/-- Executable bind of a `Bool` field read or a packed `Address` field read.
-    `Bool` fields decode `word != 0` like the compilation model's `gt(word, 0)`
-    (#3104); packed `Address` slices read only their bit range, like the
-    compiled `and(shr(offset, sload(slot)), mask)` (#3103, #3104). -/
+/-- Read a `Bool` field or a packed or transient `Address` field.
+    Decode `Bool` as `word != 0` and extract packed addresses from their bit range
+    in the selected storage space (#3103, #3104, #3156). -/
 private def executableStorageBindRewrite?
     (fields : Array StorageFieldDecl) (name : Ident) (rhs : Term) :
     CommandElabM (Option (TSyntax `doElem × Option ValueType)) := do
@@ -2748,8 +2747,8 @@ private def executableStorageBindRewrite?
       | _ => pure none
   | _ => pure none
 
-/-- Executable write of a `Bool` field (`boolToWord`) or a packed `Address`
-    field (`addressToWord` into its bit range), mirroring the compiled store. -/
+/-- Write a `Bool` field or a packed or transient `Address` field.
+    Convert the value to a word and preserve adjacent bits for packed fields. -/
 private def executableStorageWriteRewrite?
     (fields : Array StorageFieldDecl) (stmt : Term) :
     CommandElabM (Option (TSyntax `doElem)) := do

@@ -100,12 +100,6 @@ contract TransientStorageParitySmokeTest is Test, YulTestBase {
         runner = new TransientTxRunner(smoke);
     }
 
-    function _call(bytes memory callData) internal returns (bytes memory out) {
-        bool ok;
-        (ok, out) = smoke.call(callData);
-        assertTrue(ok, "verity call reverted");
-    }
-
     function testUnpackedTransientUint256WriteReadAndTloadTstore() public {
         (uint256 afterSet, uint256 setThenTloadVal, uint256 tstoreThenGetVal) = runner.runUint256Sequence();
         assertEq(afterSet, 1);
