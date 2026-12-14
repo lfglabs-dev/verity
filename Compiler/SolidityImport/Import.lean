@@ -19134,11 +19134,9 @@ private partial def lowerStaticcallInto (s : Json) (results : Array Json)
   return out
 
 /-- `address(this).delegatecall(payload)` with its results bound into the two slots
-`results`. The return data is materialized exactly as solc's `extract_returndata` does for a
-low-level call (`extractReturndataInto`): a fresh array carries the length word and the local's
-pointer names the data after it, so `.length`, ABI encoding and forwarding all read the same
-header. A declaration registers the buffer, an assignment rebinds the `bytes memory` local's
-pair and marks it assigned, so a second rebind fails closed. -/
+`results`: the raw return data is copied into a fresh zeroed buffer (no length word, as the
+declaration path models it) and a declaration registers it while an assignment rebinds the
+`bytes memory` local's pair to it. -/
 private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
     (mode : CallResultBinding) (payload : Json) : M (Array Stmt) := do
   unless results.size == 2 do
@@ -19161,21 +19159,42 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
   unless successDecl.isNull do
     out := out ++ (← bindCallSuccess mode successDecl (.localVar retBinding))
   unless dataDecl.isNull do
+    let retLen ← fresh
+    let retFinish ← fresh
+    let clearIdx ← fresh
+    modify fun e => { e with encodingMemory := true }
     match mode with
     | .declare => do
-        -- Keep the self-delegatecall diagnostic: a declaration-bound buffer may not be reassigned.
+        unless optStr dataDecl "storageLocation" == some "memory" do
+          failAt dataDecl "self-delegatecall returndata binding must be a bytes memory local"
+        let dName ← mStr (← mField dataDecl "name")
         let dId ← mNat (← mField dataDecl "id")
         if (← get).bodyAssigned.contains dId then
           failAt dataDecl "reassigned self-delegatecall return data is outside this slice"
-    | .assign => pure ()
-    out := out ++ (← bindCallReturndata mode dataDecl)
-    match mode with
-    | .declare => pure ()
+        let retPtr ← freshFor dName
+        out := out.push (.letVar retLen .returndataSize)
+        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
+        out := out.push (.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen))
+        let retained : EncodedBytes :=
+          { pre := #[], pointer := .localVar retPtr, size := .localVar retLen }
+        modify fun e =>
+          { e with byteBuffers := e.byteBuffers.insert dId retained,
+                   unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
+                   nonLiteralByteLocals := if e.nonLiteralByteLocals.contains dId then
+                     e.nonLiteralByteLocals else e.nonLiteralByteLocals.push dId,
+                   yulNames := e.yulNames.erase dName,
+                   yulMemoryArrays := e.yulMemoryArrays.erase dName,
+                   yulMemoryStructs := e.yulMemoryStructs.insert dName dId }
     | .assign => do
-        -- The rebind rewrote the local's pair, so a later assignment must not rebind it again
-        -- from the declaration's stale record.
-        let dId ← mNat (← mField dataDecl "id")
-        modify fun e => { e with bodyAssigned := e.bodyAssigned.insert dId }
+        let retPtr ← fresh
+        let (pointerBinding, sizeBinding) ← rebindableByteLocal dataDecl
+        out := out.push (.letVar retLen .returndataSize)
+        out := out ++ (AbiEncoding.packedBuffer retPtr retFinish clearIdx (.localVar retLen)).toArray
+        out := out ++ #[.returndataCopy (.localVar retPtr) (.literal 0) (.localVar retLen),
+                         .assignVar pointerBinding (.localVar retPtr),
+                         .assignVar sizeBinding (.localVar retLen)]
+        modify fun e =>
+          { e with unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr }
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
