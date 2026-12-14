@@ -2,9 +2,11 @@
 
 Once post-CALL storage reads, storage writes, logs, and follow-up closed calls are admitted
 under `onlyClosedCallStateWindows` (carrying `reentrancyAdversarial` and
-`solidity_post_call_state_access`), every closed shape below imports cleanly. Disallowed
-post-CALL shapes (a code-hash read after a CALL, value-bearing calls, `delegatecall`, and a
-second CALL carrying value) fail with exact `Fixture.sol:line:column` diagnostics.
+`solidity_post_call_state_access`), every closed shape below imports cleanly: value-free and
+value-bearing calls alike, low-level (`target.call{value: v}`) and typed
+(`IPayableHook(target).hook{value: v}()`, a single `value` option). Disallowed post-CALL shapes
+(a code-hash read after a CALL, `delegatecall`, and a typed call with a `gas` option beside
+`value`) fail with exact `Fixture.sol:line:column` diagnostics.
 
 All non-closed external interactions currently reject earlier during lowering with their
 construct-specific diagnostics; the post-CALL `onlyClosedCallStateWindows` check at the
@@ -21,6 +23,7 @@ import tempfile
 MESSAGES = {
     'codehash-after-call': 'code hash read after an external call or create2 is unsupported',
     'external-call': 'external contract calls are outside this slice',
+    'call-options': 'external call options other than a single `value` are outside this slice',
 }
 CALL = 'IHook(target).hook();'
 TRY = 'try IHook(target).hook() {{{success}}} catch {{{failure}}}'
@@ -52,9 +55,22 @@ CASES = [
     ('delegatecall-then-write',
      '(bool ok,) = target.delegatecall("");\n        require(ok, Failed());\n        pending = value;',
      ('target.delegatecall', 'MemberAccess', 'external-call')),
+    # A typed call with a `value` option after a value-free one, and a typed value call between
+    # state accesses, are admitted (`{value: v}` on typed calls, `check_value_call_options.py`);
+    # these two exact fixtures are checked against re-entering, reverting, gas-exhausting,
+    # data-returning and code-less callees in four solc/pipeline cells
+    # (`check_value_call_post_state.py`). The second spends `value` (an amount above the
+    # remaining balance makes the call fail) and reads `pending` after the call, where a
+    # re-entering callee has overwritten what the outer call wrote before it.
     ('second-call-value',
-     f'{CALL}\n        IPayableHook(target).hook{{value: 1}}();',
-     ('IPayableHook(target).hook{value: 1}', 'FunctionCallOptions', 'external-call')),
+     f'{CALL}\n        IPayableHook(target).hook{{value: 1}}();', None),
+    ('typed-value-call-then-state',
+     'pending = value;\n        IPayableHook(target).hook{value: value}();\n'
+     '        seen = pending;\n        pending = value + 1;\n        emit Poked(seen);', None),
+    # The nearest unsupported shape: a `gas` option beside `value` keeps its located rejection.
+    ('second-call-value-gas',
+     f'{CALL}\n        IPayableHook(target).hook{{value: 1, gas: 50000}}();',
+     ('IPayableHook(target).hook{value: 1, gas: 50000}', 'FunctionCallOptions', 'call-options')),
 ]
 
 

@@ -33,11 +33,6 @@ def findEntry (world : Verity.ContractState) (account selector : Nat) : Option N
   (List.range (slotValue world account 0)).find? fun index =>
     slotValue world account (entryBase index) == selector
 
-/-- The first `length` bytes of four big-endian words. -/
-def wordsBytes (words : List Nat) (length : Nat) : Bytes :=
-  (List.range length).map fun offset =>
-    UInt8.ofNat (words.getD (offset / 32) 0 / 2 ^ (8 * (31 - offset % 32)) % 256)
-
 /-- Entry answer bytes: the four answer words, truncated to the entry's length. -/
 def answer (world : Verity.ContractState) (account base : Nat) : Bytes :=
   wordsBytes ((List.range 4).map fun word => slotValue world account (base + 3 + word))

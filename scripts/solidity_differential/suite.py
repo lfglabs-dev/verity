@@ -372,7 +372,7 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
     for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
                  'call-value-then-foreach-storage-read-observed', 'call-value-then-value-loop', 'value-call-then-write',
-                 'value-call-before-struct-mapping-write'):
+                 'value-call-before-struct-mapping-write', 'second-call-value', 'typed-value-call-then-state'):
         checks.append((f'value-call-post-state-{case}', ['-m',
             'solidity_differential.check_value_call_post_state', '--case', case,
             '--transactions', '48', '--seed', str(seed),
@@ -700,6 +700,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.extend(pipeline_checks(output, 'root-loop-jump', 'check_root_loop_jump', transactions,
                                   seed, 400, floor=300))
     checks.extend(pipeline_checks(output, 'interface-string-return', 'check_interface_string_return',
+                                  transactions, seed, 400, floor=320))
+    checks.extend(pipeline_checks(output, 'value-call-options', 'check_value_call_options',
+                                  transactions, seed, 400, floor=320))
+    checks.extend(pipeline_checks(output, 'bool-bytes-call', 'check_bool_bytes_call',
                                   transactions, seed, 400, floor=320))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',

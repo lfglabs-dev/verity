@@ -340,9 +340,11 @@ def run(directory, campaign, transactions, seed, shrink_attempts, solc_version, 
             raise HarnessError('this campaign has no negative control')
         tag, _, calls = passes[0]
         write_json(directory / f'{tag}-transactions.json', calls)
+        # The control only has to diverge: its reduction is discarded, so it is not worth the
+        # replays (two attempts is the minimum `replay_pair` makes).
         result, _ = replay_pair(directory, f'{tag}-negative', calls,
                                 (built['sourceCode'], built['mutantCode']), built['helpers'],
-                                setup, shrink_attempts)
+                                setup, 0)
         report['passes'][tag] = {'routes': 'AC', 'transactions': calls,
                                  'observations': result['observations'],
                                  'divergences': result['divergences']}

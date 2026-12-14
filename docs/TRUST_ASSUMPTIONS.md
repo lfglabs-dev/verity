@@ -2676,6 +2676,28 @@ started from. The mock establishes nothing about any deployed contract; its agre
 the Solidity responder is differential evidence (`check_selector_responder.py` over five
 tables, an account without code and an EOA).
 
+### Validation instrument: reply-recording call responder
+
+`recording-reply-responder-v1` (`CallResponderMocks.lean`) is the Denote twin of
+`RecordingReplyResponder.sol`, for campaigns whose contract decodes the return data of a typed
+external call (`(bool, bytes memory)` results, `BoolBytesCallSequence`). Every call to a
+configured account is answered with one raw reply of at most 256 bytes held in the account's
+storage (the first `length` bytes of eight stored words), returned or reverted with exactly as
+stored, so a campaign can answer with any well-formed or malformed return data. A recording
+answer first increments a call counter and records the calldata size, its first four words
+and the call value in the account's storage, so a wrong selector, argument order or value is
+a storage difference between the routes; a view answer (flag bit 1) is given without
+recording, so a `STATICCALL` gets it; a `STATICCALL` to a recording answer is an exceptional
+halt, as the Solidity responder's `SSTORE` is. An account listed as empty answers every call
+with empty success and touches nothing. A request is accepted only for a `CALL`, or a
+value-free `STATICCALL`, to such an account or to a configured account whose configuration is
+well formed (`replyWellFormed`: a reply length of at most 256 and an unsaturated counter), and
+never to the executing contract or a reserved precompile. `respondWithReply_staticcall_valid`
+proves that a `STATICCALL` commits only the world it started from. The mock establishes
+nothing about any deployed contract; its agreement with the Solidity responder is differential
+evidence (`check_bool_bytes_call.py`, over replies of several sizes, heads and malformations,
+reverting replies, view replies, an account without code and underfunded value calls).
+
 ### Imported `<address>.code.length` and optional-bool low-level calls
 
 `solidity_import` now admits `<addr>.code.length` on `address`-typed accounts
