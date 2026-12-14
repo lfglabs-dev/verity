@@ -1,9 +1,10 @@
-"""Value-bearing low-level calls followed by state access: source EVM, Denote and compiled model.
+"""Value-bearing calls followed by state access: source EVM, Denote and compiled model.
 
 Each case is the exact fixture of a located rejection case (`check_external_code_and_low_level_
 call_rejections.py`, `check_reentrant_callback_rejections.py`,
 `check_stateful_comparison_and_struct_map_rhs_rejections.py`): a Solidity `addr.call{value: v}(..)`
-followed by storage reads, storage writes or further value calls. Every case runs in four cells,
+or a typed `I(addr).f{value: v}(..)` (a `payable` function without return values) followed by
+storage reads, storage writes or further value calls. Every case runs in four cells,
 solc 0.8.34 and 0.8.38 (only the exact `pragma solidity 0.8.34;` line is rewritten for 0.8.38),
 each via-IR and legacy, as a stateful A/B/C campaign: solc's bytecode on Anvil (A), the imported
 model in Denote (B) and the model compiled to Yul on Anvil (C).
@@ -20,6 +21,11 @@ re-entering callee write the read slot through an added entry point. The caller 
 funded with `INITIAL_BALANCE` wei and the plans send values above the remaining balance, so a
 balance divergence shows up as a different call outcome. Storage (every touched slot, both the
 caller's and the callees'), logs, return or revert data and success are compared per transaction.
+
+The typed cases (`second-call-value`, `typed-value-call-then-state`) fail with empty data only: a
+failed call forwards the callee's return data, an account without code reverts at the code check
+and an underfunded call fails without running the callee. They therefore require both statuses
+(`both_statuses`) rather than a revert carrying data.
 
 Negative control: the witness prefix is replayed with every hook configured as an account without
 code on the model route only, and the model must diverge from the source EVM and the compiled
@@ -266,6 +272,14 @@ def reverts_with_data(caller, rows):
     return None
 
 
+def both_statuses(caller, rows):
+    """The campaign saw successful calls and reverts (a typed call's failures carry no data)."""
+    del caller
+    if {row['status'] for row in rows} != {'ok', 'revert'}:
+        return 'campaign must exercise both successful and reverting calls'
+    return None
+
+
 def both_call_outcomes(caller, rows):
     """A function that never reverts: its stored `ok ? 1 : 0` took both values."""
     words = {int(value, 16) for row in rows for owner, _, value in row['storage']
@@ -318,6 +332,23 @@ CASES = {
         'plan': plan_for(CHECKED2, reentrant_arguments),
         # The callback writes pending = 7 + 0, then the outer write leaves 5 + 0.
         'witness': all_witnesses(counter_witness(0, 5), callback_count_witness(1)),
+    },
+    'second-call-value': {
+        'source': lambda: reentrant.source(case_body(reentrant.CASES, 'second-call-value', 1)),
+        'contract': 'C', 'functions': [CHECKED2], 'hooks': reentrant_hooks,
+        'plan': plan_for(CHECKED2, reentrant_arguments), 'coverage': both_statuses,
+        # The witness's value-free call and its value call both reach the re-entering hook.
+        'witness': callback_count_witness(2),
+    },
+    'typed-value-call-then-state': {
+        'source': lambda: reentrant.source(
+            case_body(reentrant.CASES, 'typed-value-call-then-state', 1)),
+        'contract': 'C', 'functions': [CHECKED2], 'hooks': reentrant_hooks,
+        'plan': plan_for(CHECKED2, reentrant_arguments), 'coverage': both_statuses,
+        # The callback (value 7) writes pending = 7, reads it into seen, writes pending = 8; back
+        # in the outer call `seen = pending` reads 8 and the outer write leaves pending = 5 + 1.
+        'witness': all_witnesses(counter_witness(0, 6), counter_witness(1, 8),
+                                 callback_count_witness(1)),
     },
     'value-call-before-struct-mapping-write': {
         'source': lambda: Path(struct_map.FIXTURE).read_text(),

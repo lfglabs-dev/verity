@@ -159,7 +159,7 @@ BUILD_TOOL_NAMES = {
 # Names of the importer's own call-responder and oracle modules (differential instruments).
 INSTRUMENT_NAMES = {
     "checked", "static", "oracle", "v1", "ecrecover", "precompile", "recording", "call",
-    "responder", "selector", "word", "raw",
+    "responder", "selector", "word", "raw", "reply",
 }
 # Exponent markers of Solidity number literals (`1e18`, `2E3`).
 SOLIDITY_LITERAL_SYNTAX = {"E", "e"}

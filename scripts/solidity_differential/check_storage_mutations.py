@@ -1447,6 +1447,52 @@ MUTANTS.update({
         '  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")\n'
         '  let #[r] := rs | return none\n'),
 })
+MUTANTS.update({
+    'import-value-call-options-named-source-order': (
+        '            else if namedArgumentsInDeclaredOrder params written then j.setObjVal! "names" (.arr #[])\n',
+        '            else if true then j.setObjVal! "names" (.arr #[])\n'),
+    'import-value-call-options-value-dropped': (
+        '  return some (← lowerInterfaceVoidCall stripped decl (some valueNode))\n',
+        '  return some (← lowerInterfaceVoidCall stripped decl none)\n'),
+    'import-value-call-options-assignment-value-dropped': (
+        '      [target.expr, value.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])\n'
+        '  if let some (ptrBinding, sizeBinding) := dataBindings then\n',
+        '      [target.expr, .literal 0, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])\n'
+        '  if let some (ptrBinding, sizeBinding) := dataBindings then\n'),
+    'import-bool-bytes-call-value-dropped': (
+        '    (value?.map (·.expr))\n',
+        '    none\n'),
+    'import-bool-bytes-call-flag-binding': (
+        '    out := out ++ (← bindScalarLocal flagDecl (retExprs.getD 0 (.literal 0, "")).1)\n',
+        '    out := out ++ (← bindScalarLocal flagDecl (.literal 1))\n'),
+    'import-value-call-options-named-guard': (
+        '  rejectNamedCallArguments j\n'
+        '  let valueNode ← singleValueOption options\n',
+        '  let valueNode ← singleValueOption options\n'),
+    'import-value-call-options-option-guard': (
+        '  let names ← mArr (← mField options "names")\n'
+        '  let values ← mArr (← mField options "options")\n'
+        '  unless names == #[Json.str "value"] && values.size == 1 do\n'
+        '    failAt options "external call options other than a single `value` are outside this slice"\n'
+        '  let valueNode := values[0]!\n',
+        '  let values ← mArr (← mField options "options")\n'
+        '  let valueNode := values[0]!\n'),
+    'import-value-call-options-event-builtin-guard': (
+        '    let callee ← mField node "expression"\n'
+        '    unless (← mKind callee) == "Identifier" && (← refInt callee) == -8 do return false\n'
+        '    return ← isRemoteCalldataBytes (← stripParens args[0]!)\n',
+        '    return ← isRemoteCalldataBytes (← stripParens args[0]!)\n'),
+    'import-bool-bytes-call-named-guard': (
+        '  let names ← mArr (← mField j "names")\n'
+        '  unless names.isEmpty do\n'
+        '    failAt j "named arguments in typed external (scalar, bytes memory) call are outside this slice"\n',
+        ''),
+    'import-bool-bytes-call-operand-guard': (
+        '  for operand in #[receiver] ++ valueNode?.toArray ++ args do\n'
+        '    if statefulCallIn operand (← get) || assignmentIn operand || memoryWriteIn operand (← get) then\n'
+        '      failAt operand "effectful operands in a typed external (bool, bytes memory) call are outside this slice"\n',
+        ''),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1477,6 +1523,8 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
     'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
     'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
+    'import-value-call-options-': ('check_value_call_options', 192, 2449),
+    'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
 }
 
 
@@ -3157,6 +3205,77 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-value-call-options-named-guard':
+        diagnostic = 'named call arguments are outside this slice'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+interface IVault { function put(uint256 a, uint256 b, uint256 c) external payable; }
+contract C {
+ address private vault;
+ function checked(uint256 x) external {
+  IVault(vault).put{value: 1}({c: x + 1, a: x + 2, b: 3});
+ }
+}
+''')
+    elif name == 'import-value-call-options-option-guard':
+        diagnostic = 'external call options other than a single `value` are outside this slice'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+interface IVault { function put(uint256 a) external payable; }
+contract C {
+ address private vault;
+ function checked(uint256 x) external {
+  IVault(vault).put{value: 1, gas: 50000}(x);
+ }
+}
+''')
+    elif name == 'import-value-call-options-event-builtin-guard':
+        diagnostic = 'event arguments currently require total scalar expressions'
+        signature = 'checked(uint256,bytes)'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ event E(uint256 a, uint256 b);
+ uint256 private counter;
+ function bump(bytes calldata d) internal returns (uint256) {
+  counter += d.length;
+  return counter;
+ }
+ function checked(uint256 x, bytes calldata d) external {
+  emit E(bump(d), x);
+ }
+}
+''')
+    elif name == 'import-bool-bytes-call-named-guard':
+        diagnostic = 'named arguments in typed external (scalar, bytes memory) call are outside this slice'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+interface IRelay {
+ function relay(uint256 a, uint256 b) external payable returns (bool success, bytes memory returnData);
+}
+contract C {
+ address private hop;
+ function checked(uint256 x) external returns (uint256) {
+  (bool ok, bytes memory data) = IRelay(hop).relay{value: 1}({b: x + 1, a: x + 2});
+  ok;
+  return data.length;
+ }
+}
+''')
+    elif name == 'import-bool-bytes-call-operand-guard':
+        diagnostic = 'effectful operands in a typed external (bool, bytes memory) call are outside this slice'
+        signature = 'checked(address,bytes)'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+interface IRelay {
+ function relay(address target, bytes calldata callData)
+  external payable returns (bool success, bytes memory returnData);
+}
+contract C {
+ uint256 private counter;
+ function bump() internal returns (uint256) { counter += 1; return counter; }
+ function checked(address relay, bytes calldata callData) external returns (uint256) {
+  (bool ok, bytes memory data) = IRelay(relay).relay(address(uint160(bump())), callData);
+  ok;
+  return data.length;
+ }
+}
+''')
     elif name == 'import-calldata-slice-selector-arg-unordered-guard':
         diagnostic = 'effectful ABI encoding argument is unsupported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3343,7 +3462,12 @@ def mutation_campaign(output, selected=None):
                                   'import-while-prefix-exit-guard',
                                   'import-calldata-slice-selector-arg-unordered-guard',
                                   'import-root-loop-jump-predeclared-break-guard',
-                                  'import-interface-string-return-view-guard'}
+                                  'import-interface-string-return-view-guard',
+                                  'import-value-call-options-named-guard',
+                                  'import-value-call-options-option-guard',
+                                  'import-value-call-options-event-builtin-guard',
+                                  'import-bool-bytes-call-named-guard',
+                                  'import-bool-bytes-call-operand-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
