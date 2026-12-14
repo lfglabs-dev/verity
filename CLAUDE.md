@@ -19,12 +19,7 @@ Both `AGENTS.md` and `CLAUDE.md` are authoritative for all coding agents (`claud
    - External benchmark contracts (such as Morpho Midnight, Uniswap, OpenZeppelin, Pareto) belong **only** in `scripts/solidity_import_corpus/manifest.json` (to prioritize which generic Solidity constructs to implement next) or in their own downstream verification repositories (e.g., `morpho-midnight-verity`).
 4. **Required Pre-Merge Gates (Run on the Exact PR Head)**:
    ```bash
-   if [ -d /var/lib/sandboxed-node/caches ]; then
-     export PATH="/var/lib/sandboxed-node/caches/elan/bin:$PATH"
-     export TURBO_LEAN_HOME="/var/lib/sandboxed-node/caches/turbo-lean"
-   else
-     export TURBO_LEAN_HOME="${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}"
-   fi
+   export TURBO_LEAN_HOME="${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}"
    export LEAN_NUM_THREADS=$(nproc)
    turbo-lean pr-verify --base origin/main --json
    turbo-lean pr-verify --base origin/main --project-dir . --receipt .lake/turbo-receipt.json
@@ -35,95 +30,99 @@ Both `AGENTS.md` and `CLAUDE.md` are authoritative for all coding agents (`claud
    # Plus smoke + loss + programs differential campaigns & PrintAxioms check:
    python3 scripts/generate_print_axioms.py && python3 scripts/generate_print_axioms.py --check
    ```
+   (On shared multi-lane hosts, use the host's configured `LEAN_NUM_THREADS` cap instead of `$(nproc)`.)
    Never claim completion without passing evidence on the exact commit SHA.
 
 ---
 
-## 2. Turbo-Lean Season 11 (`1de15f5`) + `lean-native v0.5.0` & `tl-mcp` Productivity Protocol (Mandatory for All Lean Edits)
+## 2. TurboLean Onboarding & Lean Verification Workflow
 
-Because each agent shell tool call runs in a fresh subshell, running `lake build <TargetFile>` or `lake env repl` in an edit loop wastes 2–10 minutes per edit re-loading `.olean` imports and bloats RAM (8–16 GiB RSS per worktree).
+Because each agent shell tool call runs in a fresh subshell, running `lake build <TargetFile>` or `lake env repl` in an edit loop wastes minutes per edit reloading `.olean` imports and bloats RAM. Use `turbo-lean` and its MCP server (`turbo-lean mcp`) for Lean edit/check loops, never raw `lake build`, `lake env lean`, or `lake env repl`.
 
-**Every Lean agent MUST exclusively use `turbo-lean` (`1de15f5` / Season 11), its JSON-RPC 2.0 MCP server (`tl-mcp`), and its persistent in-memory Zygote REPL daemon (`TurboLean.ZygoteWorker` + `lean-native-core v0.5.0`), NEVER raw `lake build`, `lake env lean`, or `lake env repl` in edit loops:**
-
-### Rule 1 — Mandatory Shared CAS, Worktree Deduplication & Persistent Worker Environment
-On `sandboxed-node` hosts, always export `TURBO_LEAN_HOME=/var/lib/sandboxed-node/caches/turbo-lean` and `PATH="/var/lib/sandboxed-node/caches/elan/bin:$PATH"` (falling back to `${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}` on standard local machines) in every shell invocation so all agents and worktrees share the two-level `InterfaceCAS` and `TheoremProofCAS`, the `/dev/shm` `cone_env_hash` dependency-cone cache, the per-device shared hardlink pool (`turbo-lean worktree-dedup`), and the persistent `ZygoteWorker` + `lean-native-core` JSON-RPC worker (`0.04 ms/req`):
+### Install & Versions (Installed vs. CI)
+Install the prebuilt `turbo-lean` CLI into `~/.local/bin` (override with `TURBO_LEAN_INSTALL_DIR`; ensure `~/.local/bin` is on `PATH`):
 ```bash
-if [ -d /var/lib/sandboxed-node/caches ]; then
-  export PATH="/var/lib/sandboxed-node/caches/elan/bin:$PATH"
-  export TURBO_LEAN_HOME="/var/lib/sandboxed-node/caches/turbo-lean"
-else
-  export TURBO_LEAN_HOME="${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}"
-fi
+curl -fsSL https://raw.githubusercontent.com/Th0rgal/turbo-lean/main/install.sh | sh
 ```
+Prerequisites: `elan` with the project's `lean-toolchain`, and `git >= 2.46`.
 
-### Rule 2 — Mandatory `tl-mcp` JSON-RPC Tools (`compact_for_llm: true` for 9.6x Token Reduction), `ClockedStepBudget` & Direct C-ABI Gates
-Prefer invoking the `tl-mcp` JSON-RPC 2.0 tools with `compact_for_llm: true` (delivering a verified **9.6x token reduction / 89.6% payload compression** while preserving exact verdict equivalence via `compact_diagnostic_preserves_verdict`):
-- **`turbo_agent_step`** (`compact_for_llm: true`): Unified 3-stage verification funnel (Stage 0 hygiene & C-ABI cone filter $\to$ Stage 1 `turbo_audit_spec` vacuity check & `lean-native-core v0.5.0` certified counterexample refuter $\to$ Stage 2 warm `ZygoteWorker` kernel verification with structured `mismatch_diagnostics`, `heartbeats_used`, `proof_term_nodes`, `rss_delta_mb`, and `peak_rss_mb`).
-- **`turbo_audit_spec`** (`compact_for_llm: true`): Pre-proof vacuity, contradictory-precondition, and tightness audit (`< 15 ms` per file).
-- **`turbo_fast_check`** (`compact_for_llm: true`): `0.1 ms - 4 ms` SIMD/PTX/CPU counterexample search and hypothesis synthesis before writing tactics.
-- **`turbo_suggest_fast_tactic`** (`compact_for_llm: true`): Runs `builtin:simd-simp-distiller` and tactic accelerators to synthesize `simp only [...]` certificates (~9.1x elaboration speedup).
-- **`turbo_pr_verify`** (`compact_for_llm: true`): Incremental PR shard verification + in-kernel `collectAxioms` gate (`0 sorryAx`, `0 native_decide`, `0 trustCompiler`).
-- **`ClockedStepBudget` & Direct C-ABI Gate Rules (`libturbo_spec_cabi.a`)**: All executable decision gates, affine/loop step budgets (`ClockedStepBudget` / `turbo_spec_affine_step_budget` / `turbo_spec_loop_step_budget` / `turbo_spec_check_step_budget_le`), and routing invariants live in `TurboLean.Spec` and execute via direct unboxed `@[inline, export]` C-ABI calls with zero Rust/Python shadow-model divergence.
+- **Upstream release vs. CI pin**: `install.sh` installs the rolling `turbo-lean-bin` release, which includes `turbo-lean setup` and `turbo-lean doctor`. CI pins a specific revision (`Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba` in `.github/workflows/verify.yml`) with `TURBO_LEAN_NO_DAEMON=1`.
+- **Check your binary first**: Older or locally pinned binaries (such as `0.1.0` on some hosts) may not include `setup` or `doctor`. Run `turbo-lean --version` and `turbo-lean --help` before invoking subcommands.
 
-When invoking via CLI, use the matching `--json` commands:
+### Git Requirement (`>= 2.46`) & `TURBO_LEAN_GIT`
+`turbo-lean` runs git through a trusted wrapper that requires `git >= 2.46` for git-backed commands (`pr-verify`, `ci-verify`, `impact`, cache sync, and the clean git-pinned dependency check required by `[host_effects] trust` in `turbo-lean.toml`).
+- If the system `git` is older than `2.46`, install `git >= 2.46` **outside** the project checkout and export:
+  ```bash
+  export TURBO_LEAN_GIT=/abs/path/to/git
+  ```
+- Set `TURBO_LEAN_GIT` before running `turbo-lean setup` so the registered MCP server inherits it.
+
+### MCP Setup (`turbo-lean setup` vs. `turbo-lean mcp`)
+`turbo-lean` serves its stdio JSON-RPC 2.0 MCP server via `turbo-lean mcp` (there is no `tl-mcp` binary).
+- On upstream builds with `setup`:
+  ```bash
+  turbo-lean setup     # registers `<abs-path-to-turbo-lean> mcp` with Claude Code / Codex (prints manual steps for OpenCode)
+  turbo-lean doctor    # checks toolchain, git, bwrap, and MCP registration
+  ```
+- If `setup` is absent in your installed binary, register `turbo-lean mcp` manually (e.g., `claude mcp add -s user turbo-lean -- "$(command -v turbo-lean)" mcp`, `codex mcp add turbo-lean -- "$(command -v turbo-lean)" mcp`, or `.mcp.json` with `{"mcpServers":{"turbo-lean":{"type":"stdio","command":"<abs-path-to-turbo-lean>","args":["mcp"]}}}`).
+- Restart the agent session after registration so MCP tools (`turbo_check_decl`, `turbo_agent_step`, `turbo_fast_check`, `turbo_audit_spec`, `turbo_pr_verify`, etc.) load.
+
+### One-Declaration Checking, Evaluation & Rebuilds
+Use `turbo-lean check` (or MCP `turbo_check_decl`) during proof development:
 ```bash
-# Unified 3-stage agent verification funnel (hygiene -> audit-spec/fast-check -> Zygote kernel check):
-turbo-lean --json agent-step Path/To/File.lean --decl <lemma_name> --project-dir . --max-memory-mb 1800
-
-# Standalone spec vacuity audit or SIMD/GPU counterexample search on a candidate lemma (with := by sorry):
-turbo-lean --json audit-spec Path/To/File.lean --decl <lemma_name>
-turbo-lean --json fast-check --transpile-lean Path/To/File.lean --decl <lemma_name>
-```
-**Why this is mandatory**: Empirical telemetry shows that ~30–40% of LLM proof time is wasted attempting to prove a false or vacuous helper lemma missing an overflow (`offset + 32 <= 2^256`), alignment, or slot-disjointness precondition, or miscalculating numeric offset deltas on `type mismatch` errors. `agent-step` / `turbo_agent_step` falsifies untrue lemmas in `0.1 ms - 4 ms` and returns structured `mismatch_diagnostics` (`inferred_type`, `expected_type`, `inferred_rhs`, `expected_rhs`, `numeric_delta`) on proof errors.
-
-### Rule 3 — Incremental Declaration Checking (`check`), Deterministic Warm Evaluation (`eval`), & Segregated Accelerators
-`turbo-lean check` automatically reuses the persistent `TurboLean.ZygoteWorker` REPL daemon (`Shared_Clean` `.olean` memory across workers, global LRU RSS governor `TURBO_LEAN_MAX_TOTAL_ZYGOTE_RSS_MB`, `LEAN_STACK_SIZE_KB=262144`, `O(N)` closed-section pruning, `theorem ... where` stubbing, and safe `have`-block fission guard `canSafelyFissionHavePrologue`) alongside built-in segregated accelerators (`simd-simp-distiller`, `lean-native-fastreject`, `cut-fission`, `simd-discr-tree-pruner`, `simd-tactic-chain-optimizer` for `rw`-chain fusion, `simd-bv-decide-fastcheck`, `simd-omega-fastcheck`, `simd-ac-ring-normalizer` for `ac_rfl`, and `simd-riscv-step-cert` for `ClockedStepBudget` loop certification) gated behind `SpeculativeGate`. For `#eval` / `#check` smoke and differential drivers, use `turbo-lean eval` (`~10.9 ms` warm, `7.2 MB` RSS vs `465 MB` cold `lean`, with `Law 11b` line-number preservation):
-```bash
-# Enforce zero statement drift during proof decomposition/refactoring:
-turbo-lean --json check Path/To/File.lean --decl <theorem_name> --project-dir .
+# Check one declaration:
+turbo-lean check Path/To/File.lean --decl <theorem_name> --project-dir .
 
 # Check all uncached theorem shards in a file in parallel:
 turbo-lean --json check Path/To/Target.lean --parallel-shards --project-dir .
 
-# Deterministic warm evaluation for #eval / smoke / differential drivers (~65x less RAM than raw lean):
+# Pre-proof spec audit, counterexample search, or unified step funnel:
+turbo-lean --json audit-spec Path/To/File.lean --decl <lemma_name>
+turbo-lean --json fast-check Path/To/File.lean --decl <lemma_name>
+turbo-lean --json agent-step Path/To/File.lean --decl <lemma_name> --project-dir .
+
+# Deterministic warm evaluation for #eval / #check drivers:
 turbo-lean --json eval Path/To/SmokeDriver.lean --project-dir . --timeout-ms 30000
 ```
+Rebuild `.olean` interfaces with `turbo-lean build` only when module signatures or imports change:
+```bash
+turbo-lean --json build --seed-shards --project-dir .
+```
+Note: `scripts/lean_repl_daemon.py check --file F --decl D` is retained only as a compatibility shim that delegates to `turbo-lean check`; invoke `turbo-lean` or its MCP tools directly.
 
-### Rule 4 — Pre-PR Verification & Scoped In-Kernel Axiom Gate (`< 1 s`)
-Before opening or updating a PR, run `turbo-lean --json pr-verify --base origin/main` (or `tl-mcp` `turbo_pr_verify` with `compact_for_llm: true`, which supports `--scope <dir>` and baseline-aware hygiene regression checking `regression_items_against`, verifying all modified theorem shards against `origin/main` and running the in-kernel `collectAxioms` gate inside `ZygoteWorker` in `< 1 s`) alongside `python3 scripts/check_proof_length.py`:
+### Repo Policy & Exclusions (`turbo-lean.toml`)
+`turbo-lean.toml` at the repository root defines project exclusions and verification policy:
+- `[project] exclude`: excludes `experiments` (standalone scripts outside Lake targets), `packages/verity-solidcore` (a standalone Lean `v4.31.0` subpackage with its own `lakefile.lean` and `lean-toolchain`), and the union-axiom negative-control fixtures (`scripts/.assurance_fixtures`, `scripts/UnionAxiomsControls.lean`, `PrintAxioms.lean`).
+- `[hygiene] negative_control_modules`, `[csimp] allow`, `[axioms] allow`, `[implemented_by] allow`, `[unsafe] allow`, `[host_effects] trust` (clean git-pinned dependency modules), `[cache]`, and `[verify] protected_paths`.
+- Never widen allowlists or `[verify] protected_paths` to bypass a failing check.
+
+### Pre-PR Verification (`pr-verify`)
+Before opening or updating a PR, run `pr-verify` against `origin/main` together with `scripts/check_proof_length.py`:
 ```bash
 turbo-lean --json pr-verify --base origin/main --project-dir . --receipt .lake/turbo-receipt.json
 turbo-lean --json verify-receipt .lake/turbo-receipt.json
 python3 scripts/check_proof_length.py
 ```
-
-### Step 5 — Rebuild `.olean` interfaces ONLY when module signatures/imports change
-When you add or change a public `def`, `structure`, `inductive`, or theorem statement imported by downstream modules, run `turbo-lean build` (which wraps Lake with CAS caching and seeds theorem shards) and `turbo-lean worktree-dedup`:
-```bash
-export LEAN_NUM_THREADS=$(nproc)
-turbo-lean --json worktree-dedup --project-dir .
-turbo-lean --json build --seed-shards --project-dir .
-```
-Note: `scripts/lean_repl_daemon.py check --file F --decl D` is retained only as a compatibility shim that delegates to `turbo-lean check F --decl D --project-dir .`. Always invoke `turbo-lean` or `tl-mcp` directly.
+`pr-verify` also supports `--disallow-statement-changes` (fail closed if any theorem statement or definition signature changed relative to `--base`), `--scope <dir>`, and `--mode trusted|untrusted` (on Linux, `--mode untrusted` uses `bubblewrap` / `bwrap`). Policy tables in `turbo-lean.toml` are always read from `--base`, never from the PR head.
 
 ---
 
 ## 3. Agent Speed & Efficiency: What To Do vs. What To Avoid
 
 ### DO (Fast & Reliable)
-- **Always configure `TURBO_LEAN_HOME` (`/var/lib/sandboxed-node/caches/turbo-lean` on fleet nodes or `${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}` locally) and `/var/lib/sandboxed-node/caches/elan/bin` in `PATH`** so all subagents share the warm `InterfaceCAS` and `TheoremProofCAS`.
-- **Always run `turbo-lean fast-check --transpile-lean <File.lean> --decl <lemma_name>`** on every new helper lemma (`:= by sorry`) before writing tactics (`0.1 ms - 4 ms` via `lean-native-core`).
-- **Always use `turbo-lean check <File.lean> --decl <name> --disallow-statement-changes --json`** during proof refactoring and `--project-dir .` for interactive edits (`~18–45 ms` via the persistent Zygote REPL daemon, `~4 ms` on warm CAS hit).
-- **Always use `turbo-lean pr-verify --base origin/main --json` + `python3 scripts/check_proof_length.py`** to validate PR diffs and in-kernel `collectAxioms` before committing/pushing.
-- **Reuse local `.lake` build caches on worker nodes**: In a fresh workspace clone, run `scripts/ci_local_persistence.sh restore-lean` or copy/hardlink an existing `/var/lib/sandboxed-node/*/verity/.lake` cache before running `turbo-lean`.
+- **Set `TURBO_LEAN_HOME` (defaults to `~/.cache/turbo-lean`) and `TURBO_LEAN_GIT` (if system git < 2.46)** in shell invocations when needed so worktrees share the local cache.
+- **Run `turbo-lean fast-check <File.lean> --decl <lemma_name>`** on new helper lemmas (`:= by sorry`) to catch counterexamples before writing tactics.
+- **Use `turbo-lean check <File.lean> --decl <name> --project-dir . --json`** for incremental edit/check loops.
+- **Run `turbo-lean pr-verify --base origin/main --json` and `python3 scripts/check_proof_length.py`** to validate PR diffs and axiom hygiene before committing/pushing.
+- **Copy an existing `.lake` cache only as a private copy** (`cp -a ...`), never via symlinks or hardlinks across worktrees unless using `turbo-lean worktree-dedup`.
 - **Search existing lemmas first** (`git grep`) before proving arithmetic, bitvector, memory, or storage frame properties from scratch.
 - **Test single fixtures/mutants during development** (e.g., `python3 scripts/solidity_import_mutations.py --task <name>`) and use `--jobs auto` (or `--shard I/N --jobs auto`) for full campaigns.
 - **Check zero Lean warning regressions before pushing**: Prefix intentionally unused proof hypotheses with `_` (e.g. `_aligned`) and verify `python3 scripts/check_lean_warning_regression.py --log lake-build.log`.
 - **Keep PRs small and single-purpose**: one Solidity construct family, one proof refactoring slice, or one CI/harness instrument per PR. Stage files explicitly (`git add <paths>`), never `git add -A`.
 
 ### AVOID (Slow & Error-Prone Anti-Patterns Observed in Subagents)
-- **NEVER run raw `lake build`, `lake env lean`, or `lake env repl` in an edit loop**. Every agent is monitored for rogue `lean`/`lake`/`repl` processes not spawned by `turbo-lean`.
-- **NEVER attempt to prove a new arithmetic/word/memory helper lemma without first running `turbo-lean fast-check --transpile-lean`**.
+- **NEVER run raw `lake build`, `lake env lean`, or `lake env repl` in an edit loop**. Use `turbo-lean check` or its MCP tools.
+- **NEVER attempt to prove a new arithmetic/word/memory helper lemma without first checking it with `turbo-lean fast-check`**.
 - **NEVER poll background builds with `sleep 60` / `sleep 240` loops**. Debug tactics exclusively with `turbo-lean check <File.lean> --decl <name> --project-dir .`.
 - **NEVER run serial unsharded 293-mutant loops or two concurrent full mutation campaigns on the same host** (each mutant rebuilds `Import.lean` using ~2.7 GiB RAM; running two full suites concurrently starves CPU/RAM and hits 600s timeouts).
 - **NEVER rely on `cd` persisting across separate `Bash` tool calls** (each tool call resets `cwd` to the workspace root; always pass `--project-dir` / `-C <dir>` or chain `cd <dir> && ...` in the same command).
@@ -194,21 +193,19 @@ When writing or refactoring compiler passes, specifications (`Denote`), and proo
 ## 6. Core Commands & Reference Docs
 
 ```bash
-if [ -d /var/lib/sandboxed-node/caches ]; then
-  export PATH="/var/lib/sandboxed-node/caches/elan/bin:$PATH"
-  export TURBO_LEAN_HOME="/var/lib/sandboxed-node/caches/turbo-lean"
-else
-  export TURBO_LEAN_HOME="${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}"
-fi
+export TURBO_LEAN_HOME="${TURBO_LEAN_HOME:-$HOME/.cache/turbo-lean}"
 export LEAN_NUM_THREADS=$(nproc)
-turbo-lean --json agent-step F.lean --decl NAME --project-dir .           # Unified Stage 0-2 funnel (hygiene -> audit-spec/fast-check -> Zygote)
+turbo-lean setup                                                          # Register `turbo-lean mcp` with Claude Code / Codex (when supported)
+turbo-lean doctor                                                         # Check toolchain, git >= 2.46, bwrap, and MCP registration (when supported)
+turbo-lean --json agent-step F.lean --decl NAME --project-dir .           # Unified hygiene -> audit-spec/fast-check -> kernel check
 turbo-lean --json audit-spec F.lean --decl NAME                           # Pre-proof vacuous precondition & postcondition audit
-turbo-lean --json fast-check --transpile-lean F.lean --decl NAME          # 0.1-4ms SIMD/PTX counterexample gate
-turbo-lean --json check F.lean --decl NAME --project-dir .                # ~4-20ms Zygote REPL check (0 interface drift)
-turbo-lean --json eval F.lean --project-dir . --timeout-ms 30000          # ~10.9ms deterministic warm #eval driver (~65x less RAM)
-turbo-lean --json worktree-dedup --project-dir .                          # Multi-worktree CAS hardlink deduplication (4.26ms lease)
-turbo-lean --json accelerators --project-dir .                            # List 8 active segregated tactic & SIMD accelerators
-turbo-lean --json pr-verify --base origin/main --project-dir .            # <1s incremental PR + in-kernel collectAxioms gate
+turbo-lean --json fast-check F.lean --decl NAME                           # Counterexample search on a candidate lemma
+turbo-lean --json check F.lean --decl NAME --project-dir .                # Incremental declaration check
+turbo-lean --json eval F.lean --project-dir . --timeout-ms 30000          # Deterministic warm #eval driver
+turbo-lean --json worktree-dedup --project-dir .                          # Multi-worktree CAS hardlink deduplication
+turbo-lean --json accelerators --project-dir .                            # List configured tactic & SIMD accelerators
+turbo-lean --json pr-verify --base origin/main --project-dir .            # Incremental PR + in-kernel axiom check
+turbo-lean --json verify-receipt .lake/turbo-receipt.json                 # Verify a pr-verify cryptographic receipt
 python3 scripts/check_proof_length.py                                     # Verify all proofs <= 50 lines
 turbo-lean --json build --seed-shards --project-dir .                     # Full CAS build when interfaces change
 make check                                                                # Run local CI-equivalent validation
