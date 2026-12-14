@@ -122,6 +122,11 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "payable-dispatch-legacy-solc0834",
     "payable-dispatch-negative",
     "payable-dispatch-solc0834",
+    "payable-root",
+    "payable-root-legacy",
+    "payable-root-legacy-solc0834",
+    "payable-root-negative",
+    "payable-root-solc0834",
     "root-loop-jump",
     "root-loop-jump-legacy",
     "root-loop-jump-legacy-solc0834",
@@ -723,6 +728,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_batch_calldata_array",
             "check_struct_array_bytes_arg",
             "check_payable_dispatch",
+            "check_payable_root",
         }
         for transactions in (64, 3):
             checked = set()
@@ -1033,6 +1039,15 @@ class SolidityDifferentialTests(unittest.TestCase):
             mapped = {"put(Batch, uint256)": "put((uint256,bytes),uint256)"}
             self.assertEqual(module.driver_functions(template, mapped),
                              ["put((uint256,bytes),uint256)", "get()"])
+
+    def test_two_route_receive_is_listed_by_the_driver_but_is_no_function(self):
+        # `receive()` has no selector: solc's method identifiers omit it and the compiler takes
+        # none for it, so the driver may import it and the campaign does not count it.
+        with importable_campaign_modules():
+            module = importlib.import_module("solidity_differential.two_route_campaign")
+            template = ('solidity_import imported from "a" entry "F.sol"\n  contract C\n'
+                        "  function put(uint256)\n  function receive()\n  function get()\n")
+            self.assertEqual(module.driver_functions(template, {}), ["put(uint256)", "get()"])
 
     def test_two_route_build_still_requires_every_external_function(self):
         with importable_campaign_modules(), tempfile.TemporaryDirectory() as tmp:

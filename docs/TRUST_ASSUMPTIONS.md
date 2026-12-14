@@ -151,8 +151,10 @@ these lowerings; names alone do not identify a builtin. The stateful harness
 provides the same transaction context to each route and compares returned ABI
 bytes. Direct, local-binding, and helper variants are separately imported and
 checked for identical observations. This remains sampled differential evidence,
-not a proof of frontend correctness. Payable entry points and unsupported context
-members fail import rather than inheriting incomplete value-transfer behavior.
+not a proof of frontend correctness. Payable roots compile payable (they omit the callvalue
+check that every other external function starts with, as solc does) and are compared on all
+three routes with non-zero values, `receive()` imports as the receive entrypoint, and
+unsupported context members fail import rather than inheriting incomplete behavior.
 The campaign identity includes the actual imported Solidity fixture alongside
 the Lean driver and implementation artifacts, detecting local source edits or
 removal during replay. It does not defend against a malicious filesystem.
@@ -2610,9 +2612,8 @@ Trust boundary changes:
     return `.error` (failing closed as `.revert`, never silently returning `success = false`).
     When no fallback/receive exists, `< 4`-byte payloads, unknown selectors, and ABI decode
     failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
-- `payable` callers containing a self-delegatecall are rejected at import because imported
-  roots compile as nonpayable (`isPayable := false`) and a `payable` batch loop reuses
-  `msg.value` across every sub-call.
+- `payable` callers containing a self-delegatecall are rejected at import: a `payable` batch
+  loop reuses `msg.value` across every sub-call, which the lowering does not model.
 - External targets (`target.delegatecall(...)`) and call options (`{gas: ...}`) reject.
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
   a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
@@ -2732,7 +2733,10 @@ default call, argument words or a length other than zero with empty calldata, an
 The public `denoteFunction` derives `calldatasize` from the selector and the argument words (four
 bytes plus whole words), so the body of an entry point reached with empty calldata cannot read
 `calldatasize()` or `msg.data` consistently with the traced frame: that is outside the validated
-domain, and the fixtures of this instrument do not read them. The validation is
+domain, and the fixtures of this instrument do not read them. The importer admits payable roots
+and `receive()` but no `fallback`, so the four combinations of default entry points are
+validated on hand-written models, and the imported payable roots and `receive()` on the same route
+B by `PayableRootSequence` (`check_payable_root.py`). The validation is
 `PayableDispatchSequence` (four contracts: neither default entry point, `fallback` only,
 `receive` only, and both with a `fallback` that is not payable), whose hand-written models run
 A/B/C against solc and the Verity-compiled model (`check_payable_dispatch.py`, with an

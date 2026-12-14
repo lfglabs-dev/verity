@@ -128,8 +128,8 @@ contract SelfDelegateAndRawSlotEip712Fixture {
         counter += executed;
     }
 
-    // Fail-closed control: payable self-delegatecall reuses msg.value across sub-calls and
-    // imported roots compile as nonpayable.
+    // Fail-closed control: payable self-delegatecall reuses msg.value across sub-calls, which
+    // the lowering does not model (every sub-call would see the same payment).
     function payableMulticallRejected(bytes[] calldata data) external payable returns (uint256 executed) {
         for (uint256 i = 0; i < data.length; i++) {
             (bool success, bytes memory result) = address(this).delegatecall(data[i]);

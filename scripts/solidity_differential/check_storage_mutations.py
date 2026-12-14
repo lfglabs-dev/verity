@@ -1593,6 +1593,33 @@ MUTANTS.update({
         'if emptyCalldata then receives.head?.orElse fun _ => fallbacks.head?\n',
         'if emptyCalldata then receives.head?\n'),
 })
+MUTANTS.update({
+    # I-2: an imported root's `isPayable` is solc's `stateMutability == "payable"`. The mutant is main's
+    # silent bug: every payable root but `receive` compiles nonpayable. (`receive` stays payable: the
+    # Verity compiler refuses a nonpayable `receive`, which would be a tool failure and no detection.)
+    'import-payable-root-flag-dropped': (
+        '          returns := returns.toList, isView, isPayable, body := body.toList,\n',
+        '          returns := returns.toList, isView, isPayable := functionName == "receive",\n'
+        '          body := body.toList,\n'),
+    'import-payable-root-flag-widened': (
+        '      let isPayable := optStr fn "stateMutability" == some "payable"\n',
+        '      let isPayable := optStr fn "stateMutability" != some "view" &&\n'
+        '        optStr fn "stateMutability" != some "pure"\n'),
+    # `receive()` is the model function named `receive`; one named `fallback` answers every call
+    # that selects no function.
+    'import-payable-root-receive-as-fallback': (
+        '        { name := functionName, params := modelParams.toList, returnType := none,\n'
+        '          returns := returns.toList, isView, isPayable, body := body.toList,\n',
+        '        { name := (if functionName == "receive" then "fallback" else functionName),\n'
+        '          params := modelParams.toList, returnType := none,\n'
+        '          returns := returns.toList, isView, isPayable, body := body.toList,\n'),
+    # A payable self-delegatecall caller stays rejected.
+    'import-payable-root-self-delegatecall-guard': (
+        '      if optStr fn "stateMutability" == some "payable" &&\n'
+        '          body.toList.any stmtContainsClosedSelfDelegateCall then\n'
+        '        (failAt fn "payable self-delegatecall is outside this slice").run\' env\n',
+        ''),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1628,6 +1655,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
+    'import-payable-root-': ('check_payable_root', 260, 2449),
 }
 
 
@@ -3280,6 +3308,24 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-payable-root-self-delegatecall-guard':
+        diagnostic = 'payable self-delegatecall is outside this slice'
+        signature = 'checked(bytes[])'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(bytes[] calldata data) external payable returns (uint256 executed) {
+  for (uint256 i = 0; i < data.length; i++) {
+   (bool success, bytes memory result) = address(this).delegatecall(data[i]);
+   if (!success) {
+    assembly {
+     revert(add(result, 0x20), mload(result))
+    }
+   }
+   executed += 1;
+  }
+ }
+}
+''')
     elif name == 'import-root-loop-jump-predeclared-break-guard':
         diagnostic = 'a for loop over a pre-declared counter must not break'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3727,7 +3773,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-bytes-arg-storage-sibling-guard',
                                   'import-struct-array-bytes-arg-copy-guard',
                                   'import-struct-array-bytes-arg-memory-write-guard',
-                                  'import-struct-array-bytes-arg-string-guard'}
+                                  'import-struct-array-bytes-arg-string-guard',
+                                  'import-payable-root-self-delegatecall-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
