@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Verify the Mathlib/EvmYul-free `packages/verity-core` package surface (#3131).
 
-Ensures downstream consumers importing `Verity.Core`, `Verity.Macro`, or
-`Compiler.SolidityImport.Import` via `packages/verity-core` do not pull in
-`evmyul`, `mathlib`, or any other external Lake dependency, while root `verity`
-retains its full proof dependencies.
+Ensures downstream consumers importing `Verity.Core`, `Verity.Macro`,
+`Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` via
+`packages/verity-core` do not pull in `evmyul`, `mathlib`, or any other
+external Lake dependency, that every declared glob and its transitive import
+closure is dependency-free and locally closed, and that root `verity` retains
+its full proof dependencies.
 """
 
 from __future__ import annotations
@@ -24,8 +26,10 @@ REQUIRED_CORE_ROOTS = (
     "Compiler.CompilationModel",
     "Compiler.SolidityImport.Import",
 )
+REQUIRED_DEFAULT_LIBS = ("Verity", "Compiler")
 
 _REQUIRE_RE = re.compile(r"^\s*require\b", re.M)
+_DEFAULT_LIB_RE = re.compile(r"@\[default_target\]\s*lean_lib\s+«([^»]+)»", re.S)
 _ONE_GLOB_RE = re.compile(r"\.one\s+`([A-Za-z0-9_.']+)")
 _AND_SUBMODULES_GLOB_RE = re.compile(r"\.andSubmodules\s+`([A-Za-z0-9_.']+)")
 _SUBMODULES_GLOB_RE = re.compile(r"\.submodules\s+`([A-Za-z0-9_.']+)")
@@ -107,6 +111,31 @@ def find_external_import_chains(
     return violations
 
 
+def find_uncovered_local_imports(root: Path, glob_modules: list[str]) -> list[tuple[str, str]]:
+    """Return `(importer, imported)` pairs where a local repo module in the transitive closure is missing from `glob_modules`."""
+    declared = set(glob_modules)
+    visited: set[str] = set()
+    queue: deque[str] = deque(glob_modules)
+    missing: list[tuple[str, str]] = []
+
+    while queue:
+        mod = queue.popleft()
+        if mod in visited:
+            continue
+        visited.add(mod)
+        path = _module_to_file(root, mod)
+        if not path.is_file():
+            continue
+        for imp, _line_no in extract_lean_header_imports_with_lines(path.read_text(encoding="utf-8")):
+            if _module_to_file(root, imp).is_file():
+                if imp not in declared:
+                    missing.append((mod, imp))
+                if imp not in visited:
+                    queue.append(imp)
+
+    return missing
+
+
 def collect_verity_core_failures(root: Path = ROOT) -> list[str]:
     failures: list[str] = []
     pkg_dir = root / "packages" / "verity-core"
@@ -130,15 +159,22 @@ def collect_verity_core_failures(root: Path = ROOT) -> list[str]:
             f"packages/verity-core/lean-toolchain ({core_tc!r}) != root lean-toolchain ({root_tc!r})"
         )
 
-    # 2. Zero external Lake dependencies
+    # 2. Zero external Lake dependencies + meaningful default targets + `-O0` on Compiler
     raw_lakefile = lakefile.read_text(encoding="utf-8")
+    stripped_lakefile = strip_lean_comments(raw_lakefile)
     lakefile_text = scrub_lean_code(raw_lakefile)
     if _REQUIRE_RE.search(lakefile_text):
         failures.append("packages/verity-core/lakefile.lean must not contain `require` directives")
-    if 'moreLeancArgs := #["-O0"]' not in strip_lean_comments(raw_lakefile):
+    if 'moreLeancArgs := #["-O0"]' not in stripped_lakefile:
         failures.append(
             "packages/verity-core/lakefile.lean must preserve `moreLeancArgs := #[\"-O0\"]` on Compiler"
         )
+    default_libs = set(_DEFAULT_LIB_RE.findall(stripped_lakefile))
+    for req_lib in REQUIRED_DEFAULT_LIBS:
+        if req_lib not in default_libs:
+            failures.append(
+                f"packages/verity-core/lakefile.lean must mark `lean_lib «{req_lib}»` as @[default_target]"
+            )
 
     manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
     if manifest_data.get("packages") != []:
@@ -155,23 +191,42 @@ def collect_verity_core_failures(root: Path = ROOT) -> list[str]:
                 f"packages/verity-core/lakefile.lean must expose required entrypoint `{req_mod}`"
             )
 
-    # 4. Transitive import closure of required entrypoints must have zero Mathlib/EvmYul/external imports
-    ext_violations = find_external_import_chains(root, list(REQUIRED_CORE_ROOTS))
+    # 4. ALL declared globs and their full transitive closure must have zero external imports
+    ext_violations = find_external_import_chains(root, glob_modules)
     for ext_mod, chain in ext_violations:
         failures.append(
-            f"packages/verity-core entrypoint transitively imports external module `{ext_mod}` via {' -> '.join(chain)}"
+            f"packages/verity-core declared glob transitively imports external module `{ext_mod}` via {' -> '.join(chain)}"
         )
 
-    # 5. sourceDigest importerSourceRoot supports `.lake/packages/verity-core`
+    # 5. Declared globs must be locally closed (no missing local .olean dependency)
+    for importer, imported in find_uncovered_local_imports(root, glob_modules):
+        failures.append(
+            f"packages/verity-core module `{importer}` imports local module `{imported}` which is not covered by its declared globs"
+        )
+
+    # 6. Import.lean delegates source-root and package-root resolution to SourceDigest,
+    #    and SourceDigestTest exercises active source-root resolution behaviorally.
     import_lean = root / "Compiler" / "SolidityImport" / "Import.lean"
-    if import_lean.is_file():
-        import_text = import_lean.read_text(encoding="utf-8")
-        if '".lake/packages/verity-core"' not in import_text:
+    source_digest = root / "Compiler" / "SolidityImport" / "SourceDigest.lean"
+    source_digest_test = root / "Compiler" / "SolidityImport" / "SourceDigestTest.lean"
+    if import_lean.is_file() and source_digest.is_file() and source_digest_test.is_file():
+        import_text = strip_lean_comments(import_lean.read_text(encoding="utf-8"))
+        digest_text = strip_lean_comments(source_digest.read_text(encoding="utf-8"))
+        test_text = strip_lean_comments(source_digest_test.read_text(encoding="utf-8"))
+        if "resolveImporterSourceRoot" not in import_text or "def resolveImporterSourceRoot" not in digest_text:
             failures.append(
-                "Compiler/SolidityImport/Import.lean importerSourceRoot must support `.lake/packages/verity-core`"
+                "Compiler/SolidityImport/Import.lean must delegate importerSourceRoot to SourceDigest.resolveImporterSourceRoot"
+            )
+        if "findPackageRoot" not in import_text or "def findPackageRoot" not in digest_text:
+            failures.append(
+                "Compiler/SolidityImport/Import.lean must delegate packageRoot to SourceDigest.findPackageRoot"
+            )
+        if "checkSourceRootResolution" not in test_text:
+            failures.append(
+                "Compiler/SolidityImport/SourceDigestTest.lean must run checkSourceRootResolution behavioral tests"
             )
 
-    # 6. Root package still retains full proof dependencies (`evmyul`, `mathlib`)
+    # 7. Root package still retains full proof dependencies (`evmyul`, `mathlib`)
     root_pkgs = {
         p.get("name")
         for p in json.loads(root_manifest.read_text(encoding="utf-8")).get("packages", [])

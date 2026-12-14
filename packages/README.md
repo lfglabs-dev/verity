@@ -2,7 +2,7 @@
 
 This repository exposes five Lake packages:
 
-- `packages/verity-core`: Mathlib- and `evmyul`-free consumer package exposing `Verity.Core`, `Verity.EVM`, `Verity.Stdlib`, `Verity.Macro`, `Compiler.CompilationModel`, and `Compiler.SolidityImport.Import` (zero external dependencies; downstream projects can depend on it via `subDir = "packages/verity-core"` without cloning `mathlib4`).
+- `packages/verity-core`: Mathlib- and `evmyul`-free consumer package exposing `Verity.Core`, `Verity.EVM.*` (`Uint256`, `Int256`), `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, and `Compiler.SolidityImport.Import` (zero external dependencies; downstream projects can depend on it via `subDir = "packages/verity-core"` without cloning `mathlib4`).
 - `packages/verity-edsl`: Verity EDSL, macro system, semantics, and proof helpers (with `evmyul` / `mathlib`).
 - `packages/verity-compiler`: compiler pipeline and CLI (`verity-compiler`) depending on `verity-edsl`.
 - `packages/verity-examples`: contracts/examples and differential tooling depending on both.

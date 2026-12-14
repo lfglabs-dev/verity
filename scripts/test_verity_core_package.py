@@ -16,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from check_verity_core_package import (
     collect_verity_core_failures,
     find_external_import_chains,
+    find_uncovered_local_imports,
 )
 
 
@@ -37,7 +38,16 @@ class VerityCorePackageTests(unittest.TestCase):
             self.assertEqual(ext_mod, "Mathlib.Data.Nat.Basic")
             self.assertEqual(chain, ["Verity.Core", "Verity.Core.Helper", "Mathlib.Data.Nat.Basic"])
 
-    def test_rejects_require_and_non_empty_manifest(self) -> None:
+    def test_rejects_uncovered_local_import_in_declared_globs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Verity" / "Core").mkdir(parents=True)
+            (root / "Verity" / "Core.lean").write_text("import Verity.Core.Address\n", encoding="utf-8")
+            (root / "Verity" / "Core" / "Address.lean").write_text("def x : Nat := 1\n", encoding="utf-8")
+            missing = find_uncovered_local_imports(root, ["Verity.Core"])
+            self.assertEqual(missing, [("Verity.Core", "Verity.Core.Address")])
+
+    def test_rejects_require_missing_default_target_and_non_empty_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pkg = root / "packages" / "verity-core"
@@ -59,6 +69,7 @@ class VerityCorePackageTests(unittest.TestCase):
             failures = collect_verity_core_failures(root)
             self.assertTrue(any("must not contain `require`" in f for f in failures), failures)
             self.assertTrue(any("must have empty packages list" in f for f in failures), failures)
+            self.assertTrue(any("@[default_target]" in f for f in failures), failures)
 
 
 if __name__ == "__main__":
