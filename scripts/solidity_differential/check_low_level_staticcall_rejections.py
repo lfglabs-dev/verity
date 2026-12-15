@@ -122,6 +122,21 @@ CASES = [
      'if (h != bytes32(0)) { (s, r) = address(this).delegatecall(p); } '
      'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
      ('mload(add(r, 0x20))', 'call-return-data', 'YulFunctionCall', {})),
+    # The declaration form's packed buffer takes the word-load barrier too: a load at `add(r, 0x20)`
+    # over a self-delegatecall declaration bound in a plain `bytes memory` local rejects.
+    ('declaration-delegatecall-yul-mload',
+     'bytes memory p = abi.encodeWithSelector(C.g.selector); '
+     '(bool s, bytes memory r) = address(this).delegatecall(p); '
+     'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
+     ('mload(add(r, 0x20))', 'call-return-data', 'YulFunctionCall', {})),
+    # A local that starts with `abi.encode(...)` and is then rebound by a self-delegatecall
+    # assignment: the rebind marks the pointer unpadded, so the same load rejects.
+    ('assignment-initialized-delegatecall-yul-mload',
+     'bytes memory r = abi.encode(uint256(1)); '
+     'bytes memory p = abi.encodeWithSelector(C.g.selector); '
+     'bool s; (s, r) = address(this).delegatecall(p); '
+     'bytes32 w; assembly { w := mload(add(r, 0x20)) } ok = s && w != bytes32(0);',
+     ('mload(add(r, 0x20))', 'call-return-data', 'YulFunctionCall', {})),
     # Declaration/assignment exclusivity also holds for the self-delegatecall declaration.
     ('assignment-delegatecall-declaration-reassigned',
      'bytes memory p = abi.encodeWithSelector(C.g.selector); '

@@ -19186,6 +19186,11 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
         modify fun e =>
           { e with byteBuffers := e.byteBuffers.insert dId retained,
                    unheaderedByteDataBindings := e.unheaderedByteDataBindings.push retPtr,
+                   -- A word load over this packed buffer reads the heap word solc's zero-slot
+                   -- pointer would read, so it takes the unpadded word-load barrier too.
+                   unpaddedByteDataBindings :=
+                     if e.unpaddedByteDataBindings.contains retPtr then e.unpaddedByteDataBindings
+                     else e.unpaddedByteDataBindings.push retPtr,
                    nonLiteralByteLocals := if e.nonLiteralByteLocals.contains dId then
                      e.nonLiteralByteLocals else e.nonLiteralByteLocals.push dId,
                    yulNames := e.yulNames.erase dName,
