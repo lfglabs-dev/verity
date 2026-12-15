@@ -200,8 +200,11 @@ The source digest hashes every module in the import closure of
 `Compiler/SolidityImport/Import.lean` (including the `Verity.Core.Model.Denote`
 semantics) and every non-test file under `Compiler/SolidityImport/`
 (`docs/SOLIDITY_IMPORT.md` gives the exact set), from
-the package that contains them: the Verity tree itself, or
-`.lake/packages/verity` when a downstream package elaborates the import. The
+the active package that contains them: the Verity tree itself, or
+the active downstream Lake dependency (`verity` or `verity-core`, resolved via
+`lake-manifest.json` — honoring `packagesDir`, git `subDir`, and `path`
+dependencies — and cross-checked against the active `Import.olean` search path,
+failing closed on missing, ambiguous, or mismatched source roots). The
 pinned solc binary stays in the elaborating package's
 `.lake/solidity-import/solc-<version>` for the explicitly selected release.
 

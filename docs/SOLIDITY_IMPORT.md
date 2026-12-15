@@ -42,6 +42,40 @@ warns on `stderr` if local `Compiler/SolidityImport` or
 `Compiler/CompilationModel` sources differ from the commit that built the
 binary.
 
+### External consumer projects (without cloning `mathlib4`)
+
+To use `solidity_import` (`import Compiler.SolidityImport.Import`) from a
+separate Lean repository without cloning `evmyul` or `mathlib4`, set your
+project's `lean-toolchain` to match `packages/verity-core/lean-toolchain`
+(`leanprover/lean4:v4.36.0`) and require the Mathlib-free `packages/verity-core`
+subpackage in your project's `lakefile.toml`:
+
+```toml
+[[require]]
+name = "verity-core"
+git = "https://github.com/lfglabs-dev/verity.git"
+rev = "<pinned-verity-sha>"
+subDir = "packages/verity-core"
+```
+
+Materialize the dependency with `lake update`, then install the checksum-pinned
+`solc` into your consumer project's `.lake/solidity-import/`:
+
+```sh
+lake update
+python3 .lake/packages/verity-core/scripts/setup_solc_import.py \
+  --version 0.8.34 --output .lake/solidity-import/solc-0.8.34
+```
+
+`solidity_import` resolves both `lakefile.lean` and `lakefile.toml` package
+roots and locates the active Verity source tree via `lake-manifest.json`
+(honoring `packagesDir`, git `subDir`, and `path` dependencies) cross-checked
+against the active `Import.olean` search path, failing closed on missing,
+ambiguous, or shadowing source roots. Imported models produce the same
+`sourceDigest` as inside the root `verity` repository. If your proofs also
+import `Mathlib`- or `EvmYul`-backed modules, depend on the root `verity`
+package instead.
+
 ### Local Turbo Lean checks
 
 When a trusted local `pr-verify` run includes the Solidity import fixtures,
@@ -631,6 +665,7 @@ closure. The `solidityImporterSources` input in Verity's `lakefile.lean` covers
 the other directory files for the smoke imports; a downstream package does the
 same with
 `input_dir verityImporter where path := ".lake/packages/verity/Compiler/SolidityImport"`
+(or `".lake/packages/verity-core/Compiler/SolidityImport"` when depending on `packages/verity-core`)
 (`filter := .extension "lean"`) in its library's `needs`. The statement
 denotation retains exact panic bytes; legacy scalar accessors erase failure
 bytes. Gas, public ABI decoding and bytecode equivalence remain outside the

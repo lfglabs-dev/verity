@@ -40,6 +40,9 @@ LAKE_MANIFEST = ROOT / "lake-manifest.json"
 ROOT_TOOLCHAIN = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
 
 
+EVMYUL_FREE_PACKAGES = frozenset({"verity-core"})
+
+
 def _package_uses_root_toolchain(manifest_path: Path) -> bool:
     """Return False for standalone subpackages pinned to a different Lean toolchain."""
     pkg_toolchain = manifest_path.parent / "lean-toolchain"
@@ -52,6 +55,12 @@ PACKAGE_MANIFESTS = [
     manifest
     for manifest in sorted((ROOT / "packages").glob("*/lake-manifest.json"))
     if _package_uses_root_toolchain(manifest)
+    and manifest.parent.name not in EVMYUL_FREE_PACKAGES
+]
+EVMYUL_FREE_MANIFESTS = [
+    manifest
+    for manifest in sorted((ROOT / "packages").glob("*/lake-manifest.json"))
+    if manifest.parent.name in EVMYUL_FREE_PACKAGES
 ]
 LAKE_MANIFESTS = [LAKE_MANIFEST, *PACKAGE_MANIFESTS]
 DEFAULT_OUTPUT = ROOT / "artifacts" / "evmyullean_fork_audit.json"
@@ -647,6 +656,18 @@ def _cross_check_manifest_pin() -> None:
             raise RuntimeError(
                 f"{label} points evmyul at {pkg.get('url')} "
                 f"but audit records fork_url={expected_url}"
+            )
+    for manifest_path in EVMYUL_FREE_MANIFESTS:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        pkgs = [
+            p.get("name", "")
+            for p in manifest.get("packages", [])
+            if isinstance(p, dict)
+        ]
+        if "evmyul" in pkgs or "mathlib" in pkgs:
+            label = str(manifest_path.relative_to(ROOT))
+            raise RuntimeError(
+                f"{label} is an evmyul/mathlib-free package but lists {pkgs}"
             )
 
 

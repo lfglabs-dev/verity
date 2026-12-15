@@ -102,6 +102,23 @@ class ForkAuditValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "inputRev"):
                     audit._cross_check_manifest_pin()
 
+    def test_cross_check_manifest_pin_rejects_evmyul_in_evmyul_free_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            core_manifest = root / "packages" / "verity-core" / "lake-manifest.json"
+            core_manifest.parent.mkdir(parents=True)
+            expected_url = audit.FORK_AUDIT["fork_url"] + ".git"
+            expected_rev = audit.FORK_AUDIT["pinned_commit"]
+            core_manifest.write_text(
+                json.dumps(_manifest(expected_url, expected_rev, expected_rev)),
+                encoding="utf-8",
+            )
+            with patch.object(audit, "ROOT", root), \
+                 patch.object(audit, "LAKE_MANIFESTS", []), \
+                 patch.object(audit, "EVMYUL_FREE_MANIFESTS", [core_manifest]):
+                with self.assertRaisesRegex(RuntimeError, "evmyul/mathlib-free package"):
+                    audit._cross_check_manifest_pin()
+
 
 if __name__ == "__main__":
     unittest.main()

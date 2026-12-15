@@ -226,6 +226,8 @@ IMPORTER_JSON_KEYS = {
     "importable", "importerSources", "importerVersion", "member", "modelParam", "nonce",
     "panicPayloadObserved", "parameter", "params", "projections", "shortcuts", "solcInput",
     "solcVersion", "target", "topics", "touched", "words", "libs", "script", "lakefile",
+    # Lake `lake-manifest.json` schema keys and dependency types (`SourceDigest.lean`).
+    "dir", "git", "packages", "packagesDir", "path", "subDir",
     # Differential driver and sequence-runner input (`args`, `observe`, account setup, mocks).
     "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",

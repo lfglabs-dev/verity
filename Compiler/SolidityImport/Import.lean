@@ -33930,24 +33930,18 @@ private def verifyCompiler (release : SolcRelease) (compiler : System.FilePath) 
   | .ok sha256 => return sha256
   | .error e => throwError "cannot compute the SHA-256 of {compiler}: {e}"
 
-/-- Verity itself stores the importer next to its lakefile. A downstream package
-stores that checkout at `.lake/packages/verity`. The digest must hash those
-sources in either layout. -/
+/-- Resolve the active importer source root from `pkgRoot`, `lake-manifest.json`,
+and the active `Import.olean` search path (`SourceDigest.resolveImporterSourceRoot`).
+Fails closed on missing, ambiguous, or shadowing source trees. -/
 private def importerSourceRoot (pkgRoot : System.FilePath) : MetaM System.FilePath := do
-  if ← (pkgRoot / "Compiler/SolidityImport/Import.lean").pathExists then
-    return pkgRoot
-  let dep := pkgRoot / ".lake/packages/verity"
-  if ← (dep / "Compiler/SolidityImport/Import.lean").pathExists then
-    return dep
-  -- Also resolve path-based `require verity from "..."` dependencies via `findOLean`.
-  if let some olean ← (try some <$> Lean.findOLean `Compiler.SolidityImport.Import catch _ => pure none) then
-    let mut cur := olean
-    for _ in List.range 10 do
-      if let some p := cur.parent then
-        cur := p
-        if ← (cur / "Compiler/SolidityImport/Import.lean").pathExists then
-          return cur
-  throwError "importer source missing: {pkgRoot / "Compiler/SolidityImport/Import.lean"}"
+  let activeOlean? ←
+    try
+      pure (some (← Lean.findOLean importerRootModule))
+    catch _ =>
+      pure none
+  match ← resolveImporterSourceRoot pkgRoot activeOlean? with
+  | .ok root => return root
+  | .error e => throwError "{e}"
 
 private def FnRec.toImported (f : FnRec) : ImportedFunction :=
   { contract := f.contract, name := f.name, declId := f.declId, paramTypes := f.paramTypes.toList }
@@ -35131,14 +35125,12 @@ private unsafe def evalReportUnsafe (n : Name) : TermElabM ImportReport :=
 @[implemented_by evalReportUnsafe]
 private opaque evalReport (n : Name) : TermElabM ImportReport
 
-/-- The directory holding the importing package's `lakefile.lean`. -/
+/-- The directory holding the importing package's `lakefile.lean` or `lakefile.toml`. -/
 private def packageRoot : CommandElabM System.FilePath := do
-  let mut pkg := (← IO.FS.realPath (← getFileName)).parent.getD "."
-  while !(← (pkg / "lakefile.lean").pathExists) do
-    let some parent := pkg.parent | throwError "package root not found"
-    if parent == pkg then throwError "package root not found"
-    pkg := parent
-  return pkg
+  let startDir := (← IO.FS.realPath (← getFileName)).parent.getD "."
+  match ← findPackageRoot startDir with
+  | .ok pkg => return pkg
+  | .error e => throwError "{e}"
 
 /-! ## Typed accessors
 
