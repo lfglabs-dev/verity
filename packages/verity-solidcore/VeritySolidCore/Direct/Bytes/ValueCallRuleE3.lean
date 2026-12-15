@@ -112,36 +112,13 @@ private theorem reqImage_emptyValueCall {ctx : Context} {ow : OpenWorld}
     Nat.mod_eq_of_lt ht
   simp [ReqImage, kindImage, lowLevelKindToCallKind, buildCallRequest, wordToAddress, hmod, bytesToByteArray]
 
-/-- A world that keeps the caller's storage words and every account's code is still related: the
-balance a value-carrying call debits is not part of `WorldRel`. -/
-private theorem worldRel_of_eq_storage_code_balance {self : Nat} {w w' : Verity.ContractState}
-    {ow : OpenWorld} (hwr : WorldRel self w ow)
-    (hs : w'.storageWords = w.storageWords)
-    (hc : ∀ a, (w'.accountWorld a).code = (w.accountWorld a).code) :
-    WorldRel self w' ow := by
-  obtain ⟨hself, hcode⟩ := hwr
-  exact ⟨fun s hs256 => by rw [hs]; exact hself s hs256,
-         fun a ha160 => by rw [hc a]; exact hcode a ha160⟩
-
 private theorem worldRel_paid {self : Nat} {w : Verity.ContractState} {ow : OpenWorld}
     (target val : Nat) (h : WorldRel self w ow) :
     WorldRel self (if (target % 2 ^ 160 == w.thisAddress.val) = true then w
-      else
-        let debit := Verity.Core.Uint256.ofNat val
-        let account := w.accountWorld w.thisAddress
-        { w with
-          selfBalance := w.selfBalance - debit
-          accountWorld := Verity.Core.AccountWorld.write w.accountWorld w.thisAddress
-            { account with
-              balance := if account.balance.val < val then 0 else account.balance - debit } }) ow := by
+      else { w with selfBalance := w.selfBalance - Verity.Core.Uint256.ofNat val }) ow := by
   split
   · exact h
-  · refine worldRel_of_eq_storage_code_balance h rfl ?_
-    intro a
-    by_cases same : a = w.thisAddress
-    · subst same
-      simp [Verity.Core.AccountWorld.write]
-    · simp [Verity.Core.AccountWorld.write, same]
+  · exact worldRel_of_eq_storage_code h rfl rfl
 
 private theorem envFixed_of_eq_fields {d0 d1 d2 : DenoteState} (hEnv : EnvFixed d0 d1)
     (hs : d2.world.sender = d1.world.sender) (hth : d2.world.thisAddress = d1.world.thisAddress)
@@ -209,14 +186,7 @@ private theorem model_emptyValueCall_lowBal {X : DCtx} {A : Adv} {gas : Nat} {an
 
 private theorem paid_fields_eq (w : Verity.ContractState) (targetW valW : Nat) :
     let paid := if (targetW % 2 ^ 160 == w.thisAddress.val) = true then w
-      else
-        let debit := Verity.Core.Uint256.ofNat valW
-        let account := w.accountWorld w.thisAddress
-        { w with
-          selfBalance := w.selfBalance - debit
-          accountWorld := Verity.Core.AccountWorld.write w.accountWorld w.thisAddress
-            { account with
-              balance := if account.balance.val < valW then 0 else account.balance - debit } }
+      else { w with selfBalance := w.selfBalance - Verity.Core.Uint256.ofNat valW }
     paid.events = w.events ∧ paid.sender = w.sender ∧ paid.thisAddress = w.thisAddress ∧
     paid.txOrigin = w.txOrigin ∧ paid.chainId = w.chainId ∧ paid.msgValue = w.msgValue ∧
     paid.blockTimestamp = w.blockTimestamp ∧ paid.blockNumber = w.blockNumber ∧
@@ -234,14 +204,7 @@ private theorem model_emptyValueCall_okBal_step {X : DCtx} {A : Adv} {gas : Nat}
     (hbal : ¬ d1.world.selfBalance.val < valW)
     (paid : Verity.ContractState)
     (hpaid : paid = if (targetW % 2 ^ 160 == d1.world.thisAddress.val) = true then d1.world
-      else
-        let debit := Verity.Core.Uint256.ofNat valW
-        let account := d1.world.accountWorld d1.world.thisAddress
-        { d1.world with
-          selfBalance := d1.world.selfBalance - debit
-          accountWorld := Verity.Core.AccountWorld.write d1.world.accountWorld d1.world.thisAddress
-            { account with
-              balance := if account.balance.val < valW then 0 else account.balance - debit } })
+      else { d1.world with selfBalance := d1.world.selfBalance - Verity.Core.Uint256.ofNat valW })
     (req : ByteExternalCall.Request)
     (hreq : req = ByteExternalCall.Request.mk .call d1.world.thisAddress.val (targetW % 2 ^ 160) valW [] gas)
     (hAcc : A.accepts req paid = true)
@@ -287,14 +250,7 @@ private theorem model_emptyValueCall_okBal {X : DCtx} {A : Adv} {gas : Nat} {ans
       d2.world.events = d1.world.events ∧ d2.errors = d1.errors := by
   intro a
   set paid := if (targetW % 2 ^ 160 == d1.world.thisAddress.val) = true then d1.world
-    else
-      let debit := Verity.Core.Uint256.ofNat valW
-      let account := d1.world.accountWorld d1.world.thisAddress
-      { d1.world with
-        selfBalance := d1.world.selfBalance - debit
-        accountWorld := Verity.Core.AccountWorld.write d1.world.accountWorld d1.world.thisAddress
-          { account with
-            balance := if account.balance.val < valW then 0 else account.balance - debit } }
+    else { d1.world with selfBalance := d1.world.selfBalance - Verity.Core.Uint256.ofNat valW }
   set req : ByteExternalCall.Request := ByteExternalCall.Request.mk .call d1.world.thisAddress.val (targetW % 2 ^ 160) valW [] gas
   obtain ⟨hAcc, hSucc, _, hOk, hFail⟩ := hCorr paid ow req _ (worldRel_paid targetW valW hwr) hReq
   set obs := ByteExternalCall.execute A req paid
