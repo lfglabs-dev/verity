@@ -204,6 +204,7 @@ structure BytesStructEnv where
   /-- Outlined `isInternal := true` helpers emitted from closed `YulFunctionDefinition`s inside
       terminal inline-assembly roots (`lowerTerminalAssemblyRoot?`). -/
   outlinedYulHelpers : Array FunctionSpec := #[]
+  terminalAssemblyRoot : Bool := false
   suppressHeaderedBytes : Bool := false
   /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime
       length (or at `data` when empty) does not match solc's word-padded layout, such as

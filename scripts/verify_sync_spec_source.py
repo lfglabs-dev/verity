@@ -1133,7 +1133,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = '778ac45754faf92d1e5d1a73fa573a317cb3231b'
+TURBO_LEAN_REV = 'e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
@@ -1142,21 +1142,22 @@ _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared
 _prebuild['run'] = (
     'set +e\n'
     'audit_args=()\n'
-    'if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then\n'
+    'if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then\n'
     '  audit_args=(--audit)\n'
     'fi\n'
+    'smoke_targets=()\n'
+    'if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then\n'
+    '  smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\n'
+    'elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then\n'
+    '  if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then\n'
+    '    smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\n'
+    '  fi\n'
+    'fi\n'
     'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
-    '  build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \\\n'
-    '  SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \\\n'
-    '  audit-controls importer-digest-test \\\n'
+    '  build "${audit_args[@]}" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport \\\n'
+    '  audit-controls importer-digest-test "${smoke_targets[@]}" \\\n'
     '  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\n'
     'build_status=${PIPESTATUS[0]}\n'
-    'if [ "${build_status}" -eq 0 ]; then\n'
-    '  TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" \\\n'
-    '    --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\\n'
-    '    build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log\n'
-    '  build_status=${PIPESTATUS[0]}\n'
-    'fi\n'
     'if [ "${build_status}" -ne 0 ]; then\n'
     "  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n"
     "  diagnostics=\"${diagnostics//'%'/'%25'}\"\n"
@@ -1178,8 +1179,7 @@ SPEC['expected_build_commands'] = [
 ]
 SPEC['required_build_run_commands'] = [
     'build "${audit_args[@]}" Verity Contracts',
-    'build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms',
-    'build verity-storage-layout-report --trust-domain trusted',
+    'build "${audit_args[@]}" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport',
 ]
 SPEC['required_build_audit_run_commands'] = [
     'build PrintAxioms audit-controls importer-digest-test --trust-domain trusted',
@@ -1197,7 +1197,7 @@ SPEC['required_build_compiler_run_commands'] = [
 SPEC['required_compiler_audit_run_commands'] = ['chmod +x ./.lake/build/bin/gas-report']
 for _st in SPEC['expected_step_contracts']['compiler-regressions']:
     if _st.get('name') == 'Build compiler CLI regression executable':
-        _st['run'] = 'TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted'
+        _st['run'] = 'LEAN_CC="${GITHUB_WORKSPACE}/scripts/lean_cc_ccache_clang.sh" stdbuf -oL -eL lake build compiler-main-test'
     elif _st.get('name') == 'Build CompilationModel feature regression module':
         _st['run'] = 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted'
     elif _st.get('name') == 'Build panic-code regression module':

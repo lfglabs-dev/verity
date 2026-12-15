@@ -1,5 +1,6 @@
 import Compiler.SolidityImport.Coverage
 import Compiler.CompilationModel.AbiHelpers
+import Compiler.Keccak.Sponge
 import Verity.Core.NarrowTypes
 import Verity.Core.Address
 
@@ -54,13 +55,27 @@ where
     | [] => []
     | fn :: rest => if functionSignature fn = name then fn.body else goSig rest
 
-/-- Run the function `name` of an imported model in `world` with the given
-argument words; `none` means it reverted. -/
+/-- Call a unique external root with one ABI word per typed argument. Use a
+fresh memory frame and derive the calldata and selector from this call. -/
 def runFunction (oracle : DenoteOracle) (model : CompilationModel) (name : String)
-    (world : Verity.ContractState) (args : Env) : Option (List Nat) :=
-  match execStmtList oracle model.fields { world, bindings := args, errors := model.errors } (functionBody model name) with
-  | .stop state | .continue state | .return _ state => state.observedReturnWords
-  | .revert | .revertWithData _ => none
+    (world : Verity.ContractState) (args : Env) : Option (List Nat) := do
+  let [root] := model.functions.filter (fun fn => !fn.isInternal &&
+      (if name.contains '(' then functionSignature fn == name else fn.name == name)) | none
+  guard (args.length == root.params.length)
+  let words ← root.params.mapM fun param => lookupBinding? args param.name
+  let selector := (KeccakEngine.keccak256_selector (functionSignature root)).toNat
+  let frame := { world with
+    selector := selector
+    memory := fun _ => 0
+    byteMemory := DenoteMemory.Memory.empty
+    rawReturn := none }
+  let result := denoteFunction oracle model root
+    { sender := world.sender.val, thisAddress := world.thisAddress.val, txOrigin := world.txOrigin.val,
+      msgValue := world.msgValue.val, blockTimestamp := world.blockTimestamp.val,
+      blockNumber := world.blockNumber.val, chainId := world.chainId.val,
+      blobBaseFee := world.blobBaseFee.val, functionSelector := selector, args := words } frame
+  guard result.success
+  return result.returnValue.map (fun value => [value]) |>.getD result.returnWords
 
 /-- `field[keys].member` in `world`, read exactly as the imported model reads
 it: solc's slot, word offset and packing. `0` if there is no such member. -/

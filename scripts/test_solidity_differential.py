@@ -9,7 +9,15 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from solidity_differential.cases import generate, canonical
-from solidity_differential.engine import HarnessError, parse_evm, execute, command, run_bounded, source_compiler
+from solidity_differential.engine import (
+    HarnessError,
+    _direct_lean_invocation,
+    parse_evm,
+    execute,
+    command,
+    run_bounded,
+    source_compiler,
+)
 from solidity_differential.programs import generated_campaign, source, smaller_expressions
 from solidity_differential.reduce import reduce_failure, signature
 from solidity_differential.mutations import mutation_campaign, snapshot, release
@@ -295,6 +303,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "struct-abi",
     "struct-abi-rejections",
     "struct-copy-write-order",
+    "terminal-assembly",
     "transient-structured-assembly",
     "try-catch-clauses",
     "try-catch-clauses-legacy",
@@ -397,6 +406,7 @@ class SolidityDifferentialTests(unittest.TestCase):
                 (lake / 'packages').mkdir(parents=True)
                 (lake / 'solidity-import').mkdir()
                 (lake / 'solidity-import/solc-0.8.34').write_text('compiler')
+                (lake / 'solidity-import/solc-0.8.39').write_text('upstream')
                 (root / 'Example.lean').write_text('original')
                 build = Path(temporary) / 'persistent-build' if sticky else lake / 'build'
                 build.mkdir()
@@ -415,6 +425,8 @@ class SolidityDifferentialTests(unittest.TestCase):
                      patch('solidity_differential.mutations.command', snapshot_command):
                     first = Path(temporary) / 'first'
                     snapshot(first)
+                    for version, contents in [('0.8.34', 'compiler'), ('0.8.39', 'upstream')]:
+                        self.assertEqual((first / f'.lake/solidity-import/solc-{version}').read_text(), contents)
                     self.assertFalse((first / '.lake/build').is_symlink())
                     (first / '.lake/build/Example.olean').write_text('mutated')
                     self.assertEqual(artifact.read_text(), 'pristine')
@@ -793,6 +805,26 @@ class SolidityDifferentialTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertEqual(sentinel.read_text(), "keep me")
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ["sentinel"])
+
+    def test_direct_lean_invocation_defaults_none_cwd_to_current_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root_lib = Path(directory) / ".lake" / "build" / "lib" / "lean"
+            pkg_lib = Path(directory) / ".lake" / "packages" / "evmyul" / ".lake" / "build" / "lib" / "lean"
+            root_lib.mkdir(parents=True)
+            pkg_lib.mkdir(parents=True)
+            with patch("solidity_differential.engine.shutil.which", return_value="/usr/bin/lean"), \
+                 patch("solidity_differential.engine.Path.cwd", return_value=Path(directory)):
+                argv, env = _direct_lean_invocation(
+                    ["lake", "env", "lean", "--run", "Driver.lean"],
+                    None,
+                    {"EXISTING": "1"},
+                )
+            self.assertEqual(argv, ["lean", "--run", "Driver.lean"])
+            self.assertEqual(env["EXISTING"], "1")
+            self.assertEqual(
+                env["LEAN_PATH"].split(":"),
+                [str(root_lib.resolve()), str(pkg_lib.resolve())],
+            )
 
 
 if __name__ == "__main__":

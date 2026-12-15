@@ -2704,7 +2704,7 @@ private def executableFieldWordRead (field : Ident) (isTransient : Bool)
   | some (offset, width), true =>
       `(_root_.Verity.getPackedTransientStorage $slotTerm $(natTerm offset) $(natTerm width))
   | none, false => `(_root_.Verity.getStorage $slotTerm)
-  | none, true => throwErrorAt field "unpacked transient Bool/Address fields have no executable word read"
+  | none, true => `(_root_.Verity.getTransientStorage $slotTerm)
 
 /-- Executable write of a field's storage word, preserving neighbouring bits
     for packed fields (matching the compiled read-modify-write). -/
@@ -2717,12 +2717,11 @@ private def executableFieldWordWrite (field : Ident) (isTransient : Bool)
   | some (offset, width), true =>
       `(_root_.Verity.setPackedTransientStorage $slotTerm $(natTerm offset) $(natTerm width) $word)
   | none, false => `(_root_.Verity.setStorage $slotTerm $word)
-  | none, true => throwErrorAt field "unpacked transient Bool/Address fields have no executable word write"
+  | none, true => `(_root_.Verity.setTransientStorage $slotTerm $word)
 
-/-- Executable bind of a `Bool` field read or a packed `Address` field read.
-    `Bool` fields decode `word != 0` like the compilation model's `gt(word, 0)`
-    (#3104); packed `Address` slices read only their bit range, like the
-    compiled `and(shr(offset, sload(slot)), mask)` (#3103, #3104). -/
+/-- Read a `Bool` field or a packed or transient `Address` field.
+    Decode `Bool` as `word != 0` and extract packed addresses from their bit range
+    in the selected storage space (#3103, #3104, #3156). -/
 private def executableStorageBindRewrite?
     (fields : Array StorageFieldDecl) (name : Ident) (rhs : Term) :
     CommandElabM (Option (TSyntax `doElem × Option ValueType)) := do
@@ -2737,16 +2736,19 @@ private def executableStorageBindRewrite?
       | _ => pure none
   | `(term| getStorageAddr $field:ident) =>
       match findStorageFieldRef? fields (toString field.getId) with
-      | some { isTransient, packedBits := packedBits@(some _), .. } =>
-          let read ← executableFieldWordRead field isTransient packedBits
-          pure (some (← `(doElem| let $name:ident ← do
-            let word ← $read:term
-            pure (_root_.Verity.wordToAddress word)), none))
+      | some { isTransient, packedBits, .. } =>
+          if isTransient || packedBits.isSome then
+            let read ← executableFieldWordRead field isTransient packedBits
+            pure (some (← `(doElem| let $name:ident ← do
+              let word ← $read:term
+              pure (_root_.Verity.wordToAddress word)), none))
+          else
+            pure none
       | _ => pure none
   | _ => pure none
 
-/-- Executable write of a `Bool` field (`boolToWord`) or a packed `Address`
-    field (`addressToWord` into its bit range), mirroring the compiled store. -/
+/-- Write a `Bool` field or a packed or transient `Address` field.
+    Convert the value to a word and preserve adjacent bits for packed fields. -/
 private def executableStorageWriteRewrite?
     (fields : Array StorageFieldDecl) (stmt : Term) :
     CommandElabM (Option (TSyntax `doElem)) := do
@@ -2760,10 +2762,13 @@ private def executableStorageWriteRewrite?
       | _ => pure none
   | `(term| setStorageAddr $field:ident $value:term) =>
       match findStorageFieldRef? fields (toString field.getId) with
-      | some { isTransient, packedBits := packedBits@(some _), .. } =>
-          let write ← executableFieldWordWrite field isTransient packedBits
-            (← `(_root_.Verity.addressToWord $value:term))
-          pure (some (← `(doElem| $write:term)))
+      | some { isTransient, packedBits, .. } =>
+          if isTransient || packedBits.isSome then
+            let write ← executableFieldWordWrite field isTransient packedBits
+              (← `(_root_.Verity.addressToWord $value:term))
+            pure (some (← `(doElem| $write:term)))
+          else
+            pure none
       | _ => pure none
   | _ => pure none
 
@@ -2884,11 +2889,17 @@ private partial def rewriteForEachExecutableDoElem
           -- (`addPanic cur delta`, ...) resolves to the signed instance, as in
           -- the compilation model, instead of the unsigned one through the
           -- `Int256 → Uint256` coercion (G28).
-          | some { ty := .scalar .int256, isTransient := false, packedBits := none, .. } =>
+          | some { ty := .scalar .int256, isTransient, packedBits := none, .. } =>
+              let read ← if isTransient then
+                `(_root_.Verity.getTransientStorage $field:ident)
+              else
+                `(_root_.Verity.getStorage $field:ident)
               pure (#[← `(doElem| let $name:ident ← do
-                let word ← _root_.Verity.getStorage $field:ident
+                let word ← $read:term
                 pure (_root_.Verity.Core.Int256.ofUint256 word))],
                 locals.push (mkTypedLocal (toString name.getId) .int256))
+          | some { isTransient := true, packedBits := none, .. } =>
+              pure (#[← `(doElem| let $name:ident ← _root_.Verity.getTransientStorage $field:ident)], locals)
           | _ => pure (#[elem], locals)
       | `(term| getMappingN $field:ident $keys:term) =>
           -- Transient mapping chains read the EIP-1153 channel in the
@@ -3086,6 +3097,8 @@ private partial def rewriteForEachExecutableDoElem
           | some { packedBits := some (offset, width), .. } =>
               pure (#[← `(doElem| _root_.Verity.setPackedStorage
                 $field:ident $(natTerm offset) $(natTerm width) $value:term)], locals)
+          | some { isTransient := true, packedBits := none, .. } =>
+              pure (#[← `(doElem| _root_.Verity.setTransientStorage $field:ident $value:term)], locals)
           | _ => pure (#[elem], locals)
       | `(term| setMappingN $field:ident $keys:term $value:term) =>
           match findStorageFieldRef? fields (toString field.getId) with

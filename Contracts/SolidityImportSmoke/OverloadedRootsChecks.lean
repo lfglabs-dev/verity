@@ -318,8 +318,8 @@ private theorem oneLegacy_ledger0_body :
 
 theorem ledger_const_overload_legacy_spec (oracle : DenoteOracle) (world : Verity.ContractState) :
     oneLegacy.ledger__0 oracle world = some (Uint256.ofNat 42) := by
-  unfold oneLegacy.ledger__0 runFunction
-  rw [oneLegacy_ledger0_body]
+  have signature : "ledger()".contains '(' = true := by simp
+  simp only [oneLegacy.ledger__0, runFunction, signature, ↓reduceIte]
   rfl
 
 private def irLedger0Body : List Stmt :=
@@ -338,8 +338,8 @@ private theorem oneIr_ledger0_body :
 
 theorem ledger_const_overload_ir_spec (oracle : DenoteOracle) (world : Verity.ContractState) :
     oneIr.ledger__0 oracle world = some (Uint256.ofNat 42) := by
-  unfold oneIr.ledger__0 runFunction
-  rw [oneIr_ledger0_body]
+  have signature : "ledger()".contains '(' = true := by simp
+  simp only [oneIr.ledger__0, runFunction, signature, ↓reduceIte]
   rfl
 
 -- 5. Located fail-closed rejection controls.

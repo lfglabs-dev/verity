@@ -244,6 +244,21 @@ def onlyClosedTransportCEIBarriers (body : List Stmt) : Bool :=
 
 abbrev onlyClosedTransportBarriers := onlyClosedTransportCEIBarriers
 
+def onlyLocalAssemblyBarriers (helpers : Array FunctionSpec) (body : List Stmt) : Bool :=
+  let unsafeNode : Stmt → Bool := fun statement =>
+    match statement with
+    | .internalCall name args | .internalCallAssign _ name args =>
+        exprListMayContainExternalCall args || !helpers.any (fun helper =>
+          helper.isInternal && helper.name == name && helper.params.length == args.length)
+    | .ecm transport args =>
+        !(isClosedReturnMemory transport || isClosedRevertMemory transport) ||
+          exprListMayContainExternalCall args
+    | .unsafeYul _ => true
+    | other => stmtMayContainExternalCallNode other || stmtMayPersistentlyWriteNode other
+  !helpers.isEmpty && (stmtListCEIViolation body false).isSome &&
+    !Stmt.anyDeepList unsafeNode body &&
+    helpers.all (fun helper => !Stmt.anyDeepList unsafeNode helper.body)
+
 /-- A body whose only cross-function reentrancy windows are closed `create2`s. -/
 def onlyCreate2ReentrancyWindows (body : List Stmt) : Bool :=
   body.any Compiler.CompilationModel.stmtOpensReentrancyWindow &&

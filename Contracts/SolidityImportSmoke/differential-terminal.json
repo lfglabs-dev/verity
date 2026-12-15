@@ -1,0 +1,10 @@
+{
+  "project": ".",
+  "entry": "YulTerminalAssembly.sol",
+  "contract": "YulTerminalAssemblyFixture",
+  "function": "nestedReturn",
+  "param_types": ["uint256"],
+  "variables": {"value": 256},
+  "arguments": {"value": "value"},
+  "corpus": "terminal-cases.json"
+}

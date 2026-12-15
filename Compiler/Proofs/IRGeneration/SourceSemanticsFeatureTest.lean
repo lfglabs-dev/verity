@@ -554,7 +554,7 @@ private def oracleSuccessExtra : Nat → SourceSemantics.ExternalCallOutcome :=
 private theorem externalCallBind_extraReturnValues_reverts :
     isRevert (SourceSemantics.execStmt [] (mkState [("x", 0)] oracleSuccessExtra)
       (.externalCallBind ["x"] "transfer" [.literal 100])) = true := by
-  native_decide
+  decide +kernel
 
 /-- P1-2: return values >= evmModulus are normalized (mod 2^256) -/
 private def oracleSuccessOverflow : Nat → SourceSemantics.ExternalCallOutcome :=
@@ -647,19 +647,19 @@ private def resultBlockNumber (r : SourceSemantics.StmtResult) : Option Nat :=
 private theorem ecm_success_binds_resultVars :
     resultBindings (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleSuccess42)
       (.ecm probeEcmStatic [.literal 7])) = some [("h", 42)] := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: a successful step consumes exactly one call receipt. -/
 private theorem ecm_success_advances_callIndex :
     resultCallIndex (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleSuccess42)
       (.ecm probeEcmStatic [.literal 7])) = some 1 := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: a failing receipt reverts. -/
 private theorem ecm_failed_receipt_reverts :
     isRevert (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleFail)
       (.ecm probeEcmStatic [.literal 7])) = true := by
-  native_decide
+  decide +kernel
 
 private def oracleFailBytes : Nat → SourceSemantics.ExternalCallOutcome :=
   fun _ => ⟨false, [], none, [1, 2, 3]⟩
@@ -685,14 +685,14 @@ private theorem ecm_failed_receipt_module_payload :
 private theorem ecm_arity_mismatch_reverts :
     isRevert (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleSuccessEmpty)
       (.ecm probeEcmStatic [.literal 7])) = true := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: a module that does not write state preserves the receipt's
 non-memory world fields. -/
 private theorem ecm_static_module_does_not_commit_world :
     resultBlockNumber (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedWorld)
       (.ecm probeEcmStatic [.literal 7])) = some 0 := by
-  native_decide
+  decide +kernel
 
 private def oracleCommittedMemory : Nat → SourceSemantics.ExternalCallOutcome :=
   fun _ => ⟨true, [42], some { Verity.defaultState with memory := fun _ => 7 }, []⟩
@@ -708,14 +708,14 @@ must not discard that effect together with the external-world transition. -/
 private theorem ecm_static_module_commits_receipt_memory :
     resultMemoryAt (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedMemory)
       (.ecm probeEcmStatic [.literal 7])) 0 = some 7 := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: the same read-only step still preserves every non-memory caller
 world field (here `blockNumber`). -/
 private theorem ecm_static_module_preserves_nonmemory_world_fields :
     resultBlockNumber (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedMemory)
       (.ecm probeEcmStatic [.literal 7])) = some 0 := by
-  native_decide
+  decide +kernel
 
 private def journalEntry : Verity.ExternalCall :=
   { siteId := 0, kind := .staticcall, target := 0, control := .success }
@@ -733,50 +733,50 @@ receipt records one journal entry; the result must reflect it). -/
 private theorem ecm_static_module_preserves_receipt_calls :
     resultCallsLength (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedCalls)
       (.ecm probeEcmStatic [.literal 7])) = some 1 := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: a state-writing module does commit the receipt's world. -/
 private theorem ecm_writing_module_commits_world :
     resultBlockNumber (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedWorld)
       (.ecm probeEcmWriting [.literal 7])) = some 5 := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm`: the receipt is keyed on the call index, via the event-aware semantics. -/
 private theorem ecm_receipt_keyed_on_callIndex :
     resultBindings (SourceSemantics.execStmtWithEvents [] [] (mkState [("h", 0)] oracleIndexed)
       (.ecm probeEcmStatic [.literal 7])) = some [("h", 7)] := by
-  native_decide
+  decide +kernel
 
 /-- `.ecm` stays outside the call and foreign surfaces: this slice models the
 statement without admitting it to the proved fragment. -/
 private theorem ecm_callSurface_blocked :
     stmtTouchesUnsupportedCallSurface (.ecm probeEcmStatic [.literal 7]) = true := by
-  native_decide
+  decide +kernel
 
 private theorem ecm_foreignSurface_blocked :
     stmtTouchesUnsupportedForeignSurface (.ecm probeEcmStatic [.literal 7]) = true := by
-  native_decide
+  decide +kernel
 
 /-- Helper surface: `.ecm` now screens its argument expressions, so a helper call
 in an argument is no longer silently treated as helper-free. -/
 private theorem ecm_helperSurface_closed_for_helper_free_args :
     stmtTouchesUnsupportedHelperSurface (.ecm probeEcmStatic [.literal 7]) = false := by
-  native_decide
+  decide +kernel
 
 private theorem ecm_helperSurface_open_for_helper_call_arg :
     stmtTouchesUnsupportedHelperSurface
       (.ecm probeEcmStatic [.internalCall "h" []]) = true := by
-  native_decide
+  decide +kernel
 
 /-- Effect surface: structurally pure modules stay admitted, state-writing ones
 remain blocked. -/
 private theorem ecm_pure_module_effectSurface_closed :
     stmtTouchesUnsupportedEffectSurface (.ecm probeEcmStatic [.literal 7]) = false := by
-  native_decide
+  decide +kernel
 
 private theorem ecm_writing_module_effectSurface_blocked :
     stmtTouchesUnsupportedEffectSurface (.ecm probeEcmWriting [.literal 7]) = true := by
-  native_decide
+  decide +kernel
 
 /-! ### First-class EIP-211 returndata buffer
 
@@ -824,24 +824,24 @@ private def resultReturndata (r : SourceSemantics.StmtResult) : Option (List Nat
 statement about this fragment keeps its old meaning. -/
 private theorem returndataSize_empty_buffer_is_zero :
     SourceSemantics.evalExpr [] (stateWithReturndata []) .returndataSize = some 0 := by
-  native_decide
+  decide +kernel
 
 /-- `returndatasize()` is a *byte* count: three returned words are 96 bytes. -/
 private theorem returndataSize_counts_bytes_not_words :
     SourceSemantics.evalExpr [] (stateWithReturndata [1, 2, 3]) .returndataSize = some 96 := by
-  native_decide
+  decide +kernel
 
 /-- The compiler-free denotation agrees on the nose. -/
 private theorem returndataSize_denote_agrees :
     Compiler.CompilationModel.Denote.evalExpr expLaneDenoteOracle []
       (denoteStateWithReturndataAndMemory [1, 2, 3] 0) .returndataSize = some 96 := by
-  native_decide
+  decide +kernel
 
 /-- A successful external call installs the callee's words as the buffer. -/
 private theorem externalCallBind_success_installs_returndata :
     resultReturndata (SourceSemantics.execStmt [] (mkState [("x", 0)] oracleSuccess42)
       (.externalCallBind ["x"] "transfer" [.literal 100])) = some [42] := by
-  native_decide
+  decide +kernel
 
 /-- EIP-211 refills the buffer on failure too, which is what lets the compiled
 `returndatacopy(0, 0, returndatasize())` idiom bubble a callee's revert reason.
@@ -850,52 +850,52 @@ private theorem tryExternalCallBind_failure_installs_returndata :
     resultReturndata (SourceSemantics.execStmt []
       (mkState [("ok", 0), ("result", 0)] oracleFail0)
       (.tryExternalCallBind "ok" ["result"] "safecall" [.literal 50])) = some [0] := by
-  native_decide
+  decide +kernel
 
 /-- A read-only module refills the buffer as well: a `staticcall` still returns data. -/
 private theorem ecm_static_module_installs_returndata :
     resultReturndata (SourceSemantics.execStmt [] (mkState [("h", 0)] oracleCommittedCalls)
       (.ecm probeEcmStatic [.literal 7])) = some [42] := by
-  native_decide
+  decide +kernel
 
 /-- The optional-bool check the compiler emits for ERC-20 style callees: a callee
 that returns nothing counts as success. -/
 private theorem returndataOptionalBool_empty_buffer_is_true :
     SourceSemantics.evalExpr [] (stateWithReturndata []) (.returndataOptionalBoolAt (.literal 0))
       = some 1 := by
-  native_decide
+  decide +kernel
 
 /-- One returned word equal to `true` counts as success. -/
 private theorem returndataOptionalBool_single_true_word_is_true :
     SourceSemantics.evalExpr [] (stateWithReturndataAndMemory [1] 1)
       (.returndataOptionalBoolAt (.literal 0)) = some 1 := by
-  native_decide
+  decide +kernel
 
 /-- One returned word equal to `false` counts as failure. Under the old constant-`0`
 model this evaluated to `1`, which was an unsound read of the frame. -/
 private theorem returndataOptionalBool_single_false_word_is_false :
     SourceSemantics.evalExpr [] (stateWithReturndataAndMemory [0] 0)
       (.returndataOptionalBoolAt (.literal 0)) = some 0 := by
-  native_decide
+  decide +kernel
 
 /-- A callee returning more than one word fails the check whatever memory holds. -/
 private theorem returndataOptionalBool_two_words_is_false :
     SourceSemantics.evalExpr [] (stateWithReturndataAndMemory [1, 1] 1)
       (.returndataOptionalBoolAt (.literal 0)) = some 0 := by
-  native_decide
+  decide +kernel
 
 private theorem returndataOptionalBool_denote_agrees :
     Compiler.CompilationModel.Denote.evalExpr expLaneDenoteOracle []
       (denoteStateWithReturndataAndMemory [0] 0)
       (.returndataOptionalBoolAt (.literal 0)) = some 0 := by
-  native_decide
+  decide +kernel
 
 /-- The zero-extent copy still fits a populated buffer and writes nothing, so
 the previously admitted fragment keeps its exact behaviour. -/
 private theorem returndataCopy_zero_extent_continues_on_nonempty_buffer :
     isContinue (SourceSemantics.execStmt [] (stateWithReturndata [1, 2])
       (.returndataCopy (.literal 0) (.literal 0) (.literal 0))) = true := by
-  native_decide
+  decide +kernel
 
 /-- An in-bounds copy from a populated buffer reads the buffer's first word
 into memory — the readback that the conservative zero-extent model could not
@@ -903,19 +903,19 @@ express. -/
 private theorem returndataCopy_in_bounds_reads_first_word :
     resultMemoryAt (SourceSemantics.execStmt [] (stateWithReturndataAndMemory [7, 9] 42)
       (.returndataCopy (.literal 0) (.literal 0) (.literal 64))) 0 = some 7 := by
-  native_decide
+  decide +kernel
 
 /-- An in-bounds two-word copy writes both destination words from the buffer. -/
 private theorem returndataCopy_in_bounds_reads_second_word :
     resultMemoryAt (SourceSemantics.execStmt [] (stateWithReturndataAndMemory [7, 9] 42)
       (.returndataCopy (.literal 0) (.literal 0) (.literal 64))) 32 = some 9 := by
-  native_decide
+  decide +kernel
 
 /-- A nonzero source offset reads from that byte of the buffer onward. -/
 private theorem returndataCopy_source_offset_reads_second_word :
     resultMemoryAt (SourceSemantics.execStmt [] (stateWithReturndataAndMemory [7, 9] 42)
       (.returndataCopy (.literal 0) (.literal 32) (.literal 32))) 0 = some 9 := by
-  native_decide
+  decide +kernel
 
 /-- A one-byte copy writes the high byte of the destination ceiling word and
 preserves its remaining 31 bytes. -/
@@ -935,27 +935,27 @@ private theorem returndataCopy_unaligned_extent_merges_ceiling_word :
         (stateWithReturndataAndPhysicalWords [5, 2 ^ 248] 42)
         (.returndataCopy (.literal 0) (.literal 0) (.literal 33))) 32 =
       some (2 ^ 248 + 42) := by
-  native_decide
+  decide +kernel
 
 /-- The copy reads *inside* the copied region when the extent fits. -/
 private theorem returndataCopy_unaligned_extent_still_copies_whole_words :
     resultMemoryAt (SourceSemantics.execStmt [] (stateWithReturndataAndMemory [5, 9] 42)
       (.returndataCopy (.literal 0) (.literal 0) (.literal 33))) 0 = some 5 := by
-  native_decide
+  decide +kernel
 
 /-- EVM `RETURNDATACOPY` exceptionally halts when `src + size` exceeds the
 buffer; the frame is observed as reverting on every layer. -/
 private theorem returndataCopy_out_of_bounds_extent_reverts :
     isRevert (SourceSemantics.execStmt [] (stateWithReturndata [1, 2])
       (.returndataCopy (.literal 0) (.literal 0) (.literal 96))) = true := by
-  native_decide
+  decide +kernel
 
 /-- Out-of-bounds is about the far end of the read window, not the size alone:
 a 32-byte read starting at byte 32 of a two-word buffer still fits. -/
 private theorem returndataCopy_last_window_fits :
     isContinue (SourceSemantics.execStmt [] (stateWithReturndata [1, 2])
       (.returndataCopy (.literal 0) (.literal 32) (.literal 32))) = true := by
-  native_decide
+  decide +kernel
 
 /-- The compiler-free denotation lane executes the same in-bounds readback. -/
 private theorem returndataCopy_in_bounds_denote_agrees :
@@ -964,7 +964,7 @@ private theorem returndataCopy_in_bounds_denote_agrees :
         (.returndataCopy (.literal 0) (.literal 0) (.literal 64)) with
     | .continue s => some (s.world.memory 0).val
     | _ => none) = some 7 := by
-  native_decide
+  decide +kernel
 
 /-- The IR interpreter answers the same copy with the same words. -/
 private def irStateWithReturndata (ws : List Nat) : IRState :=
@@ -976,7 +976,7 @@ private theorem returndataCopy_in_bounds_ir_agrees :
           (Compiler.Yul.YulExpr.call "returndatacopy" [Compiler.Yul.YulExpr.lit 0, Compiler.Yul.YulExpr.lit 0, Compiler.Yul.YulExpr.lit 64])) with
     | .continue s => some (s.memory 0, s.memory 32)
     | _ => none) = some (7, 9) := by
-  native_decide
+  decide +kernel
 
 /-- The IR interpreter answers the same out-of-bounds extent with a reverting
 frame, matching the source lane's exceptional-halt observation. -/
@@ -991,14 +991,14 @@ private theorem returndataCopy_out_of_bounds_ir_agrees :
           (Compiler.Yul.YulExpr.call "returndatacopy"
             [Compiler.Yul.YulExpr.lit 0, Compiler.Yul.YulExpr.lit 0,
               Compiler.Yul.YulExpr.lit 96]))) = true := by
-  native_decide
+  decide +kernel
 
 /-- This slice does not widen the proved fragment: the call-family constructors
 that can now refill the buffer stay gated exactly as before. -/
 private theorem returndata_slice_does_not_widen_effect_surface :
     stmtTouchesUnsupportedEffectSurface
       (.externalCallBind ["x"] "transfer" [.literal 100]) = true := by
-  native_decide
+  decide +kernel
 
 /-! #### Frame-entry reset (EIP-211): the buffer is frame-local
 
@@ -1023,7 +1023,7 @@ private theorem transaction_frame_entry_reads_zero_returndatasize :
       (runtimeStateIn (SourceSemantics.withTransactionContext
         (worldWithReturndataAndMemory [9, 9, 9] 0) irTxProbe))
       .returndataSize = some 0 := by
-  native_decide
+  decide +kernel
 
 /-- The constructor frame enters empty as well. -/
 private theorem constructor_frame_entry_reads_zero_returndatasize :
@@ -1031,7 +1031,7 @@ private theorem constructor_frame_entry_reads_zero_returndatasize :
       (runtimeStateIn (SourceSemantics.withConstructorTransactionContext
         (worldWithReturndataAndMemory [9, 9, 9] 0) irTxProbe))
       .returndataSize = some 0 := by
-  native_decide
+  decide +kernel
 
 /-- Compiler-free denotation lane agrees: `Denote.withTransactionContext`
 resets the buffer at entry too. -/
@@ -1042,7 +1042,7 @@ private theorem denote_transaction_frame_entry_reads_zero_returndatasize :
           { sender := 1, functionSelector := 0x70a08231, args := [] }
         bindings := [] }
       .returndataSize = some 0 := by
-  native_decide
+  decide +kernel
 
 /-! ## `Stmt.forEachWhile` (#2916)
 

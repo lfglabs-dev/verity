@@ -22,13 +22,18 @@ def main():
         # check_storage_rejections' require-user-defined-rejected (#2831).
         ('no-message', 'require(value > 7);', None),
         ('custom-error', 'require(value > 7, Failure(value));', None),
-        ('custom-error-expression', 'require(value > 7, Failure(value + 1));', 'literals or scalar bindings'),
+        ('custom-error-expression', 'require(value > 7, Failure(value + 1));', None),
         # Named arguments in declaration order lower as the positional call.
         ('custom-error-named', 'require(value > 7, Failure({value: value}));', None),
         ('custom-error-named-reordered', 'require(value > 7, Failure({code: 1, value: value}));',
          'named custom-error arguments'),
-        ('custom-error-signed', 'require(value > 7, Failure(int256(value)));', 'unsupported custom-error parameter type int256'),
-        ('custom-error-dynamic', 'require(value > 7, Failure(bytes("x")));', 'unsupported custom-error parameter type bytes'),
+        ('custom-error-signed', 'require(value > 7, Failure(int256(value)));', None),
+        ('custom-error-signed-array', 'require(value > 7, Failure(new int256[](value)));',
+         'unsupported custom-error parameter type int256[]'),
+        ('custom-error-dynamic', 'require(value > 7, Failure(bytes("x")));',
+         'require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments'),
+        ('custom-error-dynamic-expression', 'require(value > 7, Failure(bytes.concat("x", "y")));',
+         'require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments'),
         ('dynamic-message', 'require(value > 7, reason);', None),
         ('byte-string-cast', 'require(value > 7, string(hex"61"));', None),
         ('abi-decode', 'abi.decode(abi.encode(value), (uint256));', 'abi.decode is outside this slice'),
@@ -59,9 +64,11 @@ contract C {
             source = source.replace('  return value;\n', '')
         if name == 'custom-error-signed':
             source = source.replace('error Failure(uint256 value)', 'error Failure(int256 value)')
+        if name == 'custom-error-signed-array':
+            source = source.replace('error Failure(uint256 value)', 'error Failure(int256[] value)')
         if name == 'custom-error-named-reordered':
             source = source.replace('error Failure(uint256 value)', 'error Failure(uint256 value, uint256 code)')
-        if name == 'custom-error-dynamic':
+        if name in ('custom-error-dynamic', 'custom-error-dynamic-expression'):
             source = source.replace('error Failure(uint256 value)', 'error Failure(bytes value)')
         (directory / 'Fixture.sol').write_text(source)
         # Dynamic parameters themselves are unsupported; use a local string
@@ -72,10 +79,27 @@ contract C {
             (directory / 'Fixture.sol').write_text(source)
         driver = directory / 'Check.lean'
         driver.write_text(f'''import Compiler.SolidityImport.Import
+import Compiler.SolidityImport.Differential
 solidity_import tested from "{directory}" entry "Fixture.sol"
   using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
   contract C
   function checked(uint256)
+''')
+        payloads = {
+            'custom-error-expression': ('273a84b1', 8),
+            'custom-error-signed': ('bea2707c', 7),
+        }
+        if name in payloads:
+            selector, word = payloads[name]
+            payload = list(bytes.fromhex(selector) + word.to_bytes(32, 'big'))
+            driver.write_text(driver.read_text() + f'''
+open Compiler.CompilationModel
+private def runChecked (value : Nat) : Option Denote.DenoteResult := do
+  let fn ← tested.model.functions.find? (·.name == "checked")
+  return Denote.denoteFunction SolidityImport.Differential.oracle tested.model fn
+    {{ sender := 0, functionSelector := 0, args := [value] }} Verity.defaultState
+#guard (runChecked 7).any fun result => !result.success && result.revertData == some {payload}
+#guard (runChecked 8).any fun result => result.success && result.returnWords == [8]
 ''')
         artifact = directory / 'Check.olean'
         result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],

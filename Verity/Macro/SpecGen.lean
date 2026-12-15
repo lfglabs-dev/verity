@@ -12,9 +12,11 @@ set_option hygiene false
 attribute [verity_unfold_simps]
   Verity.msgSender Verity.msgValue Verity.baseFee Verity.gasPrice
   Verity.getStorageAddr Verity.getStorage Verity.setStorage Verity.setStorageAddr
+  Verity.getTransientStorage Verity.setTransientStorage
   Verity.getMapping Verity.setMapping Verity.setMapping2 Verity.getMappingUint
   Verity.setMappingUint Verity.getMapping2
   Verity.ContractState.readSlot Verity.ContractState.writeSlot
+  Verity.ContractState.readTransient Verity.ContractState.writeTransient
   Verity.ContractState.readAddrSlot Verity.ContractState.writeAddrSlot
   Verity.ContractState.readMap Verity.ContractState.writeMap
   Verity.ContractState.readMapUint Verity.ContractState.writeMapUint
@@ -166,7 +168,7 @@ macro_rules
                Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                Verity.Specs.FnSpec.Satisfies,
-               Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+               Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
                Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
@@ -185,7 +187,7 @@ macro_rules
                    Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                    Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                    Verity.Specs.FnSpec.Satisfies,
-                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                    Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                    Verity.Specs.viewPreservesState]
                | (split <;> try simp_all +zetaDelta [verity_unfold_simps, $[$extra],*,
@@ -197,7 +199,7 @@ macro_rules
                    Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                    Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                    Verity.Specs.FnSpec.Satisfies,
-                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                    Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                    Verity.Specs.viewPreservesState]))))
   | `(tactic| verity_auto) =>
@@ -232,7 +234,7 @@ macro_rules
                Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                Verity.Specs.FnSpec.Satisfies,
-               Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+               Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                Verity.Specs.sameStorageAddr, Verity.Specs.sameStorageMap,
                Verity.Specs.sameStorageMapUint, Verity.Specs.sameStorageMap2,
@@ -255,7 +257,7 @@ macro_rules
                    Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                    Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                    Verity.Specs.FnSpec.Satisfies,
-                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                    Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                    Verity.Specs.storageUnchangedExcept, Verity.Specs.storageAddrUnchangedExcept,
                    Verity.Specs.viewPreservesState]
@@ -268,7 +270,7 @@ macro_rules
                    Verity.Specs.ToSpecStorageKey.toSpecStorageKey, Verity.Specs.SpecStorageKey.Preserved,
                    Verity.Specs.unchangedExcept, Verity.Specs.fnUpdateSpec,
                    Verity.Specs.FnSpec.Satisfies,
-                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot,
+                   Verity.Specs.sameContext, Verity.Specs.sameStorageSlot, Verity.Specs.sameTransientSlot,
                    Verity.Specs.sameStorageAddrSlot, Verity.Specs.sameStorage,
                    Verity.Specs.storageUnchangedExcept, Verity.Specs.storageAddrUnchangedExcept,
                    Verity.Specs.viewPreservesState]))))

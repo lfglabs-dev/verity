@@ -35,8 +35,9 @@ class FullCalldataCasesTests(unittest.TestCase):
         case = self.materialize(payload)
         self.assertEqual(case['args'], [str(n) for n in words])
         self.assertEqual(bytes.fromhex(case['sourceCalldata'][2:])[4:], payload)
-        self.assertEqual(bytes.fromhex(case['compiledCalldata'][2:]),
-                         bytes.fromhex('12345678') + payload)
+        selector = hashlib.sha256(b'f((uint256,uint128[],uint256),address)').digest()[:4]
+        self.assertEqual(bytes.fromhex(case['compiledCalldata'][2:]), selector + payload)
+        self.assertEqual(case['compiledCalldata'], case['sourceCalldata'])
 
     def test_stale_projection_is_rejected(self):
         self.metadata['projections'] = [{'parameter': 'm', 'member': 'maturity',

@@ -201,7 +201,7 @@ theorem denote_eq_sourceSemantics
           internalCall :=
             if spec.functions.any (·.isInternal) then
               some (Denote.buildInternalCallHandler sourceOracle spec tx.functionSelector
-                (fun _ => 0) {} Denote.defaultInternalCallFuel)
+                (fun _ => 0) {} (Denote.internalCallFuel spec))
             else none }
       have hagree :
           toStmtResult (Denote.execStmtList sourceOracle

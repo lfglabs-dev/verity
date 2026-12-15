@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/actions/setup-lean/**'
+      - '.github/scripts/turbo-base/**'
       - 'Verity/**'
       - 'Verity.lean'
       - 'Compiler/**'
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - '.github/actions/setup-lean/**'
+      - '.github/scripts/turbo-base/**'
       - 'Verity/**'
       - 'Verity.lean'
       - 'Compiler/**'
@@ -53,7 +55,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: 778ac45754faf92d1e5d1a73fa573a317cb3231b # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards)
+  TURBO_LEAN_COMMIT: e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620 # Pinned verifier and cache client
 
 jobs:
   turbo-lean-verify:
@@ -63,10 +65,12 @@ jobs:
     # whole-project csimp posture pass (see NOTE on the pr-verify step) adds a sequential
     # ~380-module overlay compile after the HEAD build; run 48334082584 was cancelled at the 90
     # min cap with no error while that pass was still running.
-    timeout-minutes: 180
+    # A Git pin change requires independent baseline and head builds.
+    timeout-minutes: 360
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
       TURBO_LEAN_TELEMETRY: "off"
+      TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
       LAKE_ARTIFACT_CACHE: "false"
       TURBO_LEAN_MODULE_TIMEOUT_SECS: "3600"
@@ -126,19 +130,17 @@ jobs:
               git -C "$evmyul_dir/sha2" fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c
               git -C "$evmyul_dir/sha2" checkout -q FETCH_HEAD
             fi
-            if [ ! -d "$evmyul_dir/keccak256" ]; then
-              git init -q "$evmyul_dir/keccak256"
-              git -C "$evmyul_dir/keccak256" fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753
-              git -C "$evmyul_dir/keccak256" checkout -q FETCH_HEAD
-            fi
             if [ ! -e "$evmyul_dir/EthereumTests" ]; then
               git -C "$evmyul_dir" submodule update --init --depth 1 EthereumTests
             fi
           fi
 
+      - name: Verify native source inputs
+        run: bash .github/scripts/turbo-base/check-ffi-inputs.sh .lake/packages/evmyul
+
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -224,30 +226,6 @@ jobs:
             BASE_REF="HEAD~1"
           fi
           git checkout -- lake-manifest.json
-          # Worktree-only cleanup (without touching the git index or HEAD) for two
-          # `make_head_snapshot` / `overlay_statement_sources` quirks observed in
-          # `turbo-lean@497e8569` and kept in place for the current pin (both are
-          # no-ops when the quirks are gone):
-          # 1. `lib/forge-std` (Foundry gitlink, mode 160000): `materialize_statement_tree`
-          #    skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
-          #    absent submodule directories as clean, whereas `overlay_statement_sources`
-          #    requires `meta.is_file()` for every `git ls-files --cached` entry present on
-          #    disk and cleanly skips `NotFound`.
-          # 2. `experiments` (already excluded by `turbo-lean.toml` `[project] exclude` and
-          #    CLI `--exclude experiments`, skipped in `load_and_classify_pr_from_git_scoped`
-          #    at `pr_verify.rs:3964`): in `turbo-lean@497e8569`, `make_head_snapshot()`
-          #    (`pr_verify.rs:13411`) calls `seed_trusted_statement_dependencies` (`12904`)
-          #    BEFORE `ExcludeRootEnvGuard::enter(&head_project)` (`13418`), so
-          #    `root_seed_exclude_prefix` (`7318-7338`) returns `None` inside
-          #    `/tmp/turbo-statements-.../` and scans `experiments/solidity-translation-validation/*.lean`
-          #    (which import generated `TranslationValidation*` modules not in git), triggering
-          #    `seed_trusted_dep_fallback` on `mathlib`/`Cli` -> `@evmyul/libleanffi` failure
-          #    -> stock `lake build` fallback. Removing `experiments` from the worktree causes
-          #    `overlay_statement_sources` (`12897`, `6476-6497`) to unlink those mode-100644
-          #    files from the HEAD snapshot before `seed_trusted_statement_dependencies` runs,
-          #    keeping HEAD 100% on the native CAS path (`native_ok=true, fallback=false`).
-          trap 'git checkout -- experiments packages/verity-solidcore 2>/dev/null || true' EXIT
-          rm -rf lib/forge-std experiments packages/verity-solidcore
           # Pre-fetch and build ALL imported external dependency `.olean`s (`EvmYul`,
           # `Batteries`, and every `Mathlib.*` module imported anywhere across `Verity/`,
           # `Compiler/`, and `Contracts/` — including non-default modules whose transitive
@@ -275,14 +253,27 @@ jobs:
             fi
             lake build EvmYul $EXT_IMPORTS
           fi
+          # Materialize all cached root `.olean`s + `.turbo_verified_sources.json` into
+          # `.lake/build` (and compile any remaining leaf `Compiler.*Test` modules in parallel)
+          # so `pr-verify`'s `compute_project_transitive_csimp_posture_digest` sees
+          # `manifest_and_store_fresh` on disk (`dirty_mods = []`) instead of falling back to
+          # single-threaded `compile_overlay_modules_direct` across 700+ modules.
+          turbo-lean --max-memory-mb "$max_mem_mb" build --audit \
+            Verity Contracts Compiler \
+            --exclude Contracts/SolidityImportSmoke \
+            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
+            --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
+            --exclude scripts/VerityUnionAxioms.lean \
+            --exclude PrintAxioms.lean \
+            --exclude scripts \
+            --exclude experiments \
+            --exclude packages/verity-solidcore \
+            --trust-domain trusted || true
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
           turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
-          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
-          # run it on trusted default-branch pushes where CAS is populated and persisted.
-          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --project-dir .
-            turbo-lean --max-memory-mb "$max_mem_mb" --json check Verity/Proofs/Stdlib --project-dir .
-          fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
           # `pr-verify --mode untrusted` wipes `.lake/` (including Mathlib's 8,542
@@ -290,44 +281,34 @@ jobs:
           # `lake build` inside networkless `bwrap --unshare-net`, which deterministically
           # fails on EVMYulLean's `evmyul/cloneSha2` network fetch and exceeds the memory
           # budget rebuilding all 4,439 Mathlib + Verity modules on `lean-8vcpu-ubuntu-2604`.
-          # Exclude `Contracts/SolidityImportSmoke` (which invokes `solidity_import` against
-          # `<pkgRoot>/.lake/solidity-import/solc-0.8.34`, hardcoded at `Compiler/SolidityImport/Import.lean:33266`
-          # and already verified in `verify.yml` via `scripts/setup_solc_import.py`) alongside the
-          # other two `SolidityImportSmoke` globs (`Compiler/SolidityImport/AbiByteLanes.lean`,
-          # `Compiler/SolidityImport/AbiMemory.lean`), while keeping both BASE and HEAD 100% on the
-          # native `trusted_statement_build` CAS path (avoiding stock `lake build` fallback where
-          # `Contracts/SolidityImportSmoke/remapping-fixtures` symlinks defeat `lib_sources_all_excluded_by_cli`)
-          # and preserving full unscoped `pr-verify` across `Verity/`, `Compiler/`, and `Contracts/`.
-          # NOTE (turbo-lean@59afe256): these CLI `--exclude` patterns no longer keep the
-          # `SolidityImportSmoke` modules out of the whole job. `b0780e1` (#668) added
-          # `compute_project_transitive_csimp_posture_digest` (`zygote/audit.rs:2757`), run
-          # unconditionally at the end of `pr-verify` (`pr_verify.rs:15259`): it builds a
-          # whole-project DAG (`build_module_dag_with_trust(&cfg, &[], _)`, `audit.rs:2769`),
-          # compiles every root module that is stale, missing or kernel-unaudited in the real
-          # checkout into a private overlay (`compile_overlay_modules_direct`,
-          # `module_builder/publish.rs:468`, sequential), then dumps csimp for all of them.
-          # With empty targets the DAG honours CLI excludes only per *target*
-          # (`default_targets_excluding_cli`, `dag.rs:8757` -> `lib_sources_all_excluded_by_cli`,
-          # `dag.rs:8611`), and that check fails closed for the `SolidityImportSmoke` lib because
-          # `pkg_submodules_dir_strictly_excluded` refuses any directory containing a symlink
-          # (`dag.rs:8510`) and this repo tracks 7 symlinks under
-          # `Contracts/SolidityImportSmoke/remapping-fixtures/`. So the 381
-          # `Contracts.SolidityImportSmoke.*` modules plus `Compiler.SolidityImport.AbiByteLanes`
-          # and `AbiMemory` are in that DAG and get compiled there anyway (the BASE/HEAD
-          # statement builds still honour the excludes: 698 owned targets). The "Setup pinned
-          # solc for Solidity import" step above therefore installs every pinned solc release so
-          # they compile and are csimp-audited here as well as in `verify.yml` (strictly more
-          # verification, no gate relaxed). The excludes are kept because the statement builds
-          # still honour them. Tracked upstream: Th0rgal/turbo-lean#710.
+          # Statement comparison excludes Contracts/SolidityImportSmoke and the
+          # two compiler fixtures below. verify.yml checks the imports separately.
+          # The project-wide csimp audit can still compile these modules because
+          # the remapping fixtures contain symlinks (Th0rgal/turbo-lean#710).
+          # Install every pinned compiler with setup_solc_import.py --all above.
           # Cache and runner isolation are preserved independently: fork PRs route to
           # ephemeral `ubuntu-latest` VMs, non-main runs isolate `TURBO_LEAN_HOME` under
           # `${RUNNER_TEMP}/turbo-lean-home` (and CLI binaries under `${RUNNER_TEMP}`),
           # restored `.tlpack` bundles import into the `untrusted` CAS domain on PRs, and
           # all `actions/cache/save` steps are strictly gated to `success() && trusted_cache_write == 'true'`.
+          # Use the same pinned verifier for both manifests. Supply an exact
+          # base checkout with its own native inputs when pins change.
+          if ! git diff --quiet "$BASE_REF" HEAD -- lake-manifest.json; then
+            scripts=.github/scripts/turbo-base
+            base_dir="$RUNNER_TEMP/verity-base"
+            bash "$scripts/prepare-base.sh" "$BASE_REF" "$base_dir"
+            if [[ -d "$base_dir/.lake/packages/evmyul/keccak256" ]]; then
+              bash "$scripts/check-ffi-controls.sh" "$base_dir/.lake/packages/evmyul"
+            fi
+            export TURBO_LEAN_TRUSTED_BASE_WORKTREE="$base_dir"
+          fi
           turbo-lean --max-memory-mb "$max_mem_mb" --json pr-verify --base "$BASE_REF" --project-dir . --mode trusted \
             --exclude Contracts/SolidityImportSmoke \
             --exclude Compiler/SolidityImport/AbiByteLanes.lean \
             --exclude Compiler/SolidityImport/AbiMemory.lean \
+            --exclude Contracts/Interpreter.lean \
+            --exclude Compiler/MainTestRunner.lean \
+            --exclude StorageLayoutReport.lean \
             --exclude scripts/VerityUnionAxioms.lean \
             --exclude PrintAxioms.lean \
             --exclude scripts \
@@ -335,12 +316,23 @@ jobs:
             --exclude packages/verity-solidcore \
             --receipt /tmp/verity-ci-receipt.json
           turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
+          # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);
+          # run it AFTER `pr-verify` on default-branch pushes so `.lake/build` `.olean`s and
+          # CAS shards are already hydrated.
+          if [ "$TRUSTED_CACHE_WRITE" = "true" ]; then
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check "$CHECK_FILE" --decl "$CHECK_DECL" --timeout 300 --project-dir .
+            # Whole-file shard check on a `Verity.Core`-rooted proof module (`ext=0`, avoiding
+            # `ensure_project_imports_fresh`'s stock `lake build` rebuild on dep-cone Mathlib traces).
+            turbo-lean --max-memory-mb "$max_mem_mb" --json check Compiler/Proofs/EventSemantics.lean --timeout 300 --project-dir .
+          fi
 
       - name: Prune CAS & export post-verify .tlpack bundle (default-branch push only)
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
+          chmod -R u+w "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" 2>/dev/null || true
+          rm -rf "${TURBO_LEAN_HOME}/dep-cones" "${TURBO_LEAN_HOME}/closure-realm" || true
           turbo-lean --json gc --max-reclaimable-bytes 10737418240 || true
           turbo-lean --json export -o /tmp/verity-turbo-lean-cache.tlpack
 

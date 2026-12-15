@@ -220,7 +220,7 @@ theorem denoteFunction_eq
           internalCall :=
             if spec.functions.any (·.isInternal) then
               some (Denote.buildInternalCallHandler sourceOracle spec tx.functionSelector
-                (fun _ => 0) {} Denote.defaultInternalCallFuel)
+                (fun _ => 0) {} (Denote.internalCallFuel spec))
             else none }
       have hexec := execStmtList_eq (SourceSemantics.effectiveFields spec) st0 fn.body hbyteFree
       simp only [toRuntimeState, st0] at hexec

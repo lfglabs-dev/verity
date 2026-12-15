@@ -54,7 +54,8 @@ private def jsonBytes (bytes : List UInt8) : Json :=
   toJson ("0x" ++ String.ofList (bytes.flatMap fun byte =>
     [Compiler.Hex.hexDigit (byte.toNat / 16), Compiler.Hex.hexDigit (byte.toNat % 16)]))
 
-private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : Except String Json := do
+private def execute (model : CompilationModel) (fn : FunctionSpec) (selector : Nat)
+    (j : Json) : Except String Json := do
   let ident ← j.getObjValAs? String "id"
   let args ← words (← j.getObjVal? "args")
   let storage ← pairs (← j.getObjVal? "storage")
@@ -64,9 +65,9 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
   let timestamp ← word (← j.getObjVal? "timestamp")
   let world := storage.foldl
     (fun current entry => current.writePhysicalSlot entry.1 (Uint256.ofNat entry.2))
-    Verity.defaultState
+      { Verity.defaultState with selector := selector }
   let tx : DenoteTransaction :=
-    { sender := 0, functionSelector := 0x12345678, args := args,
+    { sender := 0, functionSelector := selector, args := args,
       blockTimestamp := Uint256.ofNat timestamp }
   let worldWithTx := withTransactionContext world tx
   let publicResult := denoteFunction oracle model fn tx world
@@ -76,7 +77,10 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
     | some bindings => do
       let initial : DenoteState :=
         { world := worldWithTx, bindings := bindings,
-          selector := tx.functionSelector, errors := model.errors }
+          selector := tx.functionSelector, errors := model.errors
+          internalCall := if model.functions.any (·.isInternal) then
+            some (buildInternalCallHandler oracle model tx.functionSelector (fun _ => 0) {}
+              (internalCallFuel model)) else none }
       let result := execStmtList oracle (effectiveFields model) initial fn.body
       match result with
       | .stop final => match final.observedReturnWords with
@@ -91,11 +95,13 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
     ("words", jsonWords output), ("data", jsonBytes data),
     ("storage", jsonWords (slots.map fun slot => (finalWorld.storageWords (.slot slot)).val))]
 
-/-- Compile one root on its own with the ordinary Verity compiler, behind a
-placeholder selector. Success means the compiler accepts the function; it says
+/-- Compile one root on its own with the ordinary Verity compiler and its ABI
+selector. Success means the compiler accepts the function; it says
 nothing about agreement with Denote or solc (that is what `run` samples). -/
 def compileRoot (model : CompilationModel) (fn : FunctionSpec) :=
-  Compiler.CompilationModel.compile { model with functions := [fn] } [0x12345678] .osaka
+  let helpers := model.functions.filter (·.isInternal)
+  let selector := (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
+  Compiler.CompilationModel.compile { model with functions := fn :: helpers } [selector] .osaka
 
 private def rootReportName (model : CompilationModel) (fn : FunctionSpec) : String :=
   if (model.functions.filter (·.name == fn.name)).length > 1 then
@@ -109,6 +115,7 @@ import report; `compilable` is this compile attempt. -/
 def statusText (model : CompilationModel) (report : ImportReport) : String := Id.run do
   let mut lines := #[]
   for fn in model.functions do
+    if fn.isInternal then continue
     let label := rootReportName model fn
     let some st := report.functions.find? (·.function == label)
       | lines := lines.push s!"function {label}\n  missing from the import report"
@@ -122,15 +129,16 @@ def statusText (model : CompilationModel) (report : ImportReport) : String := Id
   return String.intercalate "\n" lines.toList ++ "\n"
 
 private def selectRoot (model : CompilationModel) (name : String) : IO FunctionSpec := do
+  let roots := model.functions.filter (!·.isInternal)
   let candidates :=
     if name.contains '(' then
-      model.functions.filter (fun fn => functionSignature fn == name)
+      roots.filter (fun fn => functionSignature fn == name)
     else
-      model.functions.filter (·.name == name)
+      roots.filter (·.name == name)
   match candidates with
   | [fn] => return fn
   | [] =>
-      throw (IO.userError s!"no imported root {name}; roots: {model.functions.map (rootReportName model)}")
+      throw (IO.userError s!"no imported root {name}; roots: {roots.map (rootReportName model)}")
   | _ =>
       throw (IO.userError
         s!"ambiguous overloaded root {name}; qualify signature: {candidates.map functionSignature}")
@@ -170,7 +178,8 @@ def run (model : CompilationModel) (report : ImportReport) (args : List String) 
     unless digest == report.sourceDigest do throw (IO.userError "source/importer digest changed; rebuild the campaign")
     let parsed ← IO.ofExcept (Json.parse (← IO.FS.readFile input))
     let results ← IO.ofExcept do
-      (← parsed.getArr?).toList.mapM (execute model fn)
+      let selector := (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
+      (← parsed.getArr?).toList.mapM (execute model fn selector)
     IO.FS.writeFile output (Json.compress (toJson results))
   | _ => throw (IO.userError "expected status OUTPUT, describe FUNCTION OUTPUT YUL, or run FUNCTION INPUT OUTPUT DIGEST")
   return 0

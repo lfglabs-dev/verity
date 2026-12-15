@@ -2028,8 +2028,8 @@ def executeByteExtCodeCopy (oracle : DenoteOracle) (fields : List Field)
   return .continue { state with world, bindings := bindValue state.bindings resultVar pointer }
 
 /-- The closed `return(offset, size)` transport of an ABI-encoded memory buffer:
-the frame stops and `observedReturnWords` holds the buffer's words, read from
-physical memory. A buffer that is not whole words is an instrumentation error. -/
+the bytes mark a frame halt even inside an outlined helper, unlike a local
+`returnValues`. A buffer that is not whole words is an instrumentation error. -/
 def executeByteReturnMemory (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) :
     Except String StmtOutcome := do
@@ -2040,7 +2040,10 @@ def executeByteReturnMemory (oracle : DenoteOracle) (fields : List Field)
   unless size % 32 == 0 do throw "returned memory is not word aligned"
   let returned := (List.range (size / 32)).map fun index =>
     (DenoteMemory.wordValue (state.world.byteMemory.readWord (offset + 32 * index))).val
-  return .stop { state with observedReturnWords := some returned, observedStop := false }
+  return .stop { state with
+    observedReturnWords := some returned
+    observedReturnBytes := some (returned.flatMap wordBytes)
+    observedStop := false }
 
 /-- The closed `revert(offset, size)` transport of an ABI-encoded memory buffer:
 the frame reverts with exactly the buffer's bytes, read from physical memory. -/
@@ -2863,6 +2866,9 @@ def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
 /-- Default recursion-depth fuel for outlined internal helper dispatch. -/
 def defaultInternalCallFuel : Nat := 16
 
+def internalCallFuel (spec : CompilationModel) : Nat :=
+  max defaultInternalCallFuel (spec.functions.countP (·.isInternal))
+
 /-- Structurally terminating in-place dispatcher for `isInternal := true` helpers of a
 `CompilationModel`. Shares the caller's physical memory, storage, and calldata frame; propagates
 EVM-level memory returns (`observedReturnBytes.isSome`) and reverts out of the enclosing root. -/
@@ -2956,7 +2962,7 @@ def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
                         selfDelegate := some childHandler
                         internalCall :=
                           if spec.functions.any (·.isInternal) then
-                            some (buildInternalCallHandler oracle spec selector immutables byteCalls defaultInternalCallFuel)
+                            some (buildInternalCallHandler oracle spec selector immutables byteCalls (internalCallFuel spec))
                           else none }
                     let outcome := execStmtList oracle (effectiveFields spec) childState fn.body
                     match selfDelegateChildOutcome callerWorld outcome with
@@ -2992,7 +2998,7 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
             selfDelegate := byteCalls.selfDelegate,
             internalCall :=
               if spec.functions.any (·.isInternal) then
-                some (buildInternalCallHandler oracle spec tx.functionSelector immutables byteCalls defaultInternalCallFuel)
+                some (buildInternalCallHandler oracle spec tx.functionSelector immutables byteCalls (internalCallFuel spec))
               else none }
           fn.body with
       | .continue state => successResult oracle spec state.world none

@@ -146,7 +146,7 @@ private def literalMappingWrite_supported_spec :
 
 private theorem literalMappingWrite_noConflict :
     firstFieldWriteSlotConflict literalMappingWriteSpec.fields = none := by
-  native_decide
+  rfl
 
 private def literalMappingWriteTx : IRTransaction :=
   { sender := 9
@@ -524,7 +524,7 @@ private theorem stopOnly_calldataFits :
 
 private theorem constructorOnly_noConflict :
     firstFieldWriteSlotConflict constructorOnlySpec.fields = none := by
-  native_decide
+  rfl
 
 private theorem constructorOnly_compileBody_head :
     ∃ headIR,

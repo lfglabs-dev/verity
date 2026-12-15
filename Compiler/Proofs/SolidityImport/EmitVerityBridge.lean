@@ -93,7 +93,7 @@ theorem inferredFootprint_preservesFields_disjoint
     (fields : List Field) (fn : FunctionSpec) (f : String)
     (hMem : f ∈ (inferFunctionFootprint fields fn).preservesFields) :
     (inferFunctionFootprint fields fn).modifiesFields.contains f = false := by
-  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem
+  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem ⊢
   exact hMem.2
 
 /-- Every slot in the inferred `preservesSlots` list is excluded from `modifiesSlots`. -/
@@ -101,7 +101,7 @@ theorem inferredFootprint_preservesSlots_disjoint
     (fields : List Field) (fn : FunctionSpec) (slot : Nat)
     (hMem : slot ∈ (inferFunctionFootprint fields fn).preservesSlots) :
     (inferFunctionFootprint fields fn).modifiesSlots.contains slot = false := by
-  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem
+  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem ⊢
   exact hMem.2
 
 /-- Bundled soundness theorem for `inferFunctionFootprint`: preserved fields and
@@ -207,6 +207,7 @@ theorem emitVerity_roundtrip_preserves_denote
       tx initialWorld externalCallSucceeded externalCallReturnValues externalCallPostWorld byteCalls := by
   simp only [Denote.denoteFunction, buildInternalCallHandler_emitVerityRoundtripModel]
   simp [emitVerityRoundtripModel, emitVerityRoundtripFunction,
+    Denote.internalCallFuel, List.countP_map, Function.comp_def,
     Denote.effectiveFields, Denote.revertedResult, Denote.successResult, Denote.encodeStorage,
     FunctionSpec.bindingParams]
 
@@ -225,7 +226,7 @@ theorem canonicalVault_footprint_certified :
       fp.modifiesSlots = [1] ∧
       fp.preservesSlots = [0, 2, 3] ∧
       fp.shimsUsed = [.wMulDown] := by
-  decide
+  decide +kernel
 
 /-- The emitted `verity_contract` v2 expression and footprint annotations for
 `canonicalVaultImportModel` rewrite 10^18 `mulDivDown` to `VerifiedCompilerShim.wMulDown`
@@ -237,5 +238,12 @@ theorem canonicalVault_emitVerityContract_certified :
     emitStorageField 0 { name := "totalSupply", ty := .uint256, slot := some 0 } =
       "    totalSupply : Uint256 := slot 0" := by
   decide
+
+example :
+    let footprint := inferFunctionFootprint [{ name := "slot", ty := .uint256, slot := some 0 }]
+      { name := "caller", params := [], returnType := none, body := [.internalCall "callee" []] }
+    footprint.preservesFields = [] ∧ footprint.preservesSlots = [] ∧
+      footprint.isStateless = false := by
+  decide +kernel
 
 end Compiler.Proofs.SolidityImport

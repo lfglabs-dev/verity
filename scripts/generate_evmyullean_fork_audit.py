@@ -64,12 +64,12 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
+    "pinned_commit": "1f547b6c00c188135438900286d31ae3122bc183",
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 33,
+    "fork_ahead_by": 34,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 33 audited commits beyond the recorded upstream base, "
+        "The fork has 34 audited commits beyond the recorded upstream base, "
         "covering Lean 4.22/4.24/4.31/4.36 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
@@ -77,11 +77,12 @@ FORK_AUDIT = {
         "EIP-214/frame fixes), two CI changes, a module-initialisation fix "
         "(no precompile fixture runs Python at start-up), a build fix (the "
         "FFI library looks for its EthereumTests submodule in its own package), "
-        "and three "
+        "and four "
         "EVM-conformance fixes: "
         "the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), "
         "a Yul REVERT carries the bytes it returns (EIP-140), and a reverted "
-        "child call exposes them to the caller (EIP-211), with their tests."
+        "child call exposes them to the caller (EIP-211). The fourth prevents "
+        "spurious reverts from unreachable Yul statements and replaces native Keccak with Lean."
     ),
     "commits": [
         {
@@ -504,6 +505,21 @@ FORK_AUDIT = {
             "rationale": "Update Lean, Mathlib, and Lake metadata from 4.31 to 4.36 and adapt the sources: drop the removed Mathlib.Data.Array.Defs import; remove the no-op Id.run/debug wrapper around Semantics.step (definitionally unchanged); dispatch precompiles on p.val, which is equivalent for every AccountAddress because each precompile number is below AccountAddress.size; add @[simp] UInt256.toBitVec_inj; make Identifier an abbrev of String so Expr.Var string literals stay type-correct at instance transparency; rename IsAntisymm/IsTotal to Std.Antisymm/Std.Total and String.trim to trimAscii.",
             "diff_summary": "12 files changed, 38 insertions(+), 30 deletions(-).",
             "trust_impact": "None: no EVM/Yul execution semantics change; the reviewed equivalences (step, precompile dispatch) are definitional or pointwise.",
+        },
+        {
+            "sha": "1f547b6c00c188135438900286d31ae3122bc183",
+            "title": "feat(keccak,yul): pure Keccak-f[1600] sponge and Yul Checkpoint/leave semantics (#20)",
+            "file": "EvmYul/{FFI,MachineStateOps,Specs/PureKeccak256,SpongeHash/Keccak256,Yul}, lakefile.lean, README.md",
+            "category": "semantic-change",
+            "semantic_change": True,
+            "conformance_fix": {
+                "eip": "EIP-140",
+                "tests": ["LeaveRegressionTest.switch_selected", "LeaveRegressionTest.loop_leave", "LeaveRegressionTest.call_leave", "Specs.machine_keccak256_result", "Specs.pureKeccak256_abc_kat"],
+                "upstream_pr": "https://github.com/lfglabs-dev/EVMYulLean/pull/20",
+            },
+            "rationale": "An unselected branch or statements skipped by leave must not execute REVERT. EIP-140 specifies the effect of executing REVERT; the Solidity Yul specification defines branch selection, checkpoint propagation and zero-initialized returns. The same revision replaces native Keccak and zero filling and corrects padded slice reads.",
+            "diff_summary": "11 files changed, 549 insertions(+), 108 deletions(-).",
+            "trust_impact": "Keccak no longer relies on native code. The machine theorem covers lengths below 2^64 fitting USize. Native harness proofs must distinguish running and checkpoint states. No universal compiler equivalence follows.",
         },
     ],
     "audit_methodology": [

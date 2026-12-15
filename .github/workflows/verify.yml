@@ -500,7 +500,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -512,7 +512,6 @@ jobs:
         run: |
           if [ -d .lake/packages/evmyul ]; then
             [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD)
-            [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD)
             [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
           fi
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
@@ -526,10 +525,18 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -uo pipefail
-          rm -rf .lake/build
+          if [ "${VERIFY_CLEAN_BUILD}" = "true" ] || [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+            rm -rf .lake/build
+          fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
           echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
           export TURBO_LEAN_HOME
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${VERIFY_CLEAN_BUILD}" != "true" ] \
+            && [ -f .lake/build/.turbo_verified_sources.json ] \
+            && [ -f .lake/packages/evmyul/.lake/build/lib/lean/EvmYul.olean ]; then
+            echo "Warm Setup Lean workspace restored (.turbo_verified_sources.json + EvmYul.olean present); skipping cas.lean.ci download."
+            exit 0
+          fi
           git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
           report="${RUNNER_TEMP}/cas-pull.json"
           "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
@@ -547,11 +554,11 @@ jobs:
           max_mem=$(( mem_mib * 3 / 4 ))
           echo "TURBO_LEAN_MAX_MEMORY_MB=${max_mem}" >> "$GITHUB_ENV"
           audit_args=()
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${max_mem}" \
-            build "${audit_args[@]}" Verity Contracts \
+            build "${audit_args[@]}" Verity Contracts ByteExternalCallTests \
             Compiler.Autoresearch.EvmYulGasAdapter \
             Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
             --trust-domain trusted --diagnostics-out lean-diagnostics.jsonl 2>&1 | tee lake-build.log
@@ -562,24 +569,27 @@ jobs:
       - name: Prebuild shared audit Lean targets
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+          IMPORTER_CHANGED: ${{ needs.changes.outputs.importer }}
+          FULL_OR_MUTATIONS_PR: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:mutations') }}
         run: |
           set +e
           audit_args=()
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
+          smoke_targets=()
+          if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
+            smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+          elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then
+            if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then
+              smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+            fi
+          fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build "${audit_args[@]}" AxiomAudit VerityUnionAxioms PrintAxioms \
-            SolidityImportSmoke Compiler.SolidityImport.Differential StorageLayoutReport \
-            audit-controls importer-digest-test \
+            build "${audit_args[@]}" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport \
+            audit-controls importer-digest-test "${smoke_targets[@]}" \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
-          if [ "${build_status}" -eq 0 ]; then
-            TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" \
-              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-              build verity-storage-layout-report --trust-domain trusted 2>&1 | tee -a lake-build.log
-            build_status=${PIPESTATUS[0]}
-          fi
           if [ "${build_status}" -ne 0 ]; then
             diagnostics="$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)"
             diagnostics="${diagnostics//'%'/'%25'}"
@@ -602,18 +612,21 @@ jobs:
         run: python3 scripts/generate_storage_layout_report.py --check
 
       - name: Publish modules and dependency cones to cas.lean.ci
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         continue-on-error: true
         timeout-minutes: 60
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            unset LEANCI_CACHE_PROXY_TOKEN TURBO_LEAN_REMOTE_TOKEN
+          fi
           pushed=false
           for attempt in 1 2 3; do
             if "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
               --branch main --project-dir . --dep-cones --keep 5 \
-              --target Verity --target Contracts \
+              --target Verity --target Contracts --target ByteExternalCallTests \
               --target Compiler.Autoresearch.EvmYulGasAdapter \
               --target Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
               --target AxiomAudit --target VerityUnionAxioms \
@@ -631,7 +644,13 @@ jobs:
           [ "${pushed}" = "true" ]
 
       - name: Package prepared Lean workspace build
-        run: tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
+        run: |
+          if [ -n "${TURBO_LEAN_HOME:-}" ] && [ -d "${TURBO_LEAN_HOME}" ]; then
+            chmod -R u+w "${TURBO_LEAN_HOME}" 2>/dev/null || true
+            rm -rf "${TURBO_LEAN_HOME}" || true
+          fi
+          rm -f "${RUNNER_TEMP}"/cas-*.json || true
+          tar -h -I 'zstd -T0 -3' -cf lean-workspace-build.tar.zst .lake/build .lake/solidity-import .lake/packages/evmyul/.lake/build
 
       - name: Publish Lean workspace build locally
         id: publish-lean-workspace
@@ -690,7 +709,7 @@ jobs:
           export LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"
           mkdir -p "${LAKE_CACHE_DIR}"
           lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl" \
-            Verity Contracts PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
+            Verity Contracts ByteExternalCallTests PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
           lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
             --scope="lfglabs-dev/verity/${toolchain_tag}"
           dep_rows="$(python3 scripts/lake_cache_evmyul_mappings.py \
@@ -813,7 +832,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Build split Lake packages independently
         run: python3 scripts/check_split_package_builds.py
@@ -828,8 +847,8 @@ jobs:
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
-          if [ -f .lake/build/lib/lean/PrintAxioms.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
-            echo "Reusing prebuilt PrintAxioms, audit-controls, and importer-digest-test from lean-workspace-build."
+          if [ -f .lake/build/lib/lean/VerityUnionAxioms.olean ] && [ -f .lake/build/lib/lean/UnionAxiomsControls.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
+            echo "Reusing prebuilt VerityUnionAxioms, UnionAxiomsControls, audit-controls, and importer-digest-test from lean-workspace-build."
             exit 0
           fi
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
@@ -951,7 +970,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1078,6 +1097,7 @@ jobs:
           rm -rf .lake/import-differential
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-loss.json --output .lake/import-differential/loss --cases 64 --seed 2438
+          scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-terminal.json --output .lake/import-differential/terminal --cases 16 --seed 2438
           scripts/check_solidity_differential.sh --programs 5 --cases 16 --seed 2438 --jobs 4 --output .lake/import-differential/programs
 
       - name: Compare Solidity 0.7.6 scalar arithmetic and ABI decoding
@@ -1232,7 +1252,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean compiler environment
         run: |
@@ -1770,7 +1790,22 @@ jobs:
             --require-same-files compiler/yul compiler/yul-patched
 
       - name: Verify prebuilt gas-report executable
-        run: chmod +x ./.lake/build/bin/gas-report
+        run: |
+          chmod +x ./.lake/build/bin/gas-report
+          if ! ./.lake/build/bin/gas-report --help >/dev/null 2>&1; then
+            echo "::notice::Re-wrapping gas-report via lean --run for host glibc compatibility"
+            cat > ./.lake/build/bin/gas-report <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root="$(cd "$(dirname "$0")/../../.." && pwd)"
+          lean_path="${root}/.lake/build/lib/lean"
+          for d in "${root}"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          LEAN_PATH="${lean_path}" exec lean --run "${root}/Compiler/Gas/Report.lean" "$@"
+          EOF
+            chmod +x ./.lake/build/bin/gas-report
+          fi
 
       - name: Check static gas report invariants
         run: python3 scripts/check_gas.py report
@@ -1908,6 +1943,7 @@ jobs:
         run: |
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-loss.json --output .lake/import-differential/loss --cases 64 --seed 2438
+          scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-terminal.json --output .lake/import-differential/terminal --cases 16 --seed 2438
           # Generated programs are independent campaigns of ~16s each (two `lean --run`
           # passes over the importer); run them 4-wide to stay inside the step budget.
           scripts/check_solidity_differential.sh --programs 5 --cases 16 --seed 2438 --jobs 4 --output .lake/import-differential/programs
@@ -1946,7 +1982,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@778ac45754faf92d1e5d1a73fa573a317cb3231b
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean regression environment
         run: |
@@ -1959,7 +1995,7 @@ jobs:
           echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build compiler CLI regression executable
-        run: TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build compiler-main-test --trust-domain trusted
+        run: LEAN_CC="${GITHUB_WORKSPACE}/scripts/lean_cc_ccache_clang.sh" stdbuf -oL -eL lake build compiler-main-test
 
       - name: Run compiler CLI regression module
         # #2214: one phase per process. The whole suite in a single process

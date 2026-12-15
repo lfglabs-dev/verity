@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -43,12 +44,27 @@ LEAN_EXE = "verity-storage-layout-report"
 
 
 def fetch_lean_json() -> dict:
-    """Invoke the Lean exe and parse its stdout as JSON."""
+    """Invoke the Lean exe (or `lean --run StorageLayoutReport.lean` over prebuilt `.olean`s) and parse its stdout as JSON."""
     direct_bin = ROOT / ".lake" / "build" / "bin" / LEAN_EXE
-    cmd = [str(direct_bin)] if direct_bin.is_file() else ["lake", "exe", LEAN_EXE]
+    olean_path = ROOT / ".lake" / "build" / "lib" / "lean" / "StorageLayoutReport.olean"
+    env = os.environ.copy()
+    if direct_bin.is_file():
+        cmd = [str(direct_bin)]
+    elif olean_path.is_file():
+        lean_dirs = [str(ROOT / ".lake" / "build" / "lib" / "lean")]
+        pkgs_root = ROOT / ".lake" / "packages"
+        if pkgs_root.is_dir():
+            for pkg_lib in sorted(pkgs_root.glob("*/.lake/build/lib/lean")):
+                if pkg_lib.is_dir():
+                    lean_dirs.append(str(pkg_lib))
+        env["LEAN_PATH"] = os.pathsep.join(lean_dirs)
+        cmd = ["lean", "--run", str(ROOT / "StorageLayoutReport.lean")]
+    else:
+        cmd = ["lake", "exe", LEAN_EXE]
     result = subprocess.run(
         cmd,
         cwd=ROOT,
+        env=env,
         check=True,
         capture_output=True,
         text=True,

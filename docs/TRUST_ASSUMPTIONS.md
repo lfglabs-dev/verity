@@ -217,7 +217,7 @@ reproduction commands. No proof axiom is added by this importer extension.
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and
 packed offsets are copied from the pinned solc release selected by `Profile.solc`
-(`0.8.38+commit.1835d247`, `0.8.35+commit.47b9dedd`, `0.8.34+commit.80d5c536`,
+(`0.8.39+commit.ce47f2c8`, `0.8.38+commit.1835d247`, `0.8.35+commit.47b9dedd`, `0.8.34+commit.80d5c536`,
 `0.8.33+commit.64118f21`, `0.8.30+commit.73712a01`, `0.8.28+commit.7893614a`,
 `0.8.26+commit.8a97fa7a`, `0.8.24+commit.e11b9ed9`, `0.8.20+commit.a1b79de6`,
 `0.8.19+commit.7dd6d404`, `0.8.10+commit.fc410830`, or `0.7.6+commit.7338295f`;

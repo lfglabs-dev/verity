@@ -52,6 +52,112 @@ open Compiler.CompilationModel.SolidityImport.Lowering
 
 def importerVersion : String := "solidity-import-1"
 
+/-! ## Modular Solidity AST Classifiers and Index Table -/
+
+/-- Canonical Solidity function state mutability classification. -/
+inductive SolidityMutabilityClass where
+  | pure
+  | view
+  | nonpayable
+  | payable
+  deriving DecidableEq, Repr
+
+/-- Parse a Solidity AST `stateMutability` string into `SolidityMutabilityClass`. -/
+def SolidityMutabilityClass.fromString : String → SolidityMutabilityClass
+  | "pure" => .pure
+  | "view" => .view
+  | "payable" => .payable
+  | _ => .nonpayable
+
+/-- Whether a mutability class forbids state modifications (`pure` or `view`). -/
+def SolidityMutabilityClass.isReadOnly : SolidityMutabilityClass → Bool
+  | .pure | .view => true
+  | _ => false
+
+/-- Whether a mutability class permits receiving Ether value (`payable`). -/
+def SolidityMutabilityClass.acceptsValue : SolidityMutabilityClass → Bool
+  | .payable => true
+  | _ => false
+
+@[simp] theorem SolidityMutabilityClass.isReadOnly_pure :
+    SolidityMutabilityClass.pure.isReadOnly = true := rfl
+
+@[simp] theorem SolidityMutabilityClass.isReadOnly_view :
+    SolidityMutabilityClass.view.isReadOnly = true := rfl
+
+theorem SolidityMutabilityClass.isReadOnly_iff (m : SolidityMutabilityClass) :
+    m.isReadOnly = true ↔ m = .pure ∨ m = .view := by
+  cases m <;> decide
+
+theorem SolidityMutabilityClass.acceptsValue_iff_payable (m : SolidityMutabilityClass) :
+    m.acceptsValue = true ↔ m = .payable := by
+  cases m <;> decide
+
+theorem SolidityMutabilityClass.acceptsValue_imp_not_readOnly (m : SolidityMutabilityClass)
+    (h : m.acceptsValue = true) :
+    m.isReadOnly = false := by
+  cases m <;> cases h <;> rfl
+
+/-- Canonical Solidity variable/parameter data location classification. -/
+inductive SolidityDataLocation where
+  | storage
+  | memory
+  | calldata
+  | transient
+  deriving DecidableEq, Repr
+
+/-- Parse a Solidity AST `storageLocation` string into `SolidityDataLocation`. -/
+def SolidityDataLocation.fromString : String → SolidityDataLocation
+  | "storage" => .storage
+  | "calldata" => .calldata
+  | "transient" => .transient
+  | _ => .memory
+
+/-- Whether a data location refers to persistent contract storage (`storage`). -/
+def SolidityDataLocation.isPersistent : SolidityDataLocation → Bool
+  | .storage => true
+  | _ => false
+
+theorem SolidityDataLocation.isPersistent_iff_storage (loc : SolidityDataLocation) :
+    loc.isPersistent = true ↔ loc = .storage := by
+  cases loc <;> decide
+
+/-- Association-list index mapping Solidity AST node IDs to values. -/
+abbrev AstIdTable (α : Type) := List (Nat × α)
+
+/-- Lookup a value by AST node ID in an association list. -/
+def astIdLookup {α : Type} (entries : List (Nat × α)) (nodeId : Nat) : Option α :=
+  match entries with
+  | [] => none
+  | (k, v) :: rest => if k = nodeId then some v else astIdLookup rest nodeId
+
+@[simp] theorem astIdLookup_nil {α : Type} (nodeId : Nat) :
+    astIdLookup ([] : List (Nat × α)) nodeId = none := rfl
+
+theorem astIdLookup_cons_eq {α : Type} (k nodeId : Nat) (v : α)
+    (rest : List (Nat × α)) (h : k = nodeId) :
+    astIdLookup ((k, v) :: rest) nodeId = some v := by
+  simp only [astIdLookup, h, ↓reduceIte]
+
+theorem astIdLookup_cons_ne {α : Type} (k nodeId : Nat) (v : α)
+    (rest : List (Nat × α)) (h : k ≠ nodeId) :
+    astIdLookup ((k, v) :: rest) nodeId = astIdLookup rest nodeId := by
+  simp only [astIdLookup, h, ↓reduceIte]
+
+theorem astIdLookup_append_of_some {α : Type} (xs ys : List (Nat × α))
+    (nodeId : Nat) (v : α) (h : astIdLookup xs nodeId = some v) :
+    astIdLookup (xs ++ ys) nodeId = some v := by
+  induction xs with
+  | nil => cases h
+  | cons hd tl ih =>
+    rcases hd with ⟨k, val⟩
+    dsimp only [astIdLookup, List.cons_append] at h ⊢
+    by_cases hk : k = nodeId
+    · simp only [hk, ↓reduceIte] at h ⊢
+      exact h
+    · simp only [hk, ↓reduceIte] at h ⊢
+      exact ih h
+
 private structure SolcRelease where
   longVersion : String
   binaryName : String
@@ -76,6 +182,20 @@ private def solcReleases : Array SolcRelease := #[
     hasNoImportCallbackFlag := false,
     supportedEvmVersions := #["istanbul"],
     supportsViaIR := false },
+  { longVersion := "0.8.39+commit.ce47f2c8",
+    binaryName := "solc-0.8.39",
+    sha256s := #[
+      "b8b0642d46838575d3177628b685564b52f51f2aee546cb4dce781951d23c666",
+      "6134d77c433e3b714b64b4101a6147cacff93d50137c0b66ab80825fb274ef51"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\nVersion: 0.8.39+commit.ce47f2c8.Linux.g++",
+      "solc, the solidity compiler commandline interface\nVersion: 0.8.39+commit.ce47f2c8.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    supportedEvmVersions := #[
+      "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
+      "istanbul", "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true },
   { longVersion := "0.8.38+commit.1835d247",
     binaryName := "solc-0.8.38",
     sha256s := #[
@@ -1670,9 +1790,8 @@ private def yulReservedMemoryEnd : Nat := 0x80
 private def yulZeroSlot : Nat := 0x60
 
 /-- End of the memory a terminal assembly root (`lowerTerminalAssemblyRoot?`) may touch: every
-access must lie below it on every path. Memory expansion then stays a small bounded cost (4 KiB is
-under 400 gas), so the model, which charges no gas, cannot succeed where the EVM runs out, and the
-block never reaches the stack-spill words the compiled model keeps from `0x1000` (`TempReuse`). -/
+access must lie below it on every path to avoid the stack-spill words the compiled model keeps
+from `0x1000` (`TempReuse`). This is not a gas guarantee: the model does not charge gas. -/
 private def yulTerminalMemoryEnd : Nat := 0x1000
 
 /-- Inclusive bounds of the word an expression evaluates to, from the bounds `facts` records for
@@ -1694,8 +1813,9 @@ private def yulExprRange? (facts : RBMap String (Nat × Nat) compare) : Expr →
       match yulExprRange? facts i, x with
       | some (li, hi), .literal c =>
           if hi - li > 32 then some (0, 255) else
+          let word := c % 2 ^ 256
           let vals := (List.range (hi - li + 1)).map fun k =>
-            if li + k > 31 then 0 else (c >>> ((31 - (li + k)) * 8)) &&& 0xff
+            if li + k > 31 then 0 else (word >>> ((31 - (li + k)) * 8)) &&& 0xff
           some (vals.foldl Nat.min 255, vals.foldl Nat.max 0)
       | _, _ => some (0, 255)
   | .bitAnd a b =>
@@ -4066,7 +4186,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     if skipNext then
       skipNext := false
       continue
-    if i + 1 < stmts.size then
+    if i + 1 < stmts.size && !(← get).yulFnsGet.terminalMemory then
       if ← isYulReturndataBubble stmt stmts[i+1]! then
         -- The copy writes the return data at `p`; a `p` far beyond the frame's memory is an
         -- out-of-gas halt on the EVM, while the model reverts with the data. A saved
@@ -4363,11 +4483,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               out := out ++ valAtom.pre ++ offAtom.pre |>.push (.mstore offAtom.expr valAtom.expr)
         else if fname == "mstore8" then
           unless args.size == 2 do failAt expr "mstore8 expects 2 arguments"
-          let addrVal ← atom (← lowerYul args[0]! hook)
+          let address ← lowerYul args[0]! hook
+          if (← get).yulFnsGet.terminalMemory then
+            checkYulTerminalMemoryRange expr address.expr (.literal 32)
+          let addrVal ← atom address
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
-          if (← get).yulFnsGet.terminalMemory then
-            checkYulTerminalMemoryRange expr addrVal.expr (.literal 32)
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)
@@ -5553,15 +5674,6 @@ private partial def lowerTailScratchReturnAssembly? (j : Json) : M (Option (Arra
     failAt last "Yul return(0, 32) requires a preceding scratch write at offset 0"
   return some (prefixStmts.push (.returnValues [.mload (.literal 0)]))
 
-/-- Whether `stmt` is a Yul `return(…)` or `revert(…)` call statement. -/
-private def yulIsHaltStmt (stmt : Json) : Bool :=
-  let callee := (field? stmt "expression").bind fun e =>
-    if optStr e "nodeType" == some "YulFunctionCall" then
-      (field? e "functionName").bind (optStr · "name")
-    else none
-  optStr stmt "nodeType" == some "YulExpressionStatement" &&
-    (callee == some "return" || callee == some "revert")
-
 /-- Collect all Yul function names called inside `j` (excluding nested function definitions' own
 shadowed names). Used to detect direct or mutual recursion before outlining. -/
 private partial def yulCalledFunNames (acc : Array String) : Json → Array String
@@ -5582,8 +5694,11 @@ private partial def yulUsesOuterNames (outerNames : RBMap String Expr compare) :
   | bound, j@(.obj kvs) =>
       match optStr j "nodeType" with
       | some "YulIdentifier" =>
+          let src := (optStr j "src").getD ""
           match optStr j "name" with
-          | some n => !(bound.contains n) && outerNames.contains n
+          | some name => (!(bound.contains name) && outerNames.contains name) ||
+              [yulCalldataOffsetKey, yulCalldataLengthKey, yulCalldataViewOffsetKey,
+                yulCalldataViewLengthKey].any (fun key => outerNames.contains (key src))
           | none => false
       | some "YulBlock" =>
           match field? j "statements" with
@@ -5631,7 +5746,7 @@ private partial def yulCallGraphHasCycle (topDefs : RBMap String (Array String) 
         else yulCallGraphHasCycle topDefs target (visited.push next) next
 
 /-- A terminal assembly root: an inline-assembly block that is the root's whole body and whose top
-level ends in `return` or `revert`, so it halts on every path and no Solidity code runs after it.
+level ends in `return`, so it halts on every path and no Solidity code runs after it.
 It owns memory: no allocation precedes it (the caller checks that the root has no modifiers and no
 memory parameters), so memory at its entry holds only the free-memory pointer `0x80` on both routes
 — the prologue `mstore(64, 128)` is forced — and nothing after it relies on what it leaves there.
@@ -5677,16 +5792,35 @@ private partial def lowerTerminalAssemblyRoot? (j : Json) (rootName : String) : 
       callGraph := callGraph.insert fdef.name (yulCalledFunNames #[] body)
   let mut outlinedFns : RBMap String (String × Nat × Nat) compare := RBMap.empty
   let mut closedFdefs : Array (YulFunDef × String) := #[]
+  let mut inlineOnly : Array String := #[]
   for fdef in topFdefs do
     if yulCallGraphHasCycle callGraph fdef.name #[] fdef.name then
       failAt fdef.node s!"recursive Yul function call {fdef.name}"
     let body ← mField fdef.node "body"
-    if !yulUsesOuterNames saved.yulNames (fdef.params ++ fdef.returns) body then
+    let calls := (callGraph.find? fdef.name).getD #[]
+    if yulUsesOuterNames saved.yulNames (fdef.params ++ fdef.returns) body ||
+        calls.any (fun callee => !topFrame.contains callee && ![
+          "add", "sub", "mul", "div", "sdiv", "mod", "smod", "addmod", "mulmod", "exp",
+          "signextend", "lt", "gt", "slt", "sgt", "eq", "iszero", "and", "or", "xor", "not",
+          "byte", "shl", "shr", "sar", "mload", "mstore", "mstore8", "keccak256", "calldatacopy",
+          "calldataload", "calldatasize", "return", "revert", "pop"].contains callee) then
+      inlineOnly := inlineOnly.push fdef.name
+  for _ in [:topFdefs.size] do
+    let before := inlineOnly.size
+    for (name, calls) in callGraph do
+      if !inlineOnly.contains name && calls.any inlineOnly.contains then
+        inlineOnly := inlineOnly.push name
+    if before == inlineOnly.size then break
+  for fdef in topFdefs do
+    if !inlineOnly.contains fdef.name then
       let baseName := s!"__yul_{rootName}_{fdef.name}"
-      let existing := (← get).outlinedYulHelpers
-      let helperName :=
-        if existing.any (·.name == baseName) then s!"{baseName}_{existing.size}"
-        else baseName
+      let env ← get
+      let reserved := env.sourceNames ++ env.outlinedYulHelpers.toList.map (·.name) ++
+        closedFdefs.toList.map Prod.snd
+      let mut helperName := baseName
+      for suffix in [:reserved.length] do
+        unless reserved.contains helperName do break
+        helperName := s!"{baseName}_{suffix}"
       outlinedFns := outlinedFns.insert fdef.name (helperName, fdef.params.size, fdef.returns.size)
       closedFdefs := closedFdefs.push (fdef, helperName)
   -- Lower each closed top-level Yul function once into an internal `FunctionSpec`.
@@ -5699,13 +5833,24 @@ private partial def lowerTerminalAssemblyRoot? (j : Json) (rootName : String) : 
       if bodyStmts.any yulStmtHasLeave then pure (some (← fresh)) else pure none
     let mut calleeNames : RBMap String Expr compare := RBMap.empty
     let mut calleeLocals : RBMap String String compare := RBMap.empty
-    for p in fdef.params do
-      calleeNames := calleeNames.insert p (.localVar p)
-      calleeLocals := calleeLocals.insert p p
+    let mut paramBindings : Array String := #[]
+    let mut argumentLocals : Array String := #[]
+    let beforeArgs ← get
+    for index in [:fdef.params.size] do
+      let candidate := s!"_verity_arg_{index}"
+      let input ← if beforeArgs.sourceNames.contains candidate || fdef.params.contains candidate ||
+          fdef.returns.contains candidate then fresh else freshFor candidate
+      paramBindings := paramBindings.push input
+    let mut initStmts : Array Stmt := #[]
+    for param in fdef.params, input in paramBindings do
+      let binding ← freshFor param
+      argumentLocals := argumentLocals.push binding
+      initStmts := initStmts.push (.letVar binding (.param input))
+      calleeNames := calleeNames.insert param (.localVar binding)
+      calleeLocals := calleeLocals.insert param binding
     for k in List.range fdef.returns.size do
       calleeNames := calleeNames.insert fdef.returns[k]! (.localVar retBindings[k]!)
       calleeLocals := calleeLocals.insert fdef.returns[k]! retBindings[k]!
-    let mut initStmts : Array Stmt := #[]
     for r in retBindings do
       initStmts := initStmts.push (.letVar r (.literal 0))
     if let some flag := leaveFlag? then
@@ -5727,12 +5872,22 @@ private partial def lowerTerminalAssemblyRoot? (j : Json) (rootName : String) : 
       else .returnValues (retBindings.toList.map Expr.localVar)
     let helperSpec : FunctionSpec :=
       { name := helperName
-        params := fdef.params.toList.map fun p => { name := p, ty := .uint256 }
+        params := paramBindings.toList.map fun binding => { name := binding, ty := .uint256 }
         returnType := none
         returns := fdef.returns.toList.map fun _ => .uint256
         body := (initStmts ++ bodyOut |>.push epilogue).toList
+        localObligations := [{
+          name := "solidity_assembly_memory"
+          obligation := "Terminal helper memory accesses require the enclosing root's fresh, bounded memory frame."
+          proofStatus := .unchecked }]
         isInternal := true }
-    modify fun e => { e with outlinedYulHelpers := e.outlinedYulHelpers.push helperSpec }
+    let argumentNames := paramBindings ++ argumentLocals
+    let reads := beforeArgs.yulBindingReadSites
+    modify fun e => { e with
+      bound := e.bound.filter fun name => !argumentNames.contains name
+      yulBindingReadSites := reads ++ ((e.yulBindingReadSites.extract reads.size).filter fun site =>
+        !argumentNames.contains site.1)
+      outlinedYulHelpers := e.outlinedYulHelpers.push helperSpec }
   modify fun e =>
     { e with yulNames := saved.yulNames, yulScratch0 := false, yulScratch32 := false,
              yulWrittenBytes := 0, yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
@@ -33213,15 +33368,20 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   let (bodyOut, returned) ←
     if isTerminalAsmCandidate then
       try
-        lowerRootStatements stmts true
+        let sink := (← get).unsupportedSink
+        modify fun env => { env with unsupportedSink := none }
+        let lowered ← lowerRootStatements stmts true
+        modify fun env => { env with unsupportedSink := sink }
+        pure lowered
       catch err =>
+        if err.isInterrupt || err.isRuntime then throw err
         set savedBeforeRoot
         let asm := stmts[0]!
         let rootName := (optStr fn "name").getD ""
         let savedAsmYul := (← get).yulNames
         let extPre ← bindYulExternalConstants asm
         if let some asmStmts ← lowerTerminalAssemblyRoot? asm rootName then
-          modify fun e => { e with yulNames := savedAsmYul }
+          modify fun e => { e with yulNames := savedAsmYul, terminalAssemblyRoot := true }
           return (rootInit ++ extPre ++ asmStmts, srcParams)
         set savedBeforeRoot
         throw err
@@ -34367,6 +34527,7 @@ def importSlice
       -- Each root is lowered on its own: bindings, generated names and projections
       -- do not leak between functions. Field layouts and the closure are shared.
       env := { env with currentFile := rootFile, next := 0, bound := [], values := RBMap.empty, paths := RBMap.empty,
+                        terminalAssemblyRoot := false,
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
                         projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
@@ -34658,11 +34819,12 @@ def importSlice
         else do
           let mutability ← str (← field fn "stateMutability")
           pure (mutability == "view" || mutability == "pure")
+      let localAssembly := onlyLocalAssemblyBarriers env.outlinedYulHelpers body.toList
       let spec : FunctionSpec :=
         { name := functionName, params := modelParams.toList, returnType := none,
           returns := returns.toList, isView, body := body.toList,
           abiDecoding := if env.explicitAbi then .explicitPrelude else .standard,
-          allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
+          allowPostInteractionWrites := localAssembly || onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||
             onlySelfDelegateLoopCEIClean body.toList ||
             (postCallState &&
@@ -34676,6 +34838,14 @@ def importSlice
               "ABI coder v1 requires a complete calldata head and cleans scalar inputs before execution."
             else "Raw source scalar and memory-struct words are validated before source execution; calldata-struct fields are validated at their reads. Failed guards use an explicit zero-byte revert independently of the current EIP-211 returndata buffer. The solc-to-model boundary is checked differentially, not proved."
             proofStatus := .unchecked }]) ++
+            (if env.terminalAssemblyRoot then [{
+              name := "solidity_assembly_memory"
+              obligation := "Terminal assembly requires a fresh memory frame, initially zero before the free pointer is initialized."
+              proofStatus := .unchecked }] else []) ++
+            (if localAssembly then [{
+              name := "solidity_local_assembly_cei"
+              obligation := "All outlined helpers and the root are checked for absence of external calls and persistent writes. This importer check is not a compiler proof."
+              proofStatus := .unchecked }] else []) ++
             (if onlyStaticCallCEIBarriers body.toList then [{
               name := "solidity_static_call_cei"
               obligation := "State writes follow only closed typed-interface STATICCALLs, which cannot change any state, so the CEI opt-out admits no reentrant write window. Removing those calls leaves a CEI-clean body; this is checked by the importer, not proved."
@@ -34838,10 +35008,23 @@ def importSlice
   let ctor : Option ConstructorSpec := if immutableSpecs.isEmpty then none else
     some { params := ctorParams.toList,
            body := immutableSpecs.map fun imm => Stmt.setImmutable imm.name imm.init }
+  let helpers := env.outlinedYulHelpers.toList.map fun helper =>
+    if onlyLocalAssemblyBarriers env.outlinedYulHelpers helper.body then
+      { helper with allowPostInteractionWrites := true, localObligations := {
+          name := "solidity_local_assembly_cei"
+          obligation := "All outlined helpers are checked for absence of external calls and persistent writes. This importer check is not a compiler proof."
+          proofStatus := .unchecked } :: helper.localObligations }
+    else helper
   let model : CompilationModel :=
     { name := contract, constructor := ctor, immutables := immutableSpecs, fields := sortedFields.toList,
       errors := env.usedErrors, events := env.usedEvents.map Prod.snd,
-      functions := specs.toList ++ env.outlinedYulHelpers.toList }
+      functions := specs.toList ++ helpers }
+  unless helpers.isEmpty do
+    for fn in model.functions do
+      if let .error reason := validateInternalCallShapesInFunction model.functions fn then
+        throwError "Invalid outlined helper call: {reason}"
+    unless modelImportCovered model do
+      throwError "Outlined helper graph lacks executable, acyclic call coverage"
   let mut excluded : Array FnRec := #[]
   for (id, decl) in env.funs do
     unless env.included.any (·.declId == id) do
@@ -35050,6 +35233,7 @@ private def overloadedAccessorName (fn : FunctionSpec) : String :=
 private def elabFunctionCalls (ns : Name) (model : CompilationModel) : CommandElabM (List Name) := do
   let mut names := []
   for fn in model.functions do
+    if fn.isInternal then continue
     let taken := fn.params.map (·.name)
     let some paramTys := fn.params.mapM (paramTypeTerm? ·.ty) | continue
     let some returnTys := fn.returns.mapM paramTypeTerm? | continue
@@ -35178,111 +35362,5 @@ def elabSolidityImport : CommandElab := fun stx => do
   catch e =>
     setEnv saved
     throw e
-
-/-! ## Modular Solidity AST Classifiers and Index Table -/
-
-/-- Canonical Solidity function state mutability classification. -/
-inductive SolidityMutabilityClass where
-  | pure
-  | view
-  | nonpayable
-  | payable
-  deriving DecidableEq, Repr
-
-/-- Parse a Solidity AST `stateMutability` string into `SolidityMutabilityClass`. -/
-def SolidityMutabilityClass.fromString : String → SolidityMutabilityClass
-  | "pure" => .pure
-  | "view" => .view
-  | "payable" => .payable
-  | _ => .nonpayable
-
-/-- Whether a mutability class forbids state modifications (`pure` or `view`). -/
-def SolidityMutabilityClass.isReadOnly : SolidityMutabilityClass → Bool
-  | .pure | .view => true
-  | _ => false
-
-/-- Whether a mutability class permits receiving Ether value (`payable`). -/
-def SolidityMutabilityClass.acceptsValue : SolidityMutabilityClass → Bool
-  | .payable => true
-  | _ => false
-
-@[simp] theorem SolidityMutabilityClass.isReadOnly_pure :
-    SolidityMutabilityClass.pure.isReadOnly = true := rfl
-
-@[simp] theorem SolidityMutabilityClass.isReadOnly_view :
-    SolidityMutabilityClass.view.isReadOnly = true := rfl
-
-theorem SolidityMutabilityClass.isReadOnly_iff (m : SolidityMutabilityClass) :
-    m.isReadOnly = true ↔ m = .pure ∨ m = .view := by
-  cases m <;> decide
-
-theorem SolidityMutabilityClass.acceptsValue_iff_payable (m : SolidityMutabilityClass) :
-    m.acceptsValue = true ↔ m = .payable := by
-  cases m <;> decide
-
-theorem SolidityMutabilityClass.acceptsValue_imp_not_readOnly (m : SolidityMutabilityClass)
-    (h : m.acceptsValue = true) :
-    m.isReadOnly = false := by
-  cases m <;> cases h <;> rfl
-
-/-- Canonical Solidity variable/parameter data location classification. -/
-inductive SolidityDataLocation where
-  | storage
-  | memory
-  | calldata
-  | transient
-  deriving DecidableEq, Repr
-
-/-- Parse a Solidity AST `storageLocation` string into `SolidityDataLocation`. -/
-def SolidityDataLocation.fromString : String → SolidityDataLocation
-  | "storage" => .storage
-  | "calldata" => .calldata
-  | "transient" => .transient
-  | _ => .memory
-
-/-- Whether a data location refers to persistent contract storage (`storage`). -/
-def SolidityDataLocation.isPersistent : SolidityDataLocation → Bool
-  | .storage => true
-  | _ => false
-
-theorem SolidityDataLocation.isPersistent_iff_storage (loc : SolidityDataLocation) :
-    loc.isPersistent = true ↔ loc = .storage := by
-  cases loc <;> decide
-
-/-- Association-list index mapping Solidity AST node IDs to values. -/
-abbrev AstIdTable (α : Type) := List (Nat × α)
-
-/-- Lookup a value by AST node ID in an association list. -/
-def astIdLookup {α : Type} (entries : List (Nat × α)) (nodeId : Nat) : Option α :=
-  match entries with
-  | [] => none
-  | (k, v) :: rest => if k = nodeId then some v else astIdLookup rest nodeId
-
-@[simp] theorem astIdLookup_nil {α : Type} (nodeId : Nat) :
-    astIdLookup ([] : List (Nat × α)) nodeId = none := rfl
-
-theorem astIdLookup_cons_eq {α : Type} (k nodeId : Nat) (v : α)
-    (rest : List (Nat × α)) (h : k = nodeId) :
-    astIdLookup ((k, v) :: rest) nodeId = some v := by
-  simp only [astIdLookup, h, ↓reduceIte]
-
-theorem astIdLookup_cons_ne {α : Type} (k nodeId : Nat) (v : α)
-    (rest : List (Nat × α)) (h : k ≠ nodeId) :
-    astIdLookup ((k, v) :: rest) nodeId = astIdLookup rest nodeId := by
-  simp only [astIdLookup, h, ↓reduceIte]
-
-theorem astIdLookup_append_of_some {α : Type} (xs ys : List (Nat × α))
-    (nodeId : Nat) (v : α) (h : astIdLookup xs nodeId = some v) :
-    astIdLookup (xs ++ ys) nodeId = some v := by
-  induction xs with
-  | nil => cases h
-  | cons hd tl ih =>
-    rcases hd with ⟨k, val⟩
-    dsimp only [astIdLookup, List.cons_append] at h ⊢
-    by_cases hk : k = nodeId
-    · simp only [hk, ↓reduceIte] at h ⊢
-      exact h
-    · simp only [hk, ↓reduceIte] at h ⊢
-      exact ih h
 
 end Compiler.CompilationModel.SolidityImport

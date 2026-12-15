@@ -88,7 +88,6 @@ def materialize(config, metadata, abi, layout, values, name):
     if len(payload) % 32:
         raise ValueError("ABI payload is not composed of complete words")
     model_args = [int.from_bytes(payload[i:i + 32], "big") for i in range(0, len(payload), 32)]
-    compiled_data = bytes.fromhex("12345678") + payload
     storage = storage_words(layout, config.get("storage", []), values)
     # Adjacent slots and unrelated words detect offsets / accidental reads.
     for slot in list(storage):
@@ -100,7 +99,7 @@ def materialize(config, metadata, abi, layout, values, name):
     return {"id": name, "args": list(map(str, model_args)), "timestamp": str(values.get(config.get("timestamp", ""), 0)),
             "storage": [[str(k), str(v)] for k, v in sorted(storage.items())], "observe": list(map(str, observed)),
             "storageCount": len(storage), "observeCount": len(observed),
-            "sourceCalldata": "0x" + source_data.hex(), "compiledCalldata": "0x" + compiled_data.hex()}
+            "sourceCalldata": "0x" + source_data.hex(), "compiledCalldata": "0x" + source_data.hex()}
 
 
 def generate(config, count, seed, corpus):

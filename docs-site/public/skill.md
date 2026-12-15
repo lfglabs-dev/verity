@@ -54,7 +54,7 @@ If `lake` reports a toolchain mismatch, copy the version line from
 re-run `lake update && lake build`.
 
 If the project has Solidity, install the pinned importer `solc` for each
-supported version found in step 1 (supported pins: `0.8.34`, `0.8.38`,
+supported version found in step 1 (supported pins: `0.8.34`, `0.8.39`, `0.8.38`,
 `0.8.35`, `0.8.33`, `0.8.30`, `0.8.28`, `0.8.26`, `0.8.24`, `0.8.20`,
 `0.8.19`, `0.8.10`, `0.7.6`):
 
