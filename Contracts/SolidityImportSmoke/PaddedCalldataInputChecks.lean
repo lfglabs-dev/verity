@@ -66,27 +66,35 @@ private def rawTx (value : Nat) : DenoteTransaction :=
     chainId := 0, blobBaseFee := 0, txOrigin := 5, functionSelector := 0, args := [] }
 
 private def rawOutcome (selfBal value : Nat) (ok : Bool) (ret : List UInt8) :
-    Option (Bool × Nat × Option (List UInt8)) :=
+    Option (Bool × Nat × Nat × Option (List UInt8)) :=
   let bytes := [0xa1, 0, 0xb2] ++ List.replicate 64 0xee
-  let world : Verity.ContractState :=
+  let base : Verity.ContractState :=
     { Verity.defaultState with sender := 5, thisAddress := 3, selfBalance := selfBal }
+  -- The account world carries the same balance as `selfBalance`, as a credited transaction frame does.
+  let world : Verity.ContractState :=
+    { base with
+      accountWorld := Verity.Core.AccountWorld.write base.accountWorld base.thisAddress
+        { (base.accountWorld base.thisAddress) with balance := selfBal } }
   match denoteRawWithWorld Differential.oracle imported.model rawDispatch bytes (rawTx value) world
       (byteCalls := { adversary := some (rawResponder value ok ret), gas := some 100000 }) with
-  | .ok (result, finalWorld) => some (result.success, finalWorld.selfBalance.val, result.revertData)
+  | .ok (result, finalWorld) =>
+      some (result.success, finalWorld.selfBalance.val,
+        (finalWorld.accountWorld finalWorld.thisAddress).balance.val, result.revertData)
   | .error _ => none
 
 -- A 7-wei forwarding call from a zero balance runs (the credit is visible to the callee) and
--- leaves the account at zero, because the value went out with the call.
-#guard rawOutcome 0 7 true (List.replicate 64 0xff) == some (true, 0, none)
--- An outer revert restores the frame it entered: 0 stays 0 and 10 stays 10.
-#guard rawOutcome 0 7 false [0xde, 0, 0xad] == some (false, 0, some [0xde, 0, 0xad])
-#guard rawOutcome 10 10 false [0xde, 0, 0xad] == some (false, 10, some [0xde, 0, 0xad])
+-- leaves both caller balances at zero, because the value went out with the call.
+#guard rawOutcome 0 7 true (List.replicate 64 0xff) == some (true, 0, 0, none)
+-- An outer revert restores the frame it entered: 0 stays 0 and 10 stays 10, in both balances.
+#guard rawOutcome 0 7 false [0xde, 0, 0xad] == some (false, 0, 0, some [0xde, 0, 0xad])
+#guard rawOutcome 10 10 false [0xde, 0, 0xad] == some (false, 10, 10, some [0xde, 0, 0xad])
 -- A credit past `2^256` fails closed instead of wrapping.
 #guard rawOutcome (2 ^ 256 - 1) 7 true [] == none
 -- The callee succeeds, but its short (< 64-byte) return makes the outer frame revert: the incoming
--- 7-wei credit and every callee effect roll back to the frame it entered (0 → 0, 10 → 10).
-#guard rawOutcome 0 7 true [1] == some (false, 0, some [])
-#guard rawOutcome 10 7 true [1] == some (false, 10, some [])
+-- 7-wei credit and every callee effect roll back to the frame it entered (0 → 0, 10 → 10 in both
+-- balances).
+#guard rawOutcome 0 7 true [1] == some (false, 0, 0, some [])
+#guard rawOutcome 10 7 true [1] == some (false, 10, 10, some [])
 
 -- Exercise the maximum extent without allocating a multi-gigabyte frame.
 open Compiler.ECM.PaddedCalldataInput in
