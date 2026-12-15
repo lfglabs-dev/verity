@@ -1997,10 +1997,9 @@ def executeByteYulMemoryValueCall (oracle : DenoteOracle) (fields : List Field)
       let account := before.accountWorld before.thisAddress
       { before with
         selfBalance := before.selfBalance - debit
-        accountWorld :=
-          if account.balance.val < value then before.accountWorld
-          else Verity.Core.AccountWorld.write before.accountWorld before.thisAddress
-            { account with balance := account.balance - debit } }
+        accountWorld := Verity.Core.AccountWorld.write before.accountWorld before.thisAddress
+          { account with
+            balance := if account.balance.val < value then 0 else account.balance - debit } }
   let request : ByteExternalCall.Request :=
     { kind := .call, caller := before.thisAddress.val, target := target % 2^160, value, gas,
       calldata := (List.range inSize).map fun index =>
