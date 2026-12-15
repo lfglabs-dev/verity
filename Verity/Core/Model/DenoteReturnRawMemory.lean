@@ -25,7 +25,7 @@ theorem executeByteReturnRawMemory_zero (oracle : DenoteOracle) (fields : List F
         Compiler.ECM.SolidityReturnRawMemory.module [offsetExpr, sizeExpr] =
       .ok (.stop { state with observedReturnBytes := some [], observedStop := false }) := by
   unfold executeByteReturnRawMemory
-  simp only [hargs, module_beq_self, if_true]
+  simp only [hargs, module_beq_self, ite_true]
   simp
   rfl
 
@@ -42,7 +42,7 @@ theorem executeByteReturnRawMemory_slice (oracle : DenoteOracle) (fields : List 
             UInt8.ofNat (state.world.physicalByte (offset + index)).val)
         observedStop := false }) := by
   unfold executeByteReturnRawMemory
-  simp only [hargs, module_beq_self, if_true]
+  simp only [hargs, module_beq_self, ite_true]
   by_cases h : size = 0
   · subst h
     simp
@@ -61,14 +61,14 @@ theorem executeByteReturnRawMemory_oversized (oracle : DenoteOracle) (fields : L
         Compiler.ECM.SolidityReturnRawMemory.module [offsetExpr, sizeExpr] =
       .ok (.revertWithData []) := by
   unfold executeByteReturnRawMemory
-  simp only [hargs, module_beq_self, if_true]
+  simp only [hargs, module_beq_self, ite_true]
   simp [hsize, hover]
   rfl
 
 /-- The wrapped size of `sub(returndatasize(), 64)` below 64 — `2^256 - 64 + n` for `n < 64` — is
 far above the bound, so a short `returndatasize()` cannot become an empty success. -/
 theorem executeByteReturnRawMemory_wrapped (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (offsetExpr sizeExpr : Expr) (offset : Nat) (n : Nat) (hn : n < 64)
+    (state : DenoteState) (offsetExpr sizeExpr : Expr) (offset : Nat) (n : Nat) (_hn : n < 64)
     (hargs : evalExprList oracle fields state [offsetExpr, sizeExpr] =
       some [offset, 2 ^ 256 - 64 + n]) :
     executeByteReturnRawMemory oracle fields state

@@ -86,9 +86,7 @@ theorem selectRaw_unmatched_no_fallback (d : SourceDispatch) (bytes : List UInt8
     (hfb : d.fallback = none) :
     ∃ msg, d.selectRaw bytes = .error msg := by
   refine ⟨"source selector matches no function and the contract has no fallback", ?_⟩
-  unfold selectRaw
-  rw [if_neg hlen, hlookup]
-  simp [hfb]
+  simp [selectRaw, hlen, hlookup, hfb]
 
 theorem selectRaw_unmatched_fallback (d : SourceDispatch) (bytes : List UInt8)
     (fn : FunctionSpec) (hlen : ¬ bytes.length < 4)
