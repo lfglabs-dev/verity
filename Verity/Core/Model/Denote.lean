@@ -1990,7 +1990,17 @@ def executeByteYulMemoryValueCall (oracle : DenoteOracle) (fields : List Field)
       bindings := bindValue state.bindings resultVar 0
       world := { state.world with rawReturndata := Option.some [] } }, [])
   let paid := if target % 2^160 == before.thisAddress.val then before
-    else { before with selfBalance := before.selfBalance - Verity.Core.Uint256.ofNat value }
+    else
+      -- The value leaves both balances of the executing account, so a world credited by
+      -- `creditIncomingValue` (which credits both) stays consistent after forwarding.
+      let debit := Verity.Core.Uint256.ofNat value
+      let account := before.accountWorld before.thisAddress
+      { before with
+        selfBalance := before.selfBalance - debit
+        accountWorld :=
+          if account.balance.val < value then before.accountWorld
+          else Verity.Core.AccountWorld.write before.accountWorld before.thisAddress
+            { account with balance := account.balance - debit } }
   let request : ByteExternalCall.Request :=
     { kind := .call, caller := before.thisAddress.val, target := target % 2^160, value, gas,
       calldata := (List.range inSize).map fun index =>
