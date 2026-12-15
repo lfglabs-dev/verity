@@ -132,8 +132,8 @@ MUTANTS = {
     # Value-transferring low-level call: dropping the selfBalance debit in Denote or swapping
     # target and value in ECM compilation must diverge against the A/B/C value-call campaign.
     'denote-yul-value-call-debit': (DENOTE,
-        'else { before with selfBalance := before.selfBalance - Verity.Core.Uint256.ofNat value }',
-        'else before', YUL_VALUE),
+        'selfBalance := before.selfBalance - debit',
+        'selfBalance := before.selfBalance', YUL_VALUE),
     'ecm-yul-value-call-swap': (ECM,
         '(.call "call" [.call "gas" [], target, value, inOffset, inSize, outOffset, outSize])]',
         '(.call "call" [.call "gas" [], value, target, inOffset, inSize, outOffset, outSize])]',
