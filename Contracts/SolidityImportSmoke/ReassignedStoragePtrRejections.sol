@@ -45,4 +45,14 @@ contract ReassignedStoragePtrRejections {
         p.z = a;
         return p.z;
     }
+
+    mapping(uint256 => mapping(uint256 => Item)) internal rows;
+    mapping(uint256 => mapping(uint256 => Item)) internal otherRows;
+
+    function mismatchedMappingRoot(uint256 a, uint256 b) external returns (uint256) {
+        mapping(uint256 => Item) storage row = rows[a];
+        row = otherRows[b];
+        row[0].x = 1;
+        return row[0].x;
+    }
 }

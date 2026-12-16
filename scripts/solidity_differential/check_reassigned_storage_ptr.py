@@ -28,6 +28,7 @@ SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True,
 # Driver order -> solc's canonical signature.
 ROOTS = [
     ('change', 'change(uint256)'),
+    ('variants', 'variants(uint256)'),
     ('peek', 'peek(uint256)'),
     ('peekVault', 'peekVault(uint256)'),
 ]
@@ -55,6 +56,24 @@ PLAN = [
     ('change(uint256)', 1719, 144, 144),
     ('peek(uint256)', 1, 140, 144),
     ('peek(uint256)', 2, 135, 144),
+    # variants(712): c=0, a=1, b=2, v=5 — pointer copy on one-key mapping.
+    ('variants(uint256)', 712, 65, 65),
+    # variants(969): c=1, a=1, b=2, v=7 — pointer copy on two-key mapping.
+    ('variants(uint256)', 969, 87, 87),
+    # variants(1226): c=2, a=1, b=2, v=9 — pointer copy on raw-slot Vault path.
+    ('variants(uint256)', 1226, 109, 109),
+    # variants(1483): c=3, a=1, b=2, v=11 — reassigned mapping storage pointer local.
+    ('variants(uint256)', 1483, 21, 21),
+    # variants(1740): c=4, a=1, b=2, v=13 — raw-slot reassignment across roots.
+    ('variants(uint256)', 1740, 23, 23),
+    # variants(1997): c=5, a=1, b=2, v=15 — elided flat struct in tuple literal decl.
+    ('variants(uint256)', 1997, 21, 21),
+    # variants(2254): c=6, a=1, b=2, v=17 — elided flat struct in tuple literal assign.
+    ('variants(uint256)', 2254, 28, 28),
+    # variants(2439): c=7, a=0, b=0, v=19 — mixed conditional literal branch (calls=4).
+    ('variants(uint256)', 2439, 26, 26),
+    # variants(2511): c=7, a=1, b=2, v=19 — mixed conditional helper branch (calls=5).
+    ('variants(uint256)', 2511, 9, 9),
 ]
 
 
@@ -177,7 +196,8 @@ def main():
         code, _ = campaign(output / pipeline, source, template, pipeline)
         if code:
             raise SystemExit(f'reassigned storage pointer divergence ({pipeline}): {output / pipeline}')
-        results[pipeline] = 'A/B/C agree; 22 calls exact on return, status and stamp slot'
+        results[pipeline] = (
+            f'A/B/C agree; {len(PLAN)} calls exact on return, status and stamp slot')
     write_json(output / 'summary.json', {'passed': True, 'pipelines': results,
         'scope': 'reassigned storage pointer locals (library helpers, if, loop, key mutation, '
                  'alias) and elided flat memory struct tuple declaration/assignment components'})

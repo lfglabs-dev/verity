@@ -7871,7 +7871,12 @@ private def astCallCountToFnGo : Nat → Json → Nat → Nat
 
 private def isMutableLocalBinding (env : Env) (name : String) : Bool :=
   env.writableLocals.toList.any (fun (_, b) => b == name) ||
-    env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name))
+    env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name)) ||
+    env.mutableStoragePtrs.toList.any fun (_, ptr) =>
+      match ptr with
+      | .one _ key | .outer _ key => key == name
+      | .two _ key1 key2 => key1 == name || key2 == name
+      | .rawSlot _ slot => slot == name
 
 private def fnNamedReturnIdsOut (fn : Json) : List Nat :=
   (((field? fn "returnParameters").bind (field? · "parameters")
@@ -21819,8 +21824,20 @@ private partial def multiReturnSlotShape? (j : Json) :
       let cs ← mArr (← mField j "components")
       if cs.size ≤ 1 then return none
       let mut shape : Array MultiReturnSlot := #[]
-      for _ in cs do
-        shape := shape.push { slots := 1, flatMemoryStruct := false }
+      for c in cs do
+        if c.isNull then
+          shape := shape.push { slots := 1, flatMemoryStruct := false }
+        else
+          let (loc, baseTy) := splitLocationType "default" (← mType c)
+          if loc == "memory" && baseTy.startsWith "struct " && !baseTy.contains "[" then
+            let (sid, _) ← resolveStructDeclFromType c
+            if (← bytesStructSchema? sid).isSome then
+              shape := shape.push { slots := 1, flatMemoryStruct := false }
+            else
+              let (_, leaves) ← collectFlatStructLeaves sid c true
+              shape := shape.push { slots := leaves.size, flatMemoryStruct := true }
+          else
+            shape := shape.push { slots := 1, flatMemoryStruct := false }
       pure (some shape)
   | "Conditional" =>
       let some yes ← multiReturnSlotShape? (← mField j "trueExpression") | return none
@@ -21866,11 +21883,16 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
       let cs ← mArr (← mField j "components")
       unless cs.size > 1 do
         failAt j "tuple expression requires multiple components"
+      let shape? ← multiReturnSlotShape? j
+      let totalSlots := match shape? with
+        | some shape => shape.foldl (fun n s => n + if s.flatMemoryStruct then s.slots else 1) 0
+        | none => cs.size
       if let some exp := expectedTypes then
-        unless cs.size == exp.size do
-          failAt j s!"tuple expression arity {cs.size} does not match target arity {exp.size}"
+        unless totalSlots == exp.size do
+          failAt j s!"tuple expression arity {totalSlots} does not match target arity {exp.size}"
       let mut pre : Array Stmt := #[]
       let mut rets : Array (Expr × String) := #[]
+      let mut slotIdx : Nat := 0
       for i in [:cs.size] do
         let c := cs[i]!
         if c.isNull then failAt j "empty tuple component"
@@ -21884,9 +21906,26 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           pre := (pre ++ valPre).push (.letVar snap ptrExpr)
           let baseTy := if rawTy.endsWith " memory" then (rawTy.dropEnd 7).toString else rawTy
           rets := rets.push (.localVar snap, baseTy)
+          slotIdx := slotIdx + 1
+          continue
+        if rawTy.startsWith "struct " && !rawTy.contains "[" && rawTy.endsWith " memory" then
+          -- A flat memory struct component occupies one result slot per member,
+          -- matching helper return flattening; all members are evaluated in
+          -- order and aligned through the running slot offset.
+          let (_, _, valPre, memberVals) ← lowerFlatStructValue c none false
+          pre := pre ++ valPre
+          for (_, mTy, mExpr) in memberVals do
+            let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD slotIdx none) with
+              | some targetTy => do
+                  let v ← atom (← convert targetTy mTy { pre := #[], expr := mExpr } c)
+                  pure (v, targetTy)
+              | none => pure ({ pre := #[], expr := mExpr }, mTy)
+            pre := pre ++ val.pre
+            rets := rets.push (val.expr, outTy)
+            slotIdx := slotIdx + 1
           continue
         let rawVal ← lowerExpr c
-        let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD i none) with
+        let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD slotIdx none) with
           | some targetTy => do
               let v ← atom (← convert targetTy rawTy rawVal c)
               pure (v, targetTy)
@@ -21905,6 +21944,7 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
                 pure val.expr
           | _ => pure val.expr
         rets := rets.push (finalExpr, outTy)
+        slotIdx := slotIdx + 1
       return (pre, rets)
   | "Conditional" =>
       let condNode ← mField j "condition"
@@ -26884,6 +26924,10 @@ private partial def mutableStoragePtrReassign (ptr : MutableStoragePtr) (path : 
       let (snaps, value) ← snapshot rKey
       pure (snaps, #[.assignVar key value])
   | .rawSlot rawSid slot, .rawSlot rSid rSlot =>
+      -- Raw-slot paths carry an absolute slot word rather than a mapping root;
+      -- compatibility compares the pointee struct declaration IDs, not mapping
+      -- provenance, so paths from different mappings or struct fields with the
+      -- same pointee struct may rebind each other once both slots are evaluated.
       unless rawSid == rSid do
         failAt at_ "storage pointer reassignment requires the same storage root"
       let (snaps, value) ← snapshot rSlot
@@ -30377,10 +30421,12 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
   if loc == "storage" then
     let baseTy := (← mType d).replace " storage pointer" "" |>.replace " storage ref" ""
     let reassigned := (← get).bodyAssigned.contains id
-    -- A reassigned storage pointer local is materialized only for a struct
-    -- pointer whose path has dynamic keys or a raw slot; bytes/string, dynamic
-    -- arrays, mappings and fixed arrays keep their fail-closed rejection.
-    unless !reassigned || (baseTy.startsWith "struct " && !baseTy.contains "[") do
+    -- A reassigned storage pointer local is materialized only for a struct or
+    -- mapping pointer whose path has dynamic keys or a raw slot; bytes/string,
+    -- dynamic arrays and fixed arrays keep their fail-closed rejection.
+    let reassignable :=
+      (baseTy.startsWith "struct " || baseTy.startsWith "mapping(") && !baseTy.contains "["
+    unless !reassigned || reassignable do
       failAt d "reassigned storage pointer locals are outside this slice"
     if (baseTy == "string" || baseTy == "bytes") && (← mKind (← stripParens init)) != "Identifier" then
       let some (pre, fieldName, slotExpr, isString) ← resolveStorageBytesTarget? init
