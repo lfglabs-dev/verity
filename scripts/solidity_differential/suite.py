@@ -417,6 +417,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))
+    # Typed non-static interface calls discarding a `bytes memory` result: scalar
+    # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'discarded-bytes-call{suffix}', ['-m',
+            'solidity_differential.check_discarded_bytes_call', *flags,
+            '--transactions', str(capped('check_discarded_bytes_call', transactions, 96)),
+            '--seed', str(seed), '--output', str(output / f'discarded-bytes-call{suffix}')]))
+    checks.append(('discarded-bytes-call-rejections', ['-m',
+        'solidity_differential.check_discarded_bytes_call_rejections',
+        '--output', str(output / 'discarded-bytes-call-rejections')]))
     checks.append(('reentrant-callback-rejections', ['-m',
         'solidity_differential.check_reentrant_callback_rejections',
         '--output', str(output / 'reentrant-callback-rejections')]))

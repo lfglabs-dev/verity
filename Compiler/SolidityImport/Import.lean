@@ -6362,6 +6362,66 @@ private def interfaceVoidCallDecl? (j : Json) : M (Option Json) := do
     return none
   return some decl
 
+/-- True when `j` is a direct `abi.encodeCall(f, (args...))` call expression. -/
+private def isAbiEncodeCallExpr (j : Json) : M Bool := do
+  let node := unparenJson j
+  unless (← mKind node) == "FunctionCall" && optStr node "kind" == some "functionCall" do
+    return false
+  let some callee := field? node "expression" | return false
+  unless optStr callee "nodeType" == some "MemberAccess" &&
+      optStr callee "memberName" == some "encodeCall" do
+    return false
+  let some base := field? callee "expression" | return false
+  unless (← mKind base) == "Identifier" && optStr base "name" == some "abi" do
+    return false
+  return (← refInt base) == -1
+
+/-- The declaration called by a typed external call `I(a).f(...)` when `f` is
+`nonpayable` or `payable`, returns a single `bytes memory`, and its arguments are
+scalar parameters plus exactly one `bytes` parameter whose argument is an
+`abi.encodeCall` payload. Such a call lowers only as a whole expression statement
+discarding the decoded result. -/
+private def interfaceBytesResultCallDecl? (j : Json) : M (Option Json) := do
+  let some callee := field? j "expression" | return none
+  let id ← refInt callee
+  unless id ≥ 0 do return none
+  let env ← get
+  let some decl := env.funs.find? id.toNat | return none
+  unless optStr decl "nodeType" == some "FunctionDefinition" do return none
+  unless optStr decl "stateMutability" == some "nonpayable" ||
+      optStr decl "stateMutability" == some "payable" do
+    return none
+  let some retsNode := field? decl "returnParameters" | return none
+  let some retsRaw := field? retsNode "parameters" | return none
+  let returns ← match retsRaw with
+    | .arr rs => pure rs
+    | _ => return none
+  unless returns.size == 1 do return none
+  let ret := returns[0]!
+  unless (← mType ret) == "bytes" && optStr ret "storageLocation" == some "memory" do
+    return none
+  let some paramsNode := field? decl "parameters" | return none
+  let some paramsRaw := field? paramsNode "parameters" | return none
+  let params ← match paramsRaw with
+    | .arr ps => pure ps
+    | _ => return none
+  let some argsRaw := field? j "arguments" | return none
+  let args ← match argsRaw with
+    | .arr xs => pure xs
+    | _ => return none
+  unless args.size == params.size do return none
+  unless (← mArr (← mField j "names")).isEmpty do return none
+  let mut bytesPayloads := 0
+  for i in [:params.size] do
+    let pty ← mType params[i]!
+    if pty == "bytes" || pty == "bytes memory" || pty == "bytes calldata" then
+      bytesPayloads := bytesPayloads + 1
+      unless ← isAbiEncodeCallExpr args[i]! do return none
+    else
+      unless (localParamType pty).isSome do return none
+  unless bytesPayloads == 1 do return none
+  return some decl
+
 /-- Located diagnostic for a low-level `.call` outside the admitted statement sequence. -/
 private def lowLevelCallPlacement : String :=
   "low-level call must be a (bool success, bytes memory returndata) declaration followed by " ++
@@ -18362,6 +18422,59 @@ private partial def lowerInterfaceValueCall? (j : Json) : M (Option (Array Stmt)
   let valueNode ← singleValueOption options
   return some (← lowerInterfaceVoidCall stripped decl (some valueNode))
 
+/-- `I(a).f(args...)` as a whole expression statement for a `nonpayable` or
+`payable` external function returning one discarded `bytes memory`: solc issues the
+same call sequence as `lowerInterfaceCallStatus` with `codeCheck := false` and
+`isStatic := false`, forwards a failed call's complete return data, and on success
+copies the complete return data, finalizes the allocation, and ABI-decodes the
+returned `bytes memory` (`abi_decode_bytes_fromMemory`) before discarding it: a
+short head, an offset past `2^64 - 1`, a head offset past the return data, or a
+tail past the return data reverts with no data; a length past `2^64 - 1` or an
+allocation past `2^64 - 1` panics with `0x41`. -/
+private partial def lowerInterfaceBytesResultCall (j decl : Json) : M (Array Stmt) := do
+  let (pre, success, _) ← lowerInterfaceCallStatus j decl false false
+  let rdSize ← fresh
+  let copyBase ← fresh
+  let copyEnd ← fresh
+  let relOff ← fresh
+  let byteLen ← fresh
+  let bytesPointer ← fresh
+  let nextFree ← fresh
+  let alignedRdSize := Expr.bitAnd
+    (.add (.localVar rdSize) (.literal 31)) (.bitNot (.literal 31))
+  let alignedSize := Expr.bitAnd
+    (.add (.add (.localVar byteLen) (.literal 32)) (.literal 31))
+    (.bitNot (.literal 31))
+  modify fun e => { e with encodingMemory := true }
+  let allocGuard (cond : Expr) : Stmt := .ite cond [] [.panicCode (.literal 0x41)]
+  let decode : Array Stmt := #[
+    .letVar rdSize .returndataSize,
+    .letVar copyBase (.mload (.literal 64)),
+    .returndataCopy (.localVar copyBase) (.literal 0) (.localVar rdSize),
+    .letVar copyEnd (.add (.localVar copyBase) alignedRdSize),
+    allocGuard (.le (.localVar copyEnd) (.literal (2 ^ 64 - 1))),
+    allocGuard (.ge (.localVar copyEnd) (.localVar copyBase)),
+    .mstore (.literal 64) (.localVar copyEnd),
+    AbiLowering.guard (.logicalNot (.lt (.localVar rdSize) (.literal 32))),
+    .letVar relOff (.mload (.localVar copyBase)),
+    AbiLowering.guard (.le (.localVar relOff) (.literal (2 ^ 64 - 1))),
+    AbiLowering.guard (.le (.add (.localVar relOff) (.literal 32)) (.localVar rdSize)),
+    .letVar byteLen (.mload (.add (.localVar copyBase) (.localVar relOff))),
+    allocGuard (.le (.localVar byteLen) (.literal (2 ^ 64 - 1)))
+  ] ++ (AbiEncoding.reserve bytesPointer nextFree alignedSize).toArray ++ #[
+    .mstore (.localVar bytesPointer) (.localVar byteLen),
+    AbiLowering.guard
+      (.le (.add (.add (.localVar relOff) (.literal 32)) (.localVar byteLen))
+        (.localVar rdSize)),
+    .returndataCopy (.add (.localVar bytesPointer) (.literal 32))
+      (.add (.localVar relOff) (.literal 32)) (.localVar byteLen),
+    .mstore (.add (.add (.localVar bytesPointer) (.localVar byteLen)) (.literal 32))
+      (.literal 0)
+  ]
+  return pre ++ #[
+    .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] []
+  ] ++ decode
+
 /-- Extract the address-valued receiver expression of a typed interface call.
 Admits an explicit `I(addr)` conversion of an `address` or `contract` (rejecting
 `address payable` so `I(payable(a))` keeps its diagnostic) as well as any
@@ -28152,6 +28265,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     if ← isInterfaceExternalCall expression then
       if let some decl ← interfaceVoidCallDecl? expression then
         return ← lowerInterfaceVoidCall expression decl
+      if let some decl ← interfaceBytesResultCallDecl? expression then
+        return ← lowerInterfaceBytesResultCall expression decl
       if ← isInterfaceMultiReturnCall expression then
         return (← lowerInterfaceMultiStaticCall expression).1
       return (← lowerInterfaceStaticCall expression).pre
