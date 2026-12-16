@@ -18354,9 +18354,9 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   if temporaryRequest && !args.isEmpty then
     -- solc writes the calldata at the free pointer after argument evaluation
     -- without advancing it. The encoded payload starts at that free pointer, so
-    -- shift its words up by one (backward, to preserve them), put the selector
-    -- word at the base, and restore the free pointer to the base. A caller that
-    -- decodes return data then finalizes allocations from the same base solc uses.
+    -- shift its words up by one (backward, to preserve them) and restore the free
+    -- pointer to the base; a caller that decodes return data then finalizes
+    -- allocations from the same base solc uses.
     let reverse ← fresh
     let word ← fresh
     pre := pre ++ #[
@@ -18369,20 +18369,18 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
           (.add (.add (.localVar callBase) (.literal 32))
             (.mul (.localVar reverse) (.literal 32)))
           (.localVar word)],
-      .mstore (.literal 64) (.localVar callBase),
-      .mstore (.localVar callBase) (.literal selector),
-      .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
-      .letVar dataSize (.add payloadSize (.literal 4))]
+      .mstore (.literal 64) (.localVar callBase)]
+    payloadPtr := .add (.localVar callBase) (.literal 32)
   else
     pre := pre ++ (AbiEncoding.reserve callBase callEnd
       (.add (.literal 32) (.mul words (.literal 32)))).toArray
-    pre := pre ++ #[
-      .mstore (.localVar callBase) (.literal selector),
-      .forEach index words [
-        .mstore (.add (.add (.localVar callBase) (.literal 32)) (.mul (.localVar index) (.literal 32)))
-          (.mload (.add payloadPtr (.mul (.localVar index) (.literal 32))))],
-      .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
-      .letVar dataSize (.add payloadSize (.literal 4))]
+  pre := pre ++ #[
+    .mstore (.localVar callBase) (.literal selector),
+    .forEach index words [
+      .mstore (.add (.add (.localVar callBase) (.literal 32)) (.mul (.localVar index) (.literal 32)))
+        (.mload (.add payloadPtr (.mul (.localVar index) (.literal 32))))],
+    .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
+    .letVar dataSize (.add payloadSize (.literal 4))]
   let codeSize ← fresh
   let success ← fresh
   if codeCheck then
