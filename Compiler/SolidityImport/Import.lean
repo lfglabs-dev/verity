@@ -22553,13 +22553,14 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           let (_, _, valPre, memberVals) ← lowerFlatStructValue c none false
           pre := pre ++ valPre
           for (_, mTy, mExpr) in memberVals do
-            let (val, outTy) ← match expectedTypes.bind (fun xs => xs.getD slotIdx none) with
+            let (memberVal, memberOutTy) ←
+              match expectedTypes.bind (fun xs => xs.getD slotIdx none) with
               | some targetTy => do
                   let v ← atom (← convert targetTy mTy { pre := #[], expr := mExpr } c)
                   pure (v, targetTy)
               | none => pure ({ pre := #[], expr := mExpr }, mTy)
-            pre := pre ++ val.pre
-            rets := rets.push (val.expr, outTy)
+            pre := pre ++ memberVal.pre
+            rets := rets.push (memberVal.expr, memberOutTy)
             slotIdx := slotIdx + 1
           continue
         let rawVal ← lowerExpr c
