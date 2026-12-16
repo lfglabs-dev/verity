@@ -14,6 +14,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ReassignedS
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract SequenceFixture
   function change(uint256)
+  function variants(uint256)
   function peek(uint256)
   function peekVault(uint256)
 def model : CompilationModel := imported.model

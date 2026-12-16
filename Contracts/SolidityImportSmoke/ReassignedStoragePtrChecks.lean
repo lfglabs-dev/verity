@@ -20,6 +20,7 @@ solidity_import viaIR0834Imported from "Contracts/SolidityImportSmoke"
   using viaIR0834
   contract SequenceFixture
   function change(uint256)
+  function variants(uint256)
   function peek(uint256)
   function peekVault(uint256)
 
@@ -35,6 +36,7 @@ solidity_import legacy0834Imported from "Contracts/SolidityImportSmoke"
   using legacy0834
   contract SequenceFixture
   function change(uint256)
+  function variants(uint256)
   function peek(uint256)
   function peekVault(uint256)
 
@@ -85,5 +87,17 @@ solidity_import rejStateVarRoot from "Contracts/SolidityImportSmoke"
   using viaIR0834
   contract ReassignedStoragePtrRejections
   function stateVarRoot(uint256)
+
+/--
+error: ReassignedStoragePtrRejections.sol:54:15: IndexAccess: [solidity-import:unsupported] storage pointer reassignment requires the same storage root
+closure: ReassignedStoragePtrRejections.mismatchedMappingRoot
+otherRows[b]
+-/
+#guard_msgs in
+solidity_import rejMismatchedMappingRoot from "Contracts/SolidityImportSmoke"
+  entry "ReassignedStoragePtrRejections.sol"
+  using viaIR0834
+  contract ReassignedStoragePtrRejections
+  function mismatchedMappingRoot(uint256,uint256)
 
 end SolidityImportSmoke.ReassignedStoragePtrChecks
