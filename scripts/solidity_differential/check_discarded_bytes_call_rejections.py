@@ -9,8 +9,8 @@ also pin that existing void and static/non-view word paths are unchanged.
 Unsupported shapes fail with an exact `Fixture.sol:line:column` diagnostic: a
 scalar-only `bytes` return, a concrete contract method, an interface method taking only
 the encoded payload (no scalar), a plain `bytes` argument that is not `abi.encodeCall`,
-two `abi.encodeCall` payloads, a `string` or `view bytes` return, two return values,
-call options, and a used `bytes` result. `check_discarded_bytes_call.py` runs the
+two `abi.encodeCall` payloads, a dynamic-parameter `abi.encodeCall` payload, a `string`
+or `view bytes` return, two return values, call options, and a used `bytes` result. `check_discarded_bytes_call.py` runs the
 admitted shapes A/B/C against solc.
 """
 import argparse
@@ -71,6 +71,10 @@ CASES = [
      'bytes memory p = abi.encodeCall(ILeaf.forward, (target, value));\n'
      '        ITarget(target).runWithCall(value, p);',
      ('ITarget(target).runWithCall', 'MemberAccess', NONVIEW)),
+    ('dynamic-encodecall-payload',
+     'ITarget(target).runWithCall(value, abi.encodeCall(ILeaf.forwardData, (target, data)));',
+     ('abi.encodeCall(ILeaf.forwardData', 'FunctionCall',
+      'abi.encodeCall payload parameter type bytes is outside this slice')),
 ]
 
 
@@ -78,6 +82,7 @@ def source(statements):
     return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
             'interface ILeaf {\n'
             '    function forward(address to, uint256 amount) external returns (bool);\n'
+            '    function forwardData(address to, bytes calldata data) external returns (bool);\n'
             '}\n\n'
             'interface ITarget {\n'
             '    function next() external returns (uint256);\n'

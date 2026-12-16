@@ -18,7 +18,8 @@ Covers:
   extra trailing bytes, offset 0, an unaligned offset 33, and an exact boundary
 - malformed return data: short replies (0, 31, 32, 63 bytes), offsets past
   `2^64 - 1` and past the reply, a length past `2^64 - 1`, an allocation past
-  `2^64 - 1` (`Panic(0x41)`), and a truncated tail
+  `2^64 - 1` (`Panic(0x41)`), a truncated tail, and a boundary sweep of
+  `length = 2^64 - d` for d in 256..448 (both pipelines and both payload sizes)
 - an account without code and the sender EOA (successful CALL, empty reply, the
   decoder reverts with no data; no `extcodesize` precheck)
 - bubbled reverts: empty, 4-byte and 100-byte callee revert payloads forwarded
@@ -98,6 +99,11 @@ def build_responders():
     add_spec('offset_past_reply', word(65), ret_len=96)
     add_spec('length_2p64', word(32) + word(1 << 64), ret_len=64)
     add_spec('length_2p64m1', word(32) + word((1 << 64) - 1), ret_len=64)
+    # Boundary sweep around solc's persistent payload/request allocation for both
+    # pipelines and both payload sizes: the allocation guard flips between 2^64-d
+    # and empty revert as d crosses the pipeline-dependent free-pointer base.
+    for d in range(256, 449, 32):
+        add_spec(f'boundary_{d}', word(32) + word((1 << 64) - d), ret_len=64)
     add_spec('near_limit', word(32) + word((1 << 64) - 512))
     add_spec('tail_truncated', word(32) + word(10) + b'\x01' * 4, ret_len=68)
     add_spec('revert_empty', b'', ret_len=0, flags=1)

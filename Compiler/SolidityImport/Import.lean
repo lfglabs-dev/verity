@@ -14914,7 +14914,7 @@ private partial def isPureSelectorReceiver (j : Json) : M Bool := do
 
 /-- Resolve `<receiver>.<fn>` to its declaration and a 4-byte memory buffer
 containing the left-aligned 32-bit function selector. -/
-private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × EncodedBytes) := do
+private partial def memberFunctionSelectorDeclAndWord (fnExpr : Json) : M (Json × Nat) := do
   unless (← mKind fnExpr) == "MemberAccess" do
     failAt fnExpr "selector target must be a contract or interface member"
   let receiver ← mField fnExpr "expression"
@@ -14937,6 +14937,10 @@ private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × Enc
       | failAt fnExpr "invalid functionSelector hex digit"
     word := word * 16 + digit
   let padded := word * 16 ^ 56
+  return (decl, padded)
+
+private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × EncodedBytes) := do
+  let (decl, padded) ← memberFunctionSelectorDeclAndWord fnExpr
   let pointer ← fresh
   let finish ← fresh
   modify fun e => { e with encodingMemory := true }
@@ -16406,6 +16410,104 @@ private partial def signedTailCalldataBytes? (j : Json) :
     { param := "", offsetBinding := "", headerBinding := header, lengthBinding := length,
       dataBinding := data, isString, signedTail := true })
 
+/-- Evaluate the static parameters of an `abi.encodeCall` payload in source
+order, returning their ABI head words without allocating the payload buffer. -/
+private partial def lowerStaticEncodeCallWords (tupleNode : Json)
+    (params callArgs : Array Json) : M (Array Stmt × List Expr) := do
+  let mut pre : Array Stmt := #[]
+  let mut words := []
+  for idx in [:params.size] do
+      let p := params[idx]!
+      let arg := callArgs[idx]!
+      if arg.isNull then failAt tupleNode "empty abi.encodeCall tuple component"
+      let pty ← mType p
+      let argTy ← mType arg
+      if pty.startsWith "struct " && !pty.contains "[" then
+        let (pSid, pDecl) ← resolveStructDeclFromType p
+        let pMembers ← mArr (← mField pDecl "members")
+        if pMembers.isEmpty then
+          failAt p s!"unsupported ABI encoding argument type {pty}"
+        for mNode in pMembers do
+          let mTy ← mType mNode
+          unless (paramType mTy).isSome do
+            failAt p s!"unsupported ABI encoding argument type {pty}"
+          discard (validateEnumTypeIfNeeded mNode mTy)
+        unless argTy.startsWith "struct " && !argTy.contains "[" do
+          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
+        let (argSid, _) ← resolveStructDeclFromType arg
+        unless pSid == argSid do
+          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
+        let (sPre, sWords) ← lowerEncodedStaticStructWords arg (callArgs.extract (idx + 1) params.size)
+        pre := pre ++ sPre
+        words := words ++ sWords
+      else
+        unless (paramType pty).isSome do
+          failAt p s!"unsupported ABI encoding argument type {pty}"
+        checkEncodingScalar arg
+        let rawVal ← lowerExpr arg
+        let converted ← convert pty argTy rawVal arg
+        if let some b := bitsOf pty then
+          if b < 256 && (argTy.startsWith "int_const" && !argTy.startsWith "int_const -") then
+            if let .literal n := converted.expr then
+              unless n < 2 ^ b do
+                failAt arg s!"literal {n} exceeds width of {pty}"
+        let value ← atom converted
+        let (snapPre, snapped) ←
+          snapshotWordBeforeMemoryWrite (cleanHelperResultExpr pty value) (callArgs.extract (idx + 1) params.size)
+        pre := pre ++ value.pre ++ snapPre
+        words := words ++ [snapped]
+  return (pre, words)
+
+/-- Lower a direct `abi.encodeCall(f, (args...))` whose parameters are static
+scalars to the persistent `bytes memory` allocation solc performs for the
+request payload: a 32-byte length header followed by the selector and argument
+bytes, with the free pointer advanced exactly as solc advances it for the active
+pipeline (via-IR rounds the total allocation to whole words; legacy advances by
+`32 + payloadSize` without rounding). The returned `pointer` addresses the
+payload bytes after the header, so the value can be copied as a normal
+`EncodedBytes` slice. -/
+private partial def lowerAbiEncodeCallSolcBytes (j : Json) : M EncodedBytes := do
+  let node := unparenJson j
+  let args ← mArr (← mField node "arguments")
+  unless args.size == 2 do
+    failAt node "abi.encodeCall requires a function pointer and an argument tuple"
+  let (decl, selectorWord) ← memberFunctionSelectorDeclAndWord args[0]!
+  unless (← mKind decl) == "FunctionDefinition" do
+    failAt args[0]! "abi.encodeCall target must be a function declaration"
+  let params ← mArr (← mField (← mField decl "parameters") "parameters")
+  let tupleNode := args[1]!
+  let callArgs ← if (← mKind tupleNode) == "TupleExpression" then do
+    if ← mBool (← mField tupleNode "isInlineArray") then
+      failAt tupleNode "inline arrays are outside this slice"
+    mArr (← mField tupleNode "components")
+  else
+    pure #[tupleNode]
+  unless callArgs.size == params.size do
+    failAt tupleNode s!"abi.encodeCall argument count {callArgs.size} does not match declaration {params.size}"
+  for p in params do
+    let pty ← mType p
+    unless (paramType pty).isSome do
+      failAt node s!"abi.encodeCall payload parameter type {pty} is outside this slice"
+  let (argPre, words) ← lowerStaticEncodeCallWords tupleNode params callArgs
+  let payloadSize := 4 + 32 * words.length
+  let base ← fresh
+  let endName ← fresh
+  let totalSize : Expr :=
+    if (← get).viaIR then
+      Expr.bitAnd (.add (.literal (32 + payloadSize)) (.literal 31)) (.bitNot (.literal 31))
+    else
+      .literal (32 + payloadSize)
+  modify fun e => { e with encodingMemory := true }
+  let mut pre := argPre
+  pre := pre ++ (AbiEncoding.reserve base endName totalSize).toArray
+  pre := pre.push (.mstore (.localVar base) (.literal payloadSize))
+  pre := pre.push (.mstore (.add (.localVar base) (.literal 32)) (.literal selectorWord))
+  for (word, i) in words.zipIdx do
+    pre := pre.push (.mstore
+      (.add (.add (.localVar base) (.literal 32)) (.literal (4 + 32 * i))) word)
+  return { hasHeader := true, pre, pointer := .add (.localVar base) (.literal 32),
+           size := .literal payloadSize }
+
 /-- Encode complete admitted byte schemas, without name-based library rules.
 `toMemory`: the consumer is one where via-IR converts a calldata value to memory
 (`calldataBytesConversionGuard`); consumers call `lowerEncodedBytes`. -/
@@ -16924,49 +17026,8 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
             failAt callArgs[idx]! s!"abi.encodeCall parameter type {pty} beside a bytes parameter is outside this slice"
       let payload ← lowerAbiEncodeArgs callArgs (some params)
       return ← prefixSelector selBuffer payload
-    let mut pre := selBuffer.pre
-    let mut words := []
-    for idx in [:params.size] do
-      let p := params[idx]!
-      let arg := callArgs[idx]!
-      if arg.isNull then failAt args[1]! "empty abi.encodeCall tuple component"
-      let pty ← mType p
-      let argTy ← mType arg
-      if pty.startsWith "struct " && !pty.contains "[" then
-        let (pSid, pDecl) ← resolveStructDeclFromType p
-        let pMembers ← mArr (← mField pDecl "members")
-        if pMembers.isEmpty then
-          failAt p s!"unsupported ABI encoding argument type {pty}"
-        for mNode in pMembers do
-          let mTy ← mType mNode
-          unless (paramType mTy).isSome do
-            failAt p s!"unsupported ABI encoding argument type {pty}"
-          discard (validateEnumTypeIfNeeded mNode mTy)
-        unless argTy.startsWith "struct " && !argTy.contains "[" do
-          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
-        let (argSid, _) ← resolveStructDeclFromType arg
-        unless pSid == argSid do
-          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
-        let (sPre, sWords) ← lowerEncodedStaticStructWords arg (callArgs.extract (idx + 1) params.size)
-        pre := pre ++ sPre
-        words := words ++ sWords
-      else
-        unless (paramType pty).isSome do
-          failAt p s!"unsupported ABI encoding argument type {pty}"
-        checkEncodingScalar arg
-        let rawVal ← lowerExpr arg
-        let converted ← convert pty argTy rawVal arg
-        if let some b := bitsOf pty then
-          if b < 256 && (argTy.startsWith "int_const" && !argTy.startsWith "int_const -") then
-            if let .literal n := converted.expr then
-              unless n < 2 ^ b do
-                failAt arg s!"literal {n} exceeds width of {pty}"
-        let value ← atom converted
-        let (snapPre, snapped) ←
-          snapshotWordBeforeMemoryWrite (cleanHelperResultExpr pty value) (callArgs.extract (idx + 1) params.size)
-        pre := pre ++ value.pre ++ snapPre
-        words := words ++ [snapped]
-    return ← encodeSelectorAndWords selBuffer pre words
+    let (wordPre, words) ← lowerStaticEncodeCallWords args[1]! params callArgs
+    return ← encodeSelectorAndWords selBuffer (selBuffer.pre ++ wordPre) words
   unless optStr callee "memberName" == some "encode" do
     failAt callee "unsupported ABI encoding builtin"
   lowerAbiEncodeArgs args (orderedEffects := true)
@@ -17011,7 +17072,8 @@ argument is read by solc only while encoding, after every later argument has run
 stays rejected beside such a helper, as do the dynamic and other encoding forms. -/
 private partial def lowerAbiEncodeArgs (args : Array Json)
     (params? : Option (Array Json) := none) (orderedEffects : Bool := false)
-    (memoryCopy : Bool := false) (externalArgs : Bool := false) : M EncodedBytes := do
+    (memoryCopy : Bool := false) (externalArgs : Bool := false)
+    (solcPayloadBytes : Bool := false) : M EncodedBytes := do
   if args.size == 1 && params?.isNone then
     let arg0 := args[0]!
     let ty0 ← mType arg0
@@ -17187,7 +17249,10 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
               (args.extract (argIdx + 1) args.size).any (memoryWriteIn · (← get)) then
             failAt arg "memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported"
         -- A return tuple (`memoryCopy`) assigns `bytes memory` results first: not modelled.
-        let buf ← lowerEncodedBytes arg (encodeOnly := !memoryCopy)
+        let buf ← if solcPayloadBytes && (← isAbiEncodeCallExpr arg) then
+            lowerAbiEncodeCallSolcBytes arg
+          else
+            lowerEncodedBytes arg (encodeOnly := !memoryCopy)
         let ptrVal ← if isAtom buf.pointer then pure { pre := #[], expr := buf.pointer } else atom { pre := #[], expr := buf.pointer }
         let sizeVal ← if isAtom buf.size then pure { pre := #[], expr := buf.size } else atom { pre := #[], expr := buf.size }
         pre := pre ++ buf.pre ++ ptrVal.pre ++ sizeVal.pre
@@ -18337,6 +18402,7 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   let mut payloadSize := Expr.literal 0
   unless args.isEmpty do
     let payload ← lowerAbiEncodeArgs args (some params) (externalArgs := true)
+      (solcPayloadBytes := temporaryRequest)
     let ptr ← atom { pre := payload.pre, expr := payload.pointer }
     let payloadBytes ← atom { pre := #[], expr := payload.size }
     pre := pre ++ ptr.pre ++ payloadBytes.pre
