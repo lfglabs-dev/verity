@@ -6377,15 +6377,18 @@ private def isAbiEncodeCallExpr (j : Json) : M Bool := do
   return (← refInt base) == -1
 
 /-- The declaration called by a typed external call `I(a).f(...)` when `f` is
-`nonpayable` or `payable`, returns a single `bytes memory`, and its arguments are
-scalar parameters plus exactly one `bytes` parameter whose argument is an
-`abi.encodeCall` payload. Such a call lowers only as a whole expression statement
-discarding the decoded result. -/
+an interface `nonpayable` or `payable` declaration, returns a single `bytes memory`,
+and its arguments are at least one scalar parameter plus exactly one `bytes`
+parameter whose argument is an `abi.encodeCall` payload. Such a call lowers only as
+a whole expression statement discarding the decoded result. -/
 private def interfaceBytesResultCallDecl? (j : Json) : M (Option Json) := do
   let some callee := field? j "expression" | return none
   let id ← refInt callee
   unless id ≥ 0 do return none
   let env ← get
+  unless (env.funContractId.find? id.toNat).bind (env.contractKinds.find? ·) ==
+      some "interface" do
+    return none
   let some decl := env.funs.find? id.toNat | return none
   unless optStr decl "nodeType" == some "FunctionDefinition" do return none
   unless optStr decl "stateMutability" == some "nonpayable" ||
@@ -6412,6 +6415,7 @@ private def interfaceBytesResultCallDecl? (j : Json) : M (Option Json) := do
   unless args.size == params.size do return none
   unless (← mArr (← mField j "names")).isEmpty do return none
   let mut bytesPayloads := 0
+  let mut scalarParams := 0
   for i in [:params.size] do
     let pty ← mType params[i]!
     if pty == "bytes" || pty == "bytes memory" || pty == "bytes calldata" then
@@ -6419,7 +6423,8 @@ private def interfaceBytesResultCallDecl? (j : Json) : M (Option Json) := do
       unless ← isAbiEncodeCallExpr args[i]! do return none
     else
       unless (localParamType pty).isSome do return none
-  unless bytesPayloads == 1 do return none
+      scalarParams := scalarParams + 1
+  unless bytesPayloads == 1 && scalarParams ≥ 1 do return none
   return some decl
 
 /-- Located diagnostic for a low-level `.call` outside the admitted statement sequence. -/
@@ -18264,9 +18269,12 @@ the returned name is bound to its success bit (`1` or `0`).
 (`codeCheck := false`: solc omits the code-existence check when return data is
 expected) or a `view` / `pure` one (`isStatic`: `staticcall`). It also returns the
 calldata allocation, at least one word long, which a caller may reuse to read the first
-return word once the call is over. -/
+return word once the call is over. With `temporaryRequest := true` the request buffer
+is bound at the free pointer without advancing it, as solc writes calldata above the
+free pointer, so a caller decoding return data finalizes allocations from the same
+base solc uses. -/
 private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic : Bool)
-    (valueNode? : Option Json := none) :
+    (valueNode? : Option Json := none) (temporaryRequest : Bool := false) :
     M (Array Stmt × String × String) := do
   let callee ← mField j "expression"
   let params ← mArr (← mField (← mField decl "parameters") "parameters")
@@ -18343,15 +18351,38 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   let dataSize ← fresh
   let words := Expr.div (.add payloadSize (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
-  pre := pre ++ (AbiEncoding.reserve callBase callEnd
-    (.add (.literal 32) (.mul words (.literal 32)))).toArray
-  pre := pre ++ #[
-    .mstore (.localVar callBase) (.literal selector),
-    .forEach index words [
-      .mstore (.add (.add (.localVar callBase) (.literal 32)) (.mul (.localVar index) (.literal 32)))
-        (.mload (.add payloadPtr (.mul (.localVar index) (.literal 32))))],
-    .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
-    .letVar dataSize (.add payloadSize (.literal 4))]
+  if temporaryRequest && !args.isEmpty then
+    -- solc writes the calldata at the free pointer after argument evaluation
+    -- without advancing it. The encoded payload starts at that free pointer, so
+    -- shift its words up by one (backward, to preserve them), put the selector
+    -- word at the base, and restore the free pointer to the base. A caller that
+    -- decodes return data then finalizes allocations from the same base solc uses.
+    let reverse ← fresh
+    let word ← fresh
+    pre := pre ++ #[
+      .letVar callBase payloadPtr,
+      .forEach index words [
+        .letVar reverse (.sub (.sub words (.literal 1)) (.localVar index)),
+        .letVar word
+          (.mload (.add (.localVar callBase) (.mul (.localVar reverse) (.literal 32)))),
+        .mstore
+          (.add (.add (.localVar callBase) (.literal 32))
+            (.mul (.localVar reverse) (.literal 32)))
+          (.localVar word)],
+      .mstore (.literal 64) (.localVar callBase),
+      .mstore (.localVar callBase) (.literal selector),
+      .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
+      .letVar dataSize (.add payloadSize (.literal 4))]
+  else
+    pre := pre ++ (AbiEncoding.reserve callBase callEnd
+      (.add (.literal 32) (.mul words (.literal 32)))).toArray
+    pre := pre ++ #[
+      .mstore (.localVar callBase) (.literal selector),
+      .forEach index words [
+        .mstore (.add (.add (.localVar callBase) (.literal 32)) (.mul (.localVar index) (.literal 32)))
+          (.mload (.add payloadPtr (.mul (.localVar index) (.literal 32))))],
+      .letVar dataPtr (.add (.localVar callBase) (.literal 28)),
+      .letVar dataSize (.add payloadSize (.literal 4))]
   let codeSize ← fresh
   let success ← fresh
   if codeCheck then
@@ -18432,7 +18463,7 @@ short head, an offset past `2^64 - 1`, a head offset past the return data, or a
 tail past the return data reverts with no data; a length past `2^64 - 1` or an
 allocation past `2^64 - 1` panics with `0x41`. -/
 private partial def lowerInterfaceBytesResultCall (j decl : Json) : M (Array Stmt) := do
-  let (pre, success, _) ← lowerInterfaceCallStatus j decl false false
+  let (pre, success, _) ← lowerInterfaceCallStatus j decl false false (temporaryRequest := true)
   let rdSize ← fresh
   let copyBase ← fresh
   let copyEnd ← fresh

@@ -2,15 +2,16 @@
 typed non-static interface calls.
 
 A `payable` or `nonpayable` typed interface call used as a whole expression statement,
-with scalar arguments plus one `abi.encodeCall` bytes payload and a single discarded
-`bytes memory` result, imports under via-IR and legacy. The positive controls also pin
-that existing void and static/non-view word paths are unchanged.
+with at least one scalar argument plus one `abi.encodeCall` bytes payload and a single
+discarded `bytes memory` result, imports under via-IR and legacy. The positive controls
+also pin that existing void and static/non-view word paths are unchanged.
 
 Unsupported shapes fail with an exact `Fixture.sol:line:column` diagnostic: a
-scalar-only `bytes` return, a plain `bytes` argument that is not `abi.encodeCall`, two
-`abi.encodeCall` payloads, a `string` or `view bytes` return, two return values, call
-options, and a used `bytes` result. `check_discarded_bytes_call.py` runs the admitted
-shapes A/B/C against solc.
+scalar-only `bytes` return, a concrete contract method, an interface method taking only
+the encoded payload (no scalar), a plain `bytes` argument that is not `abi.encodeCall`,
+two `abi.encodeCall` payloads, a `string` or `view bytes` return, two return values,
+call options, and a used `bytes` result. `check_discarded_bytes_call.py` runs the
+admitted shapes A/B/C against solc.
 """
 import argparse
 import json
@@ -40,6 +41,12 @@ CASES = [
      ('ITarget(target).run', 'MemberAccess', NONVIEW)),
     ('plain-bytes-arg', 'ITarget(target).runWithData(value, data);',
      ('ITarget(target).runWithData', 'MemberAccess', NONVIEW)),
+    ('only-encoded-payload',
+     'ITarget(target).runOnlyPayload(abi.encodeCall(ILeaf.forward, (target, value)));',
+     ('ITarget(target).runOnlyPayload', 'MemberAccess', NONVIEW)),
+    ('concrete-contract-method',
+     'CTarget(target).runWithCall(value, abi.encodeCall(ILeaf.forward, (target, value)));',
+     ('CTarget(target).runWithCall', 'MemberAccess', NONVIEW)),
     ('two-encodecall-payloads',
      'ITarget(target).runWithTwoPayloads(value, abi.encodeCall(ILeaf.forward, (target, value)), '
      'abi.encodeCall(ILeaf.forward, (target, value)));',
@@ -79,12 +86,18 @@ def source(statements):
             '    function peek() external view returns (uint256);\n'
             '    function run(uint256 value) external returns (bytes memory);\n'
             '    function runWithData(uint256 value, bytes calldata data) external returns (bytes memory);\n'
+            '    function runOnlyPayload(bytes calldata data) external returns (bytes memory);\n'
             '    function runWithCall(uint256 value, bytes calldata data) external payable returns (bytes memory);\n'
             '    function runNonpayable(uint256 value, bytes calldata data) external returns (bytes memory);\n'
             '    function runWithTwoPayloads(uint256 value, bytes calldata a, bytes calldata b) external returns (bytes memory);\n'
             '    function runString(uint256 value, bytes calldata data) external returns (string memory);\n'
             '    function runTwo(uint256 value, bytes calldata data) external returns (bytes memory, uint256);\n'
             '    function runView(uint256 value, bytes calldata data) external view returns (bytes memory);\n'
+            '}\n\n'
+            'contract CTarget {\n'
+            '    function runWithCall(uint256 value, bytes calldata data) external returns (bytes memory) {\n'
+            '        return abi.encode(value, data);\n'
+            '    }\n'
             '}\n\n'
             'contract C {\n'
             '    uint256 private last;\n'

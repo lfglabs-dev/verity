@@ -98,6 +98,7 @@ def build_responders():
     add_spec('offset_past_reply', word(65), ret_len=96)
     add_spec('length_2p64', word(32) + word(1 << 64), ret_len=64)
     add_spec('length_2p64m1', word(32) + word((1 << 64) - 1), ret_len=64)
+    add_spec('near_limit', word(32) + word((1 << 64) - 512))
     add_spec('tail_truncated', word(32) + word(10) + b'\x01' * 4, ret_len=68)
     add_spec('revert_empty', b'', ret_len=0, flags=1)
     add_spec('revert_4', b'\xde\xad\xbe\xef', ret_len=4, flags=1)
