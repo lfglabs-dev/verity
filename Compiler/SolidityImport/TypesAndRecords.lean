@@ -61,6 +61,16 @@ inductive SPath where
   | rawSlot (structId : Nat) (slot : Expr)
   | bytesSlot (target : String × Expr) (isString : Bool)
 
+/-- A reassigned `storage` pointer local (`Env.mutableStoragePtrs`). Its path
+shape and storage root are fixed at declaration; the mapping key(s) or raw slot
+live in writable `letVar` bindings that each reassignment updates in place, so
+every later read, write and helper call reads the current binding value. -/
+inductive MutableStoragePtr where
+  | one (field : String) (key : String)
+  | two (field : String) (key1 key2 : String)
+  | outer (field : String) (key : String)
+  | rawSlot (structId : Nat) (slot : String)
+
 structure StructFixedArrayInfo where
   member : String
   solcType : String

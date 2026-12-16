@@ -171,6 +171,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "proxy-factory-rejections",
     "proxy-factory-solc0838",
     "raw-slot-2d-struct-mapping",
+    "reassigned-storage-ptr",
     "reentrant-callback",
     "reentrant-callback-rejections",
     "reference-arguments",
