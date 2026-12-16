@@ -857,6 +857,9 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('calldata-view-helper-results-rejections', ['-m',
         'solidity_differential.check_calldata_view_helper_results_rejections',
         '--output', str(output / 'calldata-view-helper-results-rejections')]))
+    checks.append(('reassigned-storage-ptr', ['-m',
+        'solidity_differential.check_reassigned_storage_ptr',
+        '--output', str(output / 'reassigned-storage-ptr')]))
     # Schedule the longest multi-variant campaigns first (LPT order) so ~30-45 min
     # checks start at t=0 on a 6-wide pool instead of straggling past the step cap.
     heavy_first = (

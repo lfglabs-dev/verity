@@ -300,6 +300,9 @@ structure Env extends BytesStructEnv where
   constantStack : List Nat := []
   values : RBMap Nat Expr compare
   paths : RBMap Nat SPath compare
+  /-- Reassigned `storage` pointer locals whose mapping key(s) or raw slot are
+  held in writable bindings (`MutableStoragePtr`). -/
+  mutableStoragePtrs : RBMap Nat MutableStoragePtr compare := RBMap.empty
   snapshots : RBMap Nat (Array Expr) compare := RBMap.empty
   mems : RBMap Nat MemParam compare
   flatStructs : RBMap Nat FlatStructLocal compare := RBMap.empty
