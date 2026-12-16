@@ -532,12 +532,9 @@ jobs:
           TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
           echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
           export TURBO_LEAN_HOME
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${VERIFY_CLEAN_BUILD}" != "true" ] \
-            && [ -f .lake/build/.turbo_verified_sources.json ] \
-            && [ -f .lake/packages/evmyul/.lake/build/lib/lean/EvmYul.olean ]; then
-            echo "Warm Setup Lean workspace restored (.turbo_verified_sources.json + EvmYul.olean present); skipping cas.lean.ci download."
-            exit 0
-          fi
+          # Setup Lean restores .lake, but the dependency cones live in the
+          # fresh TURBO_LEAN_HOME above. Pull them even on warm PRs so the
+          # builder can reuse ProofWidgets without running its widgetJsAll target.
           git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
           report="${RUNNER_TEMP}/cas-pull.json"
           "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
