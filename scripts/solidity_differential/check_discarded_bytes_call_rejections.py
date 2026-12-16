@@ -10,7 +10,9 @@ Unsupported shapes fail with an exact `Fixture.sol:line:column` diagnostic: a
 scalar-only `bytes` return, a concrete contract method, an interface method taking only
 the encoded payload (no scalar), a plain `bytes` argument that is not `abi.encodeCall`,
 two `abi.encodeCall` payloads, a dynamic-parameter `abi.encodeCall` payload, a `string`
-or `view bytes` return, two return values, call options, and a used `bytes` result. `check_discarded_bytes_call.py` runs the
+or `view bytes` return, two return values, call options, a used `bytes` result, and the
+admitted shape under `pragma abicoder v1` (both pipelines fail closed with a located
+diagnostic). `check_discarded_bytes_call.py` runs the
 admitted shapes A/B/C against solc.
 """
 import argparse
@@ -75,11 +77,17 @@ CASES = [
      'ITarget(target).runWithCall(value, abi.encodeCall(ILeaf.forwardData, (target, data)));',
      ('abi.encodeCall(ILeaf.forwardData', 'FunctionCall',
       'abi.encodeCall payload parameter type bytes is outside this slice')),
+    ('coder-v1-discarded-bytes',
+     'ITarget(target).runWithCall(value, abi.encodeCall(ILeaf.forward, (target, value)));',
+     ('ITarget(target).runWithCall', 'FunctionCall',
+      'typed interface call with a discarded bytes result under ABI coder v1 is outside this slice')),
 ]
+ABICODER_V1_CASES = {'coder-v1-discarded-bytes'}
 
 
-def source(statements):
-    return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
+def source(statements, abicoder_v1=False):
+    return ('// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n'
+            + ('pragma abicoder v1;\n' if abicoder_v1 else '') + '\n'
             'interface ILeaf {\n'
             '    function forward(address to, uint256 amount) external returns (bool);\n'
             '    function forwardData(address to, bytes calldata data) external returns (bool);\n'
@@ -137,7 +145,7 @@ def main():
             pipeline = 'via-ir' if via_ir else 'legacy'
             directory = output / name / pipeline
             directory.mkdir(parents=True, exist_ok=True)
-            text = source(statements)
+            text = source(statements, abicoder_v1=name in ABICODER_V1_CASES)
             (directory / 'Fixture.sol').write_text(text)
             driver = directory / 'Check.lean'
             driver.write_text(f'''import Compiler.SolidityImport.Import

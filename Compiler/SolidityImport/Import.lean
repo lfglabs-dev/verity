@@ -18525,8 +18525,13 @@ copies the complete return data, finalizes the allocation, and ABI-decodes the
 returned `bytes memory` (`abi_decode_bytes_fromMemory`) before discarding it: a
 short head, an offset past `2^64 - 1`, a head offset past the return data, or a
 tail past the return data reverts with no data; a length past `2^64 - 1` or an
-allocation past `2^64 - 1` panics with `0x41`. -/
+allocation past `2^64 - 1` panics with `0x41`. Unlike ABI coder v2, legacy solc
+under `pragma abicoder v1` checks the tail bounds before some allocation guards,
+so a returned length past `2^64 - 1` can revert with no data instead of
+`Panic(0x41)`; this route fails closed under ABI coder v1 on both pipelines. -/
 private partial def lowerInterfaceBytesResultCall (j decl : Json) : M (Array Stmt) := do
+  if (← get).abiCoderV1 then
+    failAt j "typed interface call with a discarded bytes result under ABI coder v1 is outside this slice"
   let (pre, success, _) ← lowerInterfaceCallStatus j decl false false (temporaryRequest := true)
   let rdSize ← fresh
   let copyBase ← fresh
