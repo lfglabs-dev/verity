@@ -73,7 +73,7 @@ solidity_import nestedWrite from "Contracts/SolidityImportSmoke" entry "NestedSt
   function assignNestedSubStruct(address, uint128)
 
 /--
-error: NestedStorageStructChecks.sol:90:16: MemberAccess: [solidity-import:unsupported] dynamic struct returns require abi.decode or a memory struct variable
+error: NestedStorageStructChecks.sol:90:16: MemberAccess: [solidity-import:unsupported] a bytes-member struct value must be a constructor, abi.decode, a helper call, a conditional, or a struct reference
 closure: NestedStorageStructUnsupported.returnDynamicSubStruct
 holders[k].dynPart
 -/

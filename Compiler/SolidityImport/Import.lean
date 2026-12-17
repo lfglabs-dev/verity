@@ -6763,8 +6763,10 @@ private partial def rejectUnsupportedBytesStructMember (sMembers : Array Json) (
           failAt mNode s!"unsupported bytes-struct member type {mTy}"
 
 /-- The solc memory layout of a struct whose members are ABI scalars/enums and at
-least one `bytes` member: one word per member, a `bytes` word pointing to a
-length-prefixed buffer (`0x60` when empty). Returns its name, members, and schema. -/
+least one dynamic `bytes` or scalar-array (`T[]`) member: one word per member, a
+`bytes` member word pointing to a length-prefixed buffer (`0x60` when empty) and a
+`T[]` member word pointing to a length-prefixed scalar array (`0x60` when empty).
+Returns its name, members, and schema. -/
 private partial def bytesStructSchema? (sid : Nat) :
     M (Option (String × Array (String × String) × List AbiSchema.Member)) := do
   let env ← get
@@ -6773,8 +6775,13 @@ private partial def bytesStructSchema? (sid : Nat) :
   let resolveEnum := fun eid => (env.enums.find? eid).map Array.size
   let resolveUdvt := fun uid => env.userValueTypeById.find? uid
   let .ok schema := AbiSchema.root (fun id => structs.find? id) decl [] 16 resolveEnum resolveUdvt | return none
-  unless schema.any (fun | .bytesField _ false => true | _ => false) do return none
-  unless schema.all (fun | .bytesField _ false | .scalar _ => true | _ => false) do return none
+  let isDynamic : AbiSchema.Member → Bool
+    | .bytesField _ false => true
+    | .scalarArray _ => true
+    | _ => false
+  unless schema.any isDynamic do return none
+  unless schema.all (fun | .bytesField _ false | .scalarArray _ | .scalar _ => true | _ => false) do
+    return none
   let sName ← mStr (← mField decl "name")
   let sMembers ← mArr (← mField decl "members")
   let members ← sMembers.mapM fun mNode => do
@@ -6989,17 +6996,19 @@ private partial def bindBytesStructPointer (sid : Nat) (pre : Array Stmt) (ptr :
   let binding := stem ++ "_memory"
   if (← get).sourceNames.contains binding then
     failAt at_ s!"generated struct pointer name {binding} collides with a source identifier"
-  modify fun e => { e with bound := binding :: e.bound, encodingMemory := true, usedBytesMemberStruct := true }
+  modify fun e => { e with bound := binding :: e.bound, encodingMemory := true,
+                           usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember schema }
   return (pre.push (.letVar binding ptr),
     { structId := sid, param := stem, structName := sName, members,
       schema := some schema, abiStem := stem, reassignable })
 
-/-- solc's `allocate_and_zero_memory_struct` for a `bytes`-member struct: `0`
-for scalar/enum words and `0x60` (`96`) for `bytes` member words. -/
+/-- solc's `allocate_and_zero_memory_struct` for a dynamic memory struct:
+`0` for scalar/enum words and `0x60` (`96`) for `bytes` and scalar-array member
+words (the zero-length array at `0x60`). -/
 private partial def zeroedBytesStructAlloc (sid : Nat) (at_ : Json) :
     M (Array Stmt × MemParam) := do
   let some (_, members, schema) ← bytesStructSchema? sid
-    | failAt at_ "struct has no supported bytes-member memory layout"
+    | failAt at_ "struct has no supported dynamic memory layout"
   let ptr ← fresh
   let finish ← fresh
   modify fun e => { e with encodingMemory := true }
@@ -7007,6 +7016,7 @@ private partial def zeroedBytesStructAlloc (sid : Nat) (at_ : Json) :
   for (member, idx) in schema.zipIdx do
     let initWord : Expr := match member with
       | .bytesField _ _ => .literal 96
+      | .scalarArray _ => .literal 96
       | _ => .literal 0
     pre := pre.push (.mstore (.add (.localVar ptr) (.literal (32 * idx))) initWord)
   bindBytesStructPointer sid pre (.localVar ptr) at_ (reassignable := true)
@@ -15715,7 +15725,7 @@ private partial def lowerAbiDecodeItems (j : Json) : M (Array Stmt × Array AbiD
           AbiMemoryDecode.materialize basePtr (.add basePtr lenExpr) stem schema
         pre := pre ++ plan.body.toArray
         let isBytesStruct := (← bytesStructSchema? sid).isSome
-        if isBytesStruct || schemaHasBytesMember schema then
+        if schemaHasBytesMember schema then
           modify fun e => { e with usedBytesMemberStruct := true }
         decoded := decoded.push (.dynamicStruct
           { structId := sid, param := stem, structName := sName, members,
@@ -17304,7 +17314,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     else if (nestedMemArrayType? argTy).isSome && argTy.endsWith " memory" then
       let (arrPre, arr) ← lowerNestedMemArrayValue arg
       vals := vals.push (.nestedMemArray arr arrPre)
-    else if let some (elemStr, _, _) := scalarArrayElement? argTy then
+    else if let some (elemStr, elemPty, abiKind) := scalarArrayElement? argTy then
       if ← isAbiDecodeCall arg then
         let (decodePre, decoded) ← lowerAbiDecodeItems arg
         unless decoded.size == 1 do
@@ -17320,15 +17330,46 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         else
           pure false
         if isArrayHelperCall then
-          let (fnId, innerVals) ← resolveCallTargetAndArgs arg
-          let (arrPre, desc) ← inlineArrayFn fnId innerVals elemStr arg
-          vals := vals.push (.scalarArray desc arrPre)
+          if ← isInterfaceExternalCall arg then
+            let (arrPre, desc) ← lowerInterfaceArrayStaticCall arg
+            unless desc.elementType == elemStr do
+              failAt arg "dynamic memory array argument type differs from declaration"
+            vals := vals.push (.scalarArray desc arrPre)
+          else
+            let (fnId, innerVals) ← resolveCallTargetAndArgs arg
+            let (arrPre, desc) ← inlineArrayFn fnId innerVals elemStr arg
+            vals := vals.push (.scalarArray desc arrPre)
         else
           let ref ← lowerRef arg
           if let .scalarArray id pre := ref then
             let some descriptor := (← get).scalarArrays.find? id
               | failAt arg "unknown scalar array argument"
             vals := vals.push (.scalarArray descriptor pre)
+          else if let .abiArray id memberIndex pre := ref then
+            let some mem := (← get).mems.find? id
+              | failAt arg "unknown ABI root"
+            let some schema := mem.schema | failAt arg "missing ABI schema"
+            let some (.scalarArray _) := schema[memberIndex]?
+              | failAt arg "expected a schema-checked scalar-array member"
+            if mem.calldataLocation then
+              let header ← fresh
+              let length ← fresh
+              let data ← fresh
+              let checks := AbiLowering.staticArrayHead (.localVar (mem.abiStem ++ "_calldata"))
+                memberIndex 1 header length data
+              let desc : ScalarArrayParam :=
+                { param := "", elementType := elemStr, modelElementType := elemPty, abiKind := abiKind,
+                  inMemory := false, headerBinding := header, lengthBinding := length, dataBinding := data }
+              vals := vals.push (.scalarArray desc (pre ++ checks.toArray))
+            else
+              let ptr ← fresh
+              let len ← fresh
+              let desc : ScalarArrayParam :=
+                { param := "", elementType := elemStr, modelElementType := elemPty, abiKind := abiKind,
+                  inMemory := true, lengthBinding := len, memoryPointer := ptr }
+              vals := vals.push (.scalarArray desc
+                (pre ++ #[.letVar ptr (mem.memoryMemberWord memberIndex),
+                  .letVar len (.mload (.localVar ptr))]))
           else if let some (pre, fieldName, slotExpr, elemTy, _, _, none) ← resolveStorageDynamicArrayTarget ref arg then
             let (spre, frozenSlot) ← do
               let env ← get
@@ -17788,6 +17829,107 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   return (pre.push (.ecm (Compiler.ECM.YulMemoryCall.module isStatic success)
       [target.expr, .localVar dataPtr, .localVar dataSize, .literal 0, .literal 0]),
     success, callBase)
+
+/-- A typed external `view`/`pure` interface call returning one dynamic memory
+scalar array `T[] memory` (`I(a).f(args...)` with a single `T[] memory` return
+parameter and a supported scalar `T`):
+1. the shared typed interface call prelude (`lowerInterfaceCallStatus` with
+   `codeCheck := false`, `isStatic := true`) encodes the selector and arguments,
+   emits `staticcall`, and forwards a failed call's complete return data;
+2. solc 0.8.34's `abi_decode_tuple_t_array$_t_<T>_$dyn_memory_ptr` under ABI
+   coder v2 (identical in via-IR and legacy; ABI coder v1 routes fail closed):
+   short-return empty revert, 64-bit head-offset guard, eager array allocation
+   (`Panic(0x41)` when the length exceeds `2^64 - 1` or the free pointer would
+   overflow), payload-bounds empty revert, canonical scalar validation of every
+   element with `AbiLowering.scalarValidationChecks` (`bytes4` validated as
+   `.fixedBytes ⟨3⟩`, matching solc's `validator_revert_t_bytes4`), and a fresh
+   memory array at the free pointer.
+Returns the statements and the decoded `ScalarArrayParam`. -/
+private partial def lowerInterfaceArrayStaticCall (j : Json) :
+    M (Array Stmt × ScalarArrayParam) := do
+  unless (← mKind j) == "FunctionCall" && optStr j "kind" == some "functionCall" do
+    failAt j "typed interface array staticcall requires a function call"
+  if (← get).abiCoderV1 then
+    failAt j "typed interface array staticcall under ABI coder v1 is outside this slice"
+  if (← get).forwardingBytesTuple then
+    failAt j "typed external array results are unsupported in a forwarded tuple call tree"
+  unless (← mArr (← mField j "names")).isEmpty do
+    failAt j "named call arguments are outside this slice"
+  let callee ← mField j "expression"
+  let id ← refInt callee
+  let env ← get
+  let some decl := (env.funs.find? id.toNat <|> env.stateVars.find? id.toNat)
+    | failAt callee "unresolved interface function declaration"
+  unless optStr decl "nodeType" == some "FunctionDefinition" do
+    failAt callee "typed interface array staticcall requires a function declaration"
+  let mutability := optStr decl "stateMutability"
+  unless mutability == some "view" || mutability == some "pure" do
+    failAt callee "typed interface array staticcall requires a view or pure function"
+  let params ← mArr (← mField (← mField decl "parameters") "parameters")
+  let args ← mArr (← mField j "arguments")
+  unless args.size == params.size do
+    failAt j "typed interface array staticcall argument count differs from its declaration"
+  let rs ← mArr (← mField (← mField decl "returnParameters") "parameters")
+  unless rs.size == 1 do
+    failAt callee "typed interface array staticcall must return exactly one memory scalar array"
+  let r := rs[0]!
+  unless (optStr r "storageLocation" |>.getD "default") == "memory" do
+    failAt r "typed interface array staticcall return must be stored in memory"
+  let some (elemStr, elemPty, abiKind) := scalarArrayElement? (← mType r)
+    | failAt r "typed interface array staticcall return must be a supported scalar array"
+  let callId ← mNat (← mField j "id")
+  modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
+  let (callPre, success, _) ← lowerInterfaceCallStatus j decl false true
+  let retSize ← fresh
+  let retBase ← fresh
+  let retEnd ← fresh
+  let alignedRetSize := Expr.bitAnd (.add (.localVar retSize) (.literal 31)) (.bitNot (.literal 31))
+  let relOff ← fresh
+  let arrHeader ← fresh
+  let arrLen ← fresh
+  let arrPtr ← fresh
+  let nextFree ← fresh
+  let arrData ← fresh
+  let copyIdx ← fresh
+  let elemVal ← fresh
+  let allocGuard (condition : Expr) : Stmt := .ite condition [] [.panicCode (.literal 0x41)]
+  let mut pre := callPre ++ #[
+    .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] [],
+    .letVar retSize .returndataSize,
+    .letVar retBase (.mload (.literal 64)),
+    .returndataCopy (.localVar retBase) (.literal 0) (.localVar retSize),
+    .letVar retEnd (.add (.localVar retBase) alignedRetSize),
+    allocGuard (.le (.localVar retEnd) (.literal (2 ^ 64 - 1))),
+    allocGuard (.ge (.localVar retEnd) (.localVar retBase)),
+    .mstore (.literal 64) (.localVar retEnd),
+    .ite (.lt (.localVar retSize) (.literal 32)) [.revertEmpty] [],
+    .letVar relOff (.mload (.localVar retBase)),
+    AbiLowering.guard (.le (.localVar relOff) (.literal (2 ^ 64 - 1))),
+    AbiLowering.guard (.le (.add (.localVar relOff) (.literal 32)) (.localVar retSize)),
+    .letVar arrHeader (.add (.localVar retBase) (.localVar relOff)),
+    .letVar arrLen (.mload (.localVar arrHeader)),
+    allocGuard (.le (.localVar arrLen) (.literal (2 ^ 64 - 1))),
+    .letVar arrPtr (.mload (.literal 64)),
+    .letVar nextFree (.add (.localVar arrPtr) (.mul (.literal 32) (.add (.localVar arrLen) (.literal 1)))),
+    allocGuard (.le (.localVar nextFree) (.literal (2 ^ 64 - 1))),
+    allocGuard (.ge (.localVar nextFree) (.localVar arrPtr)),
+    .mstore (.localVar arrPtr) (.localVar arrLen),
+    .mstore (.literal 64) (.localVar nextFree),
+    .letVar arrData (.add (.localVar arrHeader) (.literal 32)),
+    AbiLowering.guard (.le (.add (.add (.localVar relOff) (.literal 32))
+      (.mul (.literal 32) (.localVar arrLen))) (.localVar retSize))]
+  let validationKind : SolidityAbi.ScalarKind :=
+    if elemStr == "bytes4" then .fixedBytes ⟨3, by decide⟩ else abiKind
+  let elemChecks := AbiLowering.scalarValidationChecks validationKind (.localVar elemVal)
+  let elemAddr := Expr.add (.localVar arrData) (.mul (.localVar copyIdx) (.literal 32))
+  let storedAddr := Expr.add (.add (.localVar arrPtr) (.literal 32))
+    (.mul (.localVar copyIdx) (.literal 32))
+  pre := pre.push (.forEach copyIdx (.localVar arrLen)
+    ([.letVar elemVal (.mload elemAddr)] ++ elemChecks ++ [.mstore storedAddr (.localVar elemVal)]))
+  let desc : ScalarArrayParam :=
+    { param := "", elementType := elemStr, modelElementType := elemPty, abiKind := abiKind,
+      inMemory := true, lengthBinding := arrLen, memoryPointer := arrPtr }
+  return (pre, desc)
 
 private partial def lowerInterfaceVoidCallStatus (j decl : Json) : M (Array Stmt × String) := do
   let (pre, success, _) ← lowerInterfaceCallStatus j decl true false
@@ -19085,7 +19227,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           modify fun e =>
             { e with mems := e.mems.insert pid { memDesc with reassignable := isBytesStruct },
                      cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase pid },
-                     usedBytesMemberStruct := e.usedBytesMemberStruct || isBytesStruct || descriptor.schema.any schemaHasBytesMember,
+                     usedBytesMemberStruct := e.usedBytesMemberStruct || descriptor.schema.any schemaHasBytesMember,
                      yulMemoryStructs := if pname == "" then e.yulMemoryStructs else e.yulMemoryStructs.insert pname pid }
         else if location == expected then
           if location == "memory" && !descriptor.calldataLocation && (← bytesStructSchema? descriptor.structId).isSome then
@@ -20278,6 +20420,11 @@ private partial def lowerArrayHelperStmts (expectedElemTy : String) (stmts : Lis
             -- `return new T[](n)`: a fresh array value, not a helper call.
             if (← mKind (← mField retExpr "expression")) == "NewExpression" then
               return ← lowerDynArrayValue retExpr expectedElemTy
+            if ← isInterfaceExternalCall retExpr then
+              let (callPre, desc) ← lowerInterfaceArrayStaticCall retExpr
+              unless desc.elementType == expectedElemTy do
+                failAt retExpr "returned scalar array type or location mismatch"
+              return (callPre, desc)
             let (fnId, vals) ← resolveCallTargetAndArgs retExpr
             return ← inlineArrayFn fnId vals expectedElemTy retExpr
           let ref ← lowerRef retExpr
@@ -20567,11 +20714,31 @@ private partial def lowerDynArrayValue (j : Json) (elemStr : String) :
       unless desc.inMemory do
         failAt j "calldata-to-memory array assignment is outside this slice"
       pure (#[], desc)
+  | "MemberAccess" =>
+      let .abiArray id memberIndex pre ← lowerRef j
+        | failAt j "unsupported dynamic memory array expression"
+      let some mem := (← get).mems.find? id | failAt j "unknown ABI root"
+      let some schema := mem.schema | failAt j "missing ABI schema"
+      let some (.scalarArray _) := schema[memberIndex]?
+        | failAt j "expected a schema-checked scalar-array member"
+      unless !mem.calldataLocation do
+        failAt j "calldata-to-memory scalar array assignment is outside this slice"
+      let ptr ← fresh
+      let len ← fresh
+      pure (pre ++ #[.letVar ptr (mem.memoryMemberWord memberIndex),
+          .letVar len (.mload (.localVar ptr))],
+        { param := "", elementType := elem, modelElementType := elemPty, abiKind, inMemory := true,
+          lengthBinding := len, memoryPointer := ptr })
   | "FunctionCall" =>
       unless optStr j "kind" == some "functionCall" && !(← isAbiDecodeCall j) do
         failAt j "unsupported dynamic memory array call"
       if (← mKind (← mField j "expression")) == "NewExpression" then
         allocateNewScalarArray "" j elem elemPty abiKind elemStruct?
+      else if ← isInterfaceExternalCall j then
+        let (callPre, desc) ← lowerInterfaceArrayStaticCall j
+        unless desc.elementType == elem do
+          failAt j "dynamic memory array element type differs"
+        pure (callPre, desc)
       else
         let (fnId, vals) ← resolveCallTargetAndArgs j
         inlineArrayFn fnId vals elem j
@@ -25516,8 +25683,9 @@ into fresh memory. -/
 private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array Stmt × Expr) := do
   let j ← stripParens j
   let some (_, members, schema) ← bytesStructSchema? sid
-    | failAt j "struct has no supported bytes-member memory layout"
-  modify fun e => { e with usedBytesMemberStruct := true }
+    | failAt j "struct has no supported dynamic memory layout"
+  if schemaHasBytesMember schema then
+    modify fun e => { e with usedBytesMemberStruct := true }
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
     let (ctorSid, _) ← resolveStructDeclFromType j
     unless ctorSid == sid do failAt j "struct constructor type mismatch"
@@ -25551,6 +25719,13 @@ private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array St
           let (wPre, word) ← lowerBytesMemberWord arg
           let snap ← fresh
           pre := (pre ++ wPre).push (.letVar snap word)
+          words := words.push (mName, .localVar snap)
+      | some (.scalarArray _) =>
+          let some (elemStr, _, _) := scalarArrayElement? mTy
+            | failAt arg s!"unsupported scalar array struct member type {mTy}"
+          let (wPre, arr) ← lowerDynArrayValue arg elemStr
+          let snap ← fresh
+          pre := (pre ++ wPre).push (.letVar snap (.localVar arr.memoryPointer))
           words := words.push (mName, .localVar snap)
       | _ =>
           let v ← atom (← lowerConverted mTy arg)
@@ -27333,6 +27508,13 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               modify fun e => { e with usedBytesMemberStruct := true }
               if deleting then pure (#[], Expr.literal 96)
               else lowerBytesMemberWord (← mField expression "rightHandSide")
+          | some (.scalarArray _) =>
+              if deleting then pure (#[], Expr.literal 96)
+              else do
+                let some (elemStr, _, _) := scalarArrayElement? mTy
+                  | failAt target s!"member {member} is outside memory struct member assignment"
+                let (valPre, arr) ← lowerDynArrayValue (← mField expression "rightHandSide") elemStr
+                pure (valPre, .localVar arr.memoryPointer)
           | some (.scalar _) =>
               if deleting then pure (#[], Expr.literal 0)
               else do
@@ -30064,8 +30246,15 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     if isArrayHelperInit then
       unless ← initHasDeclType do
         failAt init "dynamic memory array initializer type differs from declaration"
-      let (fnId, vals) ← resolveCallTargetAndArgs init
-      let (arrPre, rawDesc) ← inlineArrayFn fnId vals elemStr init
+      let (arrPre, rawDesc) ←
+        if ← isInterfaceExternalCall init then
+          let (callPre, desc) ← lowerInterfaceArrayStaticCall init
+          unless desc.elementType == elemStr do
+            failAt init "dynamic memory array initializer type differs from declaration"
+          pure (callPre, desc)
+        else do
+          let (fnId, vals) ← resolveCallTargetAndArgs init
+          inlineArrayFn fnId vals elemStr init
       let desc := { rawDesc with param := name }
       modify fun e =>
         { e with scalarArrays := e.scalarArrays.insert id desc,
@@ -31268,7 +31457,7 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
             pure (some schema)
         | .error failure => failAt failure.node failure.message
       let isBytesStruct := (← bytesStructSchema? sid.toNat).isSome
-      if (isBytesStruct || schema.any schemaHasBytesMember) && loc == "memory" then
+      if schema.any schemaHasBytesMember && loc == "memory" then
         modify fun e => { e with usedBytesMemberStruct := true }
       let abiStem ← match schema with
         | none => pure ""

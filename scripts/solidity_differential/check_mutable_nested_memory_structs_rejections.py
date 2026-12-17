@@ -39,12 +39,12 @@ CASES = (
      'rebinding a nested struct member while an inner struct alias is live is outside this slice'),
     ('rej-dyn-nested-return', FIXTURE, 'MutableNestedMemoryStructsRejections',
      'rejectDynNestedReturn()',
-     'Fixture.sol:16:9: VariableDeclaration: [solidity-import:unsupported] '
-     'unsupported flat struct return member items of type uint256[]'),
+     'Fixture.sol:20:9: VariableDeclaration: [solidity-import:unsupported] '
+     'unsupported flat struct return member inner of type struct MutableNestedMemoryStructsRejections.DynInner'),
     ('rej-dyn-nested-uninit-local', FIXTURE, 'MutableNestedMemoryStructsRejections',
      'rejectDynNestedUninitLocal()',
-     'Fixture.sol:16:9: VariableDeclaration: [solidity-import:unsupported] '
-     'unsupported flat struct member type uint256[]'),
+     'Fixture.sol:20:9: VariableDeclaration: [solidity-import:unsupported] '
+     'unsupported flat struct member type struct MutableNestedMemoryStructsRejections.DynInner'),
     ('rej-missing-return-path', FIXTURE, 'MutableNestedMemoryStructsRejections',
      'rejectMissingReturnPath(uint256,bool)',
      'Fixture.sol:94:9: IfStatement: [solidity-import:unsupported] '

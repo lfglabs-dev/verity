@@ -255,6 +255,11 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('interface-word-static-call', ['-m', 'solidity_differential.check_interface_word_static_call',
         '--transactions', str(max(176, transactions)), '--seed', str(seed),
         '--output', str(output / 'interface-word-static-call')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'scalar-array-struct-array-static-call{suffix}', ['-m',
+            'solidity_differential.check_scalar_array_struct_and_array_static_call', *flags,
+            '--transactions', str(max(64, min(transactions, 128))), '--seed', str(seed),
+            '--output', str(output / f'scalar-array-struct-array-static-call{suffix}')]))
     checks.append(('interface-word-static-call-rejections', ['-m',
         'solidity_differential.check_interface_word_static_call_rejections',
         '--output', str(output / 'interface-word-static-call-rejections')]))
