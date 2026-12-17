@@ -94,9 +94,8 @@ contract PayableRootNoReceive {
     }
 }
 
-// A contract with a `fallback`: no root selects it (its name is empty and it has no selector), so
-// importing `function fallback()` names no function either; the payable root beside it is
-// imported payable.
+// A contract with a `fallback`: its payable root can be imported on its own, or together with
+// its parameterless payable `fallback()`.
 contract PayableRootWithFallback {
     uint256 private count;
 

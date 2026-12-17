@@ -426,12 +426,14 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
 
 /-- Trace a body from an already-prepared frame state. Unlike `executeTracedBody`, the frame's own
 fields — the raw calldata view and the selector the dispatcher chose — survive into the trace: only
-the world is finished. -/
+the world is finished, rolling back to `rollbackWorld` on revert (which defaults to `state.world`,
+and for value-bearing top-level raw calls is the world before `msg.value` was credited). -/
 def executeTracedBodyFrom (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (body : List Stmt) (events : List EventDef := []) :
+    (state : DenoteState) (body : List Stmt) (events : List EventDef := [])
+    (rollbackWorld : Verity.ContractState := state.world) :
     Except String TracedFrameResult := do
   let traced ← traceStraightLine oracle fields state body events
-  let frame ← finishFrame state.world traced.outcome
+  let frame ← finishFrame rollbackWorld traced.outcome
   return ⟨frame, traced.touched⟩
 
 /-- A successful access trace preserves the complete Denote outcome, including
