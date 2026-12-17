@@ -9,7 +9,9 @@ pragma solidity 0.8.34;
 // `variants` covers pointer copies (one-key, two-key, raw-slot), mapping storage pointer
 // locals, raw-slot pointer reassignment across distinct storage roots, and elided flat
 // memory struct components of literal tuple declarations/assignments and a mixed
-// conditional helper/literal branch.
+// conditional helper/literal branch. `subAlias` copies a nested sub-struct pointer at a
+// nonzero word offset from a reassigned outer storage pointer and checks the copy freezes
+// its slot before the outer pointer is rebound.
 struct Item {
     uint256 x;
     address y;
@@ -27,6 +29,20 @@ struct Vault {
 
 struct Bucket {
     mapping(uint256 => Point) items;
+}
+
+struct Inner {
+    uint256 pad;
+    uint256 z;
+}
+
+struct Outer {
+    uint256 head;
+    Inner sub;
+}
+
+struct NestedVault {
+    mapping(uint256 => Outer) outers;
 }
 
 library ItemLib {
@@ -185,6 +201,19 @@ contract SequenceFixture {
         return stamp;
     }
 
+    function subAlias(uint256 x) external returns (uint256) {
+        uint256 a = x % 4;
+        uint256 b = (x / 4) % 4;
+        uint256 v = x / 16;
+        Outer storage p = nestedVault.outers[a];
+        Inner storage q = p.sub;
+        p = nestedVault.outers[b];
+        p.sub.z = 1;
+        q.z = v;
+        stamp = nestedVault.outers[a].sub.z * 10 + nestedVault.outers[b].sub.z;
+        return stamp;
+    }
+
     function peek(uint256 k) external view returns (uint256) {
         return map[k].x * 10 + uint160(map[k].y);
     }
@@ -198,4 +227,5 @@ contract SequenceFixture {
     mapping(uint256 => mapping(uint256 => Point)) internal rows;
     Bucket internal leftBucket;
     Bucket internal rightBucket;
+    NestedVault internal nestedVault;
 }

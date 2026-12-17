@@ -21,6 +21,7 @@ solidity_import viaIR0834Imported from "Contracts/SolidityImportSmoke"
   contract SequenceFixture
   function change(uint256)
   function variants(uint256)
+  function subAlias(uint256)
   function peek(uint256)
   function peekVault(uint256)
 
@@ -37,6 +38,7 @@ solidity_import legacy0834Imported from "Contracts/SolidityImportSmoke"
   contract SequenceFixture
   function change(uint256)
   function variants(uint256)
+  function subAlias(uint256)
   function peek(uint256)
   function peekVault(uint256)
 

@@ -29,6 +29,7 @@ SETTINGS = {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True,
 ROOTS = [
     ('change', 'change(uint256)'),
     ('variants', 'variants(uint256)'),
+    ('subAlias', 'subAlias(uint256)'),
     ('peek', 'peek(uint256)'),
     ('peekVault', 'peekVault(uint256)'),
 ]
@@ -74,6 +75,10 @@ PLAN = [
     ('variants(uint256)', 2439, 26, 26),
     # variants(2511): c=7, a=1, b=2, v=19 — mixed conditional helper branch (calls=5).
     ('variants(uint256)', 2511, 9, 9),
+    # subAlias(89): a=1, b=2, v=5 — copied sub-struct at wordOffset 1 stays on a.sub.
+    ('subAlias(uint256)', 89, 51, 51),
+    # subAlias(153): a=1, b=2, v=9 — later copy/alias still writes a.sub.z only.
+    ('subAlias(uint256)', 153, 91, 91),
 ]
 
 

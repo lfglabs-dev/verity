@@ -15,6 +15,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "ReassignedS
   contract SequenceFixture
   function change(uint256)
   function variants(uint256)
+  function subAlias(uint256)
   function peek(uint256)
   function peekVault(uint256)
 def model : CompilationModel := imported.model
