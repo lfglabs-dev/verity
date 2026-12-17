@@ -163,6 +163,8 @@ def certifiedSourceDispatch (model : CompilationModel)
   let modelOrdinary := externalFns.filter fun fn => fn.name != "fallback"
   unless modelOrdinary.length == cert.ordinary.length do
     throw "certified surface omits an ordinary entrypoint"
+  if model.functions.any (fun fn => !fn.isInternal && fn.name == "receive") then
+    throw "certified surface does not support receive entrypoints"
   let modelFallback := model.functions.find? fun fn => !fn.isInternal && fn.name == "fallback"
   match cert.fallbackPayable, modelFallback with
   | none, none => pure ()
@@ -365,15 +367,21 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
             pure (result.success, revertBytes, initial, ([] : List (Nat × Nat)),
               result.events)
         | .execute fn bindings selector => do
-            let frameWorld := withTransactionContext initial tx
-            let state := rawFrame frameWorld bindings selector bytes model.errors immutables
+            let execWorld ← match creditIncomingValue initial tx.msgValue with
+              | .error reason => throw reason
+              | .ok credited => pure credited
+            let state := rawFrame execWorld bindings selector bytes model.errors immutables
               tracedByteCalls
-            let pub := denoteSelected oracle model fn bindings selector bytes frameWorld
-              immutables publicByteCalls
+            let (pub, pubWorld) := denoteSelectedWithWorld oracle model fn bindings selector bytes
+              initial execWorld immutables publicByteCalls
             let traced ← executeTracedBodyFrom oracle (effectiveFields model) state fn.body
-              model.events
+              model.events (rollbackWorld := initial)
             unless traced.frame.success == pub.success do
               throw "traced raw execution status differs from public Denote"
+            unless traced.frame.world.selfBalance == pubWorld.selfBalance &&
+                (traced.frame.world.accountWorld (Address.ofNat account)).balance ==
+                  (pubWorld.accountWorld (Address.ofNat account)).balance do
+              throw "traced raw balance differs from public Denote"
             if pub.success then
               let expected := match pub.returnData with
                 | some returned => returned

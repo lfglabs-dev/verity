@@ -39,9 +39,9 @@ solidity_import wholeFallbackOnly from "Contracts/SolidityImportSmoke" entry "Fa
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract FallbackOnly
 
--- A stateful contract with a payable ordinary entrypoint. Ordinary roots are modelled nonpayable,
--- so this whole-contract import must not certify its dispatch surface: a certified raw transaction
--- could otherwise reach `deposit()` with value attached while the model rejects it.
+-- A stateful contract with a payable ordinary entrypoint (`deposit`) beside a view one
+-- (`counterValue`): whole-contract import certifies `deposit` as payable and `counterValue` as
+-- nonpayable, matching solc's ABI.
 solidity_import payableOrdinary from "Contracts/SolidityImportSmoke" entry "PayableOrdinaryDeposit.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract PayableOrdinaryDeposit
@@ -203,44 +203,80 @@ private def setupError : Except String Lean.Json → Option String
         | some cert => (SequenceRunner.certifiedSourceDispatch wholeFallbackOnly.model cert).isOk
         | none => false)
 
--- A payable ordinary entrypoint withholds the certificate: solc reports `deposit()` payable while
--- the model models ordinary roots as nonpayable, and the two cannot be reconciled here.
-#guard payableOrdinary.report.certifiedDispatch.isNone
-#guard payableOrdinary.model.functions.any (fun fn => fn.name == "deposit" && !fn.isPayable)
+-- A payable ordinary entrypoint certifies with matching `isPayable` flags: solc reports
+-- `deposit()` payable and `counterValue()` view/nonpayable, and the model records both identically.
+#guard payableOrdinary.report.certifiedDispatch.isSome
+#guard payableOrdinary.model.functions.map (fun fn => (fn.name, fn.isPayable)) ==
+  [("deposit", true), ("counterValue", false)]
+#guard (match payableOrdinary.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch payableOrdinary.model cert).isOk
+        | none => false)
 
--- Raw execution against that model refuses at setup even with value attached, so a raw transaction
--- can never reach a payable entrypoint the model believes is nonpayable.
-private def payableRaw : Except String Lean.Json :=
-  SequenceRunner.execute payableOrdinary.model SolidityImport.Differential.oracle
+-- A certificate that disagrees with the model's `isPayable` flag is refused.
+#guard (match payableOrdinary.report.certifiedDispatch with
+        | some cert =>
+            let tampered :=
+              { cert with ordinary := cert.ordinary.map fun entry =>
+                  if entry.name == "deposit" then { entry with isPayable := false } else entry }
+            !(SequenceRunner.certifiedSourceDispatch payableOrdinary.model tampered).isOk
+        | none => false)
+
+private def hex4 (n : Nat) : String :=
+  "0x" ++ String.ofList ((bytes4 n).flatMap fun b =>
+    [Compiler.Hex.hexDigit (b.toNat / 16), Compiler.Hex.hexDigit (b.toNat % 16)])
+
+private def payableSel (name : String) : Nat :=
+  match payableOrdinary.model.functions.find? (·.name == name) with
+  | some fn => selectorOf fn
+  | none => 0
+
+-- Raw execution against `payableOrdinary` credits `msg.value` on `deposit()`, reverts `0x` on an
+-- unknown selector or nonzero value sent to nonpayable `counterValue()`, and reads back `7`.
+private def payableRawRows : Option (List (String × String)) :=
+  let res := SequenceRunner.execute payableOrdinary.model SolidityImport.Differential.oracle
     (Lean.Json.mkObj [
       ("account", Lean.Json.str "1"), ("storage", Lean.Json.arr #[]),
-      ("transactions", Lean.Json.arr #[Lean.Json.mkObj [
-        ("id", Lean.Json.str "payable"), ("sender", Lean.Json.str "2"),
-        ("target", Lean.Json.str "1"), ("value", Lean.Json.str "7"),
-        ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
-        ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
-        ("data", Lean.Json.str "0x00000000")]])])
+      ("transactions", Lean.Json.arr #[
+        Lean.Json.mkObj [
+          ("id", Lean.Json.str "deposit"), ("sender", Lean.Json.str "2"),
+          ("target", Lean.Json.str "1"), ("value", Lean.Json.str "7"),
+          ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+          ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+          ("data", Lean.Json.str (hex4 (payableSel "deposit")))],
+        Lean.Json.mkObj [
+          ("id", Lean.Json.str "unknown"), ("sender", Lean.Json.str "2"),
+          ("target", Lean.Json.str "1"), ("value", Lean.Json.str "5"),
+          ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+          ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+          ("data", Lean.Json.str "0x00000000")],
+        Lean.Json.mkObj [
+          ("id", Lean.Json.str "nonpayable"), ("sender", Lean.Json.str "2"),
+          ("target", Lean.Json.str "1"), ("value", Lean.Json.str "5"),
+          ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+          ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+          ("data", Lean.Json.str (hex4 (payableSel "counterValue")))],
+        Lean.Json.mkObj [
+          ("id", Lean.Json.str "read"), ("sender", Lean.Json.str "2"),
+          ("target", Lean.Json.str "1"), ("value", Lean.Json.str "0"),
+          ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
+          ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
+          ("data", Lean.Json.str (hex4 (payableSel "counterValue")))]
+      ])])
     (certifiedDispatch := payableOrdinary.report.certifiedDispatch)
+  match res with
+  | .error _ => none
+  | .ok rows =>
+      (rows.getArr?.toOption.map (·.toList)).bind fun rs =>
+        rs.mapM fun r => do
+          let status ← (r.getObjValAs? String "status").toOption
+          let data ← (r.getObjValAs? String "data").toOption
+          pure (status, data)
 
--- The adapter refuses a value-carrying raw transaction before dispatch, so it fails closed rather
--- than reaching the payable entrypoint.
-#guard setupError payableRaw == some "model adapter does not yet account for value transfers"
-
--- Without value the withheld certificate is what stops it: the same payload at 0 wei is refused by
--- raw mode's certificate gate, not by the value check.
-private def payableZeroValueRaw : Except String Lean.Json :=
-  SequenceRunner.execute payableOrdinary.model SolidityImport.Differential.oracle
-    (Lean.Json.mkObj [
-      ("account", Lean.Json.str "1"), ("storage", Lean.Json.arr #[]),
-      ("transactions", Lean.Json.arr #[Lean.Json.mkObj [
-        ("id", Lean.Json.str "payableZero"), ("sender", Lean.Json.str "2"),
-        ("target", Lean.Json.str "1"), ("value", Lean.Json.str "0"),
-        ("timestamp", Lean.Json.str "0"), ("blockNumber", Lean.Json.str "1"),
-        ("observe", Lean.Json.arr #[]), ("raw", Lean.Json.bool true),
-        ("data", Lean.Json.str "0xd0e30db0")]])])
-    (certifiedDispatch := payableOrdinary.report.certifiedDispatch)
-
-#guard setupError payableZeroValueRaw == some "raw mode requires a certified dispatch surface"
+#guard payableRawRows == some
+  [ ("ok", "0x"),
+    ("revert", "0x"),
+    ("revert", "0x"),
+    ("ok", "0x0000000000000000000000000000000000000000000000000000000000000007") ]
 
 -- A non-forwarding payable fallback keeps the incoming value: the raw transaction credits 7 wei to
 -- the executing account and the body never spends it.

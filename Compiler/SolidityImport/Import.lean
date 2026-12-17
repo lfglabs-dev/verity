@@ -16403,10 +16403,6 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
     if bothOrEitherHeader && !noBuf.hasHeader then
       noBuf ← ensureHeaderedBytes noBuf
     let ptr ← fresh
-    modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
     let size ← fresh
     -- A deferred conversion check of either branch, captured over the chosen branch.
     let pending := yesBuf.conversionCheck.isSome || noBuf.conversionCheck.isSome
@@ -18485,10 +18481,6 @@ private partial def lowerBoolBytesCallDeclaration (s : Json) (decls : Array Json
     let name ← mStr (← mField dataDecl "name")
     let id ← mNat (← mField dataDecl "id")
     let pointer ← freshFor name
-    modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
     let size ← fresh
     out := out ++ #[.letVar pointer (retExprs.getD 1 (.literal 0, "")).1,
       .letVar size (retExprs.getD 2 (.literal 0, "")).1]
@@ -20477,11 +20469,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             let copyIdx ← fresh
             -- The copy owns its length binding: reassigning the parameter
             -- (`p = ...`) rebinds the callee's pair, never the caller's length.
-            modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+            let size ← fresh
             let wordCount := Expr.div (.add (.localVar descriptor.lengthBinding) (.literal 31)) (.literal 32)
             modify fun e => { e with encodingMemory := true }
             let alloc := AbiEncoding.reserve header finish (.add (.literal 32) (.mul (.literal 32) wordCount))
@@ -21075,11 +21063,7 @@ private partial def lowerStringHelperStmts (stmts : List Json) : M EncodedBytes 
           if bothOrEitherHeader && !noBuf.hasHeader then
             noBuf ← ensureHeaderedBytes noBuf
           let ptr ← fresh
-          modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+          let size ← fresh
           let yesStmts := yesBuf.pre ++ #[.assignVar ptr yesBuf.pointer, .assignVar size yesBuf.size]
           let noStmts := noBuf.pre ++ #[.assignVar ptr noBuf.pointer, .assignVar size noBuf.size]
           let pre := condVal.pre ++ #[
@@ -21153,11 +21137,7 @@ private partial def lowerStringHelperStmts (stmts : List Json) : M EncodedBytes 
           if bothOrEitherHeader && !noBuf.hasHeader then
             noBuf ← ensureHeaderedBytes noBuf
           let ptr ← fresh
-          modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+          let size ← fresh
           let yesStmts := yesBuf.pre ++ #[.assignVar ptr yesBuf.pointer, .assignVar size yesBuf.size]
           let noStmts := noBuf.pre ++ #[.assignVar ptr noBuf.pointer, .assignVar size noBuf.size]
           let pre := condVal.pre ++ #[
@@ -30937,11 +30917,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
             if isString && (← get).bodyAssigned.contains id then
               failAt d "reassigned string locals are outside this slice"
             let pointer ← freshFor name
-            modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+            let size ← fresh
             out := out ++ buf.pre ++ #[.letVar pointer buf.pointer, .letVar size buf.size]
             let retained : EncodedBytes :=
               { hasHeader := !isString && buf.hasHeader, pre := #[], pointer := .localVar pointer, size := .localVar size }
@@ -31081,11 +31057,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           if isString && (← get).bodyAssigned.contains id then
             failAt d "reassigned string locals are outside this slice"
           let pointer ← freshFor name
-          modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+          let size ← fresh
           out := out ++ #[.letVar pointer retExpr, .letVar size sizeExpr]
           let tupleOwned := !isString && (← get).linkedLibrariesMatchSource &&
             isLinkedLibraryCallSite init && !(← get).bodyAssigned.contains id
@@ -31258,11 +31230,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
   if init.isNull then
     if loc == "memory" && (← mType d) == "bytes" && (← get).bodyAssigned.contains id then
       let pointer ← freshFor name
-      modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
-    let size ← fresh
+      let size ← fresh
       let effects : Array Stmt := #[.letVar pointer (.literal 96), .letVar size (.literal 0)]
       let retained : EncodedBytes :=
         { hasHeader := true, pre := #[], pointer := .localVar pointer, size := .localVar size }
@@ -31392,10 +31360,6 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         lowerExtCodeCopy (← stripParens init)
       else lowerEncodedBytes init (toMemory := true)
     let pointer ← freshFor name
-    modify fun e =>
-      { e with encodingMemory := true,
-               unpaddedByteDataBindings := if e.unpaddedByteDataBindings.contains ptrBinding then
-                 e.unpaddedByteDataBindings else e.unpaddedByteDataBindings.push ptrBinding }
     let size ← fresh
     if isString then
       let effects := buffer.pre ++ #[.letVar pointer buffer.pointer, .letVar size buffer.size]

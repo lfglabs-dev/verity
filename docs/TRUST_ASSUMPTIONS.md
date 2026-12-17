@@ -2663,8 +2663,8 @@ runs only against a `CertifiedDispatch` — a surface certified from solc's own
 `evm.methodIdentifiers` and ABI on the same pinned compilation, re-checked against the model by
 `SequenceRunner.certifiedSourceDispatch` (name resolution, selector equality, payability
 equality, no duplicate selectors) — so a partial import, a survey, a projected or overloaded
-surface, and a contract whose ordinary entrypoint is payable (ordinary roots are modelled
-nonpayable) carry no certificate and are refused.
+surface, and a contract with a `receive` entrypoint carry no certificate and are refused, while
+ordinary payable roots certify when their `isPayable` flag matches solc's ABI.
 
 Incoming value: `denoteRawWithWorld` credits `tx.msgValue` to the executing account
 (`creditIncomingValue`, which fails closed with `incoming transaction value overflows uint256

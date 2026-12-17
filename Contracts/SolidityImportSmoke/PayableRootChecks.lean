@@ -32,16 +32,31 @@ solidity_import noReceive from "Contracts/SolidityImportSmoke" entry "PayableRoo
   contract PayableRootNoReceive
   function receive()
 
--- A `fallback` is not a root either: its name is empty and it has no selector, so no clause
--- selects it, and the payable root beside it is imported on its own.
+-- A contract without `fallback`: the root names no function.
 /--
-error: no function PayableRootWithFallback.fallback(); candidates: []
+error: no function PayableRootNoReceive.fallback(); candidates: []
 -/
 #guard_msgs (whitespace := lax) in
 solidity_import noFallback from "Contracts/SolidityImportSmoke" entry "PayableRootSequence.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
-  contract PayableRootWithFallback
+  contract PayableRootNoReceive
   function fallback()
+
+-- A contract with a parameterless payable `fallback()` imports both its payable root and its
+-- payable fallback entrypoint (`isPayable == true`), compiling with `fallbackEntrypoint`.
+solidity_import withFallbackBoth from "Contracts/SolidityImportSmoke" entry "PayableRootSequence.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract PayableRootWithFallback
+  function bump()
+  function fallback()
+
+#guard withFallbackBoth.model.functions.map (fun f => (f.name, f.isPayable)) ==
+  [("bump", true), ("fallback", true)]
+
+#guard match Compiler.CompilationModel.compile withFallbackBoth.model [0x927c69d6] .osaka with
+  | .ok c => c.fallbackEntrypoint.map (·.payable) == some true && c.receiveEntrypoint.isNone &&
+      c.functions.map (·.payable) == [true]
+  | .error _ => false
 
 -- A payable root of a contract without `receive()` is imported payable, and so is one of a
 -- contract that has `fallback()` (the root is not the fallback).
