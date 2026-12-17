@@ -5,9 +5,14 @@ import shutil
 import subprocess
 import sys
 
+from setup_solc_import import RELEASES
 from .engine import ROOT, WORKSPACE, MUTANT_BUILD_TIMEOUT, HarnessError, command, write_json
 
 MUTANTS = {
+    "denote-terminal-call-depth": ("Verity/Core/Model/Denote.lean",
+        "if args.length != fn.params.length then .reverted",
+        "if fuel + 1 < internalCallFuel spec then .revertedWithData []\n"
+        "          else if args.length != fn.params.length then .reverted"),
     "import-legacy-root-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := legacy, unchecked := false'),
     "import-legacy-helper-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := false, unchecked := legacy'),
     "import-require-condition": ("Compiler/SolidityImport/Import.lean", 'return condition.pre.push (.require condition.expr value)', 'return condition.pre.push (.require (.literal 1) value)'),
@@ -44,11 +49,15 @@ def snapshot(destination):
         command(["/bin/cp", "-cRL", build, cache / "build"], timeout=300)
     else:
         command(["cp", "-aL", "--reflink=auto", build, cache / "build"], timeout=300)
-    (cache / "solidity-import").mkdir()
-    for compiler_name in ("solc-0.7.6", "solc-0.8.38", "solc-0.8.35", "solc-0.8.34", "solc-0.8.33", "solc-0.8.30", "solc-0.8.28", "solc-0.8.26", "solc-0.8.24", "solc-0.8.20", "solc-0.8.19", "solc-0.8.10"):
-        compiler_src = WORKSPACE / ".lake/solidity-import" / compiler_name
-        if compiler_src.exists():
-            shutil.copy2(compiler_src, cache / "solidity-import" / compiler_name)
+    copy_compilers(WORKSPACE / ".lake/solidity-import", cache / "solidity-import")
+
+
+def copy_compilers(source, destination):
+    destination.mkdir()
+    for compiler in RELEASES.values():
+        binary = source / compiler["binary_name"]
+        if binary.exists():
+            shutil.copy2(binary, destination / binary.name)
 
 
 def release(destination):
@@ -136,6 +145,8 @@ def mutation_campaign(output, selected=None):
                 config = "differential-legacy-arithmetic.json"
             elif name == "import-legacy-helper-checked":
                 config = "differential-legacy-helper.json"
+            elif name == "denote-terminal-call-depth":
+                config = "differential-terminal.json"
             if "custom-require" in name:
                 config = "differential-require-custom.json"
             argv = [sys.executable, str(directory / "scripts/solidity_import_differential.py"),

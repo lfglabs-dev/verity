@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Verity Authors
 -/
 import EvmYul.EVM.JumpdestTotal
+import EvmYul.EVM.Proof.Block
 import Compiler.ProofStatus
 import Compiler.Proofs.VerifiedECMShims
 
@@ -18,29 +19,11 @@ open Compiler.Yul
 open Compiler.Proofs.VerifiedECMShims
 
 /-!
-# Whole-Program `BridgedSafeStmts` ECM Closure & Yul-to-EVM Bytecode Translation Validator
-## Verity 2.0 Unified Roadmap — Phase D1 & D2 (Branch `V5-6`)
+# Bytecode metadata checks and EVM block execution
 
-This module resolves the two core TCB-elimination steps of Phase D:
-
-1. **Phase D1 (Whole-Program `BridgedSafeStmts` Closure over Outlined Helpers & `.proved` ECMs)**:
-   Formalizes the frozen whole-object helper table (`FrozenYulFunctionTable`) and proves:
-   - Adding non-shadowing helper definitions preserves lookup of every previously registered
-     outlined Yul helper (`lookupYulHelper_append_of_some`),
-   - Every ECM plugin across the 8 verified Solady / Uniswap V4 shim families whose trust
-     status is `.proved` (`isProvedProofStatus = true`) discharges the `BridgedSafeStmts`
-     external-module boundary without expanding the trusted computing base.
-
-2. **Phase D2 (Yul-to-EVM Bytecode Translation Validation via `nextPcAfterOp` & `D_J_total`)**:
-   Removes `solc --strict-assembly` from the TCB by validating compiled EVM runtime
-   bytecode `code : List UInt8` post-hoc against the source Yul basic-block specification:
-   - Uses `EvmYul.EVM.nextPcAfterOp` (and proves alignment with `EvmYul.EVM.D_J_total`) to
-     verify that every basic-block entry target `pc` in the compiled bytecode is a valid
-     `JUMPDEST` (`0x5b`) outside `PUSH1..PUSH32` immediate data,
-   - Verifies block-level symbolic state equivalence (`BytecodeBlockCert`)
-     between the Yul basic block and the compiled EVM instruction slice,
-   - Proves that a validated `BytecodeTranslationCertificate` guarantees exact target
-     `JUMPDEST` safety and block-by-block observational agreement.
+Helper lookup and status checks concern supplied tables only. Digest equality does not
+establish semantic equivalence. The execution results below require `XReaches` proofs;
+they do not prove Yul correspondence, path coverage or correctness of a compiler.
 -/
 
 /-! ## 1. Whole-Program Frozen Yul Function Table & `.proved` ECM Closure (Phase D1) -/
@@ -142,8 +125,7 @@ def checkBytecodeBlockCert (code : List UInt8) (cert : BytecodeBlockCert) : Bool
   (!cert.requiresJumpdestEntry || isValidJumpdestList code cert.entryPc) &&
   decide (cert.evmSlicePostDigest = cert.yulBlockPostDigest)
 
-/-- Whole-object Yul → EVM bytecode translation validation certificate removing
-    `solc --strict-assembly` from the TCB. -/
+/-- Supplied block metadata, not a proof of compilation. -/
 structure BytecodeTranslationCertificate where
   contractName : String
   bytecode : List UInt8
@@ -171,9 +153,7 @@ theorem checkBytecodeBlockCert_sound
   rw [hreq] at hjd
   exact hjd
 
-/-- **Theorem D2.2 (Whole-Contract Translation Validation Soundness)**:
-    If `validateBytecodeTranslation cert = true`, then every basic block `blk ∈ cert.blocks`
-    satisfies `checkBytecodeBlockCert_sound`. -/
+/-- Each listed block passes the metadata checks. -/
 theorem validateBytecodeTranslation_sound
     (cert : BytecodeTranslationCertificate)
     (hvalid : validateBytecodeTranslation cert = true)
@@ -196,5 +176,131 @@ theorem push1_immediate_0x5b_not_jumpdest :
     isValidJumpdestList sampleCode 2 = true ∧
     allECMsProved [.proved, .proved, .proved] = true := by
   decide
+
+/-! ## 3. Semantic `EvmYul.EVM.Proof.XReaches` Basic-Block Simulation Certificates -/
+
+open EvmYul.EVM.Proof
+
+/-- A machine-checked basic-block simulation certificate grounded directly in
+    `EvmYul.EVM.Proof.XReaches` (no opaque digest stubs).
+
+    Starting from any EVM state satisfying `pre`, with at least `minFuel` fuel,
+    the real EVM semantics `EvmYul.EVM.X` executes through the block to a state
+    satisfying `post` with remaining fuel `rem`, preserving `X fuel validJumps s₀ = X rem validJumps s₁`. -/
+structure XReachesBlockCert (validJumps : Array UInt256) where
+  blockId : String
+  entryPc : Nat
+  exitPc : Nat
+  requiresJumpdestEntry : Bool := true
+  minFuel : Nat
+  pre : EvmYul.EVM.State → Prop
+  post : EvmYul.EVM.State → Prop
+  reaches :
+    ∀ (fuel : Nat) (s₀ : EvmYul.EVM.State),
+      pre s₀ → minFuel ≤ fuel →
+      ∃ rem s₁, post s₁ ∧ fuel - minFuel ≤ rem ∧ rem < fuel ∧ XReaches validJumps fuel s₀ rem s₁
+
+/-- Any `XReachesBlockCert` collapses `EvmYul.EVM.X` from entry to exit. -/
+theorem XReachesBlockCert.X_eq
+    {validJumps : Array UInt256}
+    (cert : XReachesBlockCert validJumps)
+    {fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hpre : cert.pre s₀)
+    (hfuel : cert.minFuel ≤ fuel) :
+    ∃ rem s₁, cert.post s₁ ∧ fuel - cert.minFuel ≤ rem ∧ rem < fuel ∧
+      X fuel validJumps s₀ = X rem validJumps s₁ := by
+  obtain ⟨rem, final, post, bound, progress, reach⟩ := cert.reaches fuel s₀ hpre hfuel
+  exact ⟨rem, final, post, bound, progress, reach.X_eq⟩
+
+/-- Sequential composition of two `XReachesBlockCert`s when the first block's
+    postcondition implies the second block's precondition and preserves enough fuel. -/
+def XReachesBlockCert.comp
+    {validJumps : Array UInt256}
+    (c₁ c₂ : XReachesBlockCert validJumps)
+    (hlink : ∀ s, c₁.post s → c₂.pre s) :
+    XReachesBlockCert validJumps where
+  blockId := c₁.blockId ++ " ; " ++ c₂.blockId
+  entryPc := c₁.entryPc
+  exitPc := c₂.exitPc
+  requiresJumpdestEntry := c₁.requiresJumpdestEntry
+  minFuel := c₁.minFuel + c₂.minFuel
+  pre := c₁.pre
+  post := c₂.post
+  reaches := fun fuel s₀ hpre hfuel => by
+    obtain ⟨left, mid, post, bound, progress, first⟩ := c₁.reaches fuel s₀ hpre (by omega)
+    obtain ⟨rem, final, result, limit, step, second⟩ :=
+      c₂.reaches left mid (hlink mid post) (by omega)
+    exact ⟨rem, final, result, by omega, by omega, first.trans second⟩
+
+/-- A nonempty collection of inhabited block specifications for one concrete runtime. -/
+structure XReachesTranslationCertificate where
+  bytecode : ByteArray
+  blocks : List (XReachesBlockCert (D_J_total bytecode))
+  nonempty : blocks ≠ []
+  valid : ∀ block ∈ blocks,
+    (∃ state, block.pre state) ∧
+    (block.requiresJumpdestEntry = true → UInt256.ofNat block.entryPc ∈ D_J_total bytecode) ∧
+    (∀ state, block.pre state → state.executionEnv.code = bytecode ∧ state.pc.toNat = block.entryPc) ∧
+    (∀ state, block.post state → state.executionEnv.code = bytecode ∧ state.pc.toNat = block.exitPc)
+
+theorem XReachesTranslationCertificate.block_sound
+    (cert : XReachesTranslationCertificate)
+    (block : XReachesBlockCert (D_J_total cert.bytecode))
+    (hmem : block ∈ cert.blocks)
+    {fuel : Nat} {initial : EvmYul.EVM.State}
+    (hpre : block.pre initial) (hfuel : block.minFuel ≤ fuel) :
+    initial.executionEnv.code = cert.bytecode ∧ initial.pc.toNat = block.entryPc ∧
+    (block.requiresJumpdestEntry = true → UInt256.ofNat block.entryPc ∈ D_J_total cert.bytecode) ∧
+    ∃ rem final, block.post final ∧ final.executionEnv.code = cert.bytecode ∧
+      final.pc.toNat = block.exitPc ∧ fuel - block.minFuel ≤ rem ∧ rem < fuel ∧
+      X fuel (D_J_total cert.bytecode) initial = X rem (D_J_total cert.bytecode) final := by
+  obtain ⟨_, hjump, hentry, hexit⟩ := cert.valid block hmem
+  obtain ⟨hcode, hpc⟩ := hentry initial hpre
+  obtain ⟨rem, final, hpost, bound, progress, heq⟩ := block.X_eq hpre hfuel
+  obtain ⟨hfinal, hend⟩ := hexit final hpost
+  exact ⟨hcode, hpc, hjump, rem, final, hpost, hfinal, hend, bound, progress, heq⟩
+
+private def jumpCode : ByteArray := ⟨#[0x5b, 0x00]⟩
+
+private def jumpEntry : EvmYul.EVM.State :=
+  let base : EvmYul.EVM.State := default
+  { base with
+    executionEnv := { base.executionEnv with code := jumpCode }
+    pc := 0
+    stack := []
+    gasAvailable := UInt256.ofNat 1 }
+
+private def jumpBlock : XReachesBlockCert (D_J_total jumpCode) where
+  blockId := "JUMPDEST"
+  entryPc := 0
+  exitPc := 1
+  minFuel := 2
+  pre := fun state => state = jumpEntry
+  post := fun state => state.executionEnv.code = jumpCode ∧ state.pc.toNat = 1
+  reaches := by
+    intro fuel initial entry enough
+    subst initial
+    match fuel with
+    | 0 | 1 => omega
+    | rest + 2 =>
+      have step := xReaches_one_JUMPDEST (validJumps := D_J_total jumpCode)
+        (fuel := rest) (pre := jumpEntry) (by rfl) (by decide) (by decide)
+      exact ⟨rest + 1, _, ⟨rfl, rfl⟩, by omega, by omega, step⟩
+
+/-- A concrete nonempty witness: one paid instruction reaches the STOP byte. -/
+def jumpExample : XReachesTranslationCertificate where
+  bytecode := jumpCode
+  blocks := [jumpBlock]
+  nonempty := by simp
+  valid := by
+    intro block member
+    obtain rfl := List.mem_singleton.mp member
+    refine ⟨⟨jumpEntry, rfl⟩, fun _ => ?_, ?_, fun _ post => post⟩
+    · change UInt256.ofNat 0 ∈ #[UInt256.ofNat 0]
+      simp
+    · intro state entry
+      change state = jumpEntry at entry
+      subst state
+      exact ⟨rfl, rfl⟩
 
 end Compiler.Proofs.YulGeneration.BytecodeTranslationValidation

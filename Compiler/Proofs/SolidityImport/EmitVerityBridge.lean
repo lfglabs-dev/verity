@@ -93,7 +93,7 @@ theorem inferredFootprint_preservesFields_disjoint
     (fields : List Field) (fn : FunctionSpec) (f : String)
     (hMem : f ∈ (inferFunctionFootprint fields fn).preservesFields) :
     (inferFunctionFootprint fields fn).modifiesFields.contains f = false := by
-  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem
+  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem ⊢
   exact hMem.2
 
 /-- Every slot in the inferred `preservesSlots` list is excluded from `modifiesSlots`. -/
@@ -101,7 +101,7 @@ theorem inferredFootprint_preservesSlots_disjoint
     (fields : List Field) (fn : FunctionSpec) (slot : Nat)
     (hMem : slot ∈ (inferFunctionFootprint fields fn).preservesSlots) :
     (inferFunctionFootprint fields fn).modifiesSlots.contains slot = false := by
-  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem
+  simp only [inferFunctionFootprint, List.mem_filter, Bool.not_eq_true'] at hMem ⊢
   exact hMem.2
 
 /-- Bundled soundness theorem for `inferFunctionFootprint`: preserved fields and
@@ -157,6 +157,40 @@ theorem execStmtList_rewriteStmtListWithShims
     simp only [rewriteStmtListWithShims, Denote.execStmtList, execStmt_rewriteStmtShimStep]
     cases Denote.execStmt oracle fields state s <;> simp [ih]
 
+/-- `buildInternalCallHandler` is preserved by `emitVerityRoundtripModel`. -/
+@[simp]
+theorem buildInternalCallHandler_emitVerityRoundtripModel
+    (oracle : Denote.DenoteOracle) (spec : CompilationModel)
+    (selector : Nat) (immutables : String → Verity.Core.Uint256)
+    (byteCalls : Denote.ByteCallEnvironment) (fuel : Nat) :
+    Denote.buildInternalCallHandler oracle (emitVerityRoundtripModel spec) selector immutables byteCalls fuel =
+      Denote.buildInternalCallHandler oracle spec selector immutables byteCalls fuel := by
+  induction fuel with
+  | zero => rfl
+  | succ fuel ih =>
+    funext fnName argValues world
+    simp only [Denote.buildInternalCallHandler, ih]
+    simp only [emitVerityRoundtripModel, Denote.effectiveFields]
+    have hfind :
+        (spec.functions.map emitVerityRoundtripFunction).find? (fun f => f.isInternal && f.name == fnName) =
+        (spec.functions.find? (fun f => f.isInternal && f.name == fnName)).map emitVerityRoundtripFunction := by
+      induction spec.functions with
+      | nil => rfl
+      | cons hd tl ihtl =>
+        simp only [List.map_cons, List.find?_cons]
+        have hpred : ((emitVerityRoundtripFunction hd).isInternal && (emitVerityRoundtripFunction hd).name == fnName) =
+            (hd.isInternal && hd.name == fnName) := rfl
+        rw [hpred]
+        cases hd.isInternal && hd.name == fnName <;> simp [ihtl]
+    rw [hfind]
+    cases spec.functions.find? (fun f => f.isInternal && f.name == fnName) with
+    | none => rfl
+    | some fn =>
+      simp only [Option.map_some, emitVerityRoundtripFunction]
+      by_cases hlen : argValues.length = fn.params.length
+      · simp [hlen, execStmtList_rewriteStmtListWithShims]
+      · simp [hlen]
+
 /-- Round-tripping an imported model and function through `EmitVerity`'s shim
 canonicalizer (`emitVerityRoundtripModel` / `emitVerityRoundtripFunction`)
 preserves full functional denotation (`Denote.denoteFunction`). -/
@@ -171,7 +205,9 @@ theorem emitVerity_roundtrip_preserves_denote
       tx initialWorld externalCallSucceeded externalCallReturnValues externalCallPostWorld byteCalls =
     Denote.denoteFunction oracle spec fn
       tx initialWorld externalCallSucceeded externalCallReturnValues externalCallPostWorld byteCalls := by
-  simp [Denote.denoteFunction, emitVerityRoundtripModel, emitVerityRoundtripFunction,
+  simp only [Denote.denoteFunction, buildInternalCallHandler_emitVerityRoundtripModel]
+  simp [emitVerityRoundtripModel, emitVerityRoundtripFunction,
+    Denote.internalCallFuel, List.countP_map, Function.comp_def,
     Denote.effectiveFields, Denote.revertedResult, Denote.successResult, Denote.encodeStorage,
     FunctionSpec.bindingParams]
 
@@ -190,7 +226,7 @@ theorem canonicalVault_footprint_certified :
       fp.modifiesSlots = [1] ∧
       fp.preservesSlots = [0, 2, 3] ∧
       fp.shimsUsed = [.wMulDown] := by
-  decide
+  decide +kernel
 
 /-- The emitted `verity_contract` v2 expression and footprint annotations for
 `canonicalVaultImportModel` rewrite 10^18 `mulDivDown` to `VerifiedCompilerShim.wMulDown`
@@ -202,5 +238,12 @@ theorem canonicalVault_emitVerityContract_certified :
     emitStorageField 0 { name := "totalSupply", ty := .uint256, slot := some 0 } =
       "    totalSupply : Uint256 := slot 0" := by
   decide
+
+example :
+    let footprint := inferFunctionFootprint [{ name := "slot", ty := .uint256, slot := some 0 }]
+      { name := "caller", params := [], returnType := none, body := [.internalCall "callee" []] }
+    footprint.preservesFields = [] ∧ footprint.preservesSlots = [] ∧
+      footprint.isStateless = false := by
+  decide +kernel
 
 end Compiler.Proofs.SolidityImport

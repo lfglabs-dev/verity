@@ -211,7 +211,7 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
 /- Executable coverage includes writes; `stmtCovered` retains its read-only
 meaning and its original world-preservation theorems. -/
 mutual
-  def executableStmtCovered : Stmt → Bool
+  private def checkStmt (call : String → Nat → Nat → Bool) : Stmt → Bool
     | .mstore offset value => exprCovered offset && exprCovered value
     | .tstore offset value => exprCovered offset && exprCovered value
     | .calldatacopy dest source size =>
@@ -219,27 +219,34 @@ mutual
     | .returndataCopy dest source size =>
         exprCovered dest && exprCovered source && exprCovered size
     | .panicCode code => exprCovered code
-    | .forEach _ count body => exprCovered count && executableStmtListCovered body
+    | .forEach _ count body => exprCovered count && checkBody call body
     | .forEachWhile _ count guard body =>
-        exprCovered count && exprCovered guard && executableStmtListCovered body
+        exprCovered count && exprCovered guard && checkBody call body
     | .revertEmpty | .revertReturndata => true
     | .revertMemory offset size => exprCovered offset && exprCovered size
     | .ecm mod args => closedTransportCovered mod args
     | .emit _ args => exprListCovered args
     | .stop => true
     | .returnBytes _ => true
+    | .internalCall name args => exprListCovered args && call name args.length 0
+    | .internalCallAssign names name args =>
+        !names.isEmpty && exprListCovered args && call name args.length names.length
     | .setStorage _ value => exprCovered value
     | .setStorageArrayElement _ index value => exprCovered index && exprCovered value
     | .setStructMember _ key _ value => exprCovered key && exprCovered value
     | .setStructMember2 _ key1 key2 _ value =>
         exprCovered key1 && exprCovered key2 && exprCovered value
     | .ite condition yes no =>
-        exprCovered condition && executableStmtListCovered yes && executableStmtListCovered no
+        exprCovered condition && checkBody call yes && checkBody call no
     | statement => stmtCovered statement
-  def executableStmtListCovered : List Stmt → Bool
+  private def checkBody (call : String → Nat → Nat → Bool) : List Stmt → Bool
     | [] => true
-    | head :: tail => executableStmtCovered head && executableStmtListCovered tail
+    | head :: tail => checkStmt call head && checkBody call tail
 end
+
+def executableStmtCovered := checkStmt (fun _ _ _ => true)
+
+def executableStmtListCovered := checkBody (fun _ _ _ => true)
 
 theorem evalExpr_calldataload_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (offset : Expr) :
@@ -1112,9 +1119,71 @@ theorem execStmt_returndataCopy_arm (oracle : DenoteOracle) (fields : List Field
               else .revert
       | _, _, _ => .revert) := rfl
 
-/-- Every function body of a model is in the slice whitelist. -/
+/-- `Stmt.internalCall` dispatches an outlined `isInternal := true` helper in the caller's
+memory/storage/calldata frame via `state.internalCall`. -/
+theorem execStmt_internalCall_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (functionName : String) (args : List Expr) :
+    execStmt oracle fields state (.internalCall functionName args) =
+      (match state.internalCall, evalExprList oracle fields state args with
+      | some handler, some resolved =>
+          match handler functionName resolved state.world with
+          | .returned nextWorld _ =>
+              .continue { state with world := nextWorld }
+          | .haltedReturn nextWorld retWords retBytes obsStop =>
+              .stop { state with
+                world := nextWorld
+                observedReturnWords := retWords
+                observedReturnBytes := retBytes
+                observedStop := obsStop }
+          | .reverted => .revert
+          | .revertedWithData data => .revertWithData data
+      | _, _ => .revert) := rfl
+
+/-- `Stmt.internalCallAssign` dispatches an outlined `isInternal := true` helper and binds its
+returned words to `names` on normal return. -/
+theorem execStmt_internalCallAssign_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (names : List String) (functionName : String) (args : List Expr) :
+    execStmt oracle fields state (.internalCallAssign names functionName args) =
+      (match state.internalCall, evalExprList oracle fields state args with
+      | some handler, some resolved =>
+          match handler functionName resolved state.world with
+          | .returned nextWorld values =>
+              if values.length == names.length then
+                .continue { state with
+                  world := nextWorld
+                  bindings := bindValues state.bindings names values }
+              else .revert
+          | .haltedReturn nextWorld retWords retBytes obsStop =>
+              .stop { state with
+                world := nextWorld
+                observedReturnWords := retWords
+                observedReturnBytes := retBytes
+                observedStop := obsStop }
+          | .reverted => .revert
+          | .revertedWithData data => .revertWithData data
+      | _, _ => .revert) := rfl
+
+private def coveredWith (ready : List FunctionSpec) (fn : FunctionSpec) : Bool :=
+  checkBody (fun name inputs outputs => ready.any fun helper =>
+    helper.name == name && helper.params.length == inputs && helper.returnType.isNone &&
+    helper.returns.length == outputs) fn.body
+
+/-- Resolve leaves first. Each round permits one more level of nested calls. -/
+private def resolveHelpers (pending ready : List FunctionSpec) : Nat → Option (List FunctionSpec)
+  | 0 => if pending.isEmpty then some ready else none
+  | fuel + 1 =>
+    if pending.isEmpty then some ready else
+    let (resolved, rest) := pending.partition (coveredWith ready)
+    if resolved.isEmpty then none else resolveHelpers rest (resolved ++ ready) fuel
+
+/-- Every body has executable syntax and all helper calls resolve uniquely,
+with matching arities and no cycle, within the dispatcher depth budget. -/
 def modelImportCovered (model : CompilationModel) : Bool :=
-  model.functions.all fun fn => executableStmtListCovered fn.body
+  let (helpers, roots) := model.functions.partition (·.isInternal)
+  (helpers.map (·.name)).eraseDups.length == helpers.length &&
+    match resolveHelpers helpers [] (internalCallFuel model) with
+    | none => false
+    | some ready => roots.all (coveredWith ready)
 
 /-- Level A: run a body on scalar bindings. Arguments are Solidity words, not
 ABI-decoded calldata. `some` is the source-order return list of a successful

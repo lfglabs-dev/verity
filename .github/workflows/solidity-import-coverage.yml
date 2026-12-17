@@ -66,7 +66,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Restore modules and dependency cones from cas.lean.ci
         continue-on-error: true

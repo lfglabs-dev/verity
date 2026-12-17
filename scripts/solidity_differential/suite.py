@@ -111,6 +111,8 @@ def stateful_campaign(output, transactions, seed, jobs=1):
              'Contracts/SolidityImportSmoke/DispatchedSpillChecks.lean'],
             log=output / 'dispatched-spill-checks.log')
     checks = [
+        ('terminal-assembly', ['-m', 'solidity_differential.check_terminal',
+                               '--seed', str(seed), '--output', str(output / 'terminal-assembly')]),
         ('protocol', ['-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_solidity_stateful*.py']),
         ('anvil', ['-m', 'solidity_differential.check_anvil']),
         ('mocks', ['-m', 'solidity_differential.check_mocks']),

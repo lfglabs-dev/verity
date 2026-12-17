@@ -10,6 +10,18 @@ from solidity_differential.engine import MUTANT_BUILD_TIMEOUT, HarnessError, com
 from solidity_differential.mutations import release, snapshot
 
 MUTANTS = {
+    'import-terminal-limit-guard': (
+        'private def yulTerminalMemoryEnd : Nat := 0x1000',
+        'private def yulTerminalMemoryEnd : Nat := 0x1020'),
+    'import-terminal-overflow-guard': (
+        'if ha + hb < 2 ^ 256 then some (la + lb, ha + hb) else none',
+        'some ((la + lb) % 2 ^ 256, (ha + hb) % 2 ^ 256)'),
+    'import-terminal-underflow-guard': (
+        'if hb ≤ la then some (la - hb, ha - lb) else none',
+        'some (la - hb, ha - lb)'),
+    'import-terminal-reassignment-guard': (
+        'if fnEnv.terminalMemory && !fnEnv.terminalAssigned.contains vname then',
+        'if fnEnv.terminalMemory then'),
     'import-event-scratch-competing-guard': (
         'if scratchArgument && guardedArguments.size > 1 then',
         'if false then'),
@@ -2166,7 +2178,24 @@ def helper_order_control(directory, name, mutated):
     using_clause = '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }'
     require_located = True
     signature = 'checked(uint256)'
-    if name == 'import-yul-result-id-guard':
+    if name.startswith('import-terminal-'):
+        diagnostic = ('terminal inline assembly memory range may reach 4128, beyond 4096'
+                      if name == 'import-terminal-limit-guard' else
+                      'terminal inline assembly memory offset must have a static bound')
+        setup = {
+            'import-terminal-limit-guard': 'let off := 0x1000',
+            'import-terminal-overflow-guard': f'let off := add({2 ** 256 - 1}, 1)',
+            'import-terminal-underflow-guard': 'let off := sub(0, 1)',
+            'import-terminal-reassignment-guard': 'let off := 0 off := input',
+        }[name]
+        (target / 'Fixture.sol').write_text(f'''pragma solidity 0.8.34;
+contract C {{
+ function checked(uint256 input) external pure returns (uint256) {{
+  assembly {{ {setup} mstore(off, input) return(0, 32) }}
+ }}
+}}
+''')
+    elif name == 'import-yul-result-id-guard':
         diagnostic = 'Yul assigns result, not the return declaration result'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 contract C {
@@ -3118,7 +3147,7 @@ def mutation_campaign(output, selected=None):
             baseline_code, baseline = run(directory, directory / '.lake/baseline', name)
             if baseline_code or not baseline['transactions'] or baseline['divergences']:
                 raise HarnessError(f'{name}: unmodified positive control failed')
-            order_guard = name in {'import-helper-effect-binary-guard',
+            order_guard = name.startswith('import-terminal-') or name in {'import-helper-effect-binary-guard',
                                   'import-storage-pointer-mapping-helper-value-guard',
                                   'import-storage-pointer-mapping-helper-yul-slot-guard',
                                   'import-helper-effect-argument-guard',

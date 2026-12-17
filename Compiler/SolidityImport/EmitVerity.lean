@@ -1,4 +1,5 @@
 import Compiler.SolidityImport.Quote
+import Compiler.CompilationModel.TrustSurfaceLinear
 import Lean
 
 namespace Compiler.SolidityImport
@@ -237,15 +238,16 @@ structure InferredFootprint where
 /-- Infer the `modifies(...)` and `preserves(...)` clauses and concrete slot footprint
 for a `FunctionSpec` given its parent contract `fields`. -/
 def inferFunctionFootprint (fields : List Field) (fn : FunctionSpec) : InferredFootprint :=
-  let rawWritten := stmtListWrittenFields fn.body
-  let modifiesFields := dedupList rawWritten
   let allFieldNames := fields.map (·.name)
+  let hasCalls := !(collectDirectInternalCallNamesStmtsAcc [] fn.body).isEmpty
+  let rawWritten := if hasCalls then allFieldNames else stmtListWrittenFields fn.body
+  let modifiesFields := dedupList rawWritten
   let preservesFields := allFieldNames.filter (fun f => !modifiesFields.contains f)
   let modifiesSlots := resolveModifiedSlots fields rawWritten
   let preservesSlots :=
     (preservesFields.foldr (fun f acc => fieldWriteSlots fields f ++ acc) []).filter
       (fun s => !modifiesSlots.contains s)
-  let readsFields := dedupList (stmtListReadFields fn.body)
+  let readsFields := if hasCalls then allFieldNames else dedupList (stmtListReadFields fn.body)
   let shimsUsed := detectStmtListShims fn.body
   { modifiesFields := modifiesFields
     preservesFields := preservesFields
@@ -253,7 +255,7 @@ def inferFunctionFootprint (fields : List Field) (fn : FunctionSpec) : InferredF
     preservesSlots := preservesSlots
     readsFields := readsFields
     shimsUsed := shimsUsed
-    isStateless := modifiesFields.isEmpty && readsFields.isEmpty }
+    isStateless := !hasCalls && modifiesFields.isEmpty && readsFields.isEmpty }
 
 /-- Transform a `FunctionSpec` via the `EmitVerity` round-trip shim canonicalizer. -/
 def emitVerityRoundtripFunction (fn : FunctionSpec) : FunctionSpec :=
@@ -541,6 +543,8 @@ unsafe def elabEmitVerityContractCmd : CommandElab
         Term.synthesizeSyntheticMVarsNoPostponing
         let expr ← instantiateMVars expr
         let model ← Meta.evalExpr CompilationModel (mkConst ``CompilationModel) expr
+        if model.functions.any (fun fn => fn.isInternal || !(collectDirectInternalCallNamesStmtsLinear fn.body).isEmpty) then
+          throwError "The surface printer does not support internal functions or calls."
         pure (emitVerityContract model)
       logInfo m!"{rendered}"
   | _ => throwUnsupportedSyntax

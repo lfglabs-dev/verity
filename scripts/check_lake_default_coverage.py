@@ -23,7 +23,7 @@ import re
 import sys
 from pathlib import Path
 
-SOURCE_ROOTS = ("Verity", "Contracts", "Compiler")
+SOURCE_ROOTS = ("Verity", "Contracts", "Compiler", "test")
 
 _LIB_RE = re.compile(
     r"(?P<attr>@\[default_target\]\s*)?lean_lib\s+«(?P<name>[^»]+)»\s+where(?P<body>.*?)(?=\n(?:@\[|lean_lib|lean_exe|input_dir|require|package)|\Z)",

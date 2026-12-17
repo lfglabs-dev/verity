@@ -18,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import setup_solc_import
+from solidity_differential.mutations import copy_compilers
 
 REPO = SCRIPT_DIR.parent
 
@@ -57,11 +58,14 @@ class SetupSolcImportTests(unittest.TestCase):
                 [entry["sha256"]["linux-amd64"], entry["sha256"]["macosx-amd64"]],
             )
 
-        mutations_py = (REPO / "scripts/solidity_differential/mutations.py").read_text(
-            encoding="utf-8"
-        )
-        for entry in setup_solc_import.RELEASES.values():
-            self.assertIn(f'"{entry["binary_name"]}"', mutations_py)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            destination = source / "snapshot"
+            for entry in setup_solc_import.RELEASES.values():
+                (source / entry["binary_name"]).write_text(entry["long_version"])
+            copy_compilers(source, destination)
+            for entry in setup_solc_import.RELEASES.values():
+                self.assertEqual((destination / entry["binary_name"]).read_text(), entry["long_version"])
 
         trust_md = (REPO / "docs/TRUST_ASSUMPTIONS.md").read_text(encoding="utf-8")
         matrix_md = (REPO / "docs/SOLIDITY_IMPORT_COMPILER_MATRIX.md").read_text(

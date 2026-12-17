@@ -6,7 +6,7 @@ package «verity» where
 
 -- Pinned at the Lean 4.36.0 / Mathlib v4.36.0 upgrade of EVMYulLean.
 require evmyul from git
-  "https://github.com/lfglabs-dev/EVMYulLean.git"@"bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb"
+  "https://github.com/lfglabs-dev/EVMYulLean.git"@"1f547b6c00c188135438900286d31ae3122bc183"
 
 @[default_target]
 lean_lib «Verity» where
@@ -97,6 +97,13 @@ lean_lib «Compiler» where
   -- `Compiler/SolidityImport/Import.c` is ~64 MB; clang/gcc `-O3`/`-O1` exceeds 60m
   -- on that single TU, while `-O0` compiles in ~28s and still runs natively (#3042).
   moreLeancArgs := #["-O0"]
+
+-- Keep the byte-call checks in the normal module graph. The standalone
+-- verifier's staging directory omits Lean 4.36 .ir.sig files needed by
+-- imported initializers when an EVM dependency changes.
+@[default_target]
+lean_lib «ByteExternalCallTests» where
+  globs := #[.submodules `test.ByteExternalCall]
 
 -- Negative/positive control fixtures for `UnionAxiomsControls.lean`, kept under
 -- a dot-prefixed directory (`scripts/.assurance_fixtures`) so Turbo-Lean's

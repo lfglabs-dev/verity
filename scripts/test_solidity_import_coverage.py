@@ -18,6 +18,7 @@ from solidity_import_coverage import foundry_toml_remappings
 
 REPO = Path(__file__).resolve().parents[1]
 V76 = '0.7.6+commit.7338295f'
+V39 = '0.8.39+commit.ce47f2c8'
 V38 = '0.8.38+commit.1835d247'
 V35 = '0.8.35+commit.47b9dedd'
 V33 = '0.8.33+commit.64118f21'
@@ -452,7 +453,7 @@ class CompilerMatrixTests(unittest.TestCase):
         text = markdown(report)
         self.assertIn(f'| p:C | 0.5.16 | {V34} (importer default) | {V10} |', text)
         self.assertIn('| p:D | unavailable | unavailable | unavailable |', text)
-        self.assertIn(f'Importer-pinned solc releases: {V76}, {V38}, {V35}, {V34}, {V33}, {V30}, {V28}, {V26}, {V24}, {V20}, {V19}, {V10}.', text)
+        self.assertIn(f'Importer-pinned solc releases: {V76}, {V39}, {V38}, {V35}, {V34}, {V33}, {V30}, {V28}, {V26}, {V24}, {V20}, {V19}, {V10}.', text)
 
     def test_submodule_checkout_rejects_unpinned_or_unsafe_paths(self):
         with tempfile.TemporaryDirectory() as tmp:

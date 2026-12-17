@@ -85,10 +85,12 @@ theorem executeByteReturnMemory_eq (oracle : DenoteOracle) (fields : List Field)
     (haligned : size % 32 = 0) :
     executeByteReturnMemory oracle fields state Compiler.ECM.SolidityReturnMemory.module
         [offsetExpr, sizeExpr] =
-      .ok (.stop { state with
-        observedReturnWords := some ((List.range (size / 32)).map fun index =>
-          (DenoteMemory.wordValue (state.world.byteMemory.readWord (offset + 32 * index))).val)
-        observedStop := false }) := by
+      (let words := (List.range (size / 32)).map fun index =>
+         (DenoteMemory.wordValue (state.world.byteMemory.readWord (offset + 32 * index))).val
+       .ok (.stop { state with
+         observedReturnWords := some words
+         observedReturnBytes := some (words.flatMap wordBytes)
+         observedStop := false })) := by
   simp only [executeByteReturnMemory, hargs, returnMemory_module_beq_self, ↓reduceIte, haligned]
   rfl
 

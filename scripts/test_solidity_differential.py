@@ -303,6 +303,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "struct-abi",
     "struct-abi-rejections",
     "struct-copy-write-order",
+    "terminal-assembly",
     "transient-structured-assembly",
     "try-catch-clauses",
     "try-catch-clauses-legacy",
@@ -405,6 +406,7 @@ class SolidityDifferentialTests(unittest.TestCase):
                 (lake / 'packages').mkdir(parents=True)
                 (lake / 'solidity-import').mkdir()
                 (lake / 'solidity-import/solc-0.8.34').write_text('compiler')
+                (lake / 'solidity-import/solc-0.8.39').write_text('upstream')
                 (root / 'Example.lean').write_text('original')
                 build = Path(temporary) / 'persistent-build' if sticky else lake / 'build'
                 build.mkdir()
@@ -423,6 +425,8 @@ class SolidityDifferentialTests(unittest.TestCase):
                      patch('solidity_differential.mutations.command', snapshot_command):
                     first = Path(temporary) / 'first'
                     snapshot(first)
+                    for version, contents in [('0.8.34', 'compiler'), ('0.8.39', 'upstream')]:
+                        self.assertEqual((first / f'.lake/solidity-import/solc-{version}').read_text(), contents)
                     self.assertFalse((first / '.lake/build').is_symlink())
                     (first / '.lake/build/Example.olean').write_text('mutated')
                     self.assertEqual(artifact.read_text(), 'pristine')

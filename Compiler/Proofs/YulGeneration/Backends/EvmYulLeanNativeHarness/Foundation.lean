@@ -929,7 +929,24 @@ theorem exec_let_lowerExprNative_selectorExpr_initialState_store_ok_fuel
     EvmYul.Yul.exec (Nat.succ fuel')
         (.Let [name] (some (.Lit value))) codeOverride state =
       .ok (state.insert name value) := by
-  simp [EvmYul.Yul.exec]
+  cases state <;> simp [EvmYul.Yul.exec, EvmYul.Yul.State.insert]
+
+private theorem exec_cons_step (fuel : Nat) (stmt : EvmYul.Yul.Ast.Stmt)
+    (tail : List EvmYul.Yul.Ast.Stmt) (contract : Option EvmYul.Yul.Ast.YulContract)
+    (state : EvmYul.Yul.State) (positive : 0 < fuel) :
+    EvmYul.Yul.exec (fuel + 1) (.Block (stmt :: tail)) contract state =
+      match EvmYul.Yul.exec fuel stmt contract state with
+      | .error err => .error err
+      | .ok next => EvmYul.Yul.exec fuel (.Block tail) contract next := by
+  cases fuel with
+  | zero => omega
+  | succ remaining =>
+    cases state with
+    | Checkpoint jump => simp [EvmYul.Yul.exec]
+    | Ok shared store | OutOfFuel =>
+      rw [EvmYul.Yul.exec]
+      · split <;> simp_all [EvmYul.Yul.exec]
+      · simp
 
 /-- If the head statement of a native block finishes normally, execution
     continues with the remaining block statements at the same decremented fuel. -/
@@ -943,7 +960,8 @@ theorem exec_block_cons_ok
     (hTail : EvmYul.Yul.exec fuel' (.Block stmts) codeOverride next = .ok final) :
   EvmYul.Yul.exec (Nat.succ fuel') (.Block (stmt :: stmts)) codeOverride state =
       .ok final := by
-  simp [EvmYul.Yul.exec, hHead, hTail]
+  have positive : 0 < fuel' := by cases fuel' <;> simp_all [EvmYul.Yul.exec]
+  rw [exec_cons_step _ _ _ _ _ positive, hHead]; exact hTail
 
 /-- Tail-generic peel of a native block whose head statement finishes
     normally: the whole block exec at `succ fuel'` equals the residual block
@@ -960,7 +978,8 @@ theorem exec_block_cons_ok_eq
     (hHead : EvmYul.Yul.exec fuel' stmt codeOverride state = .ok next) :
     EvmYul.Yul.exec (Nat.succ fuel') (.Block (stmt :: stmts)) codeOverride state =
       EvmYul.Yul.exec fuel' (.Block stmts) codeOverride next := by
-  simp [EvmYul.Yul.exec, hHead]
+  have positive : 0 < fuel' := by cases fuel' <;> simp_all [EvmYul.Yul.exec]
+  rw [exec_cons_step _ _ _ _ _ positive, hHead]
 
 /-- If the head statement of a native block halts or errors, the whole block
     halts or errors immediately. -/
@@ -971,10 +990,14 @@ theorem exec_block_cons_error
     (codeOverride : Option EvmYul.Yul.Ast.YulContract)
     (state : EvmYul.Yul.State)
     (err : EvmYul.Yul.Exception)
-    (hHead : EvmYul.Yul.exec fuel' stmt codeOverride state = .error err) :
+    (hHead : EvmYul.Yul.exec fuel' stmt codeOverride state = .error err)
+    (running : 0 < fuel' ∨ ∀ jump, state = .Checkpoint jump → False := by
+      first | left; omega | right; intros; contradiction) :
     EvmYul.Yul.exec (Nat.succ fuel') (.Block (stmt :: stmts)) codeOverride state =
       .error err := by
-  simp [EvmYul.Yul.exec, hHead]
+  rcases running with positive | active
+  · rw [exec_cons_step _ _ _ _ _ positive, hHead]
+  · simp [EvmYul.Yul.exec, hHead]
 
 /-- If the head statement of a native block finishes normally but the tail
     halts or errors, the whole block halts or errors after the head update. -/
@@ -989,7 +1012,7 @@ theorem exec_block_cons_tail_error
     (hTail : EvmYul.Yul.exec fuel' (.Block stmts) codeOverride next = .error err) :
     EvmYul.Yul.exec (Nat.succ fuel') (.Block (stmt :: stmts)) codeOverride state =
       .error err := by
-  simp [EvmYul.Yul.exec, hHead, hTail]
+  rw [exec_block_cons_ok_eq _ _ _ _ _ _ hHead, hTail]
 
 /-- Fuel reshaping for a cons block: `fuel + (stmt :: rest).length + k` is a successor. -/
 private theorem exec_block_append_cons_fuel_eq (fuel k : Nat) (stmt : EvmYul.Yul.Ast.Stmt)
@@ -1001,7 +1024,7 @@ private theorem exec_block_append_cons_fuel_eq (fuel k : Nat) (stmt : EvmYul.Yul
 private theorem exec_block_append_nil_ok_inv {n : Nat}
     {codeOverride : Option EvmYul.Yul.Ast.YulContract} {state middle : EvmYul.Yul.State}
     (h : EvmYul.Yul.exec n (.Block []) codeOverride state = .ok middle) : middle = state := by
-  cases n <;> simp [EvmYul.Yul.exec] at h; exact h.symm
+  cases n <;> cases state <;> simp [EvmYul.Yul.exec] at h <;> exact h.symm
 
 /-- Execute an appended native block when the left block consumes exactly its
     statement-count fuel prefix and the right block runs at the remaining fuel.
@@ -1018,7 +1041,12 @@ theorem exec_block_append_ok
   | nil => cases exec_block_append_nil_ok_inv hLeft; simpa using hRight
   | cons stmt rest ih =>
       rw [exec_block_append_cons_fuel_eq] at hLeft ⊢
-      simp only [List.cons_append, EvmYul.Yul.exec] at hLeft ⊢
+      have positive : 0 < fuel + k := by
+        by_contra! hzero
+        rw [show fuel + k = 0 by omega] at hRight
+        simp [EvmYul.Yul.exec] at hRight
+      rw [List.cons_append]
+      rw [exec_cons_step _ _ _ _ _ (by omega)] at hLeft ⊢
       cases hHead : EvmYul.Yul.exec (fuel + rest.length + k) stmt codeOverride state with
       | error e => simp [hHead] at hLeft
       | ok next => simp only [hHead] at hLeft ⊢; exact ih fuel next hLeft hRight
@@ -1035,17 +1063,19 @@ theorem exec_block_append_error
         .ok middle)
     (hRight :
       EvmYul.Yul.exec (fuel + k) (.Block right) codeOverride middle =
-        .error err) :
+        .error err)
+    (positive : 0 < fuel + k := by omega) :
     EvmYul.Yul.exec (fuel + left.length + k) (.Block (left ++ right))
       codeOverride state = .error err := by
   induction left generalizing fuel state with
   | nil => cases exec_block_append_nil_ok_inv hLeft; simpa using hRight
   | cons stmt rest ih =>
       rw [exec_block_append_cons_fuel_eq] at hLeft ⊢
-      simp only [List.cons_append, EvmYul.Yul.exec] at hLeft ⊢
+      rw [List.cons_append]
+      rw [exec_cons_step _ _ _ _ _ (by omega)] at hLeft ⊢
       cases hHead : EvmYul.Yul.exec (fuel + rest.length + k) stmt codeOverride state with
       | error e => simp [hHead] at hLeft
-      | ok next => simp only [hHead] at hLeft ⊢; exact ih fuel next hLeft hRight
+      | ok next => simp only [hHead] at hLeft ⊢; exact ih fuel next hLeft hRight positive
 
 /-- If an appended block's left prefix halts or errors, the full appended block
     halts or errors before reaching the right suffix. -/
@@ -1061,21 +1091,26 @@ theorem exec_block_append_prefix_error
       codeOverride state = .error err := by
   induction left generalizing fuel state with
   | nil =>
-      cases hn : fuel + k <;> simp [hn, EvmYul.Yul.exec] at hLeft ⊢; exact hLeft
+      cases hn : fuel + k <;> cases state <;> simp [hn, EvmYul.Yul.exec] at hLeft ⊢ <;> exact hLeft
   | cons stmt rest ih =>
       rw [exec_block_append_cons_fuel_eq] at hLeft ⊢
-      simp only [List.cons_append, EvmYul.Yul.exec] at hLeft ⊢
+      rw [List.cons_append]
+      by_cases positive : 0 < fuel + rest.length + k
+      case neg =>
+        rw [show fuel + rest.length + k = 0 by omega] at hLeft ⊢
+        cases state <;> simp [EvmYul.Yul.exec] at hLeft ⊢ <;> exact hLeft
+      rw [exec_cons_step _ _ _ _ _ positive] at hLeft ⊢
       cases hHead : EvmYul.Yul.exec (fuel + rest.length + k) stmt codeOverride state with
       | error e => simpa [hHead] using hLeft
       | ok next => simp only [hHead] at hLeft ⊢; exact ih fuel next hLeft
 
-theorem exec_block_nil_ok
+@[simp] theorem exec_block_nil_ok
     (fuel' : Nat)
     (codeOverride : Option EvmYul.Yul.Ast.YulContract)
     (state : EvmYul.Yul.State) :
     EvmYul.Yul.exec (Nat.succ fuel') (.Block []) codeOverride state =
       .ok state := by
-  simp [EvmYul.Yul.exec]
+  cases state <;> simp [EvmYul.Yul.exec]
 
 theorem exec_block_nil_ok_add_ten
     (fuel suffixLen : Nat)
@@ -1195,7 +1230,9 @@ theorem exec_block_stop_halt_add_ten
     EvmYul.Yul.exec (fuel + suffixLen + 10)
         (.Block [.ExprStmtCall (Backends.lowerExprNative (.call "stop" []))])
         codeOverride state =
-      .error (EvmYul.Yul.Exception.YulHalt state ⟨0⟩) := by
+      match state with
+      | .Checkpoint jump => .ok (.Checkpoint jump)
+      | _ => .error (EvmYul.Yul.Exception.YulHalt state ⟨0⟩) := by
   have hFuel :
       fuel + suffixLen + 10 =
         Nat.succ (Nat.succ (Nat.succ (fuel + suffixLen + 7))) := by
@@ -1203,7 +1240,7 @@ theorem exec_block_stop_halt_add_ten
   rw [Backends.lowerExprNative_call_runtimePrimOp "stop" []
     EvmYul.Operation.STOP (by rfl)]
   rw [hFuel]
-  simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall, EvmYul.Yul.evalArgs,
+  cases state <;> simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall, EvmYul.Yul.evalArgs,
     EvmYul.Yul.reverse', EvmYul.Yul.multifill']
 
 /-- Peel the no-op native statement emitted for a source Yul comment.
@@ -1484,7 +1521,7 @@ theorem exec_nativeSwitchPrefix_selector_initialState_ok
         [] (some contract) discrState matchedState matchedState
     · simp
       simp [matchedState]
-    · simp [EvmYul.Yul.exec]
+    · simp
 
 theorem exec_nativeSwitchPrefix_selector_initialState_ok_fuel
     (fuel : Nat) (contract : EvmYul.Yul.Ast.YulContract) (tx : YulTransaction)
@@ -1522,7 +1559,7 @@ theorem exec_nativeSwitchPrefix_selector_initialState_ok_fuel
         (.Let [matchedName] (some (.Lit (EvmYul.UInt256.ofNat 0))))
         [] (some contract) discrState matchedState matchedState
     · simp [matchedState]
-    · simp [EvmYul.Yul.exec]
+    · simp
 
 /-- Store-parametric form of `exec_nativeSwitchPrefix_selector_initialState_ok_fuel`.
     The two prefix Lets only depend on calldata (read-only via the shared
@@ -1569,7 +1606,7 @@ theorem exec_nativeSwitchPrefix_selector_initialState_store_ok_fuel
         (.Let [matchedName] (some (.Lit (EvmYul.UInt256.ofNat 0))))
         [] (some contract) discrState matchedState matchedState
     · simp [matchedState]
-    · simp [EvmYul.Yul.exec]
+    · simp
 
 /-- Post-generated-init variant of
     `exec_nativeSwitchPrefix_selector_initialState_store_ok_fuel`. The native
@@ -1617,7 +1654,7 @@ theorem exec_nativeSwitchPrefix_selector_postInitFreeMemory_store_ok_fuel
         (.Let [matchedName] (some (.Lit (EvmYul.UInt256.ofNat 0))))
         [] (some contract) discrState matchedState matchedState
     · simp [matchedState]
-    · simp [EvmYul.Yul.exec]
+    · simp
 
 /-- Native `if` reduction for a zero guard. -/
 theorem exec_if_eval_zero
@@ -1628,10 +1665,13 @@ theorem exec_if_eval_zero
     (state next : EvmYul.Yul.State)
     (hEval :
       EvmYul.Yul.eval fuel' cond codeOverride state =
-        .ok (next, (⟨0⟩ : EvmYul.Literal))) :
+        .ok (next, (⟨0⟩ : EvmYul.Literal)))
+    (stable : ∀ jump, state = .Checkpoint jump → next = state := by intros; rfl) :
     EvmYul.Yul.exec (Nat.succ fuel') (.If cond body) codeOverride state =
       .ok next := by
-  simp [EvmYul.Yul.exec, hEval]
+  cases state with
+  | Checkpoint jump => rw [stable jump rfl]; simp [EvmYul.Yul.exec]
+  | _ => simp [EvmYul.Yul.exec, hEval]
 
 /-- Native `if` reduction for a nonzero guard. -/
 theorem exec_if_eval_nonzero
@@ -1643,11 +1683,17 @@ theorem exec_if_eval_nonzero
     (value : EvmYul.Literal)
     (hEval : EvmYul.Yul.eval fuel' cond codeOverride state = .ok (next, value))
     (hNe : value ≠ (⟨0⟩ : EvmYul.Literal))
-    (hBody : EvmYul.Yul.exec fuel' (.Block body) codeOverride next = .ok final) :
+    (hBody : EvmYul.Yul.exec fuel' (.Block body) codeOverride next = .ok final)
+    (stable : ∀ jump, state = .Checkpoint jump → next = state := by intros; rfl) :
     EvmYul.Yul.exec (Nat.succ fuel') (.If cond body) codeOverride state =
       .ok final := by
   have hNe' : value ≠ ({ toBitVec := 0#256 } : EvmYul.Literal) := hNe
-  simp [EvmYul.Yul.exec, hEval, hNe', hBody]
+  cases state with
+  | Checkpoint jump =>
+      rw [stable jump rfl] at hBody
+      cases fuel' <;> simp [EvmYul.Yul.exec] at hBody ⊢
+      exact hBody
+  | _ => simp [EvmYul.Yul.exec, hEval, hNe', hBody]
 
 /-- Native `if` reduction for a nonzero guard when the body halts or errors. -/
 theorem exec_if_eval_nonzero_error
@@ -1660,11 +1706,16 @@ theorem exec_if_eval_nonzero_error
     (err : EvmYul.Yul.Exception)
     (hEval : EvmYul.Yul.eval fuel' cond codeOverride state = .ok (next, value))
     (hNe : value ≠ (⟨0⟩ : EvmYul.Literal))
-    (hBody : EvmYul.Yul.exec fuel' (.Block body) codeOverride next = .error err) :
+    (hBody : EvmYul.Yul.exec fuel' (.Block body) codeOverride next = .error err)
+    (stable : ∀ jump, state = .Checkpoint jump → next = state := by intros; rfl) :
     EvmYul.Yul.exec (Nat.succ fuel') (.If cond body) codeOverride state =
       .error err := by
   have hNe' : value ≠ ({ toBitVec := 0#256 } : EvmYul.Literal) := hNe
-  simp [EvmYul.Yul.exec, hEval, hNe', hBody]
+  cases state with
+  | Checkpoint jump =>
+      rw [stable jump rfl] at hBody
+      cases fuel' <;> simp [EvmYul.Yul.exec, EvmYul.Yul.eval] at hBody hEval
+  | _ => simp [EvmYul.Yul.exec, hEval, hNe', hBody]
 
 /-- Native `if` execution skips the lowered selector-miss revert guard
     `if iszero(<name>) { … }` whenever the named variable is bound to
@@ -1834,11 +1885,12 @@ theorem exec_if_lowerExprNative_lt_calldatasize_skip_ge_fuel
 
 /-- A native singleton `revert(0, 0)` block reverts at fuel `fuel + 8`. -/
 private theorem exec_block_singleton_revert_zero_zero_fuel_eight (fuel : Nat)
-    (codeOverride : Option EvmYul.Yul.Ast.YulContract) (state : EvmYul.Yul.State) :
-    EvmYul.Yul.exec (fuel + 8) (.Block [nativeRevertZeroZeroStmt]) codeOverride state =
-      .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) :=
-  exec_block_cons_error (fuel + 7) nativeRevertZeroZeroStmt [] codeOverride state _
-    (exec_revert_zero_zero_error (fuel + 1) state codeOverride)
+    (codeOverride : Option EvmYul.Yul.Ast.YulContract) (shared : EvmYul.SharedState .Yul)
+    (store : EvmYul.Yul.VarStore) :
+    EvmYul.Yul.exec (fuel + 8) (.Block [nativeRevertZeroZeroStmt]) codeOverride (.Ok shared store) =
+      .error (EvmYul.Yul.Exception.Revert ByteArray.empty) :=
+  exec_block_cons_error (fuel + 7) nativeRevertZeroZeroStmt [] codeOverride _ _
+    (exec_revert_zero_zero_error_ok (fuel + 1) shared store codeOverride)
 
 /-- Native `if` execution takes the lowered `if lt(calldatasize(), k) { … }`
     revert guard whenever the current calldata is shorter than `k` bytes. -/
@@ -1861,7 +1913,7 @@ theorem exec_if_lowerExprNative_lt_calldatasize_take_lt_revert_fuel
       .error (EvmYul.Yul.Exception.Revert ByteArray.empty) := by
   refine exec_if_eval_nonzero_error (fuel + 8) _ [nativeRevertZeroZeroStmt] codeOverride
     (.Ok shared store) (.Ok shared store) (EvmYul.UInt256.ofNat 1) _ ?_ (by decide)
-    (by rw [exec_block_singleton_revert_zero_zero_fuel_eight, nativeRevertZeroZeroData_ok])
+    (exec_block_singleton_revert_zero_zero_fuel_eight fuel codeOverride shared store)
   rw [eval_lowerExprNative_lt_calldatasize_ok_fuel,
     uint256_lt_ofNat_eq_one_of_lt _ _ hLt hSize hKSize]
 
@@ -1914,9 +1966,8 @@ theorem exec_if_lowerExprNative_ident_one_take_fuel
         codeOverride state =
       EvmYul.Yul.exec (fuel + 1) (.Block body) codeOverride state := by
   have hNe : (EvmYul.UInt256.ofNat 1 : EvmYul.UInt256) ≠ ⟨0⟩ := by decide
-  simp [EvmYul.Yul.exec, Backends.lowerExprNative, EvmYul.Yul.eval, ]
-  intro hZero
-  exact (hNe (hVal.symm.trans hZero)).elim
+  cases state <;> simp [EvmYul.Yul.exec, Backends.lowerExprNative, EvmYul.Yul.eval]
+  all_goals intro hZero; exact (hNe (hVal.symm.trans hZero)).elim
 
 /-- Native singleton-block exec equals the inner statement exec at decremented
     fuel: the trailing `Block []` peel always succeeds at positive fuel and
@@ -1928,10 +1979,8 @@ theorem exec_block_singleton_eq
     (state : EvmYul.Yul.State) :
     EvmYul.Yul.exec (fuel + 2) (.Block [stmt]) codeOverride state =
       EvmYul.Yul.exec (fuel + 1) stmt codeOverride state := by
-  cases h : EvmYul.Yul.exec (fuel + 1) stmt codeOverride state with
-  | error e => simp [EvmYul.Yul.exec, h]
-  | ok s' =>
-      cases s' <;> simp [EvmYul.Yul.exec, h]
+  rw [exec_cons_step _ _ _ _ _ (by omega)]
+  cases EvmYul.Yul.exec (fuel + 1) stmt codeOverride state <;> simp
 
 /-- Native dispatcher inner-block chain peel of `Let` + `If1`-skip on
     `nativeSwitchInitialOkState`: under the calldata no-wrap bound, the

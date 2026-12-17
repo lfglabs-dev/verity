@@ -131,6 +131,16 @@
         "path": "solc-linux-amd64-v0.8.38+commit.1835d247",
         "sha256": "65c3180a336eabb6bdc4bbd49cc405aeb233976964ae6c11fba2a6c8be8f3243"
       }
+    },
+    "0.8.39": {
+      "macosx-amd64": {
+        "path": "solc-macosx-amd64-v0.8.39+commit.ce47f2c8",
+        "sha256": "6134d77c433e3b714b64b4101a6147cacff93d50137c0b66ab80825fb274ef51"
+      },
+      "linux-amd64": {
+        "path": "solc-linux-amd64-v0.8.39+commit.ce47f2c8",
+        "sha256": "b8b0642d46838575d3177628b685564b52f51f2aee546cb4dce781951d23c666"
+      }
     }
   },
   "projects": [

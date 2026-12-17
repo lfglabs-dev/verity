@@ -219,7 +219,7 @@ def check_mapping_getter(output, config_path, strict):
         cases.append({"id": name, "args": list(map(str, words)), "timestamp": "0",
                       "storage": [[str(slot), "37"]], "observe": [], "storageCount": 1,
                       "observeCount": 0, "sourceCalldata": "0x" + (selector + payload).hex(),
-                      "compiledCalldata": "0x12345678" + payload.hex()})
+                      "compiledCalldata": "0x" + (selector + payload).hex()})
         returns_value = name == "canonical" or (name == "dirty" and not strict)
         expected.append(("ok", "0x" + (37).to_bytes(32, "big").hex()) if returns_value
                         else ("revert", "0x"))

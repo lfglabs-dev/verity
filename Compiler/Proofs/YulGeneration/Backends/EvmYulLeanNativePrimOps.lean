@@ -2342,8 +2342,10 @@ theorem exec_revert_zero_zero_error
     (codeOverride : Option EvmYul.Yul.Ast.YulContract) :
     EvmYul.Yul.exec (fuel + 6)
       nativeRevertZeroZeroStmt codeOverride state =
-      .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) := by
-  cases fuel <;>
+      match state with
+      | .Checkpoint jump => .ok (.Checkpoint jump)
+      | _ => .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) := by
+  cases state <;> cases fuel <;>
     simp [nativeRevertZeroZeroStmt, nativeRevertZeroZeroData, EvmYul.Yul.exec, EvmYul.Yul.eval,
       EvmYul.Yul.evalArgs,
       EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall, EvmYul.Yul.reverse',
@@ -2356,7 +2358,7 @@ theorem exec_revert_zero_zero_error_ok
     (codeOverride : Option EvmYul.Yul.Ast.YulContract) :
     EvmYul.Yul.exec (fuel + 6) nativeRevertZeroZeroStmt codeOverride (.Ok shared store) =
       .error (EvmYul.Yul.Exception.Revert ByteArray.empty) := by
-  rw [exec_revert_zero_zero_error, nativeRevertZeroZeroData_ok]
+  simp [exec_revert_zero_zero_error, nativeRevertZeroZeroData_ok]
 
 theorem exec_expr_prim_ok
     (fuel : Nat)
@@ -2371,12 +2373,9 @@ theorem exec_expr_prim_ok
       EvmYul.Yul.primCall fuel state op values = .ok (next, [])) :
     EvmYul.Yul.exec (fuel + 1)
         (.ExprStmtCall (.Call (Sum.inl op) args)) none state =
-      .ok next := by
-  simp [EvmYul.Yul.exec]
-  rw [hEval]
-  simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
-    EvmYul.Yul.multifill']
-  cases next <;> rfl
+      .ok (match state with | .Checkpoint jump => .Checkpoint jump | _ => next) := by
+  cases state <;> simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+    EvmYul.Yul.execPrimCall, hPrim, EvmYul.Yul.multifill'] <;> cases next <;> rfl
 
 theorem exec_let_prim_one_ok
     (fuel : Nat)
@@ -2393,12 +2392,9 @@ theorem exec_let_prim_one_ok
       EvmYul.Yul.primCall fuel state op values = .ok (next, [value])) :
     EvmYul.Yul.exec (fuel + 1)
         (.Let [name] (some (.Call (Sum.inl op) args))) none state =
-      .ok (next.insert name value) := by
-  simp [EvmYul.Yul.exec]
-  rw [hEval]
-  simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
-    EvmYul.Yul.multifill']
-  cases next <;> rfl
+      .ok (match state with | .Checkpoint jump => .Checkpoint jump | _ => next.insert name value) := by
+  cases state <;> simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+    EvmYul.Yul.execPrimCall, hPrim, EvmYul.Yul.multifill'] <;> cases next <;> rfl
 
 
 end Compiler.Proofs.YulGeneration.Backends.Native

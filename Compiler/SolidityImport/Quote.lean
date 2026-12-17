@@ -249,6 +249,10 @@ partial def quoteStmt : Stmt → m Term
       `(Compiler.CompilationModel.Stmt.returnBytes $(quote name))
   | .setImmutable name value => do
       `(Compiler.CompilationModel.Stmt.setImmutable $(quote name) $(← quoteExpr value))
+  | .internalCall name args => do
+      `(Compiler.CompilationModel.Stmt.internalCall $(quote name) $(← list (← args.mapM quoteExpr)))
+  | .internalCallAssign names name args => do
+      `(Compiler.CompilationModel.Stmt.internalCallAssign $(← list (names.map quote)) $(quote name) $(← list (← args.mapM quoteExpr)))
   | _ => throwError "internal: the importer cannot quote this statement"
 
 private def quoteKey : MappingKeyType → m Term
@@ -319,7 +323,8 @@ def quoteFunction (f : FunctionSpec) : m Term := do
     `(({ name := $(quote obligation.name), obligation := $(quote obligation.obligation),
          proofStatus := $status } : Compiler.CompilationModel.LocalObligation))
   `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
-       returns := $(← list (← f.returns.mapM quoteParamType)), isView := $(quote f.isView),
+       returns := $(← list (← f.returns.mapM quoteParamType)), isInternal := $(quote f.isInternal),
+       isView := $(quote f.isView),
        allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
        reentrancyTrusted := $(quote f.reentrancyTrusted),
        reentrancyAdversarial := $(quote f.reentrancyAdversarial),

@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/Th0rgal/turbo-lean/main/install.sh 
 ```
 Prerequisites: `elan` with the project's `lean-toolchain`, and `git >= 2.46`.
 
-- **Upstream release vs. CI pin**: `install.sh` installs the rolling `turbo-lean-bin` release, which includes `turbo-lean setup` and `turbo-lean doctor`. CI pins a specific revision (`Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba` in `.github/workflows/verify.yml`) with `TURBO_LEAN_NO_DAEMON=1`.
+- **Upstream release vs. CI pin**: `install.sh` installs the rolling `turbo-lean-bin` release, which includes `turbo-lean setup` and `turbo-lean doctor`. CI pins a specific revision (`Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620` in `.github/workflows/verify.yml`) with `TURBO_LEAN_NO_DAEMON=1`.
 - **Check your binary first**: Older or locally pinned binaries (such as `0.1.0` on some hosts) may not include `setup` or `doctor`. Run `turbo-lean --version` and `turbo-lean --help` before invoking subcommands.
 
 ### Git Requirement (`>= 2.46`) & `TURBO_LEAN_GIT`

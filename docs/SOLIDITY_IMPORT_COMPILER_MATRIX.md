@@ -6,12 +6,13 @@ lowering, and it never changes what the importer accepts.
 
 ## Pinned releases
 
-The importer pins twelve solc releases (`solcReleases` in
+The importer pins thirteen solc releases (`solcReleases` in
 `Compiler/SolidityImport/Import.lean`). `Profile.solc` defaults to
 `0.8.34+commit.80d5c536`:
 
 | Release | Linux sha256 | macOS sha256 |
 | --- | --- | --- |
+| `0.8.39+commit.ce47f2c8` | `b8b0642d…23c666` | `6134d77c…74ef51` |
 | `0.8.38+commit.1835d247` | `65c3180a…8f3243` | `b18ac1d1…e0a2a9` |
 | `0.8.35+commit.47b9dedd` | `fa8ac9a3…a617f4` | `6e432580…b19159` |
 | `0.8.34+commit.80d5c536` | `d40adc6f…726b39` | `0a282929…fa7746` |
@@ -27,9 +28,9 @@ The importer pins twelve solc releases (`solcReleases` in
 
 `0.8.35` accepts the importer's `amsterdam` EVM target and passes solc its
 `@future` spelling; `0.8.34` and `0.8.33` accept targets up to `osaka`.
-`0.8.38` also accepts `homestead` through `osaka`: it names `amsterdam` (and
+`0.8.39` and `0.8.38` also accept `homestead` through `osaka`: each names `amsterdam` (and
 `@future`) only behind solc's `settings.experimental` flag, which the importer
-does not set for a named target, so the pin rejects `amsterdam` on `0.8.38`.
+does not set for a named target, so the pin rejects `amsterdam` on both releases.
 `0.8.30` marks `osaka` experimental in `--help`, so the pin accepts `homestead`
 through `prague` (as does `0.8.28`). `0.8.26` and `0.8.24` accept targets up to
 `cancun`; `0.8.20` up to `shanghai`; `0.8.19` up to `paris`; and `0.8.10` up to

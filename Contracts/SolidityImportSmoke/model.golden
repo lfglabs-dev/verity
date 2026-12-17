@@ -783,6 +783,7 @@
                   nonReentrantLock := none,
                   ceiSafe := false,
                   reentrancyTrusted := false,
+                  reentrancyAdversarial := false,
                   requiresRole := none,
                   isInternal := false,
                   localObligations := [{ name := "solidity_explicit_abi",
@@ -792,4 +793,5 @@
   errors := [],
   externals := [],
   adtTypes := [],
-  storageNamespace := none }
+  storageNamespace := none,
+  strictCalls := false }

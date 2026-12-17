@@ -500,7 +500,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -512,7 +512,6 @@ jobs:
         run: |
           if [ -d .lake/packages/evmyul ]; then
             [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD)
-            [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD)
             [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
           fi
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
@@ -556,7 +555,7 @@ jobs:
             audit_args=(--audit)
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${max_mem}" \
-            build "${audit_args[@]}" Verity Contracts \
+            build "${audit_args[@]}" Verity Contracts ByteExternalCallTests \
             Compiler.Autoresearch.EvmYulGasAdapter \
             Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
             --trust-domain trusted --diagnostics-out lean-diagnostics.jsonl 2>&1 | tee lake-build.log
@@ -628,7 +627,7 @@ jobs:
           for attempt in 1 2 3; do
             if "${TURBO_LEAN}" --json cache push --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
               --branch main --project-dir . --dep-cones --keep 5 \
-              --target Verity --target Contracts \
+              --target Verity --target Contracts --target ByteExternalCallTests \
               --target Compiler.Autoresearch.EvmYulGasAdapter \
               --target Compiler.Proofs.YulGeneration.BytecodeTranslationValidation \
               --target AxiomAudit --target VerityUnionAxioms \
@@ -711,7 +710,7 @@ jobs:
           export LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"
           mkdir -p "${LAKE_CACHE_DIR}"
           lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl" \
-            Verity Contracts PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
+            Verity Contracts ByteExternalCallTests PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
           lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
             --scope="lfglabs-dev/verity/${toolchain_tag}"
           dep_rows="$(python3 scripts/lake_cache_evmyul_mappings.py \
@@ -834,7 +833,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Build split Lake packages independently
         run: python3 scripts/check_split_package_builds.py
@@ -972,7 +971,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1099,6 +1098,7 @@ jobs:
           rm -rf .lake/import-differential
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-loss.json --output .lake/import-differential/loss --cases 64 --seed 2438
+          scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-terminal.json --output .lake/import-differential/terminal --cases 16 --seed 2438
           scripts/check_solidity_differential.sh --programs 5 --cases 16 --seed 2438 --jobs 4 --output .lake/import-differential/programs
 
       - name: Compare Solidity 0.7.6 scalar arithmetic and ABI decoding
@@ -1253,7 +1253,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean compiler environment
         run: |
@@ -1944,6 +1944,7 @@ jobs:
         run: |
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-loss.json --output .lake/import-differential/loss --cases 64 --seed 2438
+          scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-terminal.json --output .lake/import-differential/terminal --cases 16 --seed 2438
           # Generated programs are independent campaigns of ~16s each (two `lean --run`
           # passes over the importer); run them 4-wide to stay inside the step budget.
           scripts/check_solidity_differential.sh --programs 5 --cases 16 --seed 2438 --jobs 4 --output .lake/import-differential/programs
@@ -1982,7 +1983,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e196c2a534f8a2fd20a0f3b2c43868f4ee2a2620
 
       - name: Configure turbo-lean regression environment
         run: |

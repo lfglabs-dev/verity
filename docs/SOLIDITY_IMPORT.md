@@ -76,6 +76,25 @@ ambiguous, or shadowing source roots. Imported models produce the same
 import `Mathlib`- or `EvmYul`-backed modules, depend on the root `verity`
 package instead.
 
+### Local Turbo Lean checks
+
+When a trusted local `pr-verify` run includes the Solidity import fixtures,
+install the pinned compilers with `python3 scripts/setup_solc_import.py --all`.
+The importer searches for the package root from the generated Lean filename.
+Keep both declaration probes and audited proof shards inside the checkout.
+From the repository root, set these variables in the verification shell.
+
+```sh
+mkdir -p .lake
+TMPDIR="$(mktemp -d "$PWD/.lake/import-check.XXXXXXXX")" || exit 1
+export TMPDIR
+export TURBO_LEAN_STAGING_DIR="$TMPDIR"
+export TURBO_LEAN_NO_DAEMON=1
+```
+
+[Turbo Lean's regression test](https://github.com/Th0rgal/turbo-lean/pull/825)
+covers package discovery and rejection of an invalid proof.
+
 ## Usage
 
 ```lean
@@ -154,7 +173,7 @@ solidity_import example from "Contracts/SolidityImportSmoke" entry "Slice.sol" u
   (`using { evmVersion := "osaka", ... }`). The settings go to solc and into the
   digest; they should match how the audited bytecode is built. `solc` defaults
   to `0.8.34+commit.80d5c536`, and also accepts pinned 0.8.35 (with
-  `evmVersion := "amsterdam"`, passed to solc as `@future`), 0.8.38 and 0.8.33
+  `evmVersion := "amsterdam"`, passed to solc as `@future`), 0.8.39, 0.8.38 and 0.8.33
   (up to `"osaka"`), 0.8.30 and 0.8.28 (up to `"prague"`), 0.8.26 and 0.8.24
   (up to `"cancun"`), 0.8.20 (up to `"shanghai"`), 0.8.19 (up to `"paris"`),
   0.8.10 (`viaIR := false` and `evmVersion` up to `"london"`), and 0.7.6 (the
@@ -397,6 +416,55 @@ operations, and any other construct reached from a root are rejected with
 (`closure: C.f -> L.unused`). Functions outside the closure are listed as
 excluded and do not block the import. Only reached storage fields are decoded;
 array, mapping, `string` and `bytes` struct members are reported as opaque and cannot be read.
+
+### Terminal inline assembly and outlined helpers
+
+If ordinary root lowering fails, the importer can try a separate path for a
+function whose entire body is one assembly block ending in a top-level Yul
+`return`. The function must have no modifiers and no `memory` parameters or
+results. The special memory rules do not apply to a block that can fall through
+to subsequent Solidity statements.
+
+The [terminal lowering pass](../Compiler/SolidityImport/Import.lean) checks
+static bounds for memory operations against the exclusive limit `0x1000`.
+Offsets and lengths must have known upper bounds whose sum fits. For example,
+`mstore(0xfe0, v)` fits exactly, whereas `mstore(0xff0, v)` crosses the limit.
+This is not a gas guarantee. The supported terminal return size must be a whole
+number of 32-byte words.
+
+Closed top-level Yul functions can become internal model functions rather than
+being copied at every call site. The importer rejects recursive helper cycles.
+[Denote](../Verity/Core/Model/Denote.lean) uses fresh parameter bindings and
+the caller's world. Its depth budget covers an acyclic chain through every
+internal function. A helper's `leave` returns to the caller, but `return`
+halts the whole frame. Each terminal root, even one without helpers, records
+`solidity_assembly_memory` as unchecked. Direct Denote users must provide
+fresh EVM memory; initializing the free pointer does not clear other bytes.
+
+Generated scalar accessors start with fresh memory and pass the actual ABI
+selector and argument words to `Denote.denoteFunction`. Use that transaction
+interface directly for dynamic arguments. `modelImportCovered` checks all
+bodies and resolves uniquely named helpers from leaves to callers, rejecting
+cycles, missing targets and mismatched input or output counts.
+`denoteScalarBody` has no model from which to resolve internal calls. The
+access tracer and the Verity surface printer do not support outlined calls.
+The [terminal differential fixture](../Contracts/SolidityImportSmoke/differential-terminal.json)
+compares source execution, Denote and compiled model execution, including
+early returns nested inside helpers with zero, one or two results.
+The [frame tests](../scripts/solidity_differential/check_terminal.py) compare
+the actual selector, full hash word, and two-word nested returns and reverts.
+Mutation campaigns loosen the memory limit, drop overflow, underflow and
+reassignment checks, and truncate the internal-call depth to one.
+
+See the [example](../Contracts/SolidityImportSmoke/YulTerminalAssembly.sol)
+and [acceptance and rejection checks](../Contracts/SolidityImportSmoke/YulTerminalAssemblyChecks.lean).
+Coverage of the resulting statements does not establish equivalence to solc
+bytecode. A [block certificate](../Compiler/Proofs/YulGeneration/BytecodeTranslationValidation.lean)
+only relates executions under the supplied precondition, jump table and fuel
+bound. Each certified transition consumes at least one unit of interpreter
+fuel and at most its `minFuel` budget. Composition adds those budgets; fuel
+is not gas. `jumpExample` checks a concrete `JUMPDEST` step. A collection of
+blocks does not show that the listed blocks cover every execution path.
 
 ## What each check establishes
 
