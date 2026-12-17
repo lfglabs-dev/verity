@@ -17158,7 +17158,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
             let (sid, _) ← resolveStructDeclFromType arg
             let capture (key : Expr) : M (Array Stmt × Expr) := do
               let env ← get
-              let writable := match key with
+              let writable := key.anyDeep fun
                 | .localVar name => isMutableLocalBinding env name
                 | _ => false
               if !writable then
@@ -21845,6 +21845,7 @@ private partial def multiReturnSlotShape? (j : Json) :
       if yes.size != no.size then return none
       pure (some yes)
   | "FunctionCall" =>
+      if ← isInterfaceExternalCall j then return none
       if ← isAbiDecodeCall j then
         let args ← mArr (← mField j "arguments")
         unless args.size == 2 do return none
@@ -21858,14 +21859,25 @@ private partial def multiReturnSlotShape? (j : Json) :
         let some fnIds ← multiReturnCalleeFnIds? j | return none
         let mut shape? : Option (Array MultiReturnSlot) := none
         for fnId in fnIds do
-          let some fn := (← get).funs.find? fnId | return none
-          let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
-          if rets.isEmpty then return none
-          let mut comps : Array MultiReturnSlot := #[]
-          for r in rets do
-            let ty ← mType r
-            let loc := optStr r "storageLocation" |>.getD "default"
-            comps := comps.push (← multiReturnComponentSlot loc ty r)
+          let env ← get
+          let savedStack := env.stack
+          let savedFile := env.currentFile
+          let frameFile := env.nodeFile.find? fnId |>.getD savedFile
+          modify fun e => { e with stack := fnId :: savedStack, currentFile := frameFile }
+          let comps? ← match env.funs.find? fnId with
+            | none => pure none
+            | some fn => do
+                let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+                if rets.isEmpty then pure none
+                else do
+                  let mut comps : Array MultiReturnSlot := #[]
+                  for r in rets do
+                    let ty ← mType r
+                    let loc := optStr r "storageLocation" |>.getD "default"
+                    comps := comps.push (← multiReturnComponentSlot loc ty r)
+                  pure (some comps)
+          modify fun e => { e with stack := savedStack, currentFile := savedFile }
+          let some comps := comps? | return none
           match shape? with
           | none => shape? := some comps
           | some prev =>
@@ -30486,7 +30498,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         -- Freeze writable local keys, since subsequent assignments may change them.
         let capture (key : Expr) : M (Array Stmt × Expr) := do
           let env ← get
-          let writable := match key with
+          let writable := key.anyDeep fun
             | .localVar name => isMutableLocalBinding env name
             | _ => false
           if !writable then
