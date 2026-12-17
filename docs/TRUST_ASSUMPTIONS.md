@@ -2794,10 +2794,12 @@ default call, argument words or a length other than zero with empty calldata, an
 The public `denoteFunction` derives `calldatasize` from the selector and the argument words (four
 bytes plus whole words), so the body of an entry point reached with empty calldata cannot read
 `calldatasize()` or `msg.data` consistently with the traced frame: that is outside the validated
-domain, and the fixtures of this instrument do not read them. The importer admits payable roots
-and `receive()` but no `fallback`, so the four combinations of default entry points are
-validated on hand-written models, and the imported payable roots and `receive()` on the same route
-B by `PayableRootSequence` (`check_payable_root.py`). The validation is
+domain, and the fixtures of this instrument do not read them. The importer admits payable roots,
+`receive()`, and parameterless `fallback()` roots (with `receive()` excluded from whole-contract
+`CertifiedDispatch` raw mode), while the four combinations of default entry points are validated on
+hand-written models in `PayableDispatchSequence`, imported payable roots and `receive()` run on the
+same route B in `PayableRootSequence` (`check_payable_root.py`), and imported parameterless
+`fallback()` roots are validated by `FallbackRootChecks` / `check_fallback_root.py`. The validation is
 `PayableDispatchSequence` (four contracts: neither default entry point, `fallback` only,
 `receive` only, and both with a `fallback` that is not payable), whose hand-written models run
 A/B/C against solc and the Verity-compiled model (`check_payable_dispatch.py`, with an
