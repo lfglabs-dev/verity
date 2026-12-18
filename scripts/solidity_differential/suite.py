@@ -647,6 +647,10 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('yul-memory-value-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--variant', 'value', '--transactions', str(max(96, min(transactions, 128))),
         '--seed', str(seed), '--output', str(output / 'yul-memory-value-call')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'yul-returndata-copy{suffix}', ['-m', 'solidity_differential.check_yul_memory_call',
+            '--variant', 'returndata-copy', *extra, '--transactions', str(max(145, transactions)),
+            '--seed', str(seed), '--output', str(output / f'yul-returndata-copy{suffix}')]))
     checks.append(('self-delegate-call', ['-m', 'solidity_differential.check_self_delegate_call',
         '--transactions', str(max(48, min(transactions, 64))), '--seed', str(seed),
         '--output', str(output / 'self-delegate-call')]))

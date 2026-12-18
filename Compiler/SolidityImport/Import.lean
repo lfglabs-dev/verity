@@ -3226,6 +3226,36 @@ private def yulAstHasKeccakFor (name : String) : Nat → Json → Bool
       here || kvs.foldl (fun acc _ v => acc || yulAstHasKeccakFor name fuel v) false
   | _ + 1, _ => false
 
+private def yulLitVal? (e : Json) : Option Nat :=
+  if optStr e "nodeType" == some "YulLiteral" then
+    (optStr e "value").bind fun r => Compiler.Hex.parseHexNat? r <|> r.toNat?
+  else none
+
+private def yulReturndataRevertAt? (items : Array Json) (i : Nat) :
+    Option (Json × Array Json × Json × Array Json × Option (Json × Json) × Nat) :=
+  let fmpArg (s : Json) := (yulExprCallArgs? s "mstore").bind fun a =>
+    if a.size == 2 && yulLitVal? a[0]! == some 0x40 then some a[1]! else none
+  let pair (copy rev : Json) (bump? : Option (Json × Json)) (n : Nat) := do
+    let c ← yulExprCallArgs? copy "returndatacopy"; let r ← yulExprCallArgs? rev "revert"
+    guard (c.size == 3 && r.size == 2); return (copy, c, rev, r, bump?, n)
+  (if i + 2 < items.size then
+    (fmpArg items[i]!).bind (fun b => pair items[i + 1]! items[i + 2]! (some (items[i]!, b)) 3) <|>
+    (fmpArg items[i + 1]!).bind (fun b => pair items[i]! items[i + 2]! (some (items[i + 1]!, b)) 3)
+  else none) <|> (if i + 1 < items.size then pair items[i]! items[i + 1]! none 2 else none)
+
+/-- Whether `ast` contains a contiguous `returndatacopy` + `revert` (with an optional adjacent
+`mstore(0x40, ...)` advance) whose destination and revert offset both mention `name`. -/
+private def yulAstHasReturndataRevertFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr items =>
+      (List.range items.size).any fun i =>
+        let matched := (yulReturndataRevertAt? items i).any fun (_, cargs, _, rargs, _, _) =>
+          yulAstMentionsIdent name 64 cargs[0]! && yulAstMentionsIdent name 64 rargs[0]!
+        matched || yulAstHasReturndataRevertFor name fuel items[i]!
+  | fuel + 1, .obj kvs =>
+      kvs.foldl (fun acc _ v => acc || yulAstHasReturndataRevertFor name fuel v) false
+  | _ + 1, _ => false
+
 private inductive YulFreePointerDeclKind where
   | none
   | saveRestore
@@ -3235,9 +3265,9 @@ private inductive YulFreePointerDeclKind where
 /-- Classify `let name := mload(0x40)` in the block `j`:
 - `saveRestore`: every other use of `name` restores `0x40` or places a bubbled revert.
 - `arena`: the block itself writes `0x40`, so `lowerYul` lowers `mload(0x40)` via `yulArenaSites`.
-- `scratchBase`: non-bumping block containing `keccak256` over `name`, admitted only for
-  statically bounded scratch `mstore` + `keccak256` over `name` with exact written-byte
-  tracking and no escape. -/
+- `scratchBase`: non-bumping block containing `keccak256` or a contiguous `returndatacopy` +
+  `revert` (with optional adjacent `mstore(0x40, ...)`) over `name`, admitted only with exact
+  written-byte tracking and no escape. -/
 private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulFreePointerDeclKind := do
   let some value := (field? stmt "value").filter (!·.isNull) | return .none
   unless optStr value "nodeType" == some "YulFunctionCall" &&
@@ -3249,6 +3279,8 @@ private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulF
   let ast := (field? j "AST").getD .null
   if yulIdentifierUses name ast == yulFreePointerUses name ast then
     return .saveRestore
+  if yulAstHasReturndataRevertFor name 256 ast then
+    return .scratchBase value
   if yulAstWritesFreePointer 256 ast then
     return .arena
   if yulAstHasKeccakFor name 256 ast then
@@ -3278,6 +3310,119 @@ private def isYulReturndataBubble (copy rev : Json) : M Bool := do
   let some dest ← identName cargs[0]! | return false
   let some payload ← identName rargs[0]! | return false
   return dest == payload && zeroSource && (← isSize cargs[2]!) && (← isSize rargs[1]!)
+
+private def pureExprEq : Expr → Expr → Bool
+  | .literal a, .literal b => a == b
+  | .localVar a, .localVar b | .param a, .param b => a == b
+  | .returndataSize, .returndataSize | .calldatasize, .calldatasize
+  | .caller, .caller | .contractAddress, .contractAddress | .msgValue, .msgValue => true
+  | .add a1 b1, .add a2 b2 | .sub a1 b1, .sub a2 b2 => pureExprEq a1 a2 && pureExprEq b1 b2
+  | _, _ => false
+
+private def optPureEq : Option Expr → Option Expr → Bool
+  | none, none => true | some a, some b => pureExprEq a b | _, _ => false
+
+private def splitYulAddWithBase (yulNames : RBMap String Expr compare) (baseName? : Option String)
+    (node : Json) : Option (Nat × Nat × Array Json) := do
+  let mut baseCount := 0; let mut litSum := 0; let mut others : Array Json := #[]
+  for t in flattenYulAddTerms 64 node do
+    if baseName?.any (yulIdentName? t == some ·) then baseCount := baseCount + 1
+    else if let some n := yulScratchConstNat? yulNames (baseName?.getD "") t then
+      guard (n < 2 ^ 64 && litSum + n < 2 ^ 64); litSum := litSum + n
+    else others := others.push t
+  return (baseCount, litSum, others)
+
+private def lowerOptionalPureTerm (hook : Option YulUserCallHook) (others : Array Json) :
+    M (Option (Option Expr)) := do
+  match others with
+  | #[] => return some none
+  | #[t] =>
+      let v ← lowerYul t hook
+      return if v.pre.isEmpty && pureExprEq v.expr v.expr then some (some v.expr) else none
+  | _ => return none
+
+private def yulReturndataFmpBumpOk (yulNames : RBMap String Expr compare) (baseName : String)
+    (targetLit : Nat) (targetOther? : Option Expr) (hook : Option YulUserCallHook)
+    (bump : Json) : M Bool := do
+  let isNot31 (e : Json) := (yulCallArgs? e "not").any fun a =>
+    a.size == 1 && yulLitVal? a[0]! == some 0x1f
+  let matchesSum (bn? : Option String) (wb wl : Nat) (n : Json) : M Bool := do
+    let some (bc, ls, os) := splitYulAddWithBase yulNames bn? n | return false
+    if bc != wb || ls != wl then return false
+    return (← lowerOptionalPureTerm hook os).any (optPureEq · targetOther?)
+  let matchesAnd (bn? : Option String) (wb wl : Nat) (n : Json) : M Bool := do
+    let some #[a, b] := yulCallArgs? n "and" | return false
+    if isNot31 b then matchesSum bn? wb wl a else if isNot31 a then matchesSum bn? wb wl b else pure false
+  if (← matchesSum (some baseName) 1 targetLit bump) ||
+     (← matchesAnd (some baseName) 1 (targetLit + 0x1f) bump) then return true
+  let some (1, ls, #[inner]) := splitYulAddWithBase yulNames (some baseName) bump | return false
+  if ls ≤ targetLit && ls % 32 == 0 then matchesAnd none 0 (targetLit + 0x1f - ls) inner else pure false
+
+/-- Lower a contiguous `returndatacopy(copyDst, src, len)` + `revert(revDst, revLen)` (with an
+optional adjacent `mstore(0x40, bump)` when targeting an active `yulScratchBase`) over either
+`yulScratchBase` (bounded by `yulScratchBaseMaxBytes`) or scratch memory below `0x40`. -/
+private def tryLowerYulReturndataRevert? (stmts : Array Json) (i : Nat)
+    (hook : Option YulUserCallHook) : M (Option (Nat × Array Stmt)) := do
+  let some (copy, cargs, rev, rargs, bump?, consumed) := yulReturndataRevertAt? stmts i | return none
+  let env ← get
+  let mut baseInfo? : Option (Option YulScratchBase × Expr × Nat × Nat) := none
+  if let some sb := env.arenaState.yulScratchBase then
+    match parseYulScratchBaseAddr env.yulNames sb cargs[0]!,
+          parseYulScratchBaseAddr env.yulNames sb rargs[0]! with
+    | .invalid errNode msg, _ | _, .invalid errNode msg => failAt errNode msg
+    | .offset copyOff, .offset revOff =>
+        if env.arenaState.yulFreePointerDirty then
+          failAt copy "Yul scratch returndatacopy cannot use a dirtied free-memory pointer"
+        unless revOff ≤ copyOff && copyOff ≤ yulScratchBaseMaxBytes do
+          failAt copy s!"Yul scratch returndatacopy range [{revOff}, {copyOff}) exceeds static bound {yulScratchBaseMaxBytes}"
+        unless (List.range (copyOff - revOff)).all (sb.writtenBytes.testBit <| revOff + ·) do
+          failAt rev s!"Yul scratch revert range [{revOff}, {copyOff}) reads unwritten bytes above mload(0x40)"
+        baseInfo? := some (some sb, Expr.localVar sb.binding, revOff, copyOff)
+    | _, _ => pure ()
+  if baseInfo?.isNone && bump?.isNone then
+    if let (some copyOff, some revOff) := (← yulNumber? cargs[0]!, ← yulNumber? rargs[0]!) then
+      if revOff ≤ copyOff && copyOff ≤ 0x40 then
+        unless (List.range (copyOff - revOff)).all (env.yulWrittenBytes.testBit <| revOff + ·) do
+          failAt rev "Yul revert with returndata requires every prefix scratch byte below 0x40 to be written on every path"
+        baseInfo? := some (none, Expr.literal 0, revOff, copyOff)
+  let some (sb?, baseExpr, revOff, copyOff) := baseInfo? | return none
+  let sbName := (sb?.map (·.yulName)).getD ""
+  if (yulScratchConstNat? env.yulNames sbName cargs[1]!).any (· ≥ 2 ^ 64) then
+    failAt cargs[1]! "Yul returndatacopy source offset exceeds 2^64 - 1"
+  if (yulScratchConstNat? env.yulNames sbName cargs[2]!).any (· ≥ 2 ^ 64) then
+    failAt cargs[2]! "Yul returndatacopy length exceeds 2^64 - 1"
+  noteReturndataRead copy
+  let srcVal ← lowerYul cargs[1]! hook; let lenVal ← lowerYul cargs[2]! hook
+  unless srcVal.pre.isEmpty && lenVal.pre.isEmpty &&
+      pureExprEq srcVal.expr srcVal.expr && pureExprEq lenVal.expr lenVal.expr do
+    failAt copy "Yul returndatacopy source and length must be pure scalar expressions"
+  let prefixLen := copyOff - revOff
+  let lenErr := "Yul revert length must equal the copied returndata length plus prefix bytes"
+  let some (_, cLit, cOthers) := splitYulAddWithBase env.yulNames none cargs[2]!
+    | failAt cargs[2]! "Yul returndatacopy length exceeds 2^64 - 1"
+  let some cOther? ← lowerOptionalPureTerm hook cOthers
+    | failAt cargs[2]! "Yul returndatacopy length must be a single scalar term plus an optional constant"
+  let some (_, rLit, rOthers) := splitYulAddWithBase env.yulNames none rargs[1]!
+    | failAt rargs[1]! "Yul revert length exceeds 2^64 - 1"
+  let some rOther? ← lowerOptionalPureTerm hook rOthers | failAt rev lenErr
+  unless rLit == cLit + prefixLen && optPureEq rOther? cOther? do failAt rev lenErr
+  if let some (bumpStmt, bump) := bump? then
+    let some sb := sb? | return none
+    unless ← yulReturndataFmpBumpOk env.yulNames sb.yulName (copyOff + cLit) cOther? hook bump do
+      failAt bumpStmt "Yul free-memory pointer update before returndatacopy revert must advance past the copied bytes"
+  if sb?.isSome then
+    modify fun e => match e.arenaState.yulScratchBase with
+      | some cur =>
+          let st := { e.arenaState with yulScratchBase := some { cur with sawRevert := true } }
+          { e with encodingMemory := true, arenaState := st }
+      | none => e
+  let mkAddr (off : Nat) : Expr :=
+    if off == 0 then baseExpr else if baseExpr matches .literal 0 then .literal off else .add baseExpr (.literal off)
+  let srcVar ← fresh; let lenVar ← fresh
+  let revSize : Expr := if prefixLen == 0 then .localVar lenVar else .add (.localVar lenVar) (.literal prefixLen)
+  return some (consumed, #[.letVar srcVar srcVal.expr, .letVar lenVar lenVal.expr,
+    .returndataCopy (mkAddr copyOff) (.localVar srcVar) (.localVar lenVar),
+    .revertMemory (mkAddr revOff) revSize])
 
 /-- Whether any `YulAssignment` inside `j` assigns to `name`. -/
 private partial def yulBlockAssigns (name : String) : Json → Bool
@@ -3526,7 +3671,9 @@ when the same base was hashed inside the completed branch or loop body. -/
 private def restoreYulScratchBase (snap cur : Option YulScratchBase) : Option YulScratchBase :=
   match snap, cur with
   | some s, some c =>
-      if s.binding == c.binding then some { s with sawKeccak := s.sawKeccak || c.sawKeccak }
+      if s.binding == c.binding then
+        some { s with sawKeccak := s.sawKeccak || c.sawKeccak,
+                      sawRevert := s.sawRevert || c.sawRevert }
       else some s
   | some s, none => some s
   | none, _ => none
@@ -3995,11 +4142,11 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
   -- even when the save sits outside it.
   let mut freePointerSaves : Array String := outerFreePointerSaves
   let mut declaredScratchBase := false
-  let mut skipNext := false
+  let mut skipCount : Nat := 0
   for i in [:stmts.size] do
     let stmt := stmts[i]!
-    if skipNext then
-      skipNext := false
+    if skipCount > 0 then
+      skipCount := skipCount - 1
       continue
     if i + 1 < stmts.size then
       if ← isYulReturndataBubble stmt stmts[i+1]! then
@@ -4016,8 +4163,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         if savedDest then
           noteReturndataRead stmt
           out := out.push .revertReturndata
-          skipNext := true
+          skipCount := 1
           continue
+    if let some (consumed, emitted) ← tryLowerYulReturndataRevert? stmts i hook then
+      out := out ++ emitted
+      skipCount := consumed - 1
+      continue
     match ← mKind stmt with
     | "YulVariableDeclaration" =>
         let vars ← mArr (← mField stmt "variables")
@@ -4557,6 +4708,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let mut sawDefault := false
         let mut armWrittenIntersection : Option Nat := none
         let mut armSawKeccak := false
+        let mut armSawRevert := false
         for c in cases do
           unless (← mKind c) == "YulCase" do failAt c "unsupported Yul switch case"
           let label? : Option Nat ←
@@ -4584,6 +4736,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           if let (some baseSb, some armSb) := (base.arenaState.yulScratchBase, (← get).arenaState.yulScratchBase) then
             if armSb.binding == baseSb.binding then
               armSawKeccak := armSawKeccak || armSb.sawKeccak
+              armSawRevert := armSawRevert || armSb.sawRevert
               armWrittenIntersection := match armWrittenIntersection with
                 | none => some armSb.writtenBytes
                 | some acc => some (Nat.land acc armSb.writtenBytes)
@@ -4600,7 +4753,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             { e with arenaState := { e.arenaState with
                 yulScratchBase := some { baseSb with
                   writtenBytes := mergedWritten,
-                  sawKeccak := baseSb.sawKeccak || armSawKeccak } } }
+                  sawKeccak := baseSb.sawKeccak || armSawKeccak,
+                  sawRevert := baseSb.sawRevert || armSawRevert } } }
         let mut chain : Array Stmt := defaultArm
         for (n, armOut) in arms.reverse do
           chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
@@ -4876,7 +5030,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     failAt j "inline assembly must restore the free-memory pointer at 0x40 before it ends"
   if declaredScratchBase then
     if let some sb := (← get).arenaState.yulScratchBase then
-      unless sb.sawKeccak do
+      unless sb.sawKeccak || sb.sawRevert do
         failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256 over it"
     modify fun e => { e with arenaState := { e.arenaState with yulScratchBase := none } }
   if pushedFunScope then

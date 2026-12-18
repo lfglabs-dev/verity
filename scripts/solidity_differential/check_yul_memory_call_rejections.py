@@ -28,8 +28,15 @@ MESSAGES = {
     'mload': 'Yul mload below 0x80 must read a scratch word this block wrote or the zero slot',
     'free-pointer': 'Yul reads of the free-memory pointer may only restore it or place a bubbled revert',
     'cursor-value': 'Yul byte-buffer cursor p may only be used in mcopy',
-    'returndatacopy': 'unsupported Yul expression statement returndatacopy '
-                      '(unsupported statement InlineAssembly)',
+    'returndatacopy': 'unsupported Yul expression statement returndatacopy (unsupported statement InlineAssembly)',
+    'rd-unwritten-fp': 'Yul scratch revert range [0, 64) reads unwritten bytes above mload(0x40)',
+    'rd-unwritten-scratch': 'Yul revert with returndata requires every prefix scratch byte below 0x40 to be written on every path',
+    'rd-len-mismatch': 'Yul revert length must equal the copied returndata length plus prefix bytes',
+    'rd-src-overflow': 'Yul returndatacopy source offset exceeds 2^64 - 1',
+    'rd-len-overflow': 'Yul returndatacopy length exceeds 2^64 - 1',
+    'rd-dst-overflow': 'Yul scratch offset from p exceeds static bound 4096',
+    'rd-bad-bump': 'Yul free-memory pointer update before returndatacopy revert must advance past the copied bytes',
+    'rd-impure': 'Yul returndatacopy source and length must be pure scalar expressions',
 }
 
 CALL = 'call(gas(), token, 0, 0x00, 0x20, 0x00, 0x20)'
@@ -95,6 +102,21 @@ BLOCK_CASES = [
                             'revert(fmp, returndatasize()) }'], None),
     ('payload-input', 'bytes memory data = abi.encode(amount);',
      ['mstore(0x00, 0)', 'ok := call(gas(), token, 0, add(data, 0x20), mload(data), 0x00, 0x20)'], None),
+    # Prefixed `returndatacopy` + `revert` and `bytes memory` copy near misses + positive control.
+    ('returndata-unwritten-free-ptr', '', ['let p := mload(0x40) mstore(p, 1) returndatacopy(add(p, 0x40), 0, returndatasize()) revert(p, add(returndatasize(), 0x40))'], ('revert(p,', 'rd-unwritten-fp', 'YulExpressionStatement')),
+    ('returndata-unwritten-scratch', '', ['mstore(0x00, 1) returndatacopy(0x40, 0, returndatasize()) revert(0, add(returndatasize(), 0x40))'], ('revert(0,', 'rd-unwritten-scratch', 'YulExpressionStatement')),
+    ('returndata-conditional-scratch', '', ['if amount { mstore(0x00, 1) } returndatacopy(0x20, 0, returndatasize()) revert(0, add(returndatasize(), 0x20))'], ('revert(0,', 'rd-unwritten-scratch', 'YulExpressionStatement')),
+    ('returndata-revert-len-over', '', ['let p := mload(0x40) mstore(p, 1) returndatacopy(add(p, 0x20), 0, returndatasize()) revert(p, add(returndatasize(), 0x40))'], ('revert(p,', 'rd-len-mismatch', 'YulExpressionStatement')),
+    ('returndata-revert-len-under', '', ['let p := mload(0x40) mstore(p, 1) mstore(add(p, 0x20), 2) returndatacopy(add(p, 0x40), 0, returndatasize()) revert(p, add(returndatasize(), 0x20))'], ('revert(p,', 'rd-len-mismatch', 'YulExpressionStatement')),
+    ('returndata-scratch-beyond-0x40', '', ['mstore(0x00, 1) mstore(0x20, 2) mstore(0x40, 3) returndatacopy(0x60, 0, returndatasize()) revert(0, add(returndatasize(), 0x60))'], ('returndatacopy(0x60', 'returndatacopy', 'YulExpressionStatement')),
+    ('returndata-src-overflow', '', [f'mstore(0x00, 1) returndatacopy(0x20, {2**256 - 1}, 1) revert(0, 0x21)'], (str(2**256 - 1), 'rd-src-overflow', 'YulLiteral')),
+    ('returndata-len-overflow', '', [f'mstore(0x00, 1) returndatacopy(0x20, 0, {2**256 - 1}) revert(0, 0x20)'], (str(2**256 - 1), 'rd-len-overflow', 'YulLiteral')),
+    ('returndata-dst-overflow', '', [f'let p := mload(0x40) mstore(p, 1) returndatacopy(add(p, {2**256 - 1}), 0, 0) revert(p, 0)'], (str(2**256 - 1), 'rd-dst-overflow', 'YulLiteral')),
+    ('returndata-bad-bump', '', ['let p := mload(0x40) mstore(p, 1) returndatacopy(add(p, 0x20), 0, returndatasize()) mstore(0x40, add(p, 0x10)) revert(p, add(returndatasize(), 0x20))'], ('mstore(0x40,', 'rd-bad-bump', 'YulExpressionStatement')),
+    ('returndata-impure-mload-len', '', ['mstore(0x00, 4) returndatacopy(0x00, 0, mload(0x00)) revert(0, mload(0x00))'], ('returndatacopy(0x00', 'rd-impure', 'YulExpressionStatement')),
+    ('copy-bump-first-temp', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, add(returndatasize(), 0x20))) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 0, returndatasize()) ret := p'], None),
+    ('copy-missing-len-bump', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, 0x20)) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 0, returndatasize()) ret := p'], ('returndatacopy(add(p', 'returndatacopy', 'YulExpressionStatement')),
+    ('copy-nonzero-src', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, add(returndatasize(), 0x20))) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 1, returndatasize()) ret := p'], ('returndatacopy(add(p', 'returndatacopy', 'YulExpressionStatement')),
 ]
 
 

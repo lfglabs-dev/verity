@@ -2366,7 +2366,13 @@ outSize)` with effect-free operands, as the OpenZeppelin 5 `SafeERC20` and
 as for `<addr>.code.length`), `mload`/`mstore` at fixed addresses below `0x80`
 (scratch space, free-memory pointer, zero slot), and the bubbling pair
 `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())`, which lowers to
-`Stmt.revertReturndata`. A call with a nonzero value, without `gas()`, or with
+`Stmt.revertReturndata`, as well as a contiguous `returndatacopy(copyDst, src, len)` +
+`revert(revDst, len + (copyOff - revOff))` pair (plus an optional adjacent `mstore(0x40, bump)`
+advancing past the copied bytes when targeting a non-escaping `let p := mload(0x40)` scratch
+base) over scratch memory (`revOff ≤ copyOff ≤ 0x40`) or a `yulScratchBase` (`revOff ≤ copyOff
+≤ 0x1000`), provided every prefix byte in `[revOff, copyOff)` was unconditionally written, `src`
+and `len` are pure scalar expressions with compile-time literals below `2^64`, and no earlier
+free-pointer write dirtied `0x40`. A call with a nonzero value, without `gas()`, or with
 effectful operands, any other `returndatacopy`, and a block that leaves the zero slot
 nonzero fail closed with a located diagnostic. The calls lower to the closed byte
 transport `YulMemoryCall.module isStatic resultVar`, whose Denote arm is pinned by
@@ -2393,9 +2399,14 @@ Trust boundary changes:
   read a scratch word an `mstore` at exactly that address in the same block wrote, or the
   zero slot. solc's code generator leaves mapping-slot hashes and other data in the
   scratch space, and the importer's allocations are not solc's, so the free-memory pointer
-  is read only into a variable that restores it or places a bubbled revert (a
-  `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())` pair), and a
-  block that overwrites it with an `mstore` must restore it.
+  is read only into a variable that restores it, places a bubbled revert (a
+  `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())` pair), or acts as a
+  non-escaping `yulScratchBase` for bounded `keccak256` or a prefixed `returndatacopy` + `revert`
+  (lowering to `Stmt.returndataCopy`, which enforces EIP-211 `src + len ≤ returndatasize` in
+  `Nat`, producing an exceptional halt `.revert` on out-of-bounds/wraparound rather than a
+  `REVERT` payload, followed by `Stmt.revertMemory`), and a block that overwrites it with an
+  `mstore` must restore it (unless the `mstore(0x40, bump)` immediately borders the terminal
+  `returndatacopy` + `revert` and advances `p` past the copied bytes).
 - The memory a call sends or receives obeys the same rule. A nonempty input range must be
   the payload of a `bytes memory` local (`add(buf, 0x20)` with size `mload(buf)`) or literal
   bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally; a
@@ -2572,7 +2583,10 @@ nonzero value `v` over a `bytes memory` payload (lowering to the same closed
 `YulMemoryValueCall.module` transport above; literal `0` keeps `YulMemoryCall`), and the
 `returnData()` block `r := mload(0x40)`, `mstore(r, returndatasize())`,
 `returndatacopy(add(r, 0x20), 0, returndatasize())`, `mstore(0x40, <end of r>)` over a
-`bytes memory` return variable.
+`bytes memory` return variable (admitting any order of those three non-overlapping statements,
+an optional `let size := returndatasize()` before or after `mload(0x40)`, and a temporary
+`let p := mload(0x40)` assigned to `r := p` at the end, since `p ≥ 0x80` keeps `0x40`, `[p, p+0x20)`
+and `[p+0x20, p+0x20+len)` disjoint).
 
 Trust boundary changes:
 - The `returnData()` block lowers to a fresh zeroed buffer (`AbiEncoding.packedBuffer`) of
@@ -2589,7 +2603,10 @@ Trust boundary changes:
 - Compilation keeps `proofStatus := .assumed`. The evidence is `LowLevelReturnDataChecks`
   and the A/B/C campaign `check_low_level_returndata.py` (solc bytecode, Lean Denote,
   Verity Yul) against recording, reverting, underfunded and empty-code targets; it is
-  differential evidence, not a proof.
+  differential evidence, not a proof. The prefixed `returndatacopy` + `revert` and reordered /
+  temporary-pointer `bytes memory` copy shapes are additionally exercised on both via-IR and
+  legacy (`0.8.34`) by `check_yul_memory_call.py --variant returndata-copy`, located rejections in
+  `check_yul_memory_call_rejections.py`, and targeted mutants in `check_memory_call_mutations.py`.
 
 ### Imported self-dispatch delegatecall
 
