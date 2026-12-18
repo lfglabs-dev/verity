@@ -64,6 +64,25 @@ lake build
 
 Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
 
+### Prebuilt `.olean` cache for downstream projects
+
+Every Lean-relevant push to `main` publishes Lake cache mappings to `https://verity.lfg.rs`
+(`.github/workflows/lake-r2-cache.yml`) for root `verity` (`Verity`, `Compiler`),
+`packages/verity-core`, and each pinned dependency (`evmyul`, `mathlib`, ...). After `lake update`,
+a consumer pinning a Verity commit downloads them instead of compiling:
+
+```sh
+lake update
+python3 .lake/packages/verity-core/scripts/lake_cache_evmyul_mappings.py --fetch   # or .lake/packages/verity/...
+lake build
+```
+
+The script detects `verity` / `verity-core` in your `lake-manifest.json` and fetches them by the
+pinned Verity commit (backtracking to the nearest published ancestor), never by your project's own
+commits. With `--mappings-only`, keep
+`LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` set during `lake build` so Lake
+can download artifacts on demand.
+
 ## Where things are
 
 | Path | Contents |

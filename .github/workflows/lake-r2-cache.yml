@@ -17,8 +17,8 @@ name: Lake R2 Cache
 # comes from Mathlib's own `lake exe cache get`. Secrets are only exposed to
 # the upload step, which skips cleanly when they are unset.
 #
-# Post-merge check: run this workflow by workflow_dispatch on main, then see
-# "Consumers" in scripts/lake_cache_evmyul_mappings.py for the fetch commands.
+# Post-merge check: run this workflow by workflow_dispatch on main; consumer
+# commands are in README.md ("Prebuilt `.olean` cache for downstream projects").
 
 on:
   push:
