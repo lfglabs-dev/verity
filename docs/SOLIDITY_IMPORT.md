@@ -239,8 +239,10 @@ its explicit guard. Explicit integer-literal casts to unsigned types use the
 destination width, so widening `uint8(-1)` to `uint256` yields 255. The declaration
 gate checks roots, reached helpers, and the initializers of referenced constants,
 including references through other constants. A rejected initializer is reported
-at its source location. Functions must be declared `pure` or `view`. State-changing
-calls need separate evidence.
+at its source location. Functions may be declared `pure`, `view`, or `nonpayable`
+(scalar and mapping writes, packed narrow fields, wrapping `++`/`--` and compound
+updates, `delete`, and `emit` of scalar events with state and log rollback on
+revert); `payable` functions remain rejected.
 
 ABI coder v1 is the 0.7.6 default. Scalar calldata words are cleaned to their
 type rather than rejected for noncanonical upper bits; boolean words normalize
@@ -272,6 +274,10 @@ manifest identifies both compilers. Gas, historical-fork equivalence, and
 source/deployed-bytecode equivalence are not established. Dirty scalar calldata
 is exercised for both ABI coders. Each mutation requires an agreeing positive
 control and a concrete semantic divergence; build failures/timeouts are errors.
+Sequence fixtures run as transactions against the source, Denote and compiled
+routes deployed at one address, comparing status, return or revert data, logs
+and every touched storage slot; each negative control compiles a one-site source
+mutation that must diverge.
 
 ## Proving properties of an imported function
 

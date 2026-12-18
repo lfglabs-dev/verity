@@ -18,14 +18,18 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
           "BinaryOperation", "UnaryOperation", "Assignment", "Identifier", "Literal",
           "ElementaryTypeName", "ElementaryTypeNameExpression", "FunctionCall",
           "MemberAccess", "IndexAccess", "Mapping", "TupleExpression",
-          "UserDefinedTypeName", "OverrideSpecifier", "StructuredDocumentation"].contains kind do
+          "UserDefinedTypeName", "OverrideSpecifier", "StructuredDocumentation",
+          "EmitStatement", "EventDefinition"].contains kind do
         failAt node s!"Solidity 0.7.6 scalar slice does not support {kind}"
       if kind == "FunctionDefinition" then
-        unless #[some "pure", some "view"].contains (optStr node "stateMutability") do
-          failAt node "Solidity 0.7.6 scalar slice requires a read-only function"
+        -- Nonpayable functions may write storage and emit; value transfer is not admitted.
+        unless #[some "pure", some "view", some "nonpayable"].contains
+            (optStr node "stateMutability") do
+          failAt node "Solidity 0.7.6 scalar slice does not admit payable functions"
       if let some ty := (field? node "typeDescriptions").bind (optStr · "typeString") then
         if ty.contains '[' || ty.startsWith "struct " || ty.startsWith "enum " ||
             (ty.startsWith "int" && !ty.startsWith "int_const") ||
+            ty == "bytes" || ty == "string" ||
             ty.startsWith "bytes " || ty.startsWith "string " then
           failAt node s!"Solidity 0.7.6 scalar slice does not support type {ty}"
         if let some width := fixedBytesWidth? ty then
@@ -60,12 +64,13 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
       validateLegacySyntax child
   | _ => pure ()
 
-/-- Check a reached declaration and the initializers of constants and immutables it uses.
+/-- Check a reached declaration and the constants, immutables and events it uses.
 Solc links both identifiers and qualified members to their declaration IDs. -/
 partial def validateLegacyDeclaration (root : Json) : M Unit := do
   let env ← get
   let constants := env.numericConstants
   let immutables := env.stateVars
+  let events := env.eventDecls
   let mut seen : Std.HashSet Nat := {}
   let mut pending := [root]
   while let decl :: rest := pending do
@@ -73,7 +78,8 @@ partial def validateLegacyDeclaration (root : Json) : M Unit := do
     validateLegacySyntax decl
     for id in referencedDecls decl do
       let referenced := constants.find? id <|>
-        (immutables.find? id).filter (optStr · "mutability" == some "immutable")
+        (immutables.find? id).filter (optStr · "mutability" == some "immutable") <|>
+        events.find? id
       if let some initializer := referenced then
         unless seen.contains id do
           seen := seen.insert id

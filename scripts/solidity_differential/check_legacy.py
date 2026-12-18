@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from . import legacy_sequence
 from .cases import keccak
 from .engine import ROOT, HarnessError, campaign, execute, parse_evm, prepare, write_json
 
@@ -26,7 +27,8 @@ def rejection_controls(output):
                          ("helperDivision", "legacy exceptional halt is not modeled"),
                          ("modulo", "legacy exceptional halt is not modeled"),
                          ("assertion", "assert/INVALID is not modeled"),
-                         ("mutation", "requires a read-only function"),
+                         ("payableMutation", "does not admit payable functions"),
+                         ("modifiedMutation", "does not support ModifierInvocation"),
                          ("fixedBytesConversion", "admits only unsigned/address conversions")):
         path = output / f"reject-{name}.lean"
         path.write_text('import Compiler.SolidityImport.Import\n'
@@ -232,6 +234,89 @@ def check_mapping_getter(output, config_path, strict):
         raise HarnessError(f"{directory.name}: mapping getter disagrees with the expected ABI result")
 
 
+STATE_WRITE_ROOTS = ("credit(address,uint256)", "debit(address,uint256)", "setSmall(uint8)",
+                     "increment()", "decrement()", "stepPostAndPre()", "adjustSmall(uint8,uint8)",
+                     "advance(uint64)", "retreat(uint64)", "link(address)", "reset(address)",
+                     "failAfterWrite(uint256,uint8)", "balanceOf(address)", "state()")
+
+STATE_WRITE_REJECTIONS = (
+    ("emitNarrowBytes()", "does not support type bytes4"),
+    ("emitSigned()", "does not support type int8"),
+    ("emitText()", "does not support type string"),
+    ("emitRaw()", "does not support type bytes"),
+    ("divAssign(uint256)", "legacy exceptional halt is not modeled"),
+    ("modAssign(uint256)", "legacy exceptional halt is not modeled"),
+    ("readGas()", "builtin call is outside the scalar slice"),
+    ("helperAssert()", "assert/INVALID is not modeled"),
+)
+
+
+def state_writes_plan(plan, target):
+    """Writes that wrap at 256, 64 and 8 bits, packed neighbours, linked mapping updates,
+    `delete`, reverts after a write and an event, and a value-carrying nonpayable call."""
+    first, second, top = "0x" + "aa" * 20, "0x" + "bb" * 20, 2 ** 256 - 1
+    pair = ["address", "uint256"]
+    plan.add("credit(address,uint256)", pair, [first, 5])
+    plan.add("credit(address,uint256)", pair, [first, top])
+    plan.add("debit(address,uint256)", pair, [second, 1])
+    plan.add("balanceOf(address)", ["address"], [first])
+    plan.add("setSmall(uint8)", ["uint8"], [255])
+    plan.add("advance(uint64)", ["uint64"], [2 ** 64 - 1])
+    plan.add("increment()")
+    plan.add("decrement()")
+    plan.add("stepPostAndPre()")
+    plan.add("adjustSmall(uint8,uint8)", ["uint8", "uint8"], [3, 5])
+    plan.add("retreat(uint64)", ["uint64"], [1])
+    plan.add("advance(uint64)", ["uint64"], [3])
+    plan.add("retreat(uint64)", ["uint64"], [2])
+    # ABI coder v1 cleans a dirty narrow argument word instead of reverting.
+    plan.raw("setSmall", legacy_sequence.routes.selector("setSmall(uint8)")
+             + (2 ** 8 + 7).to_bytes(32, "big"))
+    plan.add("increment()")
+    for key in (first, second, second, "0x" + "00" * 20):
+        plan.add("link(address)", ["address"], [key])
+    plan.add("reset(address)", ["address"], [first])
+    plan.add("failAfterWrite(uint256,uint8)", ["uint256", "uint8"], [0, 11])
+    plan.add("failAfterWrite(uint256,uint8)", ["uint256", "uint8"], [9, 22])
+    plan.add("state()")
+    plan.add("credit(address,uint256)", pair, [first, 1], value=1)
+    plan.add("balanceOf(address)", ["address"], [first])
+
+
+def check_state_writes(rows, calls):
+    """The campaign must wrap at each width, emit indexed events, and roll back writes and logs."""
+    word = lambda *values: "0x" + "".join(v.to_bytes(32, "big").hex() for v in values)
+    reason = lambda text: "0x" + (bytes.fromhex("08c379a0") + (32).to_bytes(32, "big")
+                                  + len(text).to_bytes(32, "big") + text.ljust(32, b"\0")).hex()
+    first = int("aa" * 20, 16)
+    expected = {
+        ("credit", "ok", word(4)), ("debit", "ok", word(2 ** 256 - 1)),
+        ("increment", "ok", word(0)), ("decrement", "ok", word(0)),
+        ("stepPostAndPre", "ok", word(255, 255)), ("adjustSmall", "ok", word(253)),
+        ("advance", "ok", word(1)), ("retreat", "ok", word(2 ** 64 - 1)),
+        ("increment", "ok", word(8)),
+        ("link", "revert", reason(b"duplicate")), ("link", "revert", reason(b"key")),
+        ("failAfterWrite", "ok", "0x"), ("failAfterWrite", "revert", reason(b"rollback")),
+        ("state", "ok", word(0, 11, 2 ** 64 - 1, first)),
+        ("credit", "revert", "0x"), ("balanceOf", "ok", word(0)),
+    }
+    seen = {(call["function"], row["status"], row["data"]) for call, row in zip(calls, rows)}
+    if not expected <= seen:
+        raise HarnessError(f"state-write campaign missed {sorted(expected - seen)}")
+    topics = {len(event["topics"]) for row in rows for event in row["events"]}
+    if not {1, 2, 3} <= topics:
+        raise HarnessError(f"state-write campaign missed topic counts {sorted({1, 2, 3} - topics)}")
+    fail_rows = [(r["status"], len(r["events"])) for c, r in zip(calls, rows)
+                 if c["function"] == "failAfterWrite"]
+    if fail_rows != [("ok", 1), ("revert", 0)]:
+        raise HarnessError(f"unexpected failAfterWrite log outcomes: {fail_rows}")
+    slot3 = "0x" + (3).to_bytes(32, "big").hex()
+    state_row = next(r for c, r in zip(calls, rows) if c["function"] == "state")
+    slot3_val = {s: v for _, s, v in state_row["storage"]}.get(slot3)
+    if slot3_val is None or int(slot3_val, 16) >> 232 != 0xab:
+        raise HarnessError(f"state-write campaign did not preserve unused packed high bits: {slot3_val}")
+
+
 def run(output, count=32, fixtures=FIXTURES):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -275,6 +360,17 @@ def run(output, count=32, fixtures=FIXTURES):
     check_immutable_initializers(output)
     for strict in (False, True):
         check_mapping_getter(output, fixture / "differential-legacy-abi-v1.json", strict)
+    packed_setup = legacy_sequence.routes.Setup(storage=((
+        legacy_sequence.address(0),
+        "0x" + (3).to_bytes(32, "big").hex(),
+        "0x" + (0xab << 232).to_bytes(32, "big").hex(),
+    ),))
+    reports.append(legacy_sequence.check(output, "state-writes", "LegacyStateWrites.sol",
+        "LegacyStateWrites", STATE_WRITE_ROOTS, state_writes_plan, check_state_writes,
+        ("uint8 next = ++small;", "small += 2; uint8 next = small;"), setup=packed_setup))
+    legacy_sequence.check_rejections(output, "state-writes", "LegacyStateWrites.sol",
+        "LegacyStateWritesRejected", STATE_WRITE_REJECTIONS)
+    write_json(output / "results.json", reports)
     return reports
 
 
