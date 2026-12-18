@@ -23,9 +23,14 @@ from lake_cache_evmyul_mappings import (
     CACHE_MAP_SCHEMA_VERSION,
     CACHE_OUTPUT_SCHEMA_VERSION,
     DEP_SCOPE_PREFIX,
+    classify_workspace,
     emit_all_package_mappings,
     fetch_dependency_caches,
+    fetch_workspace_cache,
+    filter_unpublished,
+    has_reservoir_dependencies,
     iter_manifest_packages,
+    plan_root_fetches,
     read_manifest_rev,
     write_cache_map_jsonl,
 )
@@ -33,7 +38,10 @@ from lake_cache_evmyul_mappings import (
 ROOT = Path(__file__).resolve().parents[1]
 LAKE_CACHE_TOML = ROOT / "lake-cache.toml"
 VERIFY_YML = ROOT / ".github" / "workflows" / "verify.yml"
+LAKE_R2_CACHE_YML = ROOT / ".github" / "workflows" / "lake-r2-cache.yml"
+CORE_MANIFEST = ROOT / "packages" / "verity-core" / "lake-manifest.json"
 IMPORTER_CLI_YML = ROOT / ".github" / "workflows" / "importer-cli-cache.yml"
+IMPORTER_CLI_BUILD_YML = ROOT / ".github" / "workflows" / "importer-cli-build.yml"
 LAKE_MANIFEST = ROOT / "lake-manifest.json"
 IMPORT_CHECK_BIN = ROOT / ".lake" / "build" / "bin" / "verity-import-check"
 SOLC_0834 = ROOT / ".lake" / "solidity-import" / "solc-0.8.34"
@@ -42,6 +50,21 @@ SOLC_0834 = ROOT / ".lake" / "solidity-import" / "solc-0.8.34"
 class _SilentHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         pass
+
+
+def _git_pkg(name: str, scope: str = "", subdir: str | None = None) -> dict:
+    return {
+        "type": "git",
+        "name": name,
+        "scope": scope,
+        "url": f"https://example.invalid/{name}.git",
+        "rev": "0" * 40,
+        "inputRev": "main",
+        "subDir": subdir,
+        "inherited": False,
+        "manifestFile": "lake-manifest.json",
+        "configFile": "lakefile.lean",
+    }
 
 
 class LakeCacheConfigTests(unittest.TestCase):
@@ -61,47 +84,81 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertEqual(svc.get("revisionEndpoint"), "https://verity.lfg.rs/r0")
         self.assertNotIn("key", svc)
 
-    def test_verify_yml_r2_upload_is_main_push_only_and_non_blocking(self) -> None:
+    def test_verify_yml_never_sees_r2_write_secrets(self) -> None:
+        # PR CI (verify.yml) must never reference the R2 write key: publishing lives in
+        # the separate main-only lake-r2-cache.yml workflow (0 s added to PR CI).
         text = VERIFY_YML.read_text(encoding="utf-8")
-        # Extract the R2 upload step block from the build job
-        step_match = re.search(
-            r"      - name: Upload prebuilt Lake \.olean cache to R2\n(?P<body>(?:        .*\n|\n)+)",
-            text,
-        )
-        self.assertIsNotNone(step_match, "Missing R2 upload step in verify.yml")
-        step_body = step_match.group("body")
-
-        # Must run AFTER packaging the workspace tarball so downstream jobs are unaffected
-        pkg_idx = text.index("- name: Package prepared Lean workspace build")
-        upload_idx = text.index("- name: Upload prebuilt Lake .olean cache to R2")
-        self.assertGreater(upload_idx, pkg_idx)
-
-        # Strictly gated to push on refs/heads/main and non-blocking
-        self.assertIn("github.event_name == 'push'", step_body)
-        self.assertIn("github.ref == 'refs/heads/main'", step_body)
-        self.assertIn("continue-on-error: true", step_body)
-
-        # Must guard cleanly when secrets are unset and set exact Lake v4.36.0 env vars
-        self.assertIn('if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]', step_body)
-        self.assertIn("LAKE_ARTIFACT_CACHE=true", step_body)
-        self.assertIn("LAKE_RESTORE_ARTIFACTS=true", step_body)
-        self.assertIn('LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"', step_body)
-        self.assertIn('LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"', step_body)
-        self.assertIn("lake cache put", step_body)
-        self.assertIn("--emit-tsv", step_body)
-        self.assertIn('lfglabs-dev/verity-deps/${pkg}/${toolchain_tag}', step_body)
-
-        # Secrets must NEVER be referenced anywhere else in verify.yml (zero PR/fork exposure)
-        without_step = text[: step_match.start()] + text[step_match.end() :]
         without_comments = "\n".join(
-            line for line in without_step.splitlines() if not line.lstrip().startswith("#")
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
         )
         self.assertNotIn("LAKE_CACHE_KEY", without_comments)
         self.assertNotIn("LAKE_CACHE_S3_ENDPOINT", without_comments)
+        self.assertNotIn("lake cache put", without_comments)
+
+    def test_lake_r2_cache_workflow_is_main_only_and_scoped(self) -> None:
+        self.assertTrue(LAKE_R2_CACHE_YML.is_file(), "lake-r2-cache.yml must exist")
+        text = LAKE_R2_CACHE_YML.read_text(encoding="utf-8")
+
+        # Never on pull requests; push to main + manual dispatch only; never cancelled mid-upload.
+        self.assertNotRegex(text, r"(?m)^  pull_request")
+        self.assertNotRegex(text, r"(?m)^  pull_request_target")
+        self.assertRegex(text, r"(?m)^  push:\n    branches: \[main\]")
+        self.assertRegex(text, r"(?m)^  workflow_dispatch:")
+        self.assertIn("cancel-in-progress: false", text)
+        self.assertRegex(text, r"(?m)^permissions:\n  contents: read")
+        self.assertIn(
+            "if: github.repository == 'lfglabs-dev/verity' && github.ref == 'refs/heads/main'", text
+        )
+        for path_glob in (
+            "Verity/**",
+            "Compiler/**",
+            "packages/verity-core/**",
+            "lakefile.lean",
+            "lake-manifest.json",
+            "lean-toolchain",
+            "lake-cache.toml",
+            "scripts/lake_cache_evmyul_mappings.py",
+            ".github/workflows/lake-r2-cache.yml",
+        ):
+            self.assertIn(f"'{path_glob}'", text)
+
+        # The write key is only visible to the single upload step, which skips without it.
+        self.assertEqual(text.count("secrets.LAKE_CACHE_KEY"), 1)
+        self.assertEqual(text.count("secrets.LAKE_CACHE_S3_ENDPOINT"), 1)
+        upload = re.search(
+            r"      - name: Upload mappings and artifacts to R2\n(?P<body>(?:        .*\n|\n)+)", text
+        )
+        self.assertIsNotNone(upload, "Missing R2 upload step")
+        body = upload.group("body")
+        self.assertIn("secrets.LAKE_CACHE_KEY", body)
+        self.assertIn('if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]', body)
+        self.assertIn('LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"', body)
+        self.assertIn('LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"', body)
+
+        # All three scopes are published; Lake 4.36 `cache put` rejects `--rev`.
+        self.assertIn('--scope="lfglabs-dev/verity/${TOOLCHAIN_TAG}"', body)
+        self.assertIn('--scope="lfglabs-dev/verity-core/${TOOLCHAIN_TAG}"', body)
+        self.assertIn('--scope="lfglabs-dev/verity-deps/${pkg}/${TOOLCHAIN_TAG}"', body)
+        self.assertIn('--package "${pkg}"', body)
+        self.assertNotRegex(body, r"--rev[= ]")
+        # Dependencies before root maps, so a published root map always finds them.
+        self.assertLess(body.index("verity-deps"), body.index('lfglabs-dev/verity/${TOOLCHAIN_TAG}'))
+
+        # Plain Lake build with output mappings, incremental from the nearest published ancestor.
+        self.assertIn('LAKE_ARTIFACT_CACHE: "true"', text)
+        self.assertIn('LAKE_RESTORE_ARTIFACTS: "true"', text)
+        self.assertIn("python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only\n", text)
+        self.assertIn("--fetch --mappings-only --repo-root packages/verity-core", text)
+        self.assertIn('lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl"', text)
+        self.assertIn('cd packages/verity-core && lake build -o "${RUNNER_TEMP}/verity-core-outputs.jsonl"', text)
+        self.assertIn("--only-unpublished", text)
+        self.assertIn("git diff --exit-code -- lake-manifest.json", text)
 
     def test_importer_cli_workflow_triggers_and_permissions(self) -> None:
         self.assertTrue(IMPORTER_CLI_YML.is_file(), "importer-cli-cache.yml must exist")
+        self.assertTrue(IMPORTER_CLI_BUILD_YML.is_file(), "importer-cli-build.yml must exist")
         text = IMPORTER_CLI_YML.read_text(encoding="utf-8")
+        build_text = IMPORTER_CLI_BUILD_YML.read_text(encoding="utf-8")
 
         # Must NEVER trigger on pull_request (0s added to PR CI)
         self.assertNotRegex(text, r"(?m)^  pull_request:")
@@ -118,20 +175,31 @@ class LakeCacheConfigTests(unittest.TestCase):
             "lake-cache.toml",
             "scripts/lake_cache_evmyul_mappings.py",
             ".github/workflows/importer-cli-cache.yml",
+            ".github/workflows/importer-cli-build.yml",
         ):
             self.assertIn(f"'{path_glob}'", text)
 
         # Least-privilege top-level permissions; contents: write only in publish job
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read")
-        self.assertIn("target: linux-x86_64", text)
-        self.assertIn("target: darwin-arm64", text)
         self.assertIn("cache-main", text)
         self.assertIn("SHA256SUMS.txt", text)
-        self.assertIn('os.environ["GITHUB_SHA"]', text)
+        # The build matrix is the shared reusable workflow (also used by
+        # snapshot-release.yml); it is call-only and read-only.
+        self.assertIn("uses: ./.github/workflows/importer-cli-build.yml", text)
+        self.assertRegex(build_text, r"(?m)^on:\n  workflow_call:")
+        self.assertNotRegex(build_text, r"(?m)^  (push|pull_request|pull_request_target|schedule):")
+        self.assertRegex(build_text, r"(?m)^permissions:\n  contents: read")
+        self.assertNotIn("contents: write", build_text)
+        self.assertIn("target: linux-x86_64", build_text)
+        self.assertIn("target: darwin-arm64", build_text)
+        # The embedded SHA is the commit actually checked out (inputs.ref or GITHUB_SHA).
+        self.assertIn("ref: ${{ inputs.ref }}", build_text)
+        self.assertIn('BUILD_SHA="$(git rev-parse HEAD)"', build_text)
+        self.assertIn('os.environ["BUILD_SHA"]', build_text)
         # Bootstrap step fetches verity + dependency mappings (evmyul, mathlib, etc.)
-        self.assertIn("python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only", text)
+        self.assertIn("python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only", build_text)
         # On-demand --mappings-only build must keep LAKE_CONFIG=./lake-cache.toml set
-        self.assertIn("export LAKE_CONFIG=./lake-cache.toml", text)
+        self.assertIn("export LAKE_CONFIG=./lake-cache.toml", build_text)
         # Publish job runs without checkout so it must set GH_REPO and gate dispatch to main
         self.assertIn("GH_REPO: ${{ github.repository }}", text)
         self.assertIn(
@@ -252,6 +320,135 @@ class LakeCacheConfigTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_workspace_classification_root_core_and_consumers(self) -> None:
+        self.assertEqual(classify_workspace(LAKE_MANIFEST), ("verity", []))
+        self.assertEqual(classify_workspace(CORE_MANIFEST), ("verity-core", []))
+        self.assertTrue(has_reservoir_dependencies(LAKE_MANIFEST))
+        self.assertFalse(has_reservoir_dependencies(CORE_MANIFEST))
+        self.assertEqual(
+            plan_root_fetches(LAKE_MANIFEST, "v4.36.0"), [(None, "lfglabs-dev/verity/v4.36.0")]
+        )
+        self.assertEqual(
+            plan_root_fetches(CORE_MANIFEST, "v4.36.0"), [(None, "lfglabs-dev/verity-core/v4.36.0")]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "lake-manifest.json"
+            for packages, expected in (
+                ([_git_pkg("«verity-core»", subdir="packages/verity-core")], ["verity-core"]),
+                ([_git_pkg("verity"), _git_pkg("mathlib")], ["verity"]),
+                ([_git_pkg("verity"), _git_pkg("verity-core", subdir="packages/verity-core")], ["verity", "verity-core"]),
+                ([_git_pkg("mathlib")], []),
+            ):
+                manifest.write_text(
+                    json.dumps({"version": "1.1.0", "name": "client", "packages": packages}),
+                    encoding="utf-8",
+                )
+                root, consumed = classify_workspace(manifest)
+                self.assertIsNone(root)
+                self.assertEqual(consumed, expected)
+                # A consumer is never looked up by its own revisions, only via `--package`.
+                self.assertEqual(
+                    plan_root_fetches(manifest, "v4.36.0"),
+                    [(name, f"lfglabs-dev/{name}/v4.36.0") for name in expected],
+                )
+
+    def test_fetch_commands_for_consumers_and_empty_dependency_graphs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            log = tmp_path / "lake.log"
+            fake_lake = bin_dir / "lake"
+            fake_lake.write_text(
+                "#!/usr/bin/env python3\nimport json, os, sys\n"
+                f"open({str(log)!r}, 'a').write(json.dumps([sys.argv[1:], os.environ.get('LAKE_CONFIG')]) + '\\n')\n",
+                encoding="utf-8",
+            )
+            fake_lake.chmod(0o755)
+
+            counter = iter(range(1000))
+
+            def run(packages: list[dict], name: str) -> list[tuple[list[str], str | None]]:
+                ws = tmp_path / f"ws-{name}-{next(counter)}"
+                ws.mkdir()
+                (ws / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
+                (ws / "lake-manifest.json").write_text(
+                    json.dumps({"version": "1.1.0", "name": name, "packages": packages}), encoding="utf-8"
+                )
+                log.write_text("", encoding="utf-8")
+                env_patch = {
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                    "LAKE_CACHE_DIR": str(ws / "cache"),
+                }
+                old = {k: os.environ.get(k) for k in env_patch}
+                os.environ.update(env_patch)
+                try:
+                    # Unreachable revision endpoint: dependency lookups just miss.
+                    cfg = ws / "lake-cache.toml"
+                    cfg.write_text(
+                        '[cache]\ndefaultService = "verity"\n\n[[cache.service]]\nname = "verity"\n'
+                        'kind = "s3"\nartifactEndpoint = "http://127.0.0.1:9/a0"\n'
+                        'revisionEndpoint = "http://127.0.0.1:9/r0"\n',
+                        encoding="utf-8",
+                    )
+                    fetch_workspace_cache(ws, mappings_only=True)
+                finally:
+                    for k, v in old.items():
+                        if v is None:
+                            os.environ.pop(k, None)
+                        else:
+                            os.environ[k] = v
+                return [tuple(json.loads(line)) for line in log.read_text(encoding="utf-8").splitlines()]
+
+            # verity-core consumer: empty Reservoir graph -> no Reservoir call, no root
+            # backtracking against the consumer's history; verity-core by Verity revision.
+            calls = run([_git_pkg("verity-core", subdir="packages/verity-core")], "client")
+            self.assertEqual(len(calls), 1, calls)
+            args, lake_config = calls[0]
+            self.assertEqual(
+                args,
+                ["cache", "get", "--scope=lfglabs-dev/verity-core/v4.36.0", "--package=verity-core", "--mappings-only"],
+            )
+            self.assertTrue(lake_config and lake_config.endswith("lake-cache.toml"))
+
+            # Full-verity consumer with Reservoir-scoped transitive deps.
+            calls = run(
+                [_git_pkg("verity"), _git_pkg("batteries", scope="leanprover-community")], "client"
+            )
+            self.assertEqual(calls[0], (["cache", "get", "--max-revs=1", "--mappings-only"], None))
+            self.assertEqual(
+                calls[1][0],
+                ["cache", "get", "--scope=lfglabs-dev/verity/v4.36.0", "--package=verity", "--mappings-only"],
+            )
+            self.assertEqual(len(calls), 2, calls)
+
+            # packages/verity-core as the workspace root: own scope, no `--package`, no Reservoir.
+            calls = run([], "«verity-core»")
+            self.assertEqual(
+                [c[0] for c in calls],
+                [["cache", "get", "--scope=lfglabs-dev/verity-core/v4.36.0", "--mappings-only"]],
+            )
+
+            # Unrelated project: nothing to fetch, no lake invocation at all.
+            self.assertEqual(run([_git_pkg("mathlib")], "client"), [])
+
+    def test_only_unpublished_dependency_maps_are_uploaded(self) -> None:
+        rows = [
+            ("evmyul", "a" * 40, Path("evmyul-outputs.jsonl"), 3),
+            ("mathlib", "b" * 40, Path("mathlib-outputs.jsonl"), 9),
+        ]
+        seen: list[str] = []
+
+        def exists(url: str) -> bool:
+            seen.append(url)
+            return "/mathlib/" in url
+
+        kept = filter_unpublished(rows, LAKE_CACHE_TOML, "v4.36.0", exists=exists)
+        self.assertEqual([r[0] for r in kept], ["evmyul"])
+        self.assertIn(
+            f"https://verity.lfg.rs/r0/{DEP_SCOPE_PREFIX}/mathlib/v4.36.0/{'b' * 40}.jsonl", seen
+        )
 
     def test_verity_import_check_cli_end_to_end_and_staleness_warning(self) -> None:
         if not IMPORT_CHECK_BIN.is_file() or not SOLC_0834.is_file():

@@ -82,7 +82,7 @@ Journeys:
 Reference & agent access:
 - https://veritylang.com/agents, machine-readable surfaces: `.md` per page, llms.txt, skill.md, JSON API
 - https://veritylang.com/solidity-import-reference, `solidity_import` directive, `solidity_profile`, generated accessors, limits, trust boundary, and diagnostics
-- https://veritylang.com/getting-started, local setup
+- https://veritylang.com/getting-started, local setup; downstream projects: pin a weekly `vYYYY.MM.DD` release, `scripts/verity_init.py` scaffolds one, prebuilt `.olean`s via `scripts/lake_cache_evmyul_mappings.py --fetch`
 - https://veritylang.com/guides/add-contract
 - https://veritylang.com/guides/solidity-to-verity
 - https://veritylang.com/guides/production-solidity-patterns, modifiers, ERC-7201 namespaces, ECMs, oracle patterns

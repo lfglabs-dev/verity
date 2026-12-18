@@ -47,12 +47,15 @@ runs-on: ubuntu-latest
 runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
 runs-on: lean-auto-max8c-max16g-ubuntu-2604
 runs-on: lean-auto-max16c-max32g-ubuntu-2604
+runs-on: lean-auto-max8c-max40g-ubuntu-2604
 runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```
 
 `turbo-lean-cache.yml` routes dynamically to `lean-auto-max8c-max40g-ubuntu-2604` on trusted
-same-repository runs (falling back to `ubuntu-latest` on forks). Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
+same-repository runs (falling back to `ubuntu-latest` on forks). `lake-r2-cache.yml` (Lake `.olean`
+cache publishing to R2, `main` pushes and manual dispatch only) runs on
+`lean-auto-max8c-max40g-ubuntu-2604`. Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
 `compiler-audits`, `foundry-gas-calibration`, `foundry`, `foundry-patched`,
 `foundry-multi-seed`)
 are routed at run time instead of naming a pool, each through its own router

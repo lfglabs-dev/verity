@@ -683,48 +683,9 @@ jobs:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
-      # Non-blocking R2 `.olean` cache upload on `push` to `main` (#3042).
-      # Runs AFTER workspace packaging so downstream jobs see `.lake/build`
-      # unchanged, adds 0s to PR CI, never exposes secrets to PRs/forks, and
-      # skips cleanly when `LAKE_CACHE_KEY` / `LAKE_CACHE_S3_ENDPOINT` are unset.
-      - name: Upload prebuilt Lake .olean cache to R2
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        env:
-          LAKE_CACHE_KEY: ${{ secrets.LAKE_CACHE_KEY }}
-          LAKE_CACHE_S3_ENDPOINT: ${{ secrets.LAKE_CACHE_S3_ENDPOINT }}
-        run: |
-          if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]; then
-            echo "::notice::Skipping Lake R2 cache upload (LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured)."
-            exit 0
-          fi
-          if [ "${ENABLE_LAKE_R2_UPLOAD:-false}" != "true" ] && [ ! -f .lake/build/ir/Verity.c ]; then
-            echo "::notice::Skipping Lake R2 cache upload (workspace built via turbo-lean cas.lean.ci without Lake .c traces; set ENABLE_LAKE_R2_UPLOAD=true to force Lake rebuild)."
-            exit 0
-          fi
-          toolchain_tag="$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
-          endpoint="${LAKE_CACHE_S3_ENDPOINT%/}"
-          export LAKE_ARTIFACT_CACHE=true
-          export LAKE_RESTORE_ARTIFACTS=true
-          export LAKE_CACHE_DIR="${RUNNER_TEMP}/lake-r2-cache"
-          export LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"
-          export LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"
-          mkdir -p "${LAKE_CACHE_DIR}"
-          lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl" \
-            Verity Contracts PrintAxioms SolidityImportSmoke Compiler.SolidityImport.Differential
-          lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
-            --scope="lfglabs-dev/verity/${toolchain_tag}"
-          dep_rows="$(python3 scripts/lake_cache_evmyul_mappings.py \
-            --cache-dir "${LAKE_CACHE_DIR}" \
-            --output-dir "${RUNNER_TEMP}/dep-outputs" \
-            --manifest lake-manifest.json \
-            --emit-tsv)"
-          while IFS=$'\t' read -r pkg pkg_rev pkg_jsonl; do
-            [ -n "${pkg}" ] || continue
-            lake cache put "${pkg_jsonl}" \
-              --scope="lfglabs-dev/verity-deps/${pkg}/${toolchain_tag}" \
-              --rev="${pkg_rev}"
-          done <<< "${dep_rows}"
+      # The Lake R2 `.olean` cache (#3042, #3131) is published by the separate
+      # `lake-r2-cache.yml` workflow: this tree is built by turbo-lean, without
+      # Lake traces, so it cannot be uploaded as Lake cache mappings.
 
   route-build:
     # Routes the job groups that fan out after `build` (build-audits,

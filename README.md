@@ -64,6 +64,61 @@ lake build
 
 Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
 
+### Pinning a release
+
+Every Sunday (04:00 UTC) a snapshot release tags the newest `main` commit whose
+Verify proofs `checks` and `ci-gate` jobs passed and whose Lean code was built
+green (its own `build` job, or that of the last Lean commit with every commit
+since green), as `vYYYY.MM.DD` (`.N` if that name is taken). Pin the tag instead of a raw SHA:
+
+```lean
+require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"
+```
+
+(or `rev = "v2026.12.20"` in the `verity-core` block above). Copy the release's
+`lean-toolchain` asset (the same toolchain for `verity` and `verity-core`) into your project, then `lake update`. Each
+[release](https://github.com/lfglabs-dev/verity/releases) also ships prebuilt
+`verity-import-check` archives with `SHA256SUMS.txt`, the exact commit, the R2
+`.olean` cache status for that commit, and a machine-readable `latest.json`
+(`https://github.com/lfglabs-dev/verity/releases/latest/download/latest.json`
+always points at the newest snapshot).
+
+### Prebuilt `.olean` cache for downstream projects
+
+Every Lean-relevant push to `main` publishes Lake cache mappings to `https://verity.lfg.rs`
+(`.github/workflows/lake-r2-cache.yml`) for root `verity` (`Verity`, `Compiler`),
+`packages/verity-core`, and each pinned dependency (`evmyul`, `mathlib`, ...). After `lake update`,
+a consumer pinning a Verity commit downloads them instead of compiling:
+
+```sh
+lake update
+python3 .lake/packages/verity-core/scripts/lake_cache_evmyul_mappings.py --fetch   # or .lake/packages/verity/...
+lake build
+```
+
+The script detects `verity` / `verity-core` in your `lake-manifest.json` and fetches them by the
+pinned Verity commit (backtracking to the nearest published ancestor), never by your project's own
+commits. With `--mappings-only`, keep
+`LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` (or a copy of it in your project,
+as `verity init` writes) set during `lake build` so Lake can download artifacts on demand.
+
+### `verity init`: scaffold a project in an existing repository
+
+From the root of your repository (Foundry or not), with [elan](https://github.com/leanprover/elan) installed:
+
+```sh
+# Write Verity contracts directly (no importer, no solc):
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode native
+# Import Solidity (default when foundry.toml exists); --sol picks your contract:
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode import --sol src/Token.sol
+```
+
+It creates `verity/` (`--dir` to change it) with `lean-toolchain`, `lakefile.toml`, `lake-cache.toml`, a starter `.lean` file and `.gitignore`, then runs `lake update` and registers the pinned revision's prebuilt `.olean` cache (see above; best-effort, Lake compiles whatever is not published). Build with `LAKE_CONFIG=./lake-cache.toml lake build`. Existing files are never overwritten without `--force`; `--dry-run` prints the plan, `--no-install` only writes files.
+
+- Verity is pinned to `--rev`, by default the latest snapshot release (`latest.json`). Without a published release it pins the current `main` commit and says so.
+- `--mode import` requires the Mathlib-free `packages/verity-core` (`--full` for the root package), writes a `solidity_import` of `--sol` (or of a sample `Counter.sol`) with a `solidity_profile` read from `foundry.toml` (solc version, EVM version, via-IR, optimizer, metadata hash), and installs that checksum-pinned `solc` into `verity/.lake/solidity-import/`.
+- `--mode native` writes a small `verity_contract`. It requires the root `verity` package, because the code `verity_contract` generates uses `Contracts.Common` (EvmYul/Mathlib). It runs `lake exe cache get` for Mathlib and never installs `solc`.
+
 ## Where things are
 
 | Path | Contents |
