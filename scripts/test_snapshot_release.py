@@ -227,6 +227,16 @@ class VerificationTests(unittest.TestCase):
         self.assertIsNone(chosen)
 
 
+    def test_first_parent_chain_skips_merged_branch_commits(self) -> None:
+        def c(sha: str, *parents: str) -> dict:
+            return {"sha": sha, "parents": [{"sha": p} for p in parents]}
+        # A = merge(B, X); X is a PR-branch commit; B -> C.
+        listing = [c(A, B, "x" * 40), c("x" * 40, C), c(B, C), c(C, D), c(D)]
+        self.assertEqual(sr.first_parent_chain(listing, 10), [A, B, C, D])
+        self.assertEqual(sr.first_parent_chain(listing, 2), [A, B])
+        self.assertEqual(sr.first_parent_chain([], 5), [])
+
+
 class CacheLayoutTests(unittest.TestCase):
     def test_probed_scopes_match_the_fetcher_and_publisher(self) -> None:
         self.assertEqual(sr.ROOT_SCOPE_PREFIX, lcm.VERITY_PACKAGE_SCOPES["verity"])
