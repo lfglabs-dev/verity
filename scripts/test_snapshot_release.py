@@ -17,6 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import lake_cache_evmyul_mappings as lcm  # noqa: E402
 import snapshot_release as sr  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
@@ -169,6 +170,76 @@ class VerificationTests(unittest.TestCase):
         jobs = {1: GREEN, 2: [job("checks", "success"), job("ci-gate", "failure", 2)]}
         chosen, _ = sr.select_verified_commit([A], runs, lambda rid: jobs[rid])
         self.assertIsNone(chosen)
+
+
+    def test_docs_only_head_over_failed_lean_commit_is_not_selected(self) -> None:
+        # B: Lean change whose run failed; A: docs-only on top (build skipped, ci-gate green).
+        docs_only = [job("checks", "success", 1), job("ci-gate", "success", 2), job("build", "skipped", 3)]
+        failed = [job("checks", "success", 1), job("ci-gate", "failure", 2), job("build", "failure", 3)]
+        runs = sr.latest_run_by_sha([run(1, A), run(2, B), run(3, C)])
+        jobs = {1: docs_only, 2: failed, 3: GREEN}
+        chosen, considered = sr.select_verified_commit([A, B, C], runs, lambda rid: jobs[rid])
+        assert chosen is not None
+        self.assertEqual(chosen.sha, C)
+        self.assertFalse(considered[0].verified)
+        self.assertIn(B, considered[0].reason)
+
+    def test_docs_only_head_over_missing_run_is_not_selected(self) -> None:
+        docs_only = [job("checks", "success", 1), job("ci-gate", "success", 2), job("build", "skipped", 3)]
+        runs = sr.latest_run_by_sha([run(1, A), run(3, C)])  # B's run superseded: none
+        chosen, _ = sr.select_verified_commit([A, B, C], runs, lambda rid: {1: docs_only, 3: GREEN}[rid])
+        assert chosen is not None
+        self.assertEqual(chosen.sha, C)
+
+    def test_docs_only_head_over_green_build_is_selected(self) -> None:
+        docs_only = [job("checks", "success", 1), job("ci-gate", "success", 2), job("build", "skipped", 3)]
+        runs = sr.latest_run_by_sha([run(1, A), run(2, B), run(3, C)])
+        jobs = {1: docs_only, 2: docs_only, 3: GREEN}
+        chosen, _ = sr.select_verified_commit([A, B, C], runs, lambda rid: jobs[rid])
+        assert chosen is not None
+        self.assertEqual(chosen.sha, A)
+
+    def test_build_skipped_without_built_ancestor_is_not_selected(self) -> None:
+        docs_only = [job("checks", "success", 1), job("ci-gate", "success", 2), job("build", "skipped", 3)]
+        runs = sr.latest_run_by_sha([run(1, A), run(2, B)])
+        chosen, considered = sr.select_verified_commit([A, B], runs, lambda _: docs_only)
+        self.assertIsNone(chosen)
+        self.assertIn("no build-verified ancestor", considered[0].reason)
+
+    def test_built_head_after_superseded_runs_is_selected(self) -> None:
+        runs = sr.latest_run_by_sha([run(1, A), run(3, C, status="completed")])
+        chosen, _ = sr.select_verified_commit([A, B, C], runs, lambda rid: {1: GREEN, 3: GREEN}[rid])
+        assert chosen is not None
+        self.assertEqual(chosen.sha, A)
+
+    def test_explicit_commit_over_unverified_gap_is_rejected(self) -> None:
+        docs_only = [job("checks", "success", 1), job("ci-gate", "success", 2), job("build", "skipped", 3)]
+        failed = [job("checks", "success", 1), job("ci-gate", "failure", 2), job("build", "failure", 3)]
+        runs = sr.latest_run_by_sha([run(1, A), run(2, B), run(3, C), run(4, D)])
+        jobs = {1: GREEN, 2: docs_only, 3: failed, 4: GREEN}
+        chosen, considered = sr.select_verified_commit([A, B, C, D], runs, lambda rid: jobs[rid], start=B)
+        self.assertIsNone(chosen)
+        self.assertIn(C, considered[-1].reason)
+        chosen, _ = sr.select_verified_commit([A, B, C, D], runs, lambda rid: jobs[rid], start=D)
+        assert chosen is not None
+        self.assertEqual(chosen.sha, D)
+        chosen, considered = sr.select_verified_commit([A, B], runs, lambda rid: jobs[rid], start=C)
+        self.assertIsNone(chosen)
+
+
+class CacheLayoutTests(unittest.TestCase):
+    def test_probed_scopes_match_the_fetcher_and_publisher(self) -> None:
+        self.assertEqual(sr.ROOT_SCOPE_PREFIX, lcm.VERITY_PACKAGE_SCOPES["verity"])
+        self.assertEqual(sr.CORE_SCOPE_PREFIX, lcm.VERITY_PACKAGE_SCOPES["verity-core"])
+        self.assertEqual(sr.DEP_SCOPE_PREFIX, lcm.DEP_SCOPE_PREFIX)
+        urls = dict(sr.cache_mapping_urls("https://x/r0/", A, "v4.36.0", [("evmyul", B)]))
+        self.assertEqual(urls["verity"], f"https://x/r0/lfglabs-dev/verity/v4.36.0/{A}.jsonl")
+        self.assertEqual(urls["verity-core"], f"https://x/r0/lfglabs-dev/verity-core/v4.36.0/{A}.jsonl")
+        self.assertEqual(urls["evmyul"], f"https://x/r0/lfglabs-dev/verity-deps/evmyul/v4.36.0/{B}.jsonl")
+        workflow = (sr.ROOT / ".github" / "workflows" / "lake-r2-cache.yml").read_text(encoding="utf-8")
+        for scope in ("lfglabs-dev/verity/${TOOLCHAIN_TAG}", "lfglabs-dev/verity-core/${TOOLCHAIN_TAG}",
+                      "lfglabs-dev/verity-deps/${pkg}/${TOOLCHAIN_TAG}"):
+            self.assertIn(scope, workflow)
 
 
 class PlanTests(unittest.TestCase):

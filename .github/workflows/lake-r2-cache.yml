@@ -167,8 +167,11 @@ jobs:
               echo "::warning::Skipping ${pkg}: checkout ${head_rev} is not the manifest pin ${pkg_rev}."
               continue
             fi
+            # One dependency failing must not keep the verity / verity-core maps
+            # (what consumers need most) from being published below.
             lake cache put "${pkg_jsonl}" --package "${pkg}" \
-              --scope="lfglabs-dev/verity-deps/${pkg}/${TOOLCHAIN_TAG}"
+              --scope="lfglabs-dev/verity-deps/${pkg}/${TOOLCHAIN_TAG}" \
+              || echo "::warning::lake cache put failed for dependency ${pkg}; its modules build locally for consumers."
           done < "${RUNNER_TEMP}/dep-rows.tsv"
           (cd packages/verity-core && lake cache put "${RUNNER_TEMP}/verity-core-outputs.jsonl" \
             --scope="lfglabs-dev/verity-core/${TOOLCHAIN_TAG}")
