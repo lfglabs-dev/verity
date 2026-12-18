@@ -67,15 +67,16 @@ Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity
 ### Pinning a release
 
 Every Sunday (04:00 UTC) a snapshot release tags the newest `main` commit whose
-Verify proofs `checks` and `ci-gate` jobs passed, as `vYYYY.MM.DD` (`.N` if that
-name is taken). Pin the tag instead of a raw SHA:
+Verify proofs `checks` and `ci-gate` jobs passed and whose Lean code was built
+green (its own `build` job, or that of the last Lean commit with every commit
+since green), as `vYYYY.MM.DD` (`.N` if that name is taken). Pin the tag instead of a raw SHA:
 
 ```lean
 require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"
 ```
 
 (or `rev = "v2026.12.20"` in the `verity-core` block above). Copy the release's
-`lean-toolchain` asset into your project, then `lake update`. Each
+`lean-toolchain` asset (the same toolchain for `verity` and `verity-core`) into your project, then `lake update`. Each
 [release](https://github.com/lfglabs-dev/verity/releases) also ships prebuilt
 `verity-import-check` archives with `SHA256SUMS.txt`, the exact commit, the R2
 `.olean` cache status for that commit, and a machine-readable `latest.json`
@@ -98,8 +99,8 @@ lake build
 The script detects `verity` / `verity-core` in your `lake-manifest.json` and fetches them by the
 pinned Verity commit (backtracking to the nearest published ancestor), never by your project's own
 commits. With `--mappings-only`, keep
-`LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` set during `lake build` so Lake
-can download artifacts on demand.
+`LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` (or a copy of it in your project,
+as `verity init` writes) set during `lake build` so Lake can download artifacts on demand.
 
 ### `verity init`: scaffold a project in an existing repository
 
