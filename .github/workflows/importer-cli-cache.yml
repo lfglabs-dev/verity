@@ -12,6 +12,7 @@ on:
       - 'lake-cache.toml'
       - 'scripts/lake_cache_evmyul_mappings.py'
       - '.github/workflows/importer-cli-cache.yml'
+      - '.github/workflows/importer-cli-build.yml'
   workflow_dispatch:
 
 permissions:
@@ -22,103 +23,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The build matrix lives in importer-cli-build.yml, shared with the weekly
+  # snapshot release (snapshot-release.yml).
   build-cli:
-    name: Build verity-import-check (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            os: ubuntu-latest
-          - target: darwin-arm64
-            os: macos-14
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          fetch-depth: 0
-
-      - name: Install elan and pinned Lean toolchain
-        shell: bash
-        run: |
-          if ! command -v elan >/dev/null 2>&1; then
-            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-              | sh -s -- -y --default-toolchain none
-          fi
-          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
-          export PATH="${HOME}/.elan/bin:${PATH}"
-          toolchain="$(tr -d '[:space:]' < lean-toolchain)"
-          elan toolchain install "${toolchain}"
-          elan default "${toolchain}"
-
-      - name: Fetch prebuilt Lake .olean cache (best-effort)
-        shell: bash
-        continue-on-error: true
-        run: |
-          export LAKE_ARTIFACT_CACHE=true
-          export LAKE_RESTORE_ARTIFACTS=true
-          python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only || true
-
-      - name: Install turbo-lean
-        id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
-
-      - name: Embed build Git SHA and build verity-import-check
-        shell: bash
-        env:
-          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
-          TURBO_LEAN_TELEMETRY: "off"
-          TURBO_LEAN_NO_DAEMON: "1"
-          TURBO_LEAN_NO_AUTO_PULL: "1"
-        run: |
-          python3 -c '
-          import os, pathlib
-          p = pathlib.Path("Compiler/ImportCheckMain.lean")
-          text = p.read_text(encoding="utf-8")
-          sha = os.environ["GITHUB_SHA"]
-          marker = "def embeddedBuildSha : String := \"dev\""
-          assert marker in text, "embeddedBuildSha marker not found"
-          p.write_text(text.replace(marker, f"def embeddedBuildSha : String := \"{sha}\"", 1), encoding="utf-8")
-          '
-          export LAKE_CONFIG=./lake-cache.toml
-          export LAKE_ARTIFACT_CACHE=true
-          export LAKE_RESTORE_ARTIFACTS=true
-          [ -d .lake/packages/evmyul ] || lake update -R || true
-          if [ -d .lake/packages/evmyul ]; then
-            [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD) || true
-            [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD) || true
-            [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests || true
-            [ -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ] || lake build evmyul/libleanffi || true
-          fi
-          export TURBO_LEAN_HOME="${RUNNER_TEMP}/turbo-lean-home"
-          mkdir -p "${TURBO_LEAN_HOME}"
-          "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
-            --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null 2>&1 || true
-          "${TURBO_LEAN}" build verity-importer-check --trust-domain trusted || lake build verity-importer-check
-
-      - name: Package verity-import-check archive and checksum
-        shell: bash
-        run: |
-          mkdir -p dist
-          bin=".lake/build/bin/verity-import-check"
-          test -x "${bin}"
-          "${bin}" --version
-          archive="dist/verity-import-check-${{ matrix.target }}.tar.gz"
-          tar -czf "${archive}" -C .lake/build/bin verity-import-check
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "$(basename "${archive}")" > "$(basename "${archive}").sha256")
-          else
-            (cd dist && shasum -a 256 "$(basename "${archive}")" > "$(basename "${archive}").sha256")
-          fi
-
-      - name: Upload built CLI artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: verity-import-check-${{ matrix.target }}
-          path: dist/
-          retention-days: 3
+    name: Build verity-import-check
+    uses: ./.github/workflows/importer-cli-build.yml
+    permissions:
+      contents: read
 
   publish-cache-main:
     name: Publish rolling cache-main prerelease
