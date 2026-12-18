@@ -33786,14 +33786,15 @@ deployment code may write it (solc 0.8.21+ accepts conditional and repeated writ
 inheritance-specifier arguments; `chainDeploymentCode`).
 Each immutable of a value type gets one `ImmutableBinding`:
 
-- `read`: the source determines the value and reads lower to it. An address immutable the
-  constructors assign exactly once, as a top-level statement, to `address(this)` is the
-  executing contract's address for code that runs at its own address
-  (`Expr.contractAddress`). One never written and without an initializer is `0`. One never
-  written whose initializer is a total expression of literals is that expression.
-- `installed`: never written, with an initializer that also reads the deployment
-  environment (`msg.sender`, `block.chainid`, …). Reads lower to `Expr.immutable name`, and
-  the synthesized constructor evaluates the initializer at deployment.
+- `read`: the source determines the value and reads lower to it. One never written and without an
+  initializer is `0`. One never written whose initializer is a total expression of literals is
+  that expression.
+- `installed`: reads lower to `Expr.immutable name`, and the synthesized constructor evaluates the
+  expression at deployment. This covers an immutable never written whose initializer reads the
+  deployment environment (`msg.sender`, `block.chainid`, …), and an `address` immutable whose only
+  write in the deployment code is a top-level `name = address(this)` in a constructor body that
+  always runs (`assignedSelfAddressOnce`), which installs `Expr.contractAddress` at deployment
+  rather than reading the executing address under `DELEGATECALL`.
 - `argument`: any write in the deployment code, whatever its shape and place. The value is one the source does
   not determine: reads lower to `Expr.immutable name`, and the synthesized constructor takes
   it as an argument of the immutable's type, so deployment and proofs supply it explicitly.
@@ -33904,7 +33905,7 @@ private inductive ImmutableBinding where
   /-- Reads lower to this expression: the source determines the value. -/
   | read (value : Expr)
   /-- Reads lower to `Expr.immutable NAME`; the synthesized constructor evaluates this
-  inline initializer at deployment, as solc does. -/
+  expression at deployment, as solc does. -/
   | installed (init : Expr)
   /-- Reads lower to `Expr.immutable NAME`; the synthesized constructor takes the value
   as an argument, because a constructor writes it. -/
@@ -33983,7 +33984,7 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
     let writes := stateVarWrites svId code
     let binding? ← if !writes.isEmpty then
         pure (some (if ty == "address" && writes.size == 1 && assignedSelfAddressOnce ctors svId
-          then ImmutableBinding.read .contractAddress else .argument))
+          then ImmutableBinding.installed .contractAddress else .argument))
       else match init? with
         -- Never written: the zero value.
         | none => pure (some (.read (.literal 0)))

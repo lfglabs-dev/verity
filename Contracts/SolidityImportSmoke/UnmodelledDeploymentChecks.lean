@@ -66,7 +66,7 @@ solidity_import immutablesOnly from "Contracts/SolidityImportSmoke" entry "Unmod
   using unmodelledDeployment
   contract ImmutablesOnly
 #guard immutablesOnly.report.unmodelledDeployment.isEmpty
-#guard immutablesOnly.model.immutables.length == 3
+#guard immutablesOnly.model.immutables.length == 4
 
 -- The clause cannot outlive the code it acknowledges.
 /--
