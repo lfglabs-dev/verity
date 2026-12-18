@@ -1,0 +1,186 @@
+name: Lake R2 Cache
+
+# Publishes Lake `.olean` cache mappings for every Lean-relevant push to `main`
+# to Verity's public R2 cache (https://verity.lfg.rs, read via lake-cache.toml)
+# so a cold consumer of a Verity SHA downloads instead of compiling (#3042,
+# #3131). Published scopes (`<tc>` = lean-toolchain tag):
+#   lfglabs-dev/verity/<tc>/<sha>.jsonl            root `verity` (Verity, Compiler)
+#   lfglabs-dev/verity-core/<tc>/<sha>.jsonl       packages/verity-core
+#   lfglabs-dev/verity-deps/<pkg>/<tc>/<rev>.jsonl each pinned dependency, once per rev
+#
+# Separate workflow on purpose: it never runs on pull requests (0 s added to PR
+# CI) and is not a required check, so it can never gate `main`. The Verify
+# workflow builds with turbo-lean, whose tree has no Lake traces, so this job
+# runs a plain Lake build instead. It is incremental across pushes: it first
+# fetches the mappings of the nearest published ancestor (Lake backtracks up to
+# 100 revisions), so only modules whose inputs changed are rebuilt. Mathlib
+# comes from Mathlib's own `lake exe cache get`. Secrets are only exposed to
+# the upload step, which skips cleanly when they are unset.
+#
+# Post-merge check: run this workflow by workflow_dispatch on main, then see
+# "Consumers" in scripts/lake_cache_evmyul_mappings.py for the fetch commands.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Verity/**'
+      - 'Verity.lean'
+      - 'Compiler/**'
+      - 'Compiler.lean'
+      # `Compiler` test modules import `Contracts.*`.
+      - 'Contracts/**'
+      - 'Contracts.lean'
+      - 'packages/verity-core/**'
+      - 'lakefile.lean'
+      - 'lake-manifest.json'
+      - 'lean-toolchain'
+      - 'lake-cache.toml'
+      - 'scripts/lake_cache_evmyul_mappings.py'
+      - '.github/workflows/lake-r2-cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publisher at a time; a newer push waits (GitHub keeps only the newest
+# pending run), so a burst of merges publishes the latest SHA and consumers of
+# the skipped SHAs backtrack to the nearest published ancestor.
+concurrency:
+  group: lake-r2-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish Lake .olean cache to R2
+    if: github.repository == 'lfglabs-dev/verity' && github.ref == 'refs/heads/main'
+    runs-on: lean-auto-max8c-max40g-ubuntu-2604
+    # A cold first run (nothing published yet) builds Verity + Compiler from
+    # scratch on top of Mathlib's cache; later runs are incremental.
+    timeout-minutes: 300
+    env:
+      LAKE_ARTIFACT_CACHE: "true"
+      LAKE_RESTORE_ARTIFACTS: "true"
+      VERITY_PUBLISHED_ROOT_TARGETS: "Verity Compiler"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # Lake looks for the nearest published ancestor among the last 100
+          # revisions of `main`.
+          fetch-depth: 101
+          persist-credentials: false
+
+      - name: Bound Lean threads by VM memory
+        run: scripts/ci_lean_threads.sh
+
+      - name: Install elan and pinned Lean toolchain
+        env:
+          ELAN_VERSION: "v4.1.2"
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            tmpdir="$(mktemp -d)"
+            archive="elan-x86_64-unknown-linux-gnu.tar.gz"
+            curl -sSfL --retry 3 --retry-delay 5 \
+              "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${archive}" \
+              -o "${tmpdir}/${archive}"
+            tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}"
+            "${tmpdir}/elan-init" -y --default-toolchain none
+            rm -rf "${tmpdir}"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(tr -d '[:space:]' < lean-toolchain)"
+          {
+            echo "LAKE_CACHE_DIR=${RUNNER_TEMP}/lake-r2-cache"
+            echo "LAKE_CONFIG=${GITHUB_WORKSPACE}/lake-cache.toml"
+            echo "TOOLCHAIN_TAG=$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
+          } >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/lake-r2-cache"
+
+      - name: Hydrate pinned dependencies (Mathlib cache, EVMYulLean FFI)
+        run: |
+          set -euo pipefail
+          ok=false
+          for delay in 0 5 15; do
+            sleep "${delay}"
+            if lake exe cache get; then ok=true; break; fi
+            echo "::warning::lake exe cache get failed; retrying"
+          done
+          [ "${ok}" = true ] || echo "::warning::Mathlib cache unavailable; Lake will build Mathlib from source."
+          if [ -d .lake/packages/evmyul ]; then
+            [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD)
+            [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD)
+            [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
+          fi
+          # Published input hashes must match what consumers of the committed
+          # manifest compute: refuse to publish from a re-resolved dependency set.
+          git diff --exit-code -- lake-manifest.json packages/verity-core/lake-manifest.json
+
+      - name: Fetch mappings of the nearest published ancestor
+        run: |
+          python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
+          python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only --repo-root packages/verity-core
+
+      - name: Lake build published targets with output mappings
+        run: |
+          set -euo pipefail
+          read -r -a targets <<< "${VERITY_PUBLISHED_ROOT_TARGETS}"
+          start=$(date +%s)
+          lake build -o "${RUNNER_TEMP}/verity-outputs.jsonl" "${targets[@]}"
+          mid=$(date +%s)
+          (cd packages/verity-core && lake build -o "${RUNNER_TEMP}/verity-core-outputs.jsonl")
+          end=$(date +%s)
+          python3 scripts/lake_cache_evmyul_mappings.py \
+            --cache-dir "${LAKE_CACHE_DIR}" \
+            --output-dir "${RUNNER_TEMP}/dep-outputs" \
+            --manifest lake-manifest.json \
+            --only-unpublished \
+            --emit-tsv > "${RUNNER_TEMP}/dep-rows.tsv"
+          {
+            echo "### Lake R2 cache build (${GITHUB_SHA})"
+            echo "- root \`verity\` (${VERITY_PUBLISHED_ROOT_TARGETS}): $((mid - start)) s, $(($(wc -l < "${RUNNER_TEMP}/verity-outputs.jsonl") - 1)) mappings"
+            echo "- \`packages/verity-core\`: $((end - mid)) s, $(($(wc -l < "${RUNNER_TEMP}/verity-core-outputs.jsonl") - 1)) mappings"
+            echo "- dependency maps not yet on R2: $(cut -f1 "${RUNNER_TEMP}/dep-rows.tsv" | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only this step sees the R2 write key; it runs on `main` only (job `if`).
+      - name: Upload mappings and artifacts to R2
+        env:
+          LAKE_CACHE_KEY: ${{ secrets.LAKE_CACHE_KEY }}
+          LAKE_CACHE_S3_ENDPOINT: ${{ secrets.LAKE_CACHE_S3_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]; then
+            echo "::notice::Skipping Lake R2 cache upload (LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured)."
+            exit 0
+          fi
+          endpoint="${LAKE_CACHE_S3_ENDPOINT%/}"
+          export LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"
+          export LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"
+          # Dependencies first: a published root map then always finds them.
+          # `lake cache put --package` keys each map by the dependency checkout's
+          # HEAD (Lake 4.36's `cache put` has no `--rev`), so check it is the pin.
+          while IFS=$'\t' read -r pkg pkg_rev pkg_jsonl; do
+            [ -n "${pkg}" ] || continue
+            head_rev="$(git -C ".lake/packages/${pkg}" rev-parse HEAD)"
+            if [ "${head_rev}" != "${pkg_rev}" ]; then
+              echo "::warning::Skipping ${pkg}: checkout ${head_rev} is not the manifest pin ${pkg_rev}."
+              continue
+            fi
+            lake cache put "${pkg_jsonl}" --package "${pkg}" \
+              --scope="lfglabs-dev/verity-deps/${pkg}/${TOOLCHAIN_TAG}"
+          done < "${RUNNER_TEMP}/dep-rows.tsv"
+          (cd packages/verity-core && lake cache put "${RUNNER_TEMP}/verity-core-outputs.jsonl" \
+            --scope="lfglabs-dev/verity-core/${TOOLCHAIN_TAG}")
+          lake cache put "${RUNNER_TEMP}/verity-outputs.jsonl" \
+            --scope="lfglabs-dev/verity/${TOOLCHAIN_TAG}"
+
+      - name: Verify the published maps are publicly readable
+        run: |
+          set -euo pipefail
+          base="https://verity.lfg.rs/r0"
+          for scope in verity verity-core; do
+            url="${base}/lfglabs-dev/${scope}/${TOOLCHAIN_TAG}/${GITHUB_SHA}.jsonl"
+            code="$(curl -s -o /dev/null -w '%{http_code}' "${url}")"
+            echo "${url} -> ${code}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
