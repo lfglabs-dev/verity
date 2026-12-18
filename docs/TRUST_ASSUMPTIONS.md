@@ -246,7 +246,21 @@ calls) reuse the existing modifier and helper inlining semantics with 0.7.6
 wrapping restored at declaration boundaries, while each reached modifier and
 callee remains gated by the 0.7.6 declaration boundary (rejecting `payable`,
 division/modulo, `assert`, non-scalar types, and overridden modifiers, including
-virtual ones with several same-name definitions in the bases).
+virtual ones with several same-name definitions in the bases). Read-only
+`InlineAssembly` blocks in `pure`/`view` functions on `evmVersion := "istanbul"`
+reuse the shared Yul lowering over an explicit allowlist of read-only
+Istanbul-or-earlier builtins and Yul AST node types (excluding `mstore8`,
+`sstore`, external-call builtins, `extcodecopy`, raw exits, `selfbalance`,
+`origin`, `callvalue`, post-Istanbul builtins, and `keccak256` when
+`optimizerRuns` is set due to solc 0.7.6's optimizer Keccak caching bug);
+`InlineAssembly` in `nonpayable`/`payable` functions or modifiers and
+user-defined Yul functions (`YulFunctionDefinition`/`YulLeave`) are rejected so
+0.7.6 identifiers cannot shadow post-Istanbul builtins. Constants referenced via
+`InlineAssembly.externalReferences` are traversed by the legacy declaration gate
+and bound by declaration, and a helper starts with an empty Yul scope. Scalar
+words observed by 0.7.6 assembly assume ABI coder v1 cleaning (or v2 validation)
+at entry and the shared legacy dirty-bit stack rules, backed by `check_legacy.py`
+and the `import-legacy-asm-*` mutants.
 
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and

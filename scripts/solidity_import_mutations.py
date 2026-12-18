@@ -526,6 +526,7 @@ solidity_import both from "{WORK / "base"}" entry "Slice.sol"
 # Compile and execute actual Denote mutants: a build failure is invalid,
 # not a detected semantic mutation. These regressions compare EVM bytes.
 DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-checked",
+                   "import-legacy-asm-clean-param",
                    "denote-panic-selector", "denote-panic-endian",
                    "import-msg-sender", "import-address-this",
                    "import-msg-sig-mask", "import-msg-sig-offset", "import-msg-sig-unmasked", "import-msg-sig-mask-width",
@@ -731,7 +732,10 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-legacy-struct-scalar-member-guard',
                  'import-legacy-struct-mapping-key-guard',
                  'import-legacy-struct-public-member-guard',
-                 'import-legacy-struct-write-target-guard')
+                 'import-legacy-struct-write-target-guard',
+                 'import-legacy-asm-yul-fn-guard',
+                 'import-legacy-asm-const-ref-guard',
+                 'import-legacy-asm-opt-keccak-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of

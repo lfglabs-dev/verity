@@ -881,6 +881,9 @@ MUTANTS.update({
     'import-legacy-struct-mapping-key-guard': ('guard (isLegacyMappingKeyNode keyType)', 'guard true'),
     'import-legacy-struct-public-member-guard': ('guard (!members.isEmpty && members.all isLegacyScalarMember)', 'guard (!members.isEmpty)'),
     'import-legacy-struct-write-target-guard': ('if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env', 'legacyScalarStorageMemberIndexes? node env'),
+    'import-legacy-asm-yul-fn-guard': ('"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"', '"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionDefinition"'),
+    'import-legacy-asm-const-ref-guard': ('for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do', 'for id in referencedDecls decl do'),
+    'import-legacy-asm-opt-keccak-guard': ('if fname == "keccak256" && (← get).optimizerEnabled then', 'if false then'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -2588,6 +2591,19 @@ contract C {
         signature = ('checked(I)' if name.endswith('mapping-key-guard') else
                      'checked(uint8)' if name.endswith('write-target-guard') else 'checked()')
         (target / 'Fixture.sol').write_text(f'pragma solidity 0.7.6;\ninterface I {{ function f() external view returns (uint256); }}\ncontract C {{ {body} }}\n')
+    elif name in ('import-legacy-asm-yul-fn-guard', 'import-legacy-asm-const-ref-guard', 'import-legacy-asm-opt-keccak-guard'):
+        opt = 'some 200' if name == 'import-legacy-asm-opt-keccak-guard' else 'none'
+        using_clause = f'{{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := {opt}, bytecodeHash := "ipfs" }}'
+        if name == 'import-legacy-asm-yul-fn-guard':
+            diagnostic = 'Solidity 0.7.6 inline assembly does not support YulFunctionDefinition'
+            body = 'function checked(uint256 x) external pure returns (uint256 r) { assembly { function tload(z) -> y { y := add(z, 1) } r := x } }'
+        elif name == 'import-legacy-asm-opt-keccak-guard':
+            diagnostic = 'Solidity 0.7.6 optimized inline assembly does not support keccak256'
+            body = 'function checked(uint256 a) external pure returns (uint256 x, uint256 y) { assembly { let p := mload(0x40) mstore(p, a) mstore(add(p, 0x20), a) x := keccak256(p, 0x40) y := keccak256(p, 0x21) } }'
+        else:
+            diagnostic = 'Solidity 0.7.6 scalar slice does not support type int256'
+            body = 'int256 private constant C_BAD = -1; function checked(uint256) external pure returns (uint256 r) { assembly { r := C_BAD } }'
+        (target / 'Fixture.sol').write_text(f'// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\ncontract C {{ {body} }}\n')
     elif name == 'import-solc-uncollected-source-guard':
         # solc takes `u/Uncollected.sol` to the source unit `./Uncollected.sol` (a remapping's
         # result is not normalized) and, with no `--no-import-callback` in 0.8.10, reads it from
@@ -3783,6 +3799,7 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
                                   else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-struct-')
+                                  else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-asm-')
                                   else 'Compiler/SolidityImport/Import.lean')
 
 def preflight_mutation_anchors(directory, selected=None):
@@ -3903,7 +3920,10 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-bytes-arg-copy-guard',
                                   'import-struct-array-bytes-arg-memory-write-guard',
                                   'import-struct-array-bytes-arg-string-guard',
-                                  'import-payable-root-self-delegatecall-guard'}
+                                  'import-payable-root-self-delegatecall-guard',
+                                  'import-legacy-asm-yul-fn-guard',
+                                  'import-legacy-asm-const-ref-guard',
+                                  'import-legacy-asm-opt-keccak-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

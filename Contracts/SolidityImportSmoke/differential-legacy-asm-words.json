@@ -1,0 +1,5 @@
+{"project": ".", "entry": "LegacyInlineAssembly.sol", "contract": "LegacyInlineAssembly", "function": "wordArithmetic",
+ "solc": "0.7.6+commit.7338295f",
+ "settings": {"evmVersion": "istanbul", "viaIR": false, "optimizer": {"enabled": false, "runs": 200}, "metadata": {"bytecodeHash": "ipfs"}},
+ "param_types": ["uint256", "uint256", "uint256"], "variables": {"a": 256, "b": 256, "m": 256},
+ "arguments": {"a": "a", "b": "b", "m": "m"}, "storage": []}

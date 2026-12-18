@@ -270,8 +270,9 @@ wrapping), boolean/address/bytes32 values, unsigned/address conversions
 conversions and `.balance` reads remain rejected), scalar
 state and mapping reads, read-only scalar member reads of storage structs
 (`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
-one- or two-key mappings to them), conditionals, local assignments, and the admitted internal helper
-forms. Function boundaries restore wrapping for 0.7.6 and checked arithmetic
+one- or two-key mappings to them), conditionals, local assignments, the admitted internal helper
+forms, and read-only Istanbul inline assembly (reusing the shared Yul lowering;
+see below). Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
 its explicit guard. Explicit integer-literal casts to unsigned types use the
@@ -292,7 +293,7 @@ to zero or one. `pragma experimental ABIEncoderV2` and `pragma abicoder v2`
 select validation in the target contract's source unit. Inherited functions
 use the target contract's decoder, even when their defining file selects the
 other coder. Dynamic and aggregate ABI, signed arithmetic, enum conversions,
-fixed bytes narrower than bytes32, loops, assembly, external calls,
+fixed bytes narrower than bytes32, loops, external calls,
 and builtins other than `require`/`revert` are outside this first slice.
 For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
 `address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
@@ -301,6 +302,32 @@ stay preserved without exposing their values); struct writes, `storage` pointers
 (locals or parameters), `memory`/`calldata` structs, whole-struct copies or
 `delete`, nested structs, struct arrays, struct-internal mappings/arrays, and
 mappings of three or more keys remain rejected.
+Read-only inline assembly (`InlineAssembly` in `pure`/`view` functions with
+`evmVersion == "istanbul"`) is admitted whenever the shared Yul lowering
+accepts it, covering straight-line and control-flow Yul over read-only
+Istanbul-or-earlier builtins (word arithmetic including zero-returning Yul
+`div`/`mod`/`sdiv`/`smod`/`addmod`/`mulmod`, `chainid`, `extcodesize` on
+foreign accounts, `sload` at constant or state-variable `.slot` slots, scratch
+`mload`/`mstore`/`keccak256` below `0x80` and bounded `mload(0x40)` scratch
+hashing, and scalar parameter reads). Post-Istanbul builtins (`basefee`,
+`prevrandao`, `push0`, `tload`, `tstore`, `mcopy`, `blobhash`, `blobbasefee`,
+`clz`), `mstore8`, `keccak256` when `optimizerRuns` is enabled
+(to exclude solc 0.7.6's optimizer Keccak caching bug, fixed in 0.8.3),
+state-modifying/external-call/raw-exit/unmodeled-context builtins
+(`sstore`, `call`, `staticcall`, `delegatecall`, `create2`, `gas`,
+`returndatasize`, `returndatacopy`, `return`, `revert`, `selfbalance`,
+`origin`, `callvalue`), `InlineAssembly` in `nonpayable`/`payable` functions or
+modifiers, and user-defined Yul functions (`YulFunctionDefinition`/`YulLeave`, which in
+0.7.6 / Istanbul could shadow post-Istanbul builtins matched before
+user-defined calls) are rejected, and constants referenced via
+`InlineAssembly.externalReferences` are validated through the same legacy
+declaration gate. As on 0.8, assembly constants are bound by declaration
+(`declarationKeyedConstants`), and a helper starts with an empty Yul scope, so
+caller parameters and locals cannot stand in for a helper's constant or
+`<state variable>.slot`. Scalar root parameters read in
+assembly follow the target contract's ABI coder (cleaned under coder v1;
+validated under coder v2), and legacy narrow stack bindings preserve dirty bits
+until a typed consumer. Enums in assembly remain outside this slice.
 Division and modulo are rejected even with a nonzero-looking denominator:
 0.7.6 can execute `INVALID`, whereas 0.8 emits a panic payload. Legacy assertions
 are likewise rejected. Neither empty `REVERT` nor a 0.8 panic is substituted
@@ -313,6 +340,7 @@ Run the reusable execution campaign and semantic mutations:
 PYTHONPATH=scripts python3 -m solidity_differential.check_legacy --output .lake/legacy-run
 python3 scripts/solidity_import_differential.py --mutations \
   --mutant import-legacy-root-checked --mutant import-legacy-helper-checked \
+  --mutant import-legacy-asm-clean-param \
   --output .lake/legacy-mutants
 ```
 

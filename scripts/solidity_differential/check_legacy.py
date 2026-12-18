@@ -15,10 +15,11 @@ import sys
 from . import legacy_sequence
 from .cases import keccak
 from .check_legacy_storage_structs import run as check_storage_structs
-from .engine import ROOT, HarnessError, campaign, execute, parse_evm, prepare, write_json
+from .engine import (ROOT, SOLC, HarnessError, campaign, command, execute, parse_evm,
+                     prepare, run_bounded, solc_compile, source_compiler, write_json)
 
 FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "abi-v1", "abi-v2", "abi-v2-directive",
-            "abi-v1-inherits-v2", "abi-v2-inherits-v1")
+            "abi-v1-inherits-v2", "abi-v2-inherits-v1", "asm-scalars", "asm-words")
 
 
 def rejection_controls(output):
@@ -462,7 +463,159 @@ def check_modifiers(rows, calls):
         raise HarnessError(f"modifiers campaign did not preserve unused packed high bits: {slot2_val}")
 
 
-def run(output, count=32, fixtures=FIXTURES):
+def legacy_using(opt_runs=None, survey=False):
+    opt = "none" if opt_runs is None else f"some {opt_runs}"
+    extra = ", collectUnsupported := true" if survey else ""
+    return f'using {{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := {opt}, bytecodeHash := "ipfs"{extra} }}'
+
+
+def check_assembly_context(output, config_path):
+    """Compare 0.7.6 inline-assembly context, constant scoping/aliases, and optimizerRuns."""
+    _, ref_solc = source_compiler(json.loads(config_path.read_text()))
+    enc = lambda *ws: ("ok", "0x" + "".join(f"{w:064x}" for w in ws))
+
+    def run_abc(tag, src_dir, entry, contract, roots, calls, pins, opt_runs=None, slots=(), etch=None, sources=None):
+        (directory := output / tag).joinpath("out").mkdir(parents=True)
+        (driver := directory / "Driver.lean").write_text(
+            'import Compiler.SolidityImport.Import\nimport Compiler.SolidityImport.SequenceRunner\n'
+            'import Compiler.SolidityImport.Differential\nimport Compiler.CompilationModel\n'
+            'import Compiler.Codegen\nimport Compiler.Yul.PrettyPrint\nopen Compiler.CompilationModel\n'
+            f'solidity_import asm from "{src_dir}" entry "{entry}"\n  {legacy_using(opt_runs)}\n  contract {contract}\n'
+            + ''.join(f'  function {imp}\n' for _, _, imp in roots)
+            + 'def main (args : List String) : IO UInt32 := match args with\n  | ["compile", s, o] => do\n'
+            + '    let xs ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile s)) >>= fun j => j.getArr?.bind fun a => a.toList.mapM (·.getNat?))\n'
+            + '    let c ← IO.ofExcept (compile asm.model xs .osaka); IO.FS.writeFile o (Compiler.Yul.render (Compiler.emitYulSpilled c)); pure 0\n'
+            + '  | _ => SolidityImport.SequenceRunner.run asm.model SolidityImport.Differential.oracle args\n')
+        write_json(directory / "sel.json", [int.from_bytes(keccak(s.encode())[:4], "big") for _, s, _ in roots])
+        command(["lake", "env", "lean", "--run", driver, "compile", directory / "sel.json", directory / "model.yul"], timeout=300, log=directory / "compile.log")
+        src_out = solc_compile({"language": "Solidity", "sources": sources or {entry: {"content": (src_dir / entry).read_text()}},
+            "settings": {"evmVersion": "istanbul", "optimizer": {"enabled": opt_runs is not None, "runs": opt_runs or 200},
+                "metadata": {"bytecodeHash": "ipfs"}, "outputSelection": {"*": {"*": ["evm.bytecode.object"]}}}}, src_dir, directory / "source", solc=ref_solc)
+        (directory / "source.bin").write_bytes(bytes.fromhex(src_out["contracts"][entry][contract]["evm"]["bytecode"]["object"]))
+        cmp_out = solc_compile({"language": "Yul", "sources": {"M.yul": {"content": (directory / "model.yul").read_text()}},
+            "settings": {"evmVersion": "osaka", "optimizer": {"enabled": True, "runs": 200}, "outputSelection": {"*": {"*": ["evm.bytecode.object"]}}}}, src_dir, directory / "compiled", solc=SOLC)
+        (directory / "compiled.bin").write_bytes(bytes.fromhex(list(cmp_out["contracts"]["M.yul"].values())[0]["evm"]["bytecode"]["object"]))
+        txs = [{"id": cid, "function": fn, "selector": str(int.from_bytes(keccak(sig.encode())[:4], "big")), "sender": "1", "target": str(0x2222),
+                "value": "0", "timestamp": "1", "blockNumber": "2", "observe": [], "args": list(map(str, args))} for cid, fn, sig, args in calls]
+        write_json(directory / "seq.json", {"account": str(0x2222), "accountCode": [[str(etch[0]), "0x" + etch[1]]] if etch else [],
+            "storage": [[str(k), str(v)] for k, v in slots], "transactions": txs})
+        command(["lake", "env", "lean", "--run", driver, directory / "seq.json", directory / "model.json"], timeout=300, log=directory / "model.log")
+        model = {r["id"]: (r["status"], r["data"]) for r in json.loads((directory / "model.json").read_text())}
+        (directory / "test").mkdir()
+        inv = [f'go(s,c,"{i}",hex"{(keccak(g.encode())[:4]+b"".join(a.to_bytes(32,"big") for a in xs)).hex()}");' for i, _, g, xs in calls]
+        stores = "".join(f'vm.store(a,bytes32(uint256({k})),bytes32(uint256({v})));' for k, v in slots)
+        etch_stmt = f'vm.etch(address({etch[0]}),hex"{etch[1]}");' if etch else ""
+        (directory / "test/Ctx.t.sol").write_text(
+            '// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\ninterface Vm{function readFileBinary(string calldata)external view returns(bytes memory);'
+            'function writeLine(string calldata,string calldata)external;function writeFile(string calldata,string calldata)external;'
+            'function chainId(uint256)external;function etch(address,bytes calldata)external;function store(address,bytes32,bytes32)external;'
+            'function toString(bytes calldata)external pure returns(string memory);}\ncontract Ctx{Vm constant vm=Vm(address(uint160(uint256(keccak256("hevm cheat code")))));'
+            f'function dep(string memory p)internal returns(address a){{bytes memory b=vm.readFileBinary(p);assembly{{a:=create(0,add(b,32),mload(b))}}require(a!=address(0)&&a.code.length!=0,"deploy");{stores}}}'
+            'function go(address s,address c,string memory i,bytes memory d)internal{(bool os,bytes memory rs)=s.staticcall(d);(bool oc,bytes memory rc)=c.staticcall(d);'
+            'vm.writeLine("out/s.txt",string.concat(i,os?" ok ":" revert ",vm.toString(rs)));vm.writeLine("out/c.txt",string.concat(i,oc?" ok ":" revert ",vm.toString(rc)));}'
+            f'function test_ctx()public{{vm.chainId(31337);{etch_stmt}vm.writeFile("out/s.txt","");vm.writeFile("out/c.txt","");address s=dep("source.bin");address c=dep("compiled.bin");' + "".join(inv) + '}}\n')
+        (directory / "foundry.toml").write_text(f'[profile.default]\nsrc="empty"\ntest="test"\nsolc={json.dumps(str(SOLC))}\nevm_version="osaka"\nfs_permissions=[{{access="read-write",path="./"}}]\n')
+        command(["forge", "test", "--root", directory, "--match-contract", "Ctx"], cwd=directory, timeout=300, log=directory / "forge.log")
+        src = {l.split()[0]: tuple(l.split()[1:]) for l in (directory / "out/s.txt").read_text().splitlines()}
+        cmp = {l.split()[0]: tuple(l.split()[1:]) for l in (directory / "out/c.txt").read_text().splitlines()}
+        for cid, *_ in calls:
+            if not (src[cid] == model[cid] == cmp[cid]) or (cid in pins and src[cid] != pins[cid]):
+                raise HarnessError(f"{tag} mismatch on {cid}: {src[cid]} vs {model[cid]} vs {cmp[cid]}")
+
+    fixture_dir = ROOT / "Contracts/SolidityImportSmoke"
+    slot_a, val_a, val_b, caddr, code_hex = 0x11223344556677889900aabbccddeeff0011223344556677889900aabbccdde0, (1 << 255) + 0xdeadbeef, (1 << 200) + 0x1234, 0xbeef, "6001600055"
+    d1, d2, kb = (1 << 200) + 7, (1 << 160) + 9, (1 << 248) + 2
+    base_roots = [("chainIdRead", "chainIdRead()", "chainIdRead()"), ("codeCheck", "codeCheck(address)", "codeCheck(address)"), ("readSlotWord", "readSlotWord()", "readSlotWord()"),
+                  ("readSlotAddress", "readSlotAddress()", "readSlotAddress()"), ("readStateSlot", "readStateSlot()", "readStateSlot()"),
+                  ("payableAndRaw", "payableAndRaw(address,address)", "payableAndRaw(«address payable», address)"), ("controlFlow", "controlFlow(uint256,uint256)", "controlFlow(uint256,uint256)"),
+                  ("shadowParam", "shadowParam(uint256)", "shadowParam(uint256)"), ("shadowLocal", "shadowLocal(uint256)", "shadowLocal(uint256)")]
+    keccak_roots = [("wordArithmetic", "wordArithmetic(uint256,uint256,uint256)", "wordArithmetic(uint256,uint256,uint256)"), ("keccakLengths", "keccakLengths(uint256,uint256)", "keccakLengths(uint256,uint256)")]
+    base_calls = [("chain", "chainIdRead", "chainIdRead()", []), ("eoa", "codeCheck", "codeCheck(address)", [0x101]), ("code", "codeCheck", "codeCheck(address)", [caddr]),
+                  ("code-dirty", "codeCheck", "codeCheck(address)", [(1 << 160) + caddr]), ("slot-a", "readSlotWord", "readSlotWord()", []), ("slot-b", "readSlotAddress", "readSlotAddress()", []),
+                  ("state", "readStateSlot", "readStateSlot()", []), ("pay-raw", "payableAndRaw", "payableAndRaw(address,address)", [d1, d2]), ("cf-0", "controlFlow", "controlFlow(uint256,uint256)", [0, 5]),
+                  ("cf-1", "controlFlow", "controlFlow(uint256,uint256)", [1, 0]), ("cf-2", "controlFlow", "controlFlow(uint256,uint256)", [2, 0]),
+                  ("cf-3", "controlFlow", "controlFlow(uint256,uint256)", [(1 << 256) - 1, 7]), ("sh-param", "shadowParam", "shadowParam(uint256)", [5]), ("sh-local", "shadowLocal", "shadowLocal(uint256)", [9])]
+    keccak_calls = [("wa-zero", "wordArithmetic", "wordArithmetic(uint256,uint256,uint256)", [7, 0, 0]), ("wa-wide", "wordArithmetic", "wordArithmetic(uint256,uint256,uint256)", [1 << 200, 1 << 100, 97]),
+                    ("kc", "keccakLengths", "keccakLengths(uint256,uint256)", [1, kb])]
+    kc_in = (1).to_bytes(32, "big") + kb.to_bytes(32, "big")
+    pins = {"chain": enc(31337), "eoa": enc(0, 0), "code": enc(1, 5), "code-dirty": enc(1, 5), "slot-a": enc(val_a), "slot-b": enc(0x1234), "state": enc(0xcafe),
+            "pay-raw": enc(7, 9, d1), "sh-param": enc(5, 11), "sh-local": enc(9, 11), "kc": enc(int.from_bytes(keccak(kc_in), "big"), int.from_bytes(keccak(kc_in[:33]), "big"))}
+    slots = ((0, 0xcafe), (7, val_b), (slot_a, val_a))
+    run_abc("asm-context", fixture_dir, "LegacyInlineAssembly.sol", "LegacyInlineAssembly", base_roots + keccak_roots, base_calls + keccak_calls, pins, None, slots, (caddr, code_hex))
+    run_abc("asm-context-opt200", fixture_dir, "LegacyInlineAssembly.sol", "LegacyInlineAssembly", base_roots, base_calls, pins, 200, slots, (caddr, code_hex))
+    (alias_src := output / "asm-alias-src").mkdir()
+    consts_sol = "// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\nuint256 constant FC = 11; uint256 constant FD = 22; uint256 constant FE = 33;\n"
+    alias_sol = ('// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\nimport {FC as FD, FD as FC, FE as ALIAS_E} from "./Consts.sol";\n'
+                 'contract Alias { function swapped() external pure returns (uint256 a, uint256 b) { assembly { a := FC b := FD } }\n'
+                 '  function aliased(uint256 FE) external pure returns (uint256 a, uint256 b) { assembly { a := FE b := ALIAS_E } } }\n')
+    (alias_src / "Consts.sol").write_text(consts_sol); (alias_src / "Alias.sol").write_text(alias_sol)
+    run_abc("asm-alias", alias_src, "Alias.sol", "Alias", [("swapped", "swapped()", "swapped()"), ("aliased", "aliased(uint256)", "aliased(uint256)")],
+            [("swap", "swapped", "swapped()", []), ("alias", "aliased", "aliased(uint256)", [5])], {"swap": enc(22, 11), "alias": enc(5, 33)},
+            sources={"Consts.sol": {"content": consts_sol}, "Alias.sol": {"content": alias_sol}})
+
+
+def check_assembly_v2(output, config_path):
+    """ABI coder v2 rejects dirty scalar words read by 0.7.6 inline assembly."""
+    (source := (directory := output / "asm-v2") / "fixture").mkdir(parents=True)
+    (source / "LegacyInlineAssembly.sol").write_text((ROOT / "Contracts/SolidityImportSmoke/LegacyInlineAssembly.sol").read_text())
+    (source / "V2.sol").write_text('// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\npragma experimental ABIEncoderV2;\nimport "./LegacyInlineAssembly.sol";\ncontract V2 is LegacyInlineAssembly {}\n')
+    cfg = {**json.loads(config_path.read_text()), "project": str(source), "entry": "V2.sol", "contract": "V2"}; cfg.pop("corpus")
+    write_json(directory / "config.json", cfg); prepare(directory / "config.json", directory)
+    sel, rows = keccak(b"scalarReads(uint8,bool,address)")[:4], [("clean", [1, 1, 7], "ok"), ("dirty-u8", [256, 0, 0], "revert"), ("dirty-bool", [0, 2, 0], "revert"), ("dirty-addr", [0, 0, 1 << 160], "revert")]
+    cases = [{"id": n, "args": list(map(str, ws)), "timestamp": "0", "storage": [], "observe": [], "storageCount": 0, "observeCount": 0,
+              "sourceCalldata": "0x" + (sel + (p := b"".join(w.to_bytes(32, "big") for w in ws))).hex(), "compiledCalldata": "0x12345678" + p.hex()} for n, ws, _ in rows]
+    manifest = json.loads((directory / "manifest.json").read_text())
+    manifest["casesSha256"] = hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest(); write_json(directory / "manifest.json", manifest)
+    res = execute(directory, cases)
+    if res["divergences"] or [(r["id"], r["status"]) for r in parse_evm(directory / "out/source.txt", cases)] != [(n, s) for n, _, s in rows]:
+        raise HarnessError(f"asm-v2 mismatch: {res['divergences']}")
+
+
+def check_assembly_rejections(output):
+    """Reject non-Istanbul/shadowed Yul, invalid assembly constants, and unmodeled shapes."""
+    (src_dir := (directory := output / "asm-rejections") / "src").mkdir(parents=True)
+    for name, body, sig, needle, opt_runs in (
+        ("yul-fn-tload", "function f(uint256 x) external pure returns (uint256 r) { assembly { function tload(z) -> y { y := add(z, 1) } r := tload(x) } }", "f(uint256)", "does not support YulFunctionDefinition", None),
+        ("yul-fn-clz", "function f(uint256 x) external pure returns (uint256 r) { assembly { function clz(z) -> y { y := z } r := clz(x) } }", "f(uint256)", "does not support YulFunctionDefinition", None),
+        ("yul-difficulty", "function f() external view returns (uint256 r) { assembly { r := difficulty() } }", "f()", "does not support Yul builtin difficulty", None),
+        ("yul-mstore8", "function badMstore8(uint256 a) external pure returns (uint256 r) { assembly { mstore8(a, 1) r := 1 } }", "badMstore8(uint256)", "does not support Yul builtin mstore8", None),
+        ("opt-keccak256", "function kc(uint256 a, uint256 b) external pure returns (uint256 x, uint256 y) { assembly { let p := mload(0x40) mstore(p, a) mstore(add(p, 0x20), b) x := keccak256(p, 0x40) y := keccak256(p, 0x21) } }", "kc(uint256,uint256)", "Solidity 0.7.6 optimized inline assembly does not support keccak256", 200),
+        ("const-div", "uint256 private constant C = 10 / 2; function f() external pure returns (uint256 r) { assembly { r := C } }", "f()", "legacy exceptional halt is not modeled", None),
+        ("const-alias", "uint256 private constant A = 10 / 2; uint256 private constant C = A; function f() external pure returns (uint256 r) { assembly { r := C } }", "f()", "legacy exceptional halt is not modeled", None),
+        ("const-int", "int256 private constant C = -1; function f() external pure returns (uint256 r) { assembly { r := C } }", "f()", "does not support type int256", None),
+        ("const-b4", "bytes4 private constant C = 0x12345678; function f() external pure returns (uint256 r) { assembly { r := C } }", "f()", "does not support type bytes4", None),
+        ("extcodesize-self", "function f() external view returns (uint256 r) { assembly { r := extcodesize(address()) } }", "f()", "executing contract is unsupported", None),
+        ("mload-unwritten", "function f() external pure returns (uint256 r) { assembly { r := mload(0) } }", "f()", "must read a scratch word", None),
+        ("mstore-oob", "function f() external pure returns (uint256 r) { assembly { mstore(0x100, 1) r := 1 } }", "f()", "fixed address below 0x80", None),
+        ("narrow-addr-local", "function f(uint256 x) external pure returns (uint256 r) { address a; assembly { a := x } r = 1; }", "f(uint256)", "Yul assignment to narrow local", None),
+        ("stateful-sstore", "function f() external { assembly { sstore(0, 1) } }", "f()", "does not support Yul builtin sstore", None),
+        ("nonpayable-asm", "function f(uint256 x) external returns (uint256 r) { assembly { r := x } }", "f(uint256)", "inline assembly requires a read-only function", None),
+        ("modifier-asm-nonpayable", "modifier m() { uint256 id; assembly { id := chainid() } require(id > 0); _; } function f() external m {}", "f()", "inline assembly requires a read-only function", None),
+        ("modifier-asm-view", "modifier m() { uint256 id; assembly { id := chainid() } require(id > 0); _; } function f() external view m returns (uint256) { return 1; }", "f()", "inline assembly requires a read-only function", None),
+        ("yul-selfbalance", "function f() external view returns (uint256 r) { assembly { r := selfbalance() } }", "f()", "does not support Yul builtin selfbalance", None),
+        ("yul-staticcall", "function f(address t) external view returns (uint256 r) { assembly { r := staticcall(gas(), t, 0, 0, 0, 0) } }", "f(address)", "does not support Yul builtin staticcall", None),
+        ("enum-asm", "enum E { A } function f(E e) external pure returns (uint256 r) { assembly { r := e } }", "f(E)", "does not support type enum", None),
+    ):
+        (src_dir / f"{name}.sol").write_text(f"// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\ncontract C {{ {body} }}\n")
+        (driver := directory / f"{name}.lean").write_text(
+            f'import Compiler.SolidityImport.Import\nsolidity_import r from "{src_dir}" entry "{name}.sol"\n'
+            f'  {legacy_using(opt_runs)}\n  contract C\n  function {sig}\n')
+        proc = run_bounded(["lake", "env", "lean", str(driver)], cwd=ROOT, timeout=180)
+        if proc.returncode == 0 or "[solidity-import:unsupported]" not in (log := proc.stdout + proc.stderr) or needle not in log:
+            raise HarnessError(f"asm rejection {name} failed: {log}")
+    before, _ = (ROOT / "Contracts/SolidityImportSmoke/LegacyInlineAssembly.sol").read_text().split("10 / 2")
+    line, col = before.count("\n") + 1, len(before.rsplit("\n", 1)[-1]) + 1
+    (survey := directory / "Survey.lean").write_text(
+        'import Compiler.SolidityImport.Import\nsolidity_import s from "Contracts/SolidityImportSmoke" '
+        f'entry "LegacyInlineAssembly.sol"\n  {legacy_using(survey=True)}\n'
+        '  contract LegacyInlineAssembly\n  function readBadDiv()\n  function chainIdRead()\n'
+        '#guard s.report.functions.map (fun f => (f.function, f.denoteCovered, f.unsupported.map '
+        f'(fun u => (u.file, u.line, u.column, u.kind)))) == [("readBadDiv", false, '
+        f'[("LegacyInlineAssembly.sol", {line}, {col}, "BinaryOperation")]), ("chainIdRead", true, [])]\n')
+    command(["lake", "env", "lean", str(survey)], cwd=ROOT, timeout=180, log=directory / "survey.log")
+
+
+def run(output, count=32, fixtures=FIXTURES, controls=True):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     fixture = ROOT / "Contracts/SolidityImportSmoke"
@@ -471,7 +624,7 @@ def run(output, count=32, fixtures=FIXTURES):
         directory = output / name
         result = campaign(fixture / f"differential-legacy-{name}.json", directory, count, 7600)
         reports.append({"fixture": name, **result})
-        if name.startswith("abi-") and not result["divergences"]:
+        if (name.startswith("abi-") or name == "asm-scalars") and not result["divergences"]:
             cases = json.loads((directory / "model-cases.json").read_text())
             template = cases[0]
             for index, word in ((0, 256), (0, 2**256-1), (1, 2), (1, 2**256-1),
@@ -498,6 +651,8 @@ def run(output, count=32, fixtures=FIXTURES):
             reports[-1] = {"fixture": name, **result}
         write_json(output / "results.json", reports)
         print(name, result["cases"], "cases", len(result["divergences"]), "divergences", flush=True)
+    if not controls:
+        return reports
     rejection_controls(output)
     check_survey(output)
     reports.append(legacy_sequence.check(output, "self-address", "LegacySelfAddress.sol",
@@ -537,6 +692,9 @@ def run(output, count=32, fixtures=FIXTURES):
         (("overrideMod()", "virtual modifiers are outside this slice"),))
     write_json(output / "results.json", reports)
     check_storage_structs(output)
+    check_assembly_context(output, fixture / "differential-legacy-asm-scalars.json")
+    check_assembly_v2(output, fixture / "differential-legacy-asm-scalars.json")
+    check_assembly_rejections(output)
     return reports
 
 
@@ -546,11 +704,13 @@ def main():
     parser.add_argument("--cases", type=int, default=32)
     parser.add_argument("--fixture", choices=FIXTURES, action="append",
                         help="select a fixture for focused iteration; default is all")
+    parser.add_argument("--fixtures-only", action="store_true",
+                        help="skip standalone rejection and auxiliary checks")
     args = parser.parse_args()
     if args.cases < 0:
         parser.error("--cases must be nonnegative")
     try:
-        reports = run(args.output, args.cases, args.fixture or FIXTURES)
+        reports = run(args.output, args.cases, args.fixture or FIXTURES, not args.fixtures_only)
     except (HarnessError, subprocess.TimeoutExpired, ValueError, KeyError, OSError) as error:
         print(f"HARNESS ERROR: {error}", file=sys.stderr)
         return 2

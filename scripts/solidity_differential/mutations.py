@@ -1,5 +1,6 @@
 """Compile actual importer/Denote mutants in isolated source/cache snapshots."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from .engine import ROOT, WORKSPACE, MUTANT_BUILD_TIMEOUT, HarnessError, command
 MUTANTS = {
     "import-legacy-root-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := legacy, unchecked := false'),
     "import-legacy-helper-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := false, unchecked := legacy'),
+    "import-legacy-asm-clean-param": ("Compiler/SolidityImport/Import.lean", 'let word := if strictAbi then rawWord else\n              cleanScalarWord (paramTypeToSolidityString ty) rawWord', 'let word := rawWord'),
     "import-require-condition": ("Compiler/SolidityImport/Import.lean", 'return condition.pre.push (.require condition.expr value)', 'return condition.pre.push (.require (.literal 1) value)'),
     "denote-require-selector": ("Verity/Core/Model/Denote.lean", '[0x08, 0xc3, 0x79, 0xa0]', '[0x08, 0xc3, 0x79, 0xa1]'),
     "import-custom-require-condition": ("Compiler/SolidityImport/Import.lean", '(.requireError condition.expr name values)', '(.requireError (.literal 1) name values)'),
@@ -138,18 +140,25 @@ def mutation_campaign(output, selected=None):
                 config = "differential-legacy-helper.json"
             if "custom-require" in name:
                 config = "differential-require-custom.json"
-            argv = [sys.executable, str(directory / "scripts/solidity_import_differential.py"),
-                    "--config", str(directory / "Contracts/SolidityImportSmoke" / config),
-                    "--output", str(directory / ".lake/campaign"), "--cases", "8"]
+            argv = ([sys.executable, "-m", "solidity_differential.check_legacy",
+                     "--fixture", "asm-scalars", "--fixtures-only", "--cases", "4",
+                     "--output", str(directory / ".lake/campaign")]
+                    if name == "import-legacy-asm-clean-param" else
+                    [sys.executable, str(directory / "scripts/solidity_import_differential.py"),
+                     "--config", str(directory / "Contracts/SolidityImportSmoke" / config),
+                     "--output", str(directory / ".lake/campaign"), "--cases", "8"])
+            env = {**os.environ, "PYTHONPATH": str(directory / "scripts")}
+            def load_report(path):
+                data = json.loads(path.read_text()) if path.exists() else {}
+                return data[0] if isinstance(data, list) and data else data
             # A pre-existing fixture divergence is not evidence that a mutation was
             # detected. Run the identical inputs in the private snapshot first.
             baseline_argv = [str(directory / ".lake/baseline") if arg == str(directory / ".lake/campaign")
                              else arg for arg in argv]
-            baseline = subprocess.run(baseline_argv, cwd=directory, text=True,
+            baseline = subprocess.run(baseline_argv, cwd=directory, env=env, text=True,
                                       capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
             (directory / "baseline.log").write_text(baseline.stdout + baseline.stderr)
-            baseline_file = directory / ".lake/baseline/results.json"
-            baseline_report = json.loads(baseline_file.read_text()) if baseline_file.exists() else {}
+            baseline_report = load_report(directory / ".lake/baseline/results.json")
             if (baseline.returncode != 0 or baseline_report.get("divergences") != [] or
                     baseline_report.get("cases", 0) <= 0):
                 raise HarnessError(
@@ -158,10 +167,9 @@ def mutation_campaign(output, selected=None):
                     + (baseline.stdout + baseline.stderr)[-4000:])
             source.write_text(text.replace(before, after))
             try:
-                result = subprocess.run(argv, cwd=directory, text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+                result = subprocess.run(argv, cwd=directory, env=env, text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
                 (directory / "mutation.log").write_text(result.stdout + result.stderr)
-                report_file = directory / ".lake/campaign/results.json"
-                report = json.loads(report_file.read_text()) if report_file.exists() else {}
+                report = load_report(directory / ".lake/campaign/results.json")
                 if result.returncode == 1 and report.get("divergences"):
                     status = "detected"
                 elif result.returncode == 0:
