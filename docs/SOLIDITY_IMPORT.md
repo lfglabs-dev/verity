@@ -230,7 +230,9 @@ Istanbul, optimizer disabled (`runs: 200` retained in standard JSON), and
 own exact settings; this profile does not assert deployed-bytecode identity.
 
 The initial slice admits unsigned scalar arithmetic (including narrow-width
-wrapping), boolean/address/bytes32 values, unsigned/address conversions, scalar
+wrapping), boolean/address/bytes32 values, unsigned/address conversions
+(including the contract-to-address conversion `address(this)`; non-`this` contract
+conversions and `.balance` reads remain rejected), scalar
 state and mapping reads, conditionals, local assignments, and the admitted internal helper
 forms. Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
@@ -272,6 +274,10 @@ manifest identifies both compilers. Gas, historical-fork equivalence, and
 source/deployed-bytecode equivalence are not established. Dirty scalar calldata
 is exercised for both ABI coders. Each mutation requires an agreeing positive
 control and a concrete semantic divergence; build failures/timeouts are errors.
+Sequence fixtures run as transactions against the source, Denote and compiled
+routes deployed at one address, comparing status, return or revert data, logs
+and every touched storage slot; each negative control compiles a one-site source
+mutation that must diverge.
 
 ## Proving properties of an imported function
 
