@@ -54,6 +54,8 @@ VERITY_PACKAGE_SCOPES: dict[str, str] = {
     "verity": ROOT_SCOPE_PREFIX,
     "verity-core": CORE_SCOPE_PREFIX,
 }
+# Reservoir lookups for pinned dependencies: the pinned revision only.
+RESERVOIR_MAX_REVS = 1
 DEFAULT_LAKE_CONFIG = Path(__file__).resolve().parent.parent / "lake-cache.toml"
 
 
@@ -452,11 +454,13 @@ def fetch_workspace_cache(
 
     # 1. Reservoir mappings for Reservoir-scoped dependencies (best-effort). Skipped for
     #    dependency graphs without any Reservoir package (e.g. `verity-core`), where it
-    #    would only issue pointless requests.
+    #    would only issue pointless requests. Dependencies are pinned, so only the pinned
+    #    revision is looked up: Lake's default 100-revision backtracking per package cost
+    #    ~880 requests / 375 s on a cold Verity checkout (Boat bx_wgwenqzv).
     if has_reservoir_dependencies(manifest_path):
         reservoir_env = {k: v for k, v in base_env.items() if k != "LAKE_CONFIG"}
         subprocess.run(
-            ["lake", "cache", "get", *mode_args],
+            ["lake", "cache", "get", f"--max-revs={RESERVOIR_MAX_REVS}", *mode_args],
             cwd=repo_root,
             env=reservoir_env,
             check=False,

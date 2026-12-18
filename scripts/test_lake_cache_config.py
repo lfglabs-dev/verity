@@ -402,7 +402,7 @@ class LakeCacheConfigTests(unittest.TestCase):
             calls = run(
                 [_git_pkg("verity"), _git_pkg("batteries", scope="leanprover-community")], "client"
             )
-            self.assertEqual(calls[0], (["cache", "get", "--mappings-only"], None))
+            self.assertEqual(calls[0], (["cache", "get", "--max-revs=1", "--mappings-only"], None))
             self.assertEqual(
                 calls[1][0],
                 ["cache", "get", "--scope=lfglabs-dev/verity/v4.36.0", "--package=verity", "--mappings-only"],
