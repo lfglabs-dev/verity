@@ -1776,6 +1776,10 @@ MUTANTS.update({
                                                     'unless off ≤ yulScratchBaseMaxBytes do'),
     'import-yul-scratch-calldatacopy-bound-guard': ('                unless off ≤ yulScratchBaseMaxBytes do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"',
                                                     '                unless true do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"'),
+    # Legacy 0.7.6 type(T).min/max admits unsigned elementary types only.
+    'import-legacy-type-bound-unsigned-guard': (
+        '              isUnsignedTypeArg base &&\n',
+        '              true &&\n'),
 })
 MUTANTS.update({
     # A non-payable fallback reached by a raw payload keeps solc's value guard: the mutant hands
@@ -2805,6 +2809,16 @@ contract C {
   return result;
  }
  function checked(uint256 x) external pure returns (uint256) { return h(x); }
+}
+''')
+    elif name == 'import-legacy-type-bound-unsigned-guard':
+        diagnostic = 'Solidity 0.7.6 scalar slice admits only type(uintN).min and type(uintN).max'
+        using_clause = ('{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", '
+                        'viaIR := false, optimizerRuns := none, bytecodeHash := "ipfs" }')
+        signature = 'checked()'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.7.6;
+contract C {
+ function checked() external pure returns (bool) { return type(int8).max > 0; }
 }
 ''')
     elif name == 'import-solc-viair-guard':
@@ -4101,6 +4115,7 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
                                   else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-struct-')
                                   else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-asm-')
+                                  else 'Compiler/SolidityImport/Legacy.lean' if name == 'import-legacy-type-bound-unsigned-guard'
                                   else 'Compiler/SolidityImport/Import.lean')
 
 def preflight_mutation_anchors(directory, selected=None):
@@ -4233,7 +4248,8 @@ def mutation_campaign(output, selected=None):
                                   'import-yul-scratch-calldatacopy-bound-guard',
                                   'import-interval-search-unguarded-guard',
                                   'import-interval-search-unchecked-mid-guard',
-                                  'import-interval-search-low-mid-guard'}
+                                  'import-interval-search-low-mid-guard',
+                                  'import-legacy-type-bound-unsigned-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

@@ -19,8 +19,9 @@ from .engine import (BUILD_LOCK, ROOT, SOLC, WORKSPACE, HarnessError, campaign, 
                      execute, parse_evm, prepare, run_bounded, solc_compile, source_compiler,
                      write_json)
 
-FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "abi-v1", "abi-v2", "abi-v2-directive",
-            "abi-v1-inherits-v2", "abi-v2-inherits-v1", "asm-scalars", "asm-words")
+FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "type-bounds", "abi-v1", "abi-v2",
+            "abi-v2-directive", "abi-v1-inherits-v2", "abi-v2-inherits-v1", "asm-scalars",
+            "asm-words")
 
 
 def rejection_controls(output):
@@ -780,6 +781,129 @@ def check_bytes_memory(output, run_rejections=True):
     return rep
 
 
+def check_type_bounds(output):
+    """Check 0.7.6 unsigned type(uintN).min/max A/B/C execution and rejected meta-types."""
+    directory = output / "type-bounds-extra"
+    directory.mkdir()
+    fixture = ROOT / "Contracts/SolidityImportSmoke"
+    base = json.loads((fixture / "differential-legacy-type-bounds.json").read_text())
+    m256, m160 = (1 << 256) - 1, (1 << 160) - 1
+    def run_zero(name, contract, fn, expected, project=fixture, entry="LegacyTypeBounds.sol"):
+        sub = directory / name
+        sub.mkdir(exist_ok=True)
+        cfg = {k: v for k, v in base.items() if k != "corpus"}
+        cfg.update(project=str(project), entry=entry, contract=contract, function=fn,
+                   param_types=[], variables={"d": 8}, arguments={})
+        write_json(sub / "config.json", cfg)
+        res = campaign(sub / "config.json", sub, 1, 7600)
+        model, = json.loads((sub / "model-results.json").read_text())
+        if res["divergences"] or res["successes"] != 1 or model["words"] != expected:
+            raise HarnessError(f"{contract}.{fn}: wrong type-bound result {model['words']}")
+
+    for contract, fn, expected in (
+        ("LegacyTypeBounds", "uintAliasBounds", ["0", str(m256)]),
+        *[( "LegacyTypeBounds", f"maxWidths{k}",
+            [str((1 << b) - 1) for b in range(8 + 64 * (k - 1), 64 * k + 1, 8)])
+          for k in range(1, 5)],
+        ("LegacyTypeBounds", "allMins", ["0"]),
+        ("LegacyTypeBounds", "wrappingAndBitwise",
+         ["0", "0", "256", "255", "0", str(m256), "255", str(1 << 255)]),
+        ("LegacyTypeBounds", "constantsAndParens",
+         [str(m256), str(m256 - 1), "0", str(m256), str(m256), "0"]),
+        ("LegacyTypeBounds", "modAndPublic", ["0", str(m160)]),
+        ("LegacyTypeBoundsImmutable", "readImmutables", [str(m256), "0"]),
+    ):
+        run_zero(fn, contract, fn, expected)
+
+    # Parametric helper, mapping lookup at type(uint256).max, and payable(type(uint160).max).
+    sub = directory / "helpersAndPayable"
+    sub.mkdir()
+    cfg = {k: v for k, v in base.items() if k != "corpus"}
+    cfg.update(project=str(fixture), function="helpersAndPayable",
+               param_types=["uint256"], variables={"x": 256}, arguments={"x": "x"})
+    write_json(sub / "config.json", cfg)
+    prepare(sub / "config.json", sub)
+    slot = int.from_bytes(keccak(m256.to_bytes(32, "big") + bytes(32)), "big")
+    sel = keccak(b"helpersAndPayable(uint256)")[:4]
+    cases = [{"id": f"x-{x}", "args": [str(x)], "timestamp": "0", "storage": [[str(slot), "55"]],
+              "observe": [], "storageCount": 1, "observeCount": 0,
+              "sourceCalldata": "0x" + (sel + x.to_bytes(32, "big")).hex(),
+              "compiledCalldata": "0x12345678" + x.to_bytes(32, "big").hex()}
+             for x in (0, 1, 7, m256)]
+    manifest = json.loads((sub / "manifest.json").read_text())
+    manifest["casesSha256"] = hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest()
+    write_json(sub / "manifest.json", manifest)
+    res = execute(sub, cases)
+    models = json.loads((sub / "model-results.json").read_text())
+    want = [[str(m256), "255", str((55 + x) % (1 << 256)), str(m160)] for x in (0, 1, 7, m256)]
+    if res["divergences"] or [row["words"] for row in models] != want:
+        raise HarnessError("helpersAndPayable: unexpected type-bound result")
+
+    v2_src = directory / "v2-src"
+    v2_src.mkdir()
+    (v2_src / "V2.sol").write_text(
+        "// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\npragma experimental ABIEncoderV2;\n"
+        "contract V2 { function f() external pure returns (uint256, uint8, uint8, address payable) {\n"
+        "  return (type(uint256).max, type(uint8).min, type(uint8).max + 1, payable(type(uint160).max));\n} }\n")
+    run_zero("v2", "V2", "f", [str(m256), "0", "0", str(m160)], v2_src, "V2.sol")
+
+    source = (fixture / "LegacyTypeBounds.sol").read_text()
+    only = ("admits only type(uintN).min and type(uintN).max",)
+    builtin = ("builtin call is outside the scalar slice",)
+    halt = ("legacy exceptional halt is not modeled",)
+    hdr = ('import Compiler.SolidityImport.Import\n'
+           'solidity_import r from "Contracts/SolidityImportSmoke" entry "LegacyTypeBounds.sol"\n'
+           '  using { solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, '
+           'optimizerRuns := none, bytecodeHash := "ipfs"%s }\n')
+    strict = (
+        ("LegacyTypeBoundsRejected", "typeInt8MaxCmp()", only, None),
+        ("LegacyTypeBoundsRejected", "typeInt8MinCmp()", only, None),
+        ("LegacyTypeBoundsRejected", "typeInt256MaxCmp()", only, None),
+        ("LegacyTypeBoundsRejected", "typeInterfaceIdCmp()", only, None),
+        ("LegacyTypeBoundsRejected", "typeCreationCodeLen()", only, None),
+        ("LegacyTypeBoundsRejected", "typeRuntimeCodeLen()", only, None),
+        ("LegacyTypeBoundsRejected", "typeParenArg()", only, None),
+        ("LegacyTypeBoundsRejected", "typeStandalone()", builtin, None),
+        ("LegacyTypeBoundsRejected", "typeParenCallee()", ("max is only supported on type(T)",), None),
+        ("LegacyTypeBoundsRejected", "typeDivision()", halt, None),
+        ("LegacyTypeBoundsRejected", "addrBalance(address)", ("does not admit account balance reads",), None),
+        ("LegacyTypeBoundsRejected", "gasLeft()", builtin, None),
+        ("LegacyTypeBoundsRejected", "payableFn()", ("does not admit payable functions",), None),
+        ("LegacyTypeBoundsRejected", "msgValue()", ("does not admit payable functions",), None),
+        ("LegacyTypeBoundsRejected", "blockHash(uint256)", builtin, None),
+        ("LegacyTypeBounds", "badConstDiv()", halt, "constant BAD_DIV ="),
+        ("LegacyTypeBounds", "badLibConstDiv()", halt, "constant LIB_BAD_DIV ="),
+        ("LegacyTypeBounds", "badConstSigned()", ("Solidity 0.7.6",), None),
+        ("LegacyTypeBoundsBadImmutable", "readBad()", halt, "immutable IMM_BAD ="),
+        ("LegacyTypeBoundsRejected", "modSignedBound()", only, "modifier mSignedBound()"),
+        ("LegacyTypeBoundsRejected", "modArgSignedBound()", only, "function modArgSignedBound()"),
+    )
+    for contract, sig, reasons, marker in strict:
+        path = directory / f"reject-{sig.split('(')[0]}.lean"
+        path.write_text(f"{hdr % ''}  contract {contract}\n  function {sig}\n")
+        proc = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, text=True,
+                              capture_output=True, timeout=180)
+        log = proc.stdout + proc.stderr
+        if proc.returncode == 0 or "[solidity-import:unsupported]" not in log or \
+                "LegacyTypeBounds.sol:" not in log or not any(r in log for r in reasons):
+            raise HarnessError(f"missing legacy type-bound rejection for {sig}: {log}")
+        if marker and f"LegacyTypeBounds.sol:{source[:source.index(marker)].count(chr(10)) + 1}:" not in log:
+            raise HarnessError(f"{sig}: wrong rejection line: {log}")
+    survey_roots = ("typeInt8Min()", "typeInt8Max()", "typeInt256Max()", "typeInt8Cast()",
+                    "typeCreationCode()", "typeRuntimeCode()", "typeContractName()",
+                    "blockCoinbase()", "blockDifficulty()", "blockGaslimit()")
+    survey = directory / "RejectedSurvey.lean"
+    survey.write_text(f"{hdr % ', collectUnsupported := true'}  contract LegacyTypeBoundsRejected\n"
+                      + "".join(f"  function {sig}\n" for sig in survey_roots)
+                      + f"#guard r.report.functions.length == {len(survey_roots)} && "
+                        "r.report.functions.all (fun f => !f.denoteCovered && !f.unsupported.isEmpty)\n")
+    proc = subprocess.run(["lake", "env", "lean", str(survey)], cwd=ROOT, text=True,
+                          capture_output=True, timeout=180)
+    if proc.returncode:
+        raise HarnessError(f"type-bounds rejected survey failed: {proc.stdout}{proc.stderr}")
+    print(f"type-bounds-extra {len(strict)} strict + {len(survey_roots)} survey rejections, 0 divergences", flush=True)
+
+
 def run(output, count=32, fixtures=FIXTURES, controls=True):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -861,6 +985,7 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
     check_assembly_context(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_v2(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_rejections(output)
+    check_type_bounds(output)
     return reports
 
 
