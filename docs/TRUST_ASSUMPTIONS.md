@@ -2478,6 +2478,30 @@ length are observable to imported code. Agreement with solc (via-IR and legacy) 
 is differential evidence (`LowLevelStaticcallSequence` against calldata-folding and
 storage-writing responders, an account without code and an EOA), not a proof.
 
+### Imported bounded dynamic/unaligned Yul `mload` over `bytes`/`string memory`
+
+In addition to `mload(buf)` and the existing constant word-aligned / bounded tail-subtraction
+forms in `yulByteBufferLoad?`, `solidity_import` admits `mload(add(buf, ...))` (with arbitrary
+`add` nesting and operand order, including commuted `add(off, buf)`) on an unshadowed modelled
+`bytes memory` or `string memory` buffer (`yulDynamicByteBufferLoad?`) whenever the whole-root
+exact-`Nat` forward verifier (`unprovedByteLoadSites` in `YulBufferMcopy`) proves over
+`abiGuards ++ body` that `buf.size < 2^128`, `32 ≤ rawOff`, and `rawOff + readEnd ≤ buf.size + 32`
+(where `rawOff` is the exact `Nat` sum of the flattened literal `< 2^64` and scalar offset terms,
+ruling out 256-bit wraparound, header reads below `0x20`, and out-of-bounds reads), and that `buf`
+does not alias a `ShortStrings` 32-byte allocation (`shortStringPtrVars`). For an unmasked `mload`,
+`readEnd = 32`; for a literal-indexed `byte(k, mload(...))` (`k < 32`) or `shr(s, mload(...))`
+(`s < 256`), `readEnd` narrows to `k + 1` or `ceil((256 - s) / 8)` because only bytes
+`[0, readEnd)` of the loaded word are observable (`yulNarrowedByteBufferLoad?`; memory-expansion
+gas of the trailing unused bytes is outside the model, as for all other `mload`s). Low-level
+`staticcall` return data, `0x60`-default or struct `bytes` buffers (`checkYulByteWordLoads`),
+linked-library `bytes` returns (`checkLinkedReturnByteWordLoads`), cursor bindings, unproved or
+wrapping offsets, and offsets below `0x20` fail closed with located diagnostics. Root
+`bytes`/`string memory` decoding (`AbiLowering.bytesMemoryHead`) also emits `solc`'s trailing
+32-byte zero store at `data + length` so dirty calldata padding bytes match `solc` (matching
+`AbiLowering.memoryBytesAt`). Agreement with `solc` 0.8.34 (via-IR and legacy) and Denote is
+differential evidence (`check_yul_byte_buffer_load`, `YulByteBufferLoad`, and the
+`import-yul-byte-load-*` / `import-bytes-memory-head-tail-zero` mutants), not a proof.
+
 ### Imported typed external calls without return values
 
 `solidity_import` admits `I(a).f(args...)` as a whole expression statement when `f` is
