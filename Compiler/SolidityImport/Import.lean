@@ -21650,6 +21650,10 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let location := optStr p "storageLocation" |>.getD "default"
         unless pty == "bytes" && (location == "memory" || (location == "calldata" && argTy == "bytes calldata")) do
           failAt p "byte buffer argument requires a bytes memory parameter"
+        if (← get).legacyWrapping && linkedCall then
+          failAt at_ "Solidity 0.7.6 linked library calls with bytes memory are outside this slice"
+        if (← get).legacyWrapping && argTy != "bytes memory" then
+          failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
         -- A computed calldata value over a signed-tail pointer: solc converts it
         -- here, after every argument (`EncodedBytes.conversionCheck`); bound to a
         -- calldata parameter, the helper's later conversions would lose the check.
@@ -21703,6 +21707,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | .stringBuffer buffer =>
         let location := optStr p "storageLocation" |>.getD "default"
         if pty == "bytes" && location == "memory" && argTy.startsWith "literal_string " then
+          if (← get).legacyWrapping then
+            failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
           let retained ← if linkedCall then do
             if buffer.shortStringAlloc then
               failAt argNode "ShortStrings assembly-allocated buffer passed to or returned from a linked library call is outside this slice"
@@ -21743,6 +21749,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let expectedTy := if descriptor.isString then "string" else "bytes"
         unless pty == expectedTy do
           failAt p s!"calldata {expectedTy} argument requires a {expectedTy} parameter"
+        if (← get).legacyWrapping && (linkedCall || !descriptor.inMemory || descriptor.isString) then
+          failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
         if location == "calldata" && !descriptor.inMemory then
           if (bodyAssignedIds body).contains pid then
             failAt p "reassigned calldata parameter is outside this slice"
@@ -37467,11 +37475,23 @@ def importSlice
                       (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord))
                       [] [.revertEmpty])
         if let some cb := env.calldataBytes.find? p.id then
+          if legacy && (strictAbi || !cb.inMemory || cb.isString) then
+            let msg :=
+              if strictAbi && cb.inMemory && !cb.isString then
+                "Solidity 0.7.6 bytes memory requires ABI coder v1; " ++
+                  "ABI coder v2 allocation may execute INVALID"
+              else
+                s!"Solidity 0.7.6 scalar slice does not support type {if cb.isString then "string" else "bytes"}"
+            (failAt fn msg).run' { env with stack := [rootId] }
           let some i := modelParamNames.findIdx? (· == p.name)
             | throwError "missing calldata bytes model parameter {p.name}"
           let headOffset := 4 + (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0
           let checks :=
-            if cb.inMemory then
+            if legacy then
+              AbiLowering.legacyBytesMemoryHead cb.memoryPointer cb.offsetBinding cb.headerBinding
+                cb.lengthBinding cb.dataBinding cb.nextFreeBinding cb.copyIndexBinding
+                rootHeadWords headOffset
+            else if cb.inMemory then
               AbiLowering.bytesMemoryHead cb.memoryPointer cb.offsetBinding cb.headerBinding cb.lengthBinding cb.dataBinding cb.nextFreeBinding cb.copyIndexBinding rootHeadWords headOffset
             else
               AbiLowering.bytesCalldataHead cb.offsetBinding cb.headerBinding cb.lengthBinding cb.dataBinding rootHeadWords headOffset
@@ -37683,7 +37703,9 @@ def importSlice
           reentrancyAdversarial := postCallState,
           localObligations := (if abiGuards.isEmpty && !env.rootMsgDataReturn && (collectUnguardedUnsafeBoundaryMechanicsFromStmts body.toList).isEmpty then [] else [{
             name := if env.explicitAbi then "solidity_explicit_abi" else "solidity_scalar_abi_entry"
-            obligation := if legacyScalarPrelude then
+            obligation := if legacy && !strictAbi && !env.calldataBytes.isEmpty then
+              "ABI coder v1 requires a complete calldata head, cleans scalar inputs, and decodes bytes memory inputs with inclusive 2^32 offset/length bounds, word-rounded allocation, and zeroed trailing padding before execution. The solc-to-model boundary is checked differentially, not proved."
+            else if legacyScalarPrelude then
               "ABI coder v1 requires a complete calldata head and cleans scalar inputs before execution."
             else "Raw source scalar and memory-struct words are validated before source execution; calldata-struct fields are validated at their reads. Failed guards use an explicit zero-byte revert independently of the current EIP-211 returndata buffer. The solc-to-model boundary is checked differentially, not proved."
             proofStatus := .unchecked }]) ++
