@@ -130,9 +130,16 @@ MUTANTS.update({
 
 # An address immutable assigned from a constructor argument read as the contract's own
 # address: the rule this slice replaces.
-MUTANTS.update({'import-immutable-self-address': (
-    '      | _ => Expr.immutable name\n',
-    '      | _ => Expr.contractAddress\n')})
+MUTANTS.update({
+    'import-immutable-self-address': (
+        '      | _ => Expr.immutable name\n',
+        '      | _ => Expr.contractAddress\n'),
+    # Reading a constructor-assigned `address(this)` immutable as `Expr.contractAddress` agrees on
+    # direct calls and diverges behind a `DELEGATECALL` proxy (killed by proxy A/B/C).
+    'import-immutable-self-address-shortcut': (
+        'then ImmutableBinding.installed .contractAddress else .argument',
+        'then ImmutableBinding.read .contractAddress else .argument'),
+})
 # Scalar immutables: an installed inline initializer must be evaluated at deployment, a
 # constructor argument must be the immutable's own value, and a literal initializer read.
 MUTANTS.update({
@@ -1735,6 +1742,18 @@ def run(directory, output, name):
         if not report_path.exists():
             raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
         return result.returncode, json.loads(report_path.read_text())
+    if name == 'import-immutable-self-address-shortcut':
+        argv = [sys.executable, '-m', 'solidity_differential.check_immutable_self_address_proxy',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
                 '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
@@ -2132,7 +2151,7 @@ def run(directory, output, name):
         argv[argv.index('--transactions') + 1] = '16'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '3', '--immutable-sender', 'GUARD=1', '--immutable-sender', 'PAYEE=2',
-                     '--change-prefix', '0', '1', '2', '15', '16'])
+                     '--immutable', 'SELF=self', '--change-prefix', '0', '1', '2', '15', '16'])
     if fixture == 'ImmutableScalarSequence':
         # Constructor arguments in the model's immutable order (DECIMALS <= 18, so the
         # conditional write keeps it), then the two values inline initializers install.

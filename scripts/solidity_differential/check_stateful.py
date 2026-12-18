@@ -1030,8 +1030,9 @@ def main():
                         help='like --immutable-sender, for immutables of any type: SPEC '
                              'sender:INDEX or word:N appends the next constructor argument '
                              '(after any --immutable-sender ones) and gives the model that '
-                             'value; deployer or chainid only gives the model the deployment '
-                             'sender or chain id, the value an inline initializer installs, and '
+                             'value; deployer, chainid or self only gives the model the deployment '
+                             'sender, chain id or contract address, the value an installed '
+                             'immutable takes, and '
                              'model:N gives the model N and appends it to the compiled '
                              "constructor's arguments only, for an immutable the source writes "
                              "without a constructor argument (`X++`, a state variable initializer)")
@@ -1294,6 +1295,7 @@ def main():
             immutables.append((name, int(senders[int(index)], 16)))
         constructor_words = ''.join(format(value, '064x') for _, value in immutables)
         model_only_words = []
+        self_immutables = []
         for spec in args.immutable:
             name, _, value = spec.partition('=')
             kind, _, operand = value.partition(':')
@@ -1306,6 +1308,9 @@ def main():
                 continue
             elif value == 'chainid' and name:
                 immutables.append((name, int(node.rpc('eth_chainId'), 16)))
+                continue
+            elif value == 'self' and name:
+                self_immutables.append(name)
                 continue
             elif kind == 'model' and name and operand.isdigit() and int(operand) < 2 ** 256:
                 immutables.append((name, int(operand)))
@@ -1362,6 +1367,7 @@ def main():
         if deployed['receipt']['status'] != '0x1':
             raise HarnessError('source fixture deployment failed')
         account = deployed['receipt']['contractAddress']
+        immutables.extend((name, int(account, 16)) for name in self_immutables)
         initial_storage = []
         if args.dirty_mappings:
             def mapping_slot(base, key):
