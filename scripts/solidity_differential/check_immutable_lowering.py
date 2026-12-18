@@ -1,10 +1,12 @@
 """Lowering checks for immutables.
 
-Each case is imported on its own and the model is printed. An address immutable that the
-chain's constructors assign exactly once, at the top level of a constructor body, to
-`address(this)` must read as `Expr.contractAddress`. An immutable any constructor writes must
-read as `Expr.immutable NAME`, be declared in `model.immutables`, and be installed by the
-synthesized constructor from an argument of its type, in declaration order. One never written
+Each case is imported on its own and the model is printed. An address immutable whose only write
+in the deployment code is a top-level `NAME = address(this)` in a constructor body that always
+runs must read as `Expr.immutable NAME`, be declared in `model.immutables`, and be installed by
+the synthesized constructor from `Expr.contractAddress` (never read as `Expr.contractAddress`).
+Any other immutable written in deployment code must read as `Expr.immutable NAME`, be declared in
+`model.immutables`, and be installed by the synthesized constructor from an argument of its type,
+in declaration order. One never written
 whose inline initializer reads the deployment environment must be installed from that
 initializer; one never written whose value the source fixes (no initializer, or a literal
 one) must read as that value, and the check compares the literal. Writes count wherever
@@ -21,6 +23,13 @@ import subprocess
 import tempfile
 
 HEADER = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.34;\n\n'
+PROFILE = 'using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }'
+HEADER_076 = '// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\n\n'
+PROFILE_076 = (
+    'using { solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", '
+    'viaIR := false, optimizerRuns := none, bytecodeHash := "ipfs" }'
+)
+ADDR_MASK = (1 << 160) - 1
 
 # name, source, roots, expected
 # expected: ('model', argument immutables in declaration order, immutables not read as
@@ -37,7 +46,37 @@ CASES = [
      'contract C {\n    address private immutable SELF;\n'
      '    constructor(uint256 x) { require(x != 0, "zero"); SELF = address(this); }\n'
      '    function f() external view returns (bool) { return address(this) == SELF; }\n}\n',
-     ['f()'], ('model', [], ['SELF'])),
+     ['f()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
+    ('self-inherited-base',
+     'abstract contract Base {\n    address internal immutable SELF;\n'
+     '    constructor() { SELF = address(this); }\n}\n'
+     'contract C is Base {\n    function f() external view returns (address) { return SELF; }\n}\n',
+     ['f()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
+    ('self-public-getter',
+     'contract C {\n    address public immutable SELF;\n'
+     '    constructor() { SELF = address(this); }\n}\n',
+     ['SELF()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
+    ('self-inline-then-ctor',
+     'contract C {\n    address private immutable SELF = address(1);\n'
+     '    constructor() { SELF = address(this); }\n'
+     '    function f() external view returns (address) { return SELF; }\n}\n',
+     ['f()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
+    ('self-inline-payable',
+     'contract C {\n    address payable private immutable SELF = payable(address(this));\n'
+     '    function f() external view returns (address) { return SELF; }\n}\n',
+     ['f()'], ('model', [], [],
+               [('SELF', f'Expr.bitAnd (Expr.contractAddress) (Expr.literal {ADDR_MASK})')])),
+    ('self-ctor-payable',
+     'contract C {\n    address payable private immutable SELF;\n'
+     '    constructor() { SELF = payable(address(this)); }\n'
+     '    function f() external view returns (address) { return SELF; }\n}\n',
+     ['f()'], ('model', ['SELF'], [], [], ['address'])),
+    ('self-top-level-076',
+     'contract C {\n    address private immutable SELF;\n'
+     '    constructor() { SELF = address(this); }\n'
+     '    function f() external view returns (address) { return SELF; }\n}\n',
+     ['f()'], ('model', [], [], [('SELF', 'Expr.contractAddress')]),
+     (HEADER_076, PROFILE_076)),
     ('self-conditional',
      'contract C {\n    address private immutable SELF;\n'
      '    constructor(bool flag_, address other_) {\n'
@@ -86,7 +125,7 @@ CASES = [
      '        SECOND = second_;\n        SELF = address(this);\n    }\n'
      '    function f() external view returns (bool) {\n'
      '        return msg.sender == FIRST || msg.sender == SECOND || address(this) == SELF;\n    }\n}\n',
-     ['f()'], ('model', ['FIRST', 'SECOND'], ['SELF'])),
+     ['f()'], ('model', ['FIRST', 'SECOND'], [], [('SELF', 'Expr.contractAddress')])),
     ('custom-error-guard',
      'contract C {\n    address private immutable GUARD;\n    uint256 private value;\n'
      '    error NotGuard(address caller);\n'
@@ -238,7 +277,8 @@ def expected_lines(unknown, selves, installed=(), types=None, fixed=()):
     return lines
 
 
-def driver(directory, roots, unknown, selves, installed=(), types=None, fixed=()):
+def driver(directory, roots, unknown, selves, installed=(), types=None, fixed=(),
+           profile=PROFILE):
     names = json.dumps(unknown + [name for name, _ in installed] + selves + [n for n, _ in fixed])
     fixed_values = '\n'.join(
         f'  IO.println s!"fixed-value {name} {value} '
@@ -250,7 +290,7 @@ def driver(directory, roots, unknown, selves, installed=(), types=None, fixed=()
     return f'''import Compiler.SolidityImport.Import
 open Compiler.CompilationModel
 solidity_import tested from "{directory}" entry "Fixture.sol"
-  using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
+  {profile}
   contract C
 {functions}
 #eval show IO Unit from do
@@ -259,7 +299,7 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
   let mut i := 0
   for imm in m.immutables do
     if ({installed_names} : List String).contains imm.name then
-      IO.println s!"installed {{imm.name}} {{(repr imm.init).pretty}}"
+      IO.println s!"installed {{imm.name}} {{(repr imm.init).pretty 1000000}}"
       continue
     unless (repr imm.init).pretty == (repr (Expr.constructorArg i)).pretty do
       throw (IO.userError s!"immutable {{imm.name}} is not installed from argument {{i}}")
@@ -296,19 +336,21 @@ def main():
               Path(tempfile.mkdtemp(prefix='immutable-lowering-', dir=root / '.lake')))
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    for name, body, roots, expected in CASES:
+    for entry in CASES:
+        name, body, roots, expected = entry[:4]
+        header, profile = entry[4] if len(entry) > 4 else (HEADER, PROFILE)
         if args.only and args.only != name:
             continue
         directory = output / name
         directory.mkdir()
-        text = HEADER + body
+        text = header + body
         (directory / 'Fixture.sol').write_text(text)
         unknown, selves = (expected[1], expected[2]) if expected[0] == 'model' else ([], [])
         installed = expected[3] if expected[0] == 'model' and len(expected) > 3 else []
         types = expected[4] if expected[0] == 'model' and len(expected) > 4 else None
         fixed = expected[5] if expected[0] == 'model' and len(expected) > 5 else []
         (directory / 'Check.lean').write_text(
-            driver(directory, roots, unknown, selves, installed, types, fixed))
+            driver(directory, roots, unknown, selves, installed, types, fixed, profile))
         result = subprocess.run(['lake', 'env', 'lean', str(directory / 'Check.lean')],
                                 cwd=root, text=True, capture_output=True, timeout=600)
         log = result.stdout + result.stderr
