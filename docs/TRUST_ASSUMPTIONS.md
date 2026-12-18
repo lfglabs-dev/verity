@@ -2624,8 +2624,12 @@ Trust boundary changes:
     return `.error` (failing closed as `.revert`, never silently returning `success = false`).
     When no fallback/receive exists, `< 4`-byte payloads, unknown selectors, and ABI decode
     failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
-- `payable` callers containing a self-delegatecall are rejected at import: a `payable` batch
-  loop reuses `msg.value` across every sub-call, which the lowering does not model.
+- `payable` callers containing a self-delegatecall are admitted when every interaction is a
+  closed transport (`onlyClosedSelfDelegateStateWindows` / closed self-delegate state window):
+  Denote preserves the inherited caller, `msg.value`, storage, balance and logs across the
+  delegatecall and credits the frame's value once, so a `value == 0` argument to the self-call
+  does not establish zero `msg.value`. A payable self-delegate body with an unclosed
+  arbitrary-target `delegatecall` still rejects.
 - Solidity-level external targets (`target.delegatecall(...)`, a `delegatecall` on anything other than `address(this)`) and call options (`{gas: ...}`) reject.
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
   a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
@@ -2635,10 +2639,12 @@ Trust boundary changes:
   or after the self-delegatecall, and no non-closed interactions) is admitted under
   `onlySelfDelegatePostCheckWindows` (checked by the importer, not proved). Such functions
   carry `reentrancyAdversarial` (never `reentrancyTrusted`), `allowPostInteractionWrites`, and
-  the unchecked obligation `solidity_post_call_state_access`. An arbitrary-target
-  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it is admitted only
-  in terminal forwarding shapes through inline assembly, never with post-call state checks), and
-  persistent `SSTORE` writes or logs after a self-delegatecall stay rejected.
+  the unchecked obligation `solidity_post_call_state_access`. Persistent `SSTORE` writes, logs,
+  later closed calls and rollback after a self-delegatecall are admitted under
+  `onlyClosedSelfDelegateStateWindows` when every external interaction is a closed transport,
+  carrying `solidity_closed_self_delegate_state_access`. An arbitrary-target
+  `YulMemoryDelegateCall` is left unerased and excluded (it is admitted only in terminal
+  forwarding shapes through inline assembly, never with post-call state checks).
 - Parameterized `tload`/`tstore` wrappers (such as UDVT `TransientSlot` libraries used by
   `ReentrancyGuardTransient`) are admitted in closures with Solidity `transient` state
   variables only when the lowered slot expression resolves to a hashed constant base
@@ -2689,6 +2695,16 @@ coverage lemma in `Compiler/SolidityImport/Coverage.lean`:
   own calldata into memory (`execStmt_ecm_rawCalldataCopy_arm`). It is admitted only on a raw
   frame whose calldata is present and whose size matches, and a range past
   `yulMemoryCallRangeLimit` halts as above.
+- **`RawCalldataAppend.module metaCount`** — a closed whole-frame `calldatacopy(dst, 0, calldatasize())`
+  followed by `metaCount` consecutive word stores at `dst + calldatasize() + 32*k`, paired with
+  the existing terminal `YulMemoryDelegateCall` forwarding `calldatasize() + length` bytes
+  (`execStmt_ecm_rawCalldataAppend_arm`). It requires a raw frame whose physical size matches,
+  writes the metadata words into physical memory, halts with empty revert data when the complete
+  footprint exceeds `RawCalldataAppend.rangeLimit = 2^32`, and is an instrumentation error on a
+  missing or mismatched raw frame. The importer guards the forwarded suffix against
+  `32 * metaCount` initialized bytes before emitting the delegatecall. `WholeCalldataAppendChecks`
+  covers exact success/revert bytes, a 60-byte partial metadata word with nonzero trailing suffix,
+  changed destination offsets, stale lengths, malformed shapes and the raw-frame refusals.
 - **`PaddedCalldataInput.module`** — materializes one fixed ABI/memory layout for the padded
   calldata call: `[0..4)` selector, `[4..36)` `address()`, `[36..68)` `caller()`, `[68..100)`
   `callvalue()`, `[100..132)` offset `128`, `[132..164)` `n = calldatasize() - 64`,

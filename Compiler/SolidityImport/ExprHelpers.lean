@@ -4497,6 +4497,96 @@ def wholeCopyDelegate? (stmts : Array Json) : Option (Nat × Json) := do
     guard (yulLitNat? o == some 0 && isYulZeroArgCall l "returndatasize")
   return (dst, target)
 
+private def yulCdsOffset? (e : Json) : Option Nat :=
+  if isYulZeroArgCall e "calldatasize" then some 0
+  else match yulCallArgs? e "add" with
+    | some #[a, b] =>
+        if isYulZeroArgCall a "calldatasize" then yulLitNat? b
+        else if isYulZeroArgCall b "calldatasize" then yulLitNat? a
+        else none
+    | _ => none
+
+private def yulAddWithCds? (e : Json) : Option Json := do
+  let #[a, b] ← yulCallArgs? e "add" | none
+  if isYulZeroArgCall a "calldatasize" then return b
+  guard (isYulZeroArgCall b "calldatasize")
+  return a
+
+private def isSimpleYulScalar? (e : Json) : Bool :=
+  (yulIdentName? e).isSome || (yulLitNat? e).isSome
+
+private def metadataStoreValue? (st : Json) (dst k : Nat) : Option Json := do
+  let #[d, v] ← yulExprCallArgs? st "mstore" | none
+  guard (yulCdsOffset? d == some (dst + 32 * k))
+  guard (isSimpleYulScalar? v)
+  return v
+
+private def collectMetadataStores (rest : Array Json) (dst : Nat) (fuel i : Nat)
+    (acc : Array Json) : Nat × Array Json :=
+  match fuel with
+  | 0 => (i, acc)
+  | fuel' + 1 =>
+      if h : i < rest.size then
+        match metadataStoreValue? rest[i] dst acc.size with
+        | some v => collectMetadataStores rest dst fuel' (i + 1) (acc.push v)
+        | none => (i, acc)
+      else (i, acc)
+
+private def yulResultCall? (st : Json) : Option (String × Json) := do
+  if optStr st "nodeType" == some "YulAssignment" then
+    let #[v] ← (field? st "variableNames").bind (·.getArr?.toOption) | none
+    let name ← yulIdentName? v
+    let rhs ← field? st "value"
+    return (name, rhs)
+  guard (optStr st "nodeType" == some "YulVariableDeclaration")
+  let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
+  let name ← yulIdentName? v
+  let rhs ← field? st "value"
+  return (name, rhs)
+
+private def fullResultExit? (branch : Json) (name : String) : Option Unit := do
+  guard (optStr branch "nodeType" == some "YulSwitch" &&
+    (field? branch "expression").bind yulIdentName? == some name)
+  let #[zero, other] ← (field? branch "cases").bind (·.getArr?.toOption) | none
+  guard ((field? zero "value").bind yulLitNat? == some 0 && optStr other "value" == some "default")
+  let arm := fun c => ((field? c "body").bind (field? · "statements")).bind (·.getArr?.toOption)
+  let #[bad] ← arm zero | none
+  let #[good] ← arm other | none
+  let #[b, l] ← yulExprCallArgs? bad "revert" | none
+  let #[g, r] ← yulExprCallArgs? good "return" | none
+  guard (yulLitNat? b == some 0 && isYulZeroArgCall l "returndatasize" &&
+    yulLitNat? g == some 0 && isYulZeroArgCall r "returndatasize")
+
+/-- Match a whole assembly block that copies all calldata to a literal destination, appends
+consecutive 32-byte metadata stores at `destination + calldatasize() + 32*k`, then terminals a
+`delegatecall` of `calldatasize() + length` bytes over that footprint and forwards the child's
+exact returndata or revert. Returns `(prefixLength, dst, metadataValues, lengthNode,
+targetNode, resultVar)`; the statements before the copy lower normally. -/
+def metadataForwardBlock? (stmts : Array Json) :
+    Option (Nat × Nat × Array Json × Json × Json × String) := do
+  let mut found? : Option (Nat × Nat) := none
+  for i in [:stmts.size] do
+    if found?.isNone then
+      if let some dst := wholeCopyDestination? stmts[i]! then
+        found? := some (i, dst)
+  let (copyIdx, dst) ← found?
+  let rest := stmts.extract (copyIdx + 1) stmts.size
+  let (m, metas) := collectMetadataStores rest dst (rest.size + 1) 0 #[]
+  guard (m > 0)
+  let tail := rest.extract m rest.size
+  let #[delStmt, copyBack, exit] := tail | none
+  let (resultVar, call) ← yulResultCall? delStmt
+  let #[gasArg, target, off, size, outOff, outLen] ← yulCallArgs? call "delegatecall" | none
+  guard (isYulZeroArgCall gasArg "gas" && yulLitNat? off == some dst &&
+    yulLitNat? outOff == some 0 && yulLitNat? outLen == some 0)
+  guard (isSimpleYulScalar? target)
+  let lenNode ← yulAddWithCds? size
+  guard (isSimpleYulScalar? lenNode)
+  let #[d, s, n] ← yulExprCallArgs? copyBack "returndatacopy" | none
+  guard (yulLitNat? d == some 0 && yulLitNat? s == some 0 && isYulZeroArgCall n "returndatasize")
+  fullResultExit? exit resultVar
+  return (copyIdx, dst, metas, lenNode, target, resultVar)
+
 private def yulLetValue? (st : Json) : Option (String × Json) := do
   guard (optStr st "nodeType" == some "YulVariableDeclaration")
   let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none

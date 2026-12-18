@@ -539,8 +539,8 @@ MUTANTS.update({
 # observed ABI word is sign-extended.
 MUTANTS.update({
     'import-signed-event-type': (
-        "    let some modelType := paramType ty | failAt parameter s!\"unsupported event parameter type {ty}\"\n",
-        "    let some modelType := (paramType ty).map (fun t => match t with\n"
+        "    let some modelType := localParamType ty | failAt parameter s!\"unsupported event parameter type {ty}\"\n",
+        "    let some modelType := (localParamType ty).map (fun t => match t with\n"
         "      | .int256 | .intN _ => .uint256 | other => other) | failAt parameter s!\"unsupported event parameter type {ty}\"\n"),
     'observe-event-signed-narrow': (
         '      pure (if low < 2^(bits - 1) then low else low + (2^256 - 2^bits))',
@@ -1038,7 +1038,7 @@ MUTANTS.update({
     'import-governor-slice-proposer-delay-unaligned-tail-offset-guard': ('    let some k := Compiler.Hex.parseHexNat? raw <|> raw.toNat? | return none\n    unless 1 ≤ k && k ≤ 32 do return none', '    let some k := Compiler.Hex.parseHexNat? raw <|> raw.toNat? | return none\n    unless 1 ≤ k && k ≤ 64 do return none'),
     'import-access-manager-target-role-calldata-helper-slice-size-zero': ('      else if let some buf := (← get).byteBuffers.find? id.toNat then\n        if (← mType base) == "bytes calldata" then\n          pure (some (buf.pre, buf.pointer, buf.size, false, false))\n        else\n          pure none', '      else if let some buf := (← get).byteBuffers.find? id.toNat then\n        if (← mType base) == "bytes calldata" then\n          pure (some (buf.pre, buf.pointer, .literal 0, false, false))\n        else\n          pure none'),
     'import-access-manager-target-role-packed-bytes1-pad-shift': ('    let padded := if ty == "bytes4" || ty == "bytes1" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))', '    let padded := if ty == "bytes4" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))'),
-    'import-access-manager-target-role-mapping-bytes4-key-zero': ('      let convKey ← if baseTy.startsWith "mapping(bytes4 =>" then\n        convert "bytes4" (← mType indexExpression) rawKey indexExpression\n      else\n        pure rawKey', '      let convKey ← if baseTy.startsWith "mapping(bytes4 =>" then\n        pure { pre := rawKey.pre, expr := .literal 0 }\n      else\n        pure rawKey'),
+    'import-access-manager-target-role-mapping-bytes4-key-zero': ('      let convKey ← match mappingByteKey? with\n        | some keyTy => convert keyTy (← mType indexExpression) rawKey indexExpression\n        | none => pure rawKey', '      let convKey ← match mappingByteKey? with\n        | some _ => pure { pre := rawKey.pre, expr := .literal 0 }\n        | none => pure rawKey'),
     'import-access-manager-target-role-narrow-bytes-event-guard': ('          match modelType with\n          | .uintN _ | .bytesN _ => failAt argument "event direct parameter type differs from its declaration"', '          match modelType with\n          | .uintN _ => failAt argument "event direct parameter type differs from its declaration"'),
 })
 
@@ -1613,10 +1613,12 @@ MUTANTS.update({
         '        { name := (if functionName == "receive" then "fallback" else functionName),\n'
         '          params := modelParams.toList, returnType := none,\n'
         '          returns := returns.toList, isView, isPayable, body := body.toList,\n'),
-    # A payable self-delegatecall caller stays rejected.
+    # A payable self-delegatecall caller with an unclosed arbitrary-target delegatecall stays rejected.
     'import-payable-root-self-delegatecall-guard': (
         '      if optStr fn "stateMutability" == some "payable" &&\n'
-        '          body.toList.any stmtContainsClosedSelfDelegateCall then\n'
+        '          body.toList.any stmtContainsClosedSelfDelegateCall &&\n'
+        '          !(onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList ||\n'
+        '            onlyClosedSelfDelegateStateWindows body.toList) then\n'
         '        (failAt fn "payable self-delegatecall is outside this slice").run\' env\n',
         ''),
 })
@@ -3310,19 +3312,16 @@ contract C {
 ''')
     elif name == 'import-payable-root-self-delegatecall-guard':
         diagnostic = 'payable self-delegatecall is outside this slice'
-        signature = 'checked(bytes[])'
+        signature = 'checked(address,bytes)'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 contract C {
- function checked(bytes[] calldata data) external payable returns (uint256 executed) {
-  for (uint256 i = 0; i < data.length; i++) {
-   (bool success, bytes memory result) = address(this).delegatecall(data[i]);
-   if (!success) {
-    assembly {
-     revert(add(result, 0x20), mload(result))
-    }
-   }
-   executed += 1;
+ function checked(address target, bytes calldata data) external payable returns (uint256 result) {
+  (bool ok, ) = address(this).delegatecall(data);
+  require(ok);
+  assembly {
+   result := delegatecall(gas(), target, 0, 0, 0, 0)
   }
+  if (result == 0) revert();
  }
 }
 ''')
