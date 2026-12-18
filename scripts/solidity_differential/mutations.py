@@ -12,6 +12,10 @@ MUTANTS = {
     "import-legacy-root-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := legacy, unchecked := false'),
     "import-legacy-helper-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := false, unchecked := legacy'),
     "import-legacy-asm-clean-param": ("Compiler/SolidityImport/Import.lean", 'let word := if strictAbi then rawWord else\n              cleanScalarWord (paramTypeToSolidityString ty) rawWord', 'let word := rawWord'),
+    "import-legacy-bytes-v1-decoder": ("Compiler/SolidityImport/Import.lean", 'AbiLowering.legacyBytesMemoryHead cb.memoryPointer', 'AbiLowering.bytesMemoryHead cb.memoryPointer'),
+    "import-legacy-bytes-offset-bound": ("Compiler/SolidityImport/AbiLowering.lean", 'guard (.le (.localVar offsetBinding) (.literal (2^32)))', 'guard (.le (.localVar offsetBinding) (.literal (2^256 - 1)))'),
+    "import-legacy-bytes-tail-bound": ("Compiler/SolidityImport/AbiLowering.lean", 'guard (.le (.add (.localVar dataBinding) length) .calldatasize)', 'guard (.le (.add (.localVar dataBinding) length) (.add .calldatasize (.literal 1)))'),
+    "import-legacy-bytes-padding": ("Compiler/SolidityImport/AbiLowering.lean", '  , .mstore (.add data length) (.literal 0) ]', '  ]'),
     "import-require-condition": ("Compiler/SolidityImport/Import.lean", 'return condition.pre.push (.require condition.expr value)', 'return condition.pre.push (.require (.literal 1) value)'),
     "denote-require-selector": ("Verity/Core/Model/Denote.lean", '[0x08, 0xc3, 0x79, 0xa0]', '[0x08, 0xc3, 0x79, 0xa1]'),
     "import-custom-require-condition": ("Compiler/SolidityImport/Import.lean", '(.requireError condition.expr name values)', '(.requireError (.literal 1) name values)'),
@@ -144,6 +148,10 @@ def mutation_campaign(output, selected=None):
                      "--fixture", "asm-scalars", "--fixtures-only", "--cases", "4",
                      "--output", str(directory / ".lake/campaign")]
                     if name == "import-legacy-asm-clean-param" else
+                    [sys.executable, "-m", "solidity_differential.check_legacy",
+                     "--bytes-only", "--skip-rejections",
+                     "--output", str(directory / ".lake/campaign")]
+                    if name.startswith("import-legacy-bytes-") else
                     [sys.executable, str(directory / "scripts/solidity_import_differential.py"),
                      "--config", str(directory / "Contracts/SolidityImportSmoke" / config),
                      "--output", str(directory / ".lake/campaign"), "--cases", "8"])
