@@ -646,7 +646,17 @@ def install_steps(s: Scaffold) -> list[list[str]]:
         script = f".lake/packages/{s.package_name}/scripts/setup_solc_import.py"
         steps.append([sys.executable or "python3", script, "--version", s.solc or DEFAULT_SOLC,
                       "--output", f".lake/solidity-import/solc-{s.solc or DEFAULT_SOLC}"])
+    # Register Verity's prebuilt `.olean` mappings (R2, published by `lake-r2-cache.yml`)
+    # for the pinned revision. Best-effort: exits 0 and lets Lake build when nothing is
+    # published; `LAKE_CONFIG=./lake-cache.toml lake build` downloads artifacts on demand.
+    fetch = f".lake/packages/{s.package_name}/scripts/lake_cache_evmyul_mappings.py"
+    steps.append([sys.executable or "python3", fetch, "--fetch", "--mappings-only"])
     return steps
+
+
+def is_cache_fetch(cmd: list[str]) -> bool:
+    """The R2 mapping fetch is an optimisation: its failure never aborts `verity init`."""
+    return any(part.endswith("lake_cache_evmyul_mappings.py") for part in cmd)
 
 
 def next_steps(s: Scaffold, installed: bool) -> str:
@@ -752,7 +762,10 @@ def run(argv: list[str] | None = None, *, fetch: Fetch = http_fetch, ls_remote: 
             for cmd in install_steps(s):
                 print(f"+ (cd {project_dir} && {' '.join(cmd)})")
                 code = run_cmd(cmd, project_dir)
-                if code != 0:
+                if code != 0 and is_cache_fetch(cmd):
+                    print(f"warning: `{' '.join(cmd)}` failed with exit status {code}; no prebuilt .oleans "
+                          "registered, `lake build` will compile Verity locally", file=sys.stderr)
+                elif code != 0:
                     raise InitError(f"`{' '.join(cmd)}` failed with exit status {code}")
             installed = True
     print(next_steps(s, installed))
