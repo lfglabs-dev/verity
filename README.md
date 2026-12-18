@@ -101,6 +101,23 @@ commits. With `--mappings-only`, keep
 `LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` set during `lake build` so Lake
 can download artifacts on demand.
 
+### `verity init`: scaffold a project in an existing repository
+
+From the root of your repository (Foundry or not), with [elan](https://github.com/leanprover/elan) installed:
+
+```sh
+# Write Verity contracts directly (no importer, no solc):
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode native
+# Import Solidity (default when foundry.toml exists); --sol picks your contract:
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode import --sol src/Token.sol
+```
+
+It creates `verity/` (`--dir` to change it) with `lean-toolchain`, `lakefile.toml`, `lake-cache.toml`, a starter `.lean` file and `.gitignore`, then runs `lake update`. Existing files are never overwritten without `--force`; `--dry-run` prints the plan, `--no-install` only writes files.
+
+- Verity is pinned to `--rev`, by default the latest snapshot release (`latest.json`). Without a published release it pins the current `main` commit and says so.
+- `--mode import` requires the Mathlib-free `packages/verity-core` (`--full` for the root package), writes a `solidity_import` of `--sol` (or of a sample `Counter.sol`) with a `solidity_profile` read from `foundry.toml` (solc version, EVM version, via-IR, optimizer, metadata hash), and installs that checksum-pinned `solc` into `verity/.lake/solidity-import/`.
+- `--mode native` writes a small `verity_contract`. It requires the root `verity` package, because the code `verity_contract` generates uses `Contracts.Common` (EvmYul/Mathlib). It runs `lake exe cache get` for Mathlib and never installs `solc`.
+
 ## Where things are
 
 | Path | Contents |
