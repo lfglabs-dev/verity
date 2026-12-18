@@ -112,6 +112,9 @@ def latest_run_by_sha(runs: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any
 def required_jobs_status(jobs: Iterable[dict[str, Any]]) -> tuple[bool, dict[str, str]]:
     """Whether every required job (`checks`, `ci-gate`) completed with success.
 
+    The `build` conclusion is reported too (not required here): the selection
+    rule in `select_verified_commit` uses it.
+
     ``skipped`` does not count: both jobs run on every push to `main`. When a
     job name appears more than once (reruns), the highest job id wins.
     """
@@ -235,6 +238,22 @@ def select_verified_commit(
         considered.extend(cache[s] for s in shas[i + 1 : j + 1] if s in cache)
         i = j + 1
     return None, considered
+
+
+def first_parent_chain(commits: list[dict[str, Any]], limit: int) -> list[str]:
+    """First-parent history (newest first) of the first listed commit.
+
+    GitHub's commit listing includes commits merged in from PR branches, which
+    never had a `main` push run; only `main`'s own first-parent commits count.
+    """
+    by_sha = {c["sha"]: c for c in commits if isinstance(c.get("sha"), str)}
+    chain: list[str] = []
+    sha = commits[0]["sha"] if commits else None
+    while sha in by_sha and len(chain) < limit:
+        chain.append(sha)
+        parents = by_sha[sha].get("parents") or []
+        sha = parents[0].get("sha") if parents else None
+    return chain
 
 
 def snapshot_tags_by_sha(tag_targets: dict[str, str]) -> dict[str, list[str]]:
@@ -366,8 +385,10 @@ class GitHub:
     # -- queries ----------------------------------------------------------
 
     def branch_commits(self, branch: str, limit: int) -> list[str]:
-        commits = self.paginate("commits", {"sha": branch}, None, limit)
-        return [c["sha"] for c in commits]
+        # Fetch extra history: merged PR-branch commits are interleaved in the
+        # listing but dropped by the first-parent walk.
+        commits = self.paginate("commits", {"sha": branch}, None, limit * 4)
+        return first_parent_chain(commits, limit)
 
     def resolve_commit(self, ref: str) -> str | None:
         data = self.get_optional(f"commits/{urllib.parse.quote(ref, safe='')}")
@@ -713,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     plan = sub.add_parser("plan", help="choose the commit and tag to release")
     plan.add_argument("--repo", required=True, help="owner/name")
     plan.add_argument("--branch", default=DEFAULT_BRANCH)
-    plan.add_argument("--sha", default="", help="explicit commit (must be verified and on --branch)")
+    plan.add_argument("--sha", default="", help="explicit commit (must be verified, on --branch and within its newest --max-commits first-parent commits)")
     plan.add_argument("--tag", default="", help="explicit tag (vYYYY.MM.DD[.N])")
     plan.add_argument("--date", default="", help="UTC date for the tag (default: today)")
     plan.add_argument("--max-commits", type=int, default=DEFAULT_MAX_COMMITS)
