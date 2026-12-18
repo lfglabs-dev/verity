@@ -15,8 +15,9 @@ import sys
 from . import legacy_sequence
 from .cases import keccak
 from .check_legacy_storage_structs import run as check_storage_structs
-from .engine import (ROOT, SOLC, HarnessError, campaign, command, execute, parse_evm,
-                     prepare, run_bounded, solc_compile, source_compiler, write_json)
+from .engine import (BUILD_LOCK, ROOT, SOLC, WORKSPACE, HarnessError, campaign, command,
+                     execute, parse_evm, prepare, run_bounded, solc_compile, source_compiler,
+                     write_json)
 
 FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "abi-v1", "abi-v2", "abi-v2-directive",
             "abi-v1-inherits-v2", "abi-v2-inherits-v1", "asm-scalars", "asm-words")
@@ -615,6 +616,163 @@ def check_assembly_rejections(output):
     command(["lake", "env", "lean", str(survey)], cwd=ROOT, timeout=180, log=directory / "survey.log")
 
 
+_MOD, _REC_TOPIC = 1 << 256, "0x" + keccak(b"Recorded(uint256,uint256)").hex()
+_w = lambda v: (v % _MOD).to_bytes(32, "big")
+_rev = lambda t: "0x" + (bytes.fromhex("08c379a0") + _w(32) + _w(len(t)) + t.ljust(32, b"\0")).hex()
+_V1_DIR_SOL = "// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\npragma abicoder v1;\ncontract V1Dir { function lengthExt(bytes memory d) external pure returns (uint256) { return d.length; } }\n"
+_V2_DIR_SOL = "// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\npragma abicoder v2;\ncontract V2Dir { function len(bytes memory d) external pure returns (uint256) { return d.length; } }\n"
+
+
+def _dec_v1(p, arity, bidx):
+    if len(p) < 32 * arity: return None
+    out = [int.from_bytes(p[32 * i:32 * (i + 1)], "big") for i in range(arity)]
+    for i in bidx:
+        off = out[i]
+        if off > 2**32 or off + 32 > len(p): return None
+        sz = int.from_bytes(p[off:off + 32], "big")
+        if sz > 2**32 or off + 32 + sz > len(p): return None
+        out[i] = p[off + 32:off + 32 + sz]
+    return out
+
+
+def _bytes_v1_rows(ids, slot0):
+    from eth_abi import encode
+    rows = [(r, "revert", "0x", 0, []) for r in (b"", b"\x01", b"\x01\x02", b"\x01\x02\x03", b"\xde\xad\xbe\xef")]
+    def add(sig, p, arity, bidx, fn):
+        if sig in ids:
+            d, sel = _dec_v1(p, arity, bidx), bytes.fromhex(ids[sig])
+            rows.append((sel + p, "revert", "0x", 0, []) if d is None else (sel + p, "ok", "0x" + fn(d).hex(), 0, []))
+    for n in (0, 1, 2, 31, 32, 33, 63, 64, 65, 96, 97):
+        data = bytes((17 + i * 53) % 256 for i in range(n))
+        for sig in ("lengthExt(bytes)", "lengthPub(bytes)", "declaredInV2(bytes)"):
+            if sig != "lengthExt(bytes)" and n not in (0, 1, 32, 33): continue
+            for p in (encode(["bytes"], [data]), _w(32) + _w(n) + data, _w(32) + _w(n) + data + b"\xff" * 33, *([_w(32) + _w(n) + data[:-1]] if n else [])):
+                add(sig, p, 1, (0,), lambda d: _w(len(d[0])))
+    for s in (b"", b"\x00" * 31, _w(32), _w(32) + b"\x00" * 31): add("lengthExt(bytes)", s, 1, (0,), lambda d: _w(len(d[0])))
+    for off in (0, 1, 16, 31, 32, 33, 64, 65, 2**32, 2**32 + 1, 2**64 - 1, 2**64, _MOD - 32, _MOD - 4, _MOD - 1):
+        for tail in (b"", _w(0), _w(3) + b"abc"): add("lengthExt(bytes)", _w(off) + tail, 1, (0,), lambda d: _w(len(d[0])))
+        add("declaredInV2(bytes)", _w(off) + _w(0), 1, (0,), lambda d: _w(len(d[0])))
+    for sz in (2**32, 2**32 + 1, 2**64 - 1, 2**64, _MOD - 32, _MOD - 1):
+        for sig in ("lengthExt(bytes)", "declaredInV2(bytes)"): add(sig, _w(32) + _w(sz), 1, (0,), lambda d: _w(len(d[0])))
+        add("unusedParam(bytes,uint256)", _w(64) + _w(7) + _w(sz), 2, (0,), lambda d: _w(d[1] + 1))
+    for p in (encode(["bytes", "uint256"], [b"abc", 9]), _w(64) + _w(5) + _w(1) + b"x", _w(64) + _w(5) + _w(1), _w(_MOD - 32) + _w(5) + _w(0)):
+        add("unusedParam(bytes,uint256)", p, 2, (0,), lambda d: _w(d[1] + 1))
+    for p in (encode(["bytes", "bytes"], [b"", b"ab"]), encode(["bytes", "bytes"], [b"x" * 33, b"y" * 65]),
+              _w(64) + _w(64) + _w(5) + b"hello", _w(101) + _w(64) + _w(5) + b"hello" + _w(2) + b"ok",
+              _w(64) + _w(96) + _w(33) + _w(1) + b"\xaa", _w(0) + _w(64) + _w(2) + b"hi",
+              _w(64) + _w(97) + _w(1) + b"a" + _w(4) + b"123", _w(2**64) + _w(64) + _w(1) + b"a"):
+        add("twoLengths(bytes,bytes)", p, 2, (0, 1), lambda d: _w(len(d[0])) + _w(len(d[1])))
+    for pick in (0, 1, 2, _MOD - 1):
+        for tail in (b"y" * 35, b"y" * 34):
+            p = _w(96) + _w(131) + _w(pick) + _w(3) + b"xxx" + _w(35) + tail
+            add("aliasAndRebind(bytes,bytes,bool)", p, 3, (0, 1), lambda d: _w(len(d[1]) if d[2] else len(d[0])) + _w(len(d[0])))
+            add("helperForward(bytes,bytes,bool)", p, 3, (0, 1), lambda d: _w(len(d[1]) if d[2] else len(d[0])) + _w(len(d[0]) + len(d[1])) + _w(len(d[0])))
+    for tag, acc, flag, dig, n, pad, drop in ((7, 0x42, 0, 123, 0, b"", 0), (0x1ab, 2**160 + 0x42, 2, _MOD - 5, 1, b"\xff" * 31, 0),
+                                              (0xffff, _MOD - 1, _MOD - 1, 9, 33, b"", 0), (5, 9, 1, 8, 65, b"\xaa", 0), (5, 9, 1, 8, 33, b"", 1)):
+        p = _w(tag) + _w(160) + _w(acc) + _w(flag) + _w(dig) + _w(n) + (bytes(range(n))[:-drop] if drop else bytes(range(n))) + pad
+        add("mixed(uint8,bytes,address,bool,bytes32)", p, 5, (1,), lambda d: _w(d[0] & 0xff) + _w(len(d[1])) + _w(d[2] & (2**160 - 1)) + _w(int(d[3] != 0)) + _w(d[4]))
+    cur = slot0
+    for n, drop in ((0, 0), (1, 0), (33, 0), (33, 1)): add("viewWithStorage(bytes)", _w(32) + _w(n) + b"\x5a" * (n - drop), 1, (0,), lambda d, c=cur: _w(len(d[0]) + c))
+    if "recordLen(bytes,bool)" in ids:
+        sel, cur = bytes.fromhex(ids["recordLen(bytes,bool)"]), cur + 5
+        rows += [(sel + _w(64) + _w(0) + _w(5) + b"abcde", "ok", "0x" + _w(cur).hex(), 0, [(5, cur)]),
+                 (sel + _w(64) + _w(1) + _w(7) + b"1234567", "revert", _rev(b"fail"), 0, []),
+                 (sel + _w(64) + _w(0) + _w(2**64), "revert", "0x", 0, []), (sel + _w(64) + _w(0) + _w(3) + b"xyz", "revert", "0x", 1, [])]
+        for sig, body in (("guardedLen(bytes)", b"abcd"), ("callGuardedLen(bytes)", b"xy")):
+            gs = bytes.fromhex(ids[sig])
+            rows += [(gs + _w(32) + _w(2**64), "revert", "0x", 0, []), (gs + _w(32) + _w(0), "revert", _rev(b"empty"), 0, []),
+                     (gs + _w(32) + _w(len(body)) + body, "ok", "0x" + _w(cur + len(body)).hex(), 0, [])]
+            cur += len(body) + 1
+        add("viewWithStorage(bytes)", _w(32) + _w(2) + b"ok", 1, (0,), lambda d, c=cur: _w(len(d[0]) + c))
+    return rows
+
+
+def _run_bytes_v1_three_route(d, project, entry, contract, slot0=None, check_layout=False):
+    from .anvil import SequenceAdapter as EVM
+    from .stateful import replay_three_routes
+    d.mkdir(parents=True, exist_ok=False)
+    src = solc_compile({"language": "Solidity", "sources": {entry: {"urls": [entry]}}, "settings": {**legacy_sequence.SETTINGS, "outputSelection": {"*": {"*": ["evm.bytecode.object", "evm.methodIdentifiers"]}}}}, project, d / "solc076", solc=WORKSPACE / ".lake/solidity-import/solc-0.7.6")["contracts"][entry][contract]
+    drv, s0 = d / "Driver.lean", slot0 or 0
+    drv.write_text("import Compiler.SolidityImport.Import\nimport Compiler.SolidityImport.Differential\nimport Compiler.CompilationModel\nimport Compiler.Codegen\nimport Compiler.Yul.PrettyPrint\nimport Compiler.Keccak.Sponge\nimport Compiler.Hex\nopen Compiler.CompilationModel Denote SolidityImport\n"
+        f"solidity_import imported from {json.dumps(str(project))} entry {json.dumps(entry)}\n  {legacy_sequence.PROFILE}\n  contract {contract}\n#guard imported.report.functions.all (·.denoteCovered)\n"
+        "def toHex (bs : List UInt8) : String := \"0x\" ++ String.ofList (bs.flatMap fun b => [Compiler.Hex.hexDigit (b.toNat / 16), Compiler.Hex.hexDigit (b.toNat % 16)])\n"
+        "def fromHex (s : String) : List UInt8 := Id.run do\n  let cs := s.toList.toArray; let mut out := #[]\n  for i in [:cs.size / 2] do out := out.push (UInt8.ofNat ((Compiler.Hex.hexCharToNat? cs[2*i]!).getD 0 * 16 + (Compiler.Hex.hexCharToNat? cs[2*i+1]!).getD 0))\n  return out.toList\n"
+        "def runRaw (slot0 val : Nat) (raw : List UInt8) : Except String (String × List UInt8 × Verity.ContractState × List Verity.Event) := do\n"
+        "  let world := Verity.defaultState.writePhysicalSlot 0 (Verity.Core.Uint256.ofNat slot0)\n  let st0 := withRawFrame { world := withTransactionContext world { sender := 0, functionSelector := 0, args := [], msgValue := val, blockTimestamp := 0 }, bindings := [], selector := 0, errors := [] } raw\n"
+        "  if raw.length < 4 then return (\"revert\", [], world, [])\n  let some fn := imported.model.functions.find? (fun f => (KeccakEngine.keccak256_selector (functionSignature f)).toNat == st0.selector) | return (\"revert\", [], world, [])\n"
+        "  if val != 0 && !fn.isPayable then return (\"revert\", [], world, [])\n  match execStmtList Differential.oracle (effectiveFields imported.model) st0 fn.body with\n"
+        "  | .stop f => return (\"ok\", f.observedReturnBytes.getD ((f.observedReturnWords.getD []).flatMap wordBytes), f.world, f.world.events)\n  | .return v f => return (\"ok\", wordBytes v, f.world, f.world.events)\n  | .revertWithData bs => return (\"revert\", bs, world, [])\n  | _ => throw \"unexpected Denote outcome\"\n"
+        "def main (args : List String) : IO UInt32 := do\n  match args with\n  | [\"compile\"] =>\n    let sels := imported.model.functions.map fun f => (KeccakEngine.keccak256_selector (functionSignature f)).toNat\n"
+        f"    IO.FS.writeFile {json.dumps(str(d / 'model.yul'))} (Compiler.Yul.render (Compiler.emitYulSpilled (← IO.ofExcept (compile imported.model sels .osaka)))); return 0\n  | [\"raw\", inp, outp] =>\n    let mut slot0 := {s0}; let mut out := #[]\n"
+        "    for line in (← IO.FS.readFile inp).splitOn \"\\n\" |>.filter (!·.isEmpty) do\n      let [vStr, hStr] := line.splitOn \" \" | return 2\n      let (st, bs, w, evs) ← IO.ofExcept (runRaw slot0 vStr.toNat! (if hStr == \"-\" then [] else fromHex hStr)); slot0 := (w.storageWords (.slot 0)).val\n"
+        "      let evStr := if evs.isEmpty then \"-\" else String.intercalate \";\" (evs.map fun e => String.intercalate \",\" (e.args.map fun a => toString a.val))\n      out := out.push s!\"{st} {toHex bs} {slot0} {evStr}\"\n    IO.FS.writeFile outp (String.intercalate \"\\n\" out.toList); return 0\n"
+        f"  | [\"layout\", sel1, sel2] =>\n    let u256 (n : Nat) := (List.range 32).map fun i => UInt8.ofNat (n / 2^(8*(31-i)) % 256)\n    for n in [0, 1, 31, 32, 33] do\n      let body := (List.range n).map fun i => UInt8.ofNat ((11 + i * 37) % 256)\n      let (_, _, w, _) ← IO.ofExcept (runRaw {s0} 0 (fromHex sel1 ++ u256 32 ++ u256 n ++ body ++ List.replicate 33 0xff))\n"
+        "      unless (w.memory 64).val == 160 + ((n + 31) / 32) * 32 && (w.memory 128).val == n && (List.range n).all (fun i => (w.byteMemory.readByte (160 + i)).val == (body[i]!).toNat) && (List.range 32).all (fun i => (w.byteMemory.readByte (160 + n + i)).val == 0) do IO.println s!\"LAYOUT_MISMATCH len={n}\"; return 1\n"
+        f"    let b1 := (List.range 33).map fun i => UInt8.ofNat (i + 1); let b2 := [9, 8, 7, 6, 5].map UInt8.ofNat\n    let (_, _, w, _) ← IO.ofExcept (runRaw {s0} 0 (fromHex sel2 ++ u256 64 ++ u256 160 ++ u256 33 ++ b1 ++ List.replicate 31 0xee ++ u256 5 ++ b2 ++ [0xdd]))\n"
+        "    unless (w.memory 64).val == 288 && (w.memory 128).val == 33 && (w.memory 224).val == 5 && (List.range 31).all (fun i => (w.byteMemory.readByte (193 + i)).val == 0) && (List.range 5).all (fun i => (w.byteMemory.readByte (256 + i)).val == (b2[i]!).toNat) && (List.range 32).all (fun i => (w.byteMemory.readByte (261 + i)).val == 0) do IO.println \"LAYOUT_MISMATCH two\"; return 1\n    return 0\n  | _ => return 2\n")
+    command(["lake", "env", "lean", "--run", drv, "compile"], timeout=600, log=d / "compile.log")
+    gen = solc_compile({"language": "Yul", "sources": {"M.yul": {"content": (d / "model.yul").read_text()}}, "settings": {"evmVersion": "osaka", "optimizer": {"enabled": False, "runs": 200}, "outputSelection": {"*": {"*": ["evm.bytecode.object"]}}}}, d, d / "yul", solc=SOLC)["contracts"]["M.yul"]
+    rows, caller = _bytes_v1_rows(src["evm"]["methodIdentifiers"], s0), legacy_sequence.address(0)
+    init_st = [(caller, "0x" + "00" * 32, "0x" + _w(slot0).hex())] if slot0 is not None else []
+    calls = [{"id": str(i), "raw": True, "data": "0x" + raw.hex(), "sender": legacy_sequence.routes.SENDER, "target": caller, "value": hex(val), "timestamp": 1000000100 + i, "blockNumber": 2 + i} for i, (raw, _, _, val, _) in enumerate(rows)]
+    def raw_denote(txs, plan):
+        inp, outp = d / "raw.in", d / "raw.out"
+        inp.write_text("\n".join(f"{int(tx['value'], 16)} {tx['data'][2:] or '-'}" for tx in txs) + "\n")
+        command(["lake", "env", "lean", "--run", drv, "raw", inp, outp], timeout=300, log=d / "denote.log")
+        return [{"id": tx["id"], "status": st, "data": dt, "touched": [], "events": [] if ev == "-" else [{"address": caller, "topics": [_REC_TOPIC], "data": "0x" + b"".join(_w(int(x)) for x in e.split(",")).hex()} for e in ev.split(";")],
+                 "storage": [[a, sl, "0x" + _w(int(sv) if int(sl, 16) == 0 else 0).hex()] for a, sl in slots]}
+                for tx, slots, (st, dt, sv, ev) in zip(txs, plan, (line.split() for line in outp.read_text().splitlines()))]
+    res = replay_three_routes(calls, {"source": EVM(d / "A", ["0x" + src["evm"]["bytecode"]["object"]], init_st), "model": raw_denote, "compiled": EVM(d / "C", ["0x" + next(iter(gen.values()))["evm"]["bytecode"]["object"]], init_st)})
+    divs = list(res["divergences"]) + [{"route": rt, "case": i, "got": (row["status"], row["data"], len(row["events"])), "expected": (st, exp, len(evs))} for rt, obs in res["observations"].items() for i, (row, (_, st, exp, _, evs)) in enumerate(zip(obs, rows)) if row["status"] != st or row["data"].lower() != exp or len(row["events"]) != len(evs)]
+    total = len(rows)
+    if check_layout:
+        ids = src["evm"]["methodIdentifiers"]
+        proc = run_bounded(["lake", "env", "lean", "--run", drv, "layout", ids["lengthExt(bytes)"], ids["twoLengths(bytes,bytes)"]], cwd=ROOT, timeout=300)
+        log = proc.stdout + proc.stderr
+        if proc.returncode == 1 and "LAYOUT_MISMATCH" in log: divs.append({"layout": log.strip()})
+        elif proc.returncode: raise HarnessError(f"bytes layout check failed: {log[-2000:]}")
+        total += 6
+    return divs, total
+
+
+def _check_bytes_rejections(d):
+    d.mkdir(parents=True, exist_ok=False)
+    prof = f"  {legacy_sequence.PROFILE[:-1]}"
+    exp = [("indexRead(bytes, uint256)", "bytes indexing|type bytes1"), ("indexWrite(bytes, uint256)", "bytes indexing|type bytes1"), ("returnBytes(bytes)", "dynamic bytes returns"), ("helperReturnBytes(bytes)", "byte construction|dynamic bytes returns"), ("calldataParam(bytes)", "does not support type bytes calldata"), ("unusedCalldataParam(bytes)", "bytes memory parameter or local"), ("stringParam(string)", "does not support type string"), ("unusedStringParam(string)", "does not support type string"), ("uninitialized()", "bytes locals require an existing memory buffer"), ("allocateNew(uint256)", "bytes locals require an existing memory buffer"), ("literalHelper()", "bytes helpers require an existing memory buffer"), ("hexLiteralHelper()", "bytes helpers require an existing memory buffer"), ("literalReassign(bytes)", "bytes assignment requires an existing memory buffer"), ("tupleSwap(bytes, bytes)", "bytes assignment requires an existing memory buffer"), ("deleteLocal(bytes)", "delete on bytes memory"), ("storageBytesLen()", "does not support type bytes storage"), ("storedBytes()", "bytes memory parameter or local"), ("constantBytesLen()", "bytes memory parameter or local"), ("mappingKeyRead(bytes)", "bytes mapping keys"), ("byBytes(bytes)", "bytes mapping keys"), ("toBytes(address)", "does not support type bytes"), ("abiDecodeCall(bytes)", "abi.decode is outside"), ("abiEncodeDynamic(bytes)", "byte construction is outside"), ("castBytes(bytes)", "byte construction is outside"), ("linkedLibraryCall(bytes)", "library"), ("rootParamReassign(bytes, bytes)", "encoded byte locals are limited"), ("emitBytes(bytes)", "does not support type bytes"), ("writeStorageBytes(bytes)", "does not support type bytes storage"), ("payableBytes(bytes)", "does not admit payable functions"), ("modBytesParam(bytes)", "unsupported modifier parameter type bytes"), ("modEmitBytesFn()", "does not support type bytes"), ("wb()", "does not support type struct"), ("structBytesField()", "does not support type bytes storage"), ("structBytesLen()", "does not support type bytes storage")]
+    srv = d / "RejectSurvey.lean"
+    srv.write_text('import Compiler.SolidityImport.Import\nsolidity_import r from "Contracts/SolidityImportSmoke" entry "LegacyBytesMemory.sol"\n'
+        f'{prof}, collectUnsupported := true }}\n  contract LegacyBytesMemoryRejections\n' + "".join(f"  function {s}\n" for s, _ in exp)
+        + 'def main : IO UInt32 := do\n  for (fn, needle) in ([' + ", ".join(f"({json.dumps(s.split('(')[0])}, {json.dumps(m)})" for s, m in exp) + '] : List (String × String)) do\n'
+        '    let some st := r.report.functions.find? (·.function == fn) | IO.println s!"missing {fn}"; return 1\n    let rs := String.intercalate " ; " (st.unsupported.map (·.reason))\n'
+        '    if st.denoteCovered || !((needle.splitOn "|").any fun n => (rs.splitOn n).length > 1) then IO.println s!"bad {fn}: {rs}"; return 1\n  return 0\n')
+    res = run_bounded(["lake", "env", "lean", "--run", srv], cwd=ROOT, timeout=300)
+    if res.returncode: raise HarnessError(f"bytes rejection survey failed: {res.stdout}{res.stderr}")
+    v2d = d / "v2d"; v2d.mkdir(); (v2d / "V2Dir.sol").write_text(_V2_DIR_SOL)
+    for tag, proj, entry, ctr, sig, extra, msg in (("v2", "Contracts/SolidityImportSmoke", "LegacyBytesMemoryV2.sol", "LegacyBytesMemoryV2", "lengthExt(bytes)", "", "requires ABI coder v1"), ("v2-decl", "Contracts/SolidityImportSmoke", "LegacyBytesMemoryV2.sol", "LegacyBytesMemoryV2", "declaredInV2(bytes)", "", "requires ABI coder v1"), ("v2-dir", str(v2d), "V2Dir.sol", "V2Dir", "len(bytes)", "", "requires ABI coder v1"), ("linked", "Contracts/SolidityImportSmoke", "LegacyBytesMemory.sol", "LegacyBytesMemoryRejections", "linkedLibraryCall(bytes)", ", linkedLibrariesMatchSource := true", "linked library calls with bytes memory")):
+        p = d / f"{tag}.lean"; p.write_text(f"import Compiler.SolidityImport.Import\nsolidity_import x from {json.dumps(proj)} entry {json.dumps(entry)}\n{prof}{extra} }}\n  contract {ctr}\n  function {sig}\n")
+        r = run_bounded(["lake", "env", "lean", p], cwd=ROOT, timeout=180)
+        if r.returncode == 0 or "[solidity-import:unsupported]" not in r.stdout + r.stderr or msg not in r.stdout + r.stderr: raise HarnessError(f"{tag}: missing rejection {msg!r}: {r.stdout}{r.stderr}")
+    vs = d / "V2Survey.lean"
+    vs.write_text(f'import Compiler.SolidityImport.Import\nsolidity_import s from "Contracts/SolidityImportSmoke" entry "LegacyBytesMemoryV2.sol"\n{prof}, collectUnsupported := true }}\n  contract LegacyBytesMemoryV2\n  function lengthExt(bytes)\n  function scalar(uint256)\n#guard s.report.functions.map (fun f => (f.function, f.denoteCovered)) == [("lengthExt", false), ("scalar", true)]\n')
+    r = run_bounded(["lake", "env", "lean", vs], cwd=ROOT, timeout=180)
+    if r.returncode: raise HarnessError(f"v2 survey failed: {r.stdout}{r.stderr}")
+
+
+def check_bytes_memory(output, run_rejections=True):
+    """Three-route raw-calldata, layout, and rejection checks for 0.7.6 bytes memory."""
+    d, smoke = output / "bytes-memory", ROOT / "Contracts/SolidityImportSmoke"; d.mkdir(parents=True, exist_ok=False)
+    with BUILD_LOCK: command(["lake", "build", "Compiler.SolidityImport.Import", "Compiler.SolidityImport.Differential"], timeout=1800, log=d / "build.log")
+    divs, total = _run_bytes_v1_three_route(d / "v1", smoke, "LegacyBytesMemory.sol", "LegacyBytesMemory", slot0=99, check_layout=True)
+    d2, n2 = _run_bytes_v1_three_route(d / "v1-inh-v2", smoke, "LegacyBytesMemoryV1InheritsV2.sol", "LegacyBytesMemoryV1InheritsV2"); divs += d2; total += n2
+    if run_rejections:
+        v1d = d / "v1d"; v1d.mkdir(); (v1d / "V1Dir.sol").write_text(_V1_DIR_SOL)
+        d3, n3 = _run_bytes_v1_three_route(d / "v1-dir", v1d, "V1Dir.sol", "V1Dir"); divs += d3; total += n3
+        _check_bytes_rejections(d / "rejections")
+    rep = {"fixture": "bytes-memory", "cases": total, "divergences": divs}
+    write_json(d / "results.json", rep); print("bytes-memory", total, "cases", len(divs), "divergences", flush=True)
+    return rep
+
+
 def run(output, count=32, fixtures=FIXTURES, controls=True):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -690,6 +848,7 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
     legacy_sequence.check_rejections(output, "modifiers-override", "LegacyModifiers.sol",
         "LegacyModifiersOverrideRejected",
         (("overrideMod()", "virtual modifiers are outside this slice"),))
+    reports.append(check_bytes_memory(output))
     write_json(output / "results.json", reports)
     check_storage_structs(output)
     check_assembly_context(output, fixture / "differential-legacy-asm-scalars.json")
@@ -706,10 +865,20 @@ def main():
                         help="select a fixture for focused iteration; default is all")
     parser.add_argument("--fixtures-only", action="store_true",
                         help="skip standalone rejection and auxiliary checks")
+    parser.add_argument("--bytes-only", action="store_true",
+                        help="run only the 0.7.6 bytes memory differential campaign")
+    parser.add_argument("--skip-rejections", action="store_true",
+                        help="skip rejection checks when running --bytes-only")
     args = parser.parse_args()
     if args.cases < 0:
         parser.error("--cases must be nonnegative")
     try:
+        if args.bytes_only:
+            out = Path(args.output).resolve()
+            out.mkdir(parents=True, exist_ok=False)
+            report = check_bytes_memory(out, run_rejections=not args.skip_rejections)
+            write_json(out / "results.json", report)
+            return int(bool(report["divergences"]))
         reports = run(args.output, args.cases, args.fixture or FIXTURES, not args.fixtures_only)
     except (HarnessError, subprocess.TimeoutExpired, ValueError, KeyError, OSError) as error:
         print(f"HARNESS ERROR: {error}", file=sys.stderr)
