@@ -225,6 +225,8 @@ structure BytesStructEnv where
   /-- `returns (T[][] memory)` (`functionNestedArrayReturn?`): scalar element type string,
   model element type, ABI scalar kind, and optional named result declaration id. -/
   rootNestedArrayReturn : Option (String × ParamType × SolidityAbi.ScalarKind × Option Nat) := none
+  /-- Whether `Profile.optimizerRuns` is enabled (used to gate 0.7.6 optimizer bugs). -/
+  optimizerEnabled : Bool := false
 
 /-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
 so that what it records survives the `StateT` rollback of a failed statement. -/

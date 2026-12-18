@@ -21002,8 +21002,8 @@ private partial def lowerCall (j : Json) : M Val := do
   else
     failAt j s!"unsupported call kind {kind}"
 
-private partial def bindHelperParams (params : Array Json) (args : Array CallArg) (body : Json) (at_ : Json)
-    (savedYul : RBMap String Expr compare) : M (Array Stmt × RBMap String Expr compare) := do
+private partial def bindHelperParams (params : Array Json) (args : Array CallArg) (body : Json) (at_ : Json) :
+    M (Array Stmt × RBMap String Expr compare) := do
   let linkedCall := (← get).linkedLibrariesMatchSource && isLinkedLibraryCallSite at_
   -- A string literal bound to a `bytesN` parameter is its left-aligned word;
   -- convert it before `atomizeCallArgs` so the unused memory buffer is dropped.
@@ -21032,10 +21032,9 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | _ => false
   let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
   let mut pre : Array Stmt := atomPre
-  -- A caller's `<name>.slot` names its own storage parameter or local, which is out of
-  -- scope in the callee; state variable slots are rebound per assembly block.
-  let mut yul := savedYul.fold (fun acc name _ => if name.endsWith ".slot" then acc.erase name else acc)
-    savedYul
+  -- Caller parameters and locals are never in scope inside a helper's inline assembly;
+  -- only this callee's parameters and per-block external references enter `yulNames`.
+  let mut yul : RBMap String Expr compare := RBMap.empty
   for i in [:params.size] do
     let p := params[i]!
     let pname ← mStr (← mField p "name")
@@ -22162,7 +22161,7 @@ private partial def inlineNamedBytesFn (fn : Json) (params : Array Json) (args :
     (body r at_ : Json) (saved : Env) : M EncodedBytes := do
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   noteProfiledFn fn
   let ptrBinding ← freshFor rname
   let sizeBinding ← fresh
@@ -22228,7 +22227,7 @@ private partial def inlineStringFn (fnId : Nat) (args : Array CallArg) (at_ : Js
   unless rname == "" do failAt r "named string helper return is unsupported"
   unless rloc == "memory" && (rty == "string" || rty == "bytes") do
     failAt r "string helper return must be string memory or bytes memory"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -22558,7 +22557,7 @@ private partial def inlineNestedArrayFn (fnId : Nat) (args : Array CallArg) (exp
     | failAt r "nested memory array helper return must be a scalar T[][] memory"
   unless (optStr r "storageLocation" |>.getD "default") == "memory" && retElemTy == expectedElemTy do
     failAt r "nested memory array helper return type or location mismatch"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let ptr ← freshFor (if rname == "" then "array" else rname)
@@ -22686,7 +22685,7 @@ returned pointer: the array is shared, never copied. -/
 private partial def inlineArrayFnGeneral (saved : Env) (fn : Json) (body : Json) (params : Array Json)
     (args : Array CallArg) (r : Json) (retElemTy : String) (at_ : Json) :
     M (Array Stmt × ScalarArrayParam) := do
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let some (_, elemPty, abiKind, elemStruct?) ← memArrayElementOf? r
     | failAt r "array helper return must be a supported scalar array"
   let rname ← mStr (← mField r "name")
@@ -22746,7 +22745,7 @@ private partial def inlineArrayFn (fnId : Nat) (args : Array CallArg) (expectedE
   let bodyStmtsJson ← mArr (← mField body "statements")
   if rname != "" || !(← bodyStmtsJson.allM straightLineArrayHelperStmt) then
     return ← inlineArrayFnGeneral saved fn body params args r retElemTy at_
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -22862,7 +22861,7 @@ private partial def inlineFixedArrayFn (fnId : Nat) (args : Array CallArg) (at_ 
     | failAt r "fixed-size memory array helper return must be a scalar T[N] memory"
   unless (optStr r "storageLocation" |>.getD "default") == "memory" do
     failAt r "fixed-size memory array helper return must be in memory"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let (allocPre, result) ← allocateZeroedFixedMemArray rname rty
@@ -22912,7 +22911,7 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
   unless rloc == "storage" && rty.startsWith "struct " && !rty.contains "[" do
     failAt r "storage pointer helper return must be a struct storage reference"
   let (retStructId, retStructDecl) ← resolveStructDeclFromType r
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -23146,7 +23145,7 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
   unless !retMembers.isEmpty do
     failAt r s!"empty struct {retStructName} is unsupported"
   rejectUnsupportedBytesStructMember retMembers true
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   let mut memberBindings : Array (String × String × String) := #[]
@@ -23289,7 +23288,7 @@ private partial def trySignFlipSelfCall? (fnId : Nat) (args : Array CallArg) (at
              bodyAssigned := bodyAssignedIds fBodyJson, zeroInitLocals := #[] }
   let retName ← mStr (← mField rets[0]! "name")
   let retId ← mNat (← mField rets[0]! "id")
-  let (boundPre, yul) ← bindHelperParams params args fBodyJson at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args fBodyJson at_
   let mut pre := boundPre
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := some retId,
@@ -23347,7 +23346,7 @@ private partial def inlineFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : 
   unless rets.size == 1 do failAt fn "only single-value helpers are inlined"
   let retName ← mStr (← mField rets[0]! "name")
   let retId ← mNat (← mField rets[0]! "id")
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
@@ -23425,7 +23424,7 @@ private partial def inlineVoidFn (fnId : Nat) (args : Array CallArg) (at_ : Json
     failAt at_ s!"call arity {args.size} does not match declaration {params.size}"
   let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
   unless rets.isEmpty do failAt fn "expected void helper"
-  let (pre, yul) ← bindHelperParams params args body at_ savedYul
+  let (pre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
@@ -23556,7 +23555,7 @@ private partial def inlineCalldataBytesFn (fnId : Nat) (args : Array CallArg) (a
   let rloc := optStr r "storageLocation" |>.getD "default"
   unless rloc == "calldata" && (← mType r) == "bytes" do
     failAt r "bytes calldata helper return must be bytes calldata"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := none,
              multiHelperResults := none, flatStructHelperResult := none,
@@ -23620,7 +23619,7 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
     -- Do not let the general tuple-return path treat a buffer as a scalar.
     if ← stmtContainsReturn body then
       failAt fn "forwarded bytes tuple requires a helper with fallthrough results"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   let mut results : Array (String × String × Bool) := #[]
@@ -28024,7 +28023,7 @@ private partial def inlineBytesStructFn (fnId : Nat) (args : Array CallArg) (at_
       | none => pure false
     unless definitelyReturns do
       failAt fn "inlined struct helper does not return on every path"
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   noteProfiledFn fn
   let (initPre, ptrBinding) ← if rname != "" then do
     let (allocPre, desc) ← zeroedBytesStructAlloc sid r
@@ -36661,7 +36660,8 @@ def importSlice
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
                     hasBasefee := evmVersionHasBasefee profile.evmVersion,
-                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource }
+                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource,
+                    optimizerEnabled := profile.optimizerRuns.isSome }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
   let sourcesOut ← field parsed "sources"
   let .obj sourceUnits := sourcesOut | throwError "solc sources output is not an object"
