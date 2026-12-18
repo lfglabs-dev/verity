@@ -41,11 +41,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 VERIFY_WORKFLOW = "verify.yml"
 REQUIRED_JOBS = ("checks", "ci-gate")
+# The Lean proof build. It is path-filtered on push (skipped for docs-only
+# commits, and `ci-gate` counts `skipped` as success), so a green docs-only run
+# does not vouch for Lean code an earlier, failed or superseded run never built.
+BUILD_JOB = "build"
 DEFAULT_BRANCH = "main"
 DEFAULT_MAX_COMMITS = 50
 SNAPSHOT_TAG_RE = re.compile(r"^v(\d{4})\.(\d{2})\.(\d{2})(?:\.([1-9]\d*))?$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ROOT_SCOPE_PREFIX = "lfglabs-dev/verity"
+CORE_SCOPE_PREFIX = "lfglabs-dev/verity-core"
 DEP_SCOPE_PREFIX = "lfglabs-dev/verity-deps"
 DEFAULT_REVISION_ENDPOINT = "https://verity.lfg.rs/r0"
 
@@ -113,13 +118,13 @@ def required_jobs_status(jobs: Iterable[dict[str, Any]]) -> tuple[bool, dict[str
     latest: dict[str, dict[str, Any]] = {}
     for job in jobs:
         name = job.get("name")
-        if name not in REQUIRED_JOBS:
+        if name not in REQUIRED_JOBS and name != BUILD_JOB:
             continue
         current = latest.get(name)
         if current is None or int(job.get("id", 0)) > int(current.get("id", 0)):
             latest[name] = job
     status: dict[str, str] = {}
-    for name in REQUIRED_JOBS:
+    for name in (*REQUIRED_JOBS, BUILD_JOB):
         job = latest.get(name)
         if job is None:
             status[name] = "missing"
@@ -127,7 +132,7 @@ def required_jobs_status(jobs: Iterable[dict[str, Any]]) -> tuple[bool, dict[str
             status[name] = str(job.get("status") or "unknown")
         else:
             status[name] = str(job.get("conclusion") or "unknown")
-    return all(value == "success" for value in status.values()), status
+    return all(status[name] == "success" for name in REQUIRED_JOBS), status
 
 
 @dataclass
@@ -137,6 +142,11 @@ class Candidate:
     reason: str
     run_url: str = ""
     jobs: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def built(self) -> bool:
+        """This run itself built and checked the Lean proofs (`build` succeeded)."""
+        return self.verified and self.jobs.get(BUILD_JOB) == "success"
 
 
 def evaluate_commit(
@@ -161,14 +171,69 @@ def select_verified_commit(
     commit_shas: Iterable[str],
     runs_by_sha: dict[str, dict[str, Any]],
     fetch_jobs: Callable[[int], list[dict[str, Any]]],
+    start: str | None = None,
 ) -> tuple[Candidate | None, list[Candidate]]:
-    """First (newest) commit whose latest Verify proofs run passed both required jobs."""
+    """Newest commit (from ``start``, if given) that is green AND build-verified.
+
+    ``commit_shas`` is the branch history, newest first. A commit qualifies when its
+    latest Verify run passed `checks` and `ci-gate` and either that run's `build`
+    succeeded, or every older commit down to the nearest one whose run's `build`
+    succeeded is green too. So a docs-only commit (build skipped) on top of a Lean
+    commit whose run failed, was cancelled or never ran is never released. With
+    ``start`` only that commit is eligible (explicit release).
+    """
+    shas = list(commit_shas)
+    if start is not None:
+        if start not in shas:
+            return None, [Candidate(start, False, "commit is not within the scanned branch history")]
+        shas = shas[shas.index(start):]
+    cache: dict[str, Candidate] = {}
     considered: list[Candidate] = []
-    for sha in commit_shas:
-        candidate = evaluate_commit(sha, runs_by_sha, fetch_jobs)
+
+    def evaluate(sha: str) -> Candidate:
+        if sha not in cache:
+            cache[sha] = evaluate_commit(sha, runs_by_sha, fetch_jobs)
+        return cache[sha]
+
+    i = 0
+    while i < len(shas):
+        candidate = evaluate(shas[i])
         considered.append(candidate)
-        if candidate.verified:
+        if not candidate.verified:
+            if start is not None:
+                return None, considered
+            i += 1
+            continue
+        if candidate.built:
             return candidate, considered
+        # Walk older commits down to the nearest build-verified one; all must be green.
+        j = i + 1
+        blocker: Candidate | None = None
+        while j < len(shas):
+            older = evaluate(shas[j])
+            if not older.verified:
+                blocker = older
+                break
+            if older.built:
+                break
+            j += 1
+        if blocker is None and j < len(shas):
+            candidate.reason = (
+                f"checks and ci-gate succeeded; build skipped, last Lean build {shas[j]} "
+                "and every commit since are green"
+            )
+            return candidate, considered
+        candidate.verified = False
+        candidate.reason = (
+            f"build skipped and older commit {blocker.sha} is not green ({blocker.reason})"
+            if blocker is not None
+            else "build skipped and no build-verified ancestor in the scanned history"
+        )
+        if start is not None:
+            return None, considered
+        # Every commit up to the blocker shares the same unverified gap.
+        considered.extend(cache[s] for s in shas[i + 1 : j + 1] if s in cache)
+        i = j + 1
     return None, considered
 
 
@@ -216,11 +281,16 @@ def cache_mapping_urls(
 ) -> list[tuple[str, str]]:
     """``(label, url)`` for the root mapping and every pinned dependency mapping.
 
-    Same layout as `scripts/lake_cache_evmyul_mappings.py` and the R2 upload
-    step in `verify.yml`.
+    Same layout as `scripts/lake_cache_evmyul_mappings.py` (the fetcher) and
+    `.github/workflows/lake-r2-cache.yml` (the publisher): root `verity`, the
+    `packages/verity-core` subpackage (what `verity init --mode import` uses),
+    then each pinned dependency.
     """
     endpoint = revision_endpoint.rstrip("/")
-    urls = [("verity", f"{endpoint}/{ROOT_SCOPE_PREFIX}/{tc_tag}/{sha}.jsonl")]
+    urls = [
+        ("verity", f"{endpoint}/{ROOT_SCOPE_PREFIX}/{tc_tag}/{sha}.jsonl"),
+        ("verity-core", f"{endpoint}/{CORE_SCOPE_PREFIX}/{tc_tag}/{sha}.jsonl"),
+    ]
     for name, rev in packages:
         urls.append((name, f"{endpoint}/{DEP_SCOPE_PREFIX}/{name}/{tc_tag}/{rev}.jsonl"))
     return urls
@@ -375,11 +445,11 @@ def make_plan(
             raise PlanError(f"commit {sha!r} not found")
         if not gh.on_branch(resolved, branch):
             raise PlanError(f"commit {resolved} is not on {branch}")
-        runs = latest_run_by_sha(gh.verify_runs(branch, head_sha=resolved, limit=100))
-        candidate = evaluate_commit(resolved, runs, gh.run_jobs)
-        considered = [candidate]
-        if not candidate.verified:
-            raise PlanError(f"commit {resolved} is not verified: {candidate.reason}")
+        commits = gh.branch_commits(branch, max_commits)
+        runs = latest_run_by_sha(gh.verify_runs(branch))
+        candidate, considered = select_verified_commit(commits, runs, gh.run_jobs, start=resolved)
+        if candidate is None:
+            raise PlanError(f"commit {resolved} is not verified: {considered[-1].reason}")
         plan["selection"] = "explicit"
     else:
         commits = gh.branch_commits(branch, max_commits)

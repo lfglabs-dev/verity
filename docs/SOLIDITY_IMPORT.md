@@ -44,8 +44,9 @@ binary.
 
 ### External consumer projects (without cloning `mathlib4`)
 
-Quick start: from your repository root, `python3 scripts/verity_init.py --mode import --sol src/Token.sol`
-(or `curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode import --sol src/Token.sol`)
+Quick start: from your repository root,
+`curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode import --sol src/Token.sol`
+(or, from a Verity checkout, `python3 <verity>/scripts/verity_init.py --root <your repo> --mode import --sol src/Token.sol`)
 scaffolds `verity/` with the steps below done for you: the `verity-core` requirement pinned to the latest
 snapshot release, a matching `lean-toolchain`, `lake-cache.toml`, a starter `solidity_import` whose
 `solidity_profile` comes from `foundry.toml`, `lake update`, and the pinned `solc` (see the README's

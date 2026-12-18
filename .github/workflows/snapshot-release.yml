@@ -3,7 +3,9 @@ name: Snapshot release
 # Weekly tagged Verity snapshot (#3131): consumers pin
 #   require verity from git "https://github.com/lfglabs-dev/verity.git" @ "vYYYY.MM.DD"
 # instead of a raw SHA. Only a `main` commit whose Verify proofs run passed both
-# required jobs (`checks`, `ci-gate`) is ever released (scripts/snapshot_release.py);
+# required jobs (`checks`, `ci-gate`), and whose Lean code was built green (its own
+# `build`, or the last Lean commit's with every commit since green), is ever
+# released (scripts/snapshot_release.py);
 # a commit that already has a snapshot tag is skipped, so reruns are no-ops.
 # The R2 `.olean` cache is only checked and reported, never published here.
 
