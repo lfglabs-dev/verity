@@ -38,15 +38,21 @@ Initialize the sibling package with a Lean lakefile (`lib.lean` avoids
 
 In its `lakefile.lean`:
 
-    require verity from git "https://github.com/lfglabs-dev/verity.git" @ "main"
+    require verity from git "https://github.com/lfglabs-dev/verity.git" @ "<tag>"
     -- and in the lean_lib's needs:
     input_dir verityImporter where
       path := ".lake/packages/verity/Compiler/SolidityImport"
       filter := .extension "lean"
 
+Pin `<tag>` to the newest weekly snapshot release (`tag` in
+`https://github.com/lfglabs-dev/verity/releases/latest/download/latest.json`,
+e.g. `v2026.12.20`; use `"main"` only if no release exists yet) and copy that
+release's `lean-toolchain` into the package.
+
 Fetch dependencies and verify the package setup:
 
     lake update   # fetches Verity + Mathlib's prebuilt olean cache (~2–3 min)
+    python3 .lake/packages/verity/scripts/lake_cache_evmyul_mappings.py --fetch   # Verity's prebuilt .oleans, when published
     lake build    # verifies the package; do NOT pre-build all of `Verity` yet
 
 If `lake` reports a toolchain mismatch, copy the version line from
