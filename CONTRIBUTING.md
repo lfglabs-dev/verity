@@ -29,6 +29,19 @@ commits, and stops with the file list (exit 3) on any other conflict; rerun it
 after resolving to resume. It never pushes: it prints the
 `git push --force-with-lease` command to run.
 
+## Releases
+
+`.github/workflows/snapshot-release.yml` publishes a snapshot every Sunday at
+04:00 UTC: it picks the newest `main` commit whose Verify proofs run passed
+`checks` and `ci-gate` (never an unverified commit), skips it if that commit
+already has a snapshot tag, tags it `vYYYY.MM.DD` (`.N` if taken), and attaches
+the `verity-import-check` binaries (same build as `importer-cli-build.yml`),
+`lean-toolchain`, `SHA256SUMS.txt` and `latest.json`, with the R2 cache status
+in the notes. The selection logic is `scripts/snapshot_release.py` (tests in
+`scripts/test_snapshot_release.py`). To release by hand, run the workflow from
+`main` with `dry_run` off (optionally `sha` and `tag`); the default `dry_run`
+only prints the plan. Tags are never moved or deleted.
+
 ## Proof hygiene
 
 Enforced by CI; changing a rule means changing its script.

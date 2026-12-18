@@ -1,0 +1,165 @@
+name: Snapshot release
+
+# Weekly tagged Verity snapshot (#3131): consumers pin
+#   require verity from git "https://github.com/lfglabs-dev/verity.git" @ "vYYYY.MM.DD"
+# instead of a raw SHA. Only a `main` commit whose Verify proofs run passed both
+# required jobs (`checks`, `ci-gate`) is ever released (scripts/snapshot_release.py);
+# a commit that already has a snapshot tag is skipped, so reruns are no-ops.
+# The R2 `.olean` cache is only checked and reported, never published here.
+
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit on main to release (default: newest verified commit)"
+        type: string
+        required: false
+        default: ''
+      tag:
+        description: "Tag to create, vYYYY.MM.DD or vYYYY.MM.DD.N (default: today, next free suffix)"
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: "Only print the plan (no build, tag or release)"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapshot-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Select verified commit and tag
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: |
+          args=(plan --repo "${GITHUB_REPOSITORY}" --branch main
+                --sha "${INPUT_SHA}" --tag "${INPUT_TAG}"
+                --out snapshot-plan.json
+                --summary "${GITHUB_STEP_SUMMARY}"
+                --github-output "${GITHUB_OUTPUT}")
+          if [ "${DRY_RUN}" = "true" ]; then args+=(--dry-run); fi
+          python3 scripts/snapshot_release.py "${args[@]}"
+
+      - name: Decide whether to publish
+        id: mode
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          SKIP: ${{ steps.plan.outputs.skip }}
+        run: |
+          publish=true
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "Dry run: plan only."
+            publish=false
+          elif [ "${SKIP}" = "true" ]; then
+            echo "Nothing to release."
+            publish=false
+          elif [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Snapshot releases are published only from main (got ${GITHUB_REF}); use dry_run elsewhere."
+            exit 1
+          fi
+          echo "publish=${publish}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload plan
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: snapshot-plan
+          path: snapshot-plan.json
+          retention-days: 7
+
+  build-cli:
+    name: Build verity-import-check
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/importer-cli-build.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+    permissions:
+      contents: read
+
+  release:
+    name: Publish snapshot release
+    needs: [plan, build-cli]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Download plan
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: snapshot-plan
+          path: plan
+
+      - name: Download built CLI artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: verity-import-check-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write release assets
+        run: |
+          python3 scripts/snapshot_release.py assets \
+            --plan plan/snapshot-plan.json --dist dist \
+            --out release-assets --notes release-notes.md
+          cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          # Refuse to move an existing tag; a matching tag means a previous run
+          # already published this snapshot.
+          if existing="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null)"; then
+            echo "::error::Tag ${TAG} already exists (object ${existing}); not overwriting it."
+            exit 1
+          fi
+          # A failed earlier run can leave a draft (drafts own no tag yet): replace it.
+          if [ "$(gh release view "${TAG}" --json isDraft --jq '.isDraft' 2>/dev/null)" = "true" ]; then
+            gh release delete "${TAG}" --yes
+          fi
+          # Upload everything to a draft first, publish last, so a half-uploaded
+          # release is never visible and the tag only appears once assets exist.
+          gh release create "${TAG}" release-assets/* \
+            --draft \
+            --target "${SHA}" \
+            --title "Verity ${TAG}" \
+            --notes-file release-notes.md
+          gh release edit "${TAG}" --draft=false --latest
+          test "$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.sha')" = "${SHA}"
+          echo "Published ${TAG} at ${SHA}: https://github.com/${GH_REPO}/releases/tag/${TAG}" >> "${GITHUB_STEP_SUMMARY}"

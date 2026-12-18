@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LAKE_CACHE_TOML = ROOT / "lake-cache.toml"
 VERIFY_YML = ROOT / ".github" / "workflows" / "verify.yml"
 IMPORTER_CLI_YML = ROOT / ".github" / "workflows" / "importer-cli-cache.yml"
+IMPORTER_CLI_BUILD_YML = ROOT / ".github" / "workflows" / "importer-cli-build.yml"
 LAKE_MANIFEST = ROOT / "lake-manifest.json"
 IMPORT_CHECK_BIN = ROOT / ".lake" / "build" / "bin" / "verity-import-check"
 SOLC_0834 = ROOT / ".lake" / "solidity-import" / "solc-0.8.34"
@@ -101,7 +102,9 @@ class LakeCacheConfigTests(unittest.TestCase):
 
     def test_importer_cli_workflow_triggers_and_permissions(self) -> None:
         self.assertTrue(IMPORTER_CLI_YML.is_file(), "importer-cli-cache.yml must exist")
+        self.assertTrue(IMPORTER_CLI_BUILD_YML.is_file(), "importer-cli-build.yml must exist")
         text = IMPORTER_CLI_YML.read_text(encoding="utf-8")
+        build_text = IMPORTER_CLI_BUILD_YML.read_text(encoding="utf-8")
 
         # Must NEVER trigger on pull_request (0s added to PR CI)
         self.assertNotRegex(text, r"(?m)^  pull_request:")
@@ -118,20 +121,31 @@ class LakeCacheConfigTests(unittest.TestCase):
             "lake-cache.toml",
             "scripts/lake_cache_evmyul_mappings.py",
             ".github/workflows/importer-cli-cache.yml",
+            ".github/workflows/importer-cli-build.yml",
         ):
             self.assertIn(f"'{path_glob}'", text)
 
         # Least-privilege top-level permissions; contents: write only in publish job
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read")
-        self.assertIn("target: linux-x86_64", text)
-        self.assertIn("target: darwin-arm64", text)
         self.assertIn("cache-main", text)
         self.assertIn("SHA256SUMS.txt", text)
-        self.assertIn('os.environ["GITHUB_SHA"]', text)
+        # The build matrix is the shared reusable workflow (also used by
+        # snapshot-release.yml); it is call-only and read-only.
+        self.assertIn("uses: ./.github/workflows/importer-cli-build.yml", text)
+        self.assertRegex(build_text, r"(?m)^on:\n  workflow_call:")
+        self.assertNotRegex(build_text, r"(?m)^  (push|pull_request|pull_request_target|schedule):")
+        self.assertRegex(build_text, r"(?m)^permissions:\n  contents: read")
+        self.assertNotIn("contents: write", build_text)
+        self.assertIn("target: linux-x86_64", build_text)
+        self.assertIn("target: darwin-arm64", build_text)
+        # The embedded SHA is the commit actually checked out (inputs.ref or GITHUB_SHA).
+        self.assertIn("ref: ${{ inputs.ref }}", build_text)
+        self.assertIn('BUILD_SHA="$(git rev-parse HEAD)"', build_text)
+        self.assertIn('os.environ["BUILD_SHA"]', build_text)
         # Bootstrap step fetches verity + dependency mappings (evmyul, mathlib, etc.)
-        self.assertIn("python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only", text)
+        self.assertIn("python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only", build_text)
         # On-demand --mappings-only build must keep LAKE_CONFIG=./lake-cache.toml set
-        self.assertIn("export LAKE_CONFIG=./lake-cache.toml", text)
+        self.assertIn("export LAKE_CONFIG=./lake-cache.toml", build_text)
         # Publish job runs without checkout so it must set GH_REPO and gate dispatch to main
         self.assertIn("GH_REPO: ${{ github.repository }}", text)
         self.assertIn(

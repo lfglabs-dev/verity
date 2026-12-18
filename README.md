@@ -64,6 +64,24 @@ lake build
 
 Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
 
+### Pinning a release
+
+Every Sunday (04:00 UTC) a snapshot release tags the newest `main` commit whose
+Verify proofs `checks` and `ci-gate` jobs passed, as `vYYYY.MM.DD` (`.N` if that
+name is taken). Pin the tag instead of a raw SHA:
+
+```lean
+require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"
+```
+
+(or `rev = "v2026.12.20"` in the `verity-core` block above). Copy the release's
+`lean-toolchain` asset into your project, then `lake update`. Each
+[release](https://github.com/lfglabs-dev/verity/releases) also ships prebuilt
+`verity-import-check` archives with `SHA256SUMS.txt`, the exact commit, the R2
+`.olean` cache status for that commit, and a machine-readable `latest.json`
+(`https://github.com/lfglabs-dev/verity/releases/latest/download/latest.json`
+always points at the newest snapshot).
+
 ## Where things are
 
 | Path | Contents |
