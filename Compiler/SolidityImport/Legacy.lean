@@ -263,6 +263,31 @@ private def isLegacyStructDeleteTarget (node : Json) : Bool :=
     isMem sub || (optStr sub "nodeType" == some "MemberAccess" &&
       (field? sub "expression").any (isMem ∘ unwrapLegacyParens 32))
 
+/-- True when `node` calls Solidity's builtin `type(...)` meta-type operator (`-27`). -/
+private def isTypeBuiltinCall (node : Json) : Bool :=
+  optStr node "nodeType" == some "FunctionCall" &&
+    optStr node "kind" == some "functionCall" &&
+    match field? node "expression" with
+    | some callee =>
+        optStr callee "nodeType" == some "Identifier" &&
+          optStr callee "name" == some "type" &&
+          (field? callee "referencedDeclaration").bind (·.getInt?.toOption) == some (-27)
+    | none => false
+
+/-- True when `call` takes one unsigned elementary type (`uint`, `uint8`..`uint256`). -/
+private def isUnsignedTypeArg (call : Json) : Bool :=
+  match (field? call "arguments").bind (·.getArr?.toOption) with
+  | some #[arg] =>
+      optStr arg "nodeType" == some "ElementaryTypeNameExpression" &&
+        match (field? arg "typeName").bind (optStr · "name") with
+        | some name =>
+            name.startsWith "uint" &&
+              (bitsOf name).any fun bits =>
+                8 ≤ bits && bits ≤ 256 && bits % 8 == 0 &&
+                  (name == "uint" || name == s!"uint{bits}")
+        | none => false
+  | _ => false
+
 private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := false)
     (readOnly : Bool := false) (allowStructTypeName : Bool := false) : M Unit := do
   match node with
@@ -314,6 +339,21 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         for p in (← mArr (← mField (← mField node "parameters") "parameters")) do
           if nodeTypeStr p == "bytes" then
             failAt p "Solidity 0.7.6 scalar slice does not support type bytes"
+      if kind == "MemberAccess" then
+        let mut base := (field? node "expression").getD .null
+        while optStr base "nodeType" == some "TupleExpression" &&
+            (field? base "isInlineArray").bind (·.getBool?.toOption) == some false do
+          match (field? base "components").bind (·.getArr?.toOption) with
+          | some #[inner] => if inner.isNull then break else base := inner
+          | _ => break
+        if isTypeBuiltinCall base then
+          if !inWriteTarget && #[some "min", some "max"].contains (optStr node "memberName") &&
+              isUnsignedTypeArg base &&
+              (field? base "names").bind (·.getArr?.toOption) == some #[] &&
+              (field? node "referencedDeclaration").all (·.isNull) then
+            return
+          failAt node ("Solidity 0.7.6 scalar slice admits only " ++
+            "type(uintN).min and type(uintN).max")
       if !ty.isEmpty then
         if ty.contains '[' ||
             (ty.startsWith "struct " &&

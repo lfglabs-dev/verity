@@ -535,6 +535,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-legacy-asm-clean-param",
                    "import-legacy-bytes-v1-decoder", "import-legacy-bytes-offset-bound",
                    "import-legacy-bytes-tail-bound", "import-legacy-bytes-padding",
+                   "import-legacy-type-bound-max", "import-legacy-type-bound-min",
                    "denote-panic-selector", "denote-panic-endian",
                    "import-msg-sender", "import-address-this",
                    "import-msg-sig-mask", "import-msg-sig-offset", "import-msg-sig-unmasked", "import-msg-sig-mask-width",
@@ -795,7 +796,8 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-struct-fixed-array-elem-storage-guard',
                  'import-struct-fixed-array-member-kind-guard',
                  'import-legacy-mem-struct-scalar-member-guard', 'import-legacy-mem-struct-abi-param-guard',
-                 'import-legacy-mem-struct-abi-return-guard', 'import-legacy-mem-struct-delete-guard')
+                 'import-legacy-mem-struct-abi-return-guard', 'import-legacy-mem-struct-delete-guard',
+                 'import-legacy-type-bound-unsigned-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of

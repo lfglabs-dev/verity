@@ -313,7 +313,16 @@ indexing/writes, `new bytes`, `delete` on `bytes memory`, `bytes` literals,
 `bytes` storage/constants/events/mappings, `bytes memory` modifier parameters,
 `abi.decode`, `bytes calldata`, `string`), signed arithmetic, enum conversions,
 fixed bytes narrower than bytes32, loops, external calls,
-and builtins other than `require`/`revert`/`assert` are outside this first slice.
+and builtins other than `require`, `revert`, `assert`, and unsigned integer
+type bounds (`type(uintN).min`/`.max` for `uint` and `uint8`..`uint256`,
+including parenthesized `(type(uintN)).min`/`.max`, referencing the builtin
+`type` operator `-27`) are outside this first slice. Signed bounds
+(`type(intN)`), `type(I).interfaceId`,
+`type(C).creationCode`/`.runtimeCode`/`.name`, and standalone `type(...)`
+calls stay rejected with a located diagnostic; arithmetic on
+`type(uintN).min`/`.max` follows 0.7.6 wrapping semantics (e.g.,
+`type(uint8).max + 1` wraps to `0` as `uint8`), while division/modulo stays
+rejected even in constants or immutables.
 For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
 `address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
 (unread non-scalar sibling members remain inaccessible, so their slot offsets

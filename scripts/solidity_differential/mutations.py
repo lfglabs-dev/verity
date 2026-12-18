@@ -19,6 +19,8 @@ MUTANTS = {
     "import-legacy-bytes-offset-bound": ("Compiler/SolidityImport/AbiLowering.lean", 'guard (.le (.localVar offsetBinding) (.literal (2^32)))', 'guard (.le (.localVar offsetBinding) (.literal (2^256 - 1)))'),
     "import-legacy-bytes-tail-bound": ("Compiler/SolidityImport/AbiLowering.lean", 'guard (.le (.add (.localVar dataBinding) length) .calldatasize)', 'guard (.le (.add (.localVar dataBinding) length) (.add .calldatasize (.literal 1)))'),
     "import-legacy-bytes-padding": ("Compiler/SolidityImport/AbiLowering.lean", '  , .mstore (.add data length) (.literal 0) ]', '  ]'),
+    "import-legacy-type-bound-max": ("Compiler/SolidityImport/Import.lean", '    let bound := if member == "max" then 2 ^ bits - 1 else 0', '    let bound := if member == "max" then 2 ^ bits - 2 else 0'),
+    "import-legacy-type-bound-min": ("Compiler/SolidityImport/Import.lean", '    let bound := if member == "max" then 2 ^ bits - 1 else 0', '    let bound := if member == "max" then 2 ^ bits - 1 else 1'),
     "import-require-condition": ("Compiler/SolidityImport/Import.lean", 'return condition.pre.push (.require condition.expr value)', 'return condition.pre.push (.require (.literal 1) value)'),
     "denote-require-selector": ("Verity/Core/Model/Denote.lean", '[0x08, 0xc3, 0x79, 0xa0]', '[0x08, 0xc3, 0x79, 0xa1]'),
     "import-custom-require-condition": ("Compiler/SolidityImport/Import.lean", '(.requireError condition.expr name values)', '(.requireError (.literal 1) name values)'),
@@ -145,6 +147,8 @@ def mutation_campaign(output, selected=None):
                 config = "differential-legacy-arithmetic.json"
             elif name == "import-legacy-helper-checked":
                 config = "differential-legacy-helper.json"
+            elif name in ("import-legacy-type-bound-max", "import-legacy-type-bound-min"):
+                config = "differential-legacy-type-bounds.json"
             if "custom-require" in name:
                 config = "differential-require-custom.json"
             argv = ([sys.executable, "-m", "solidity_differential.check_legacy",
