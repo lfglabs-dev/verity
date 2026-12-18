@@ -232,7 +232,11 @@ class GenerationTests(unittest.TestCase):
             self.assertIn("verity_contract Counter where", starter)
             self.assertNotIn("SolidityImport", starter)
             # No solc and no importer on the native path.
-            self.assertEqual(vi.install_steps(s), [["lake", "update"], ["lake", "exe", "cache", "get"]])
+            steps = vi.install_steps(s)
+            self.assertEqual(steps[:2], [["lake", "update"], ["lake", "exe", "cache", "get"]])
+            self.assertEqual(steps[2][1:], [".lake/packages/verity/scripts/lake_cache_evmyul_mappings.py",
+                                            "--fetch", "--mappings-only"])
+            self.assertEqual(len(steps), 3)
             self.assertIsNone(s.solc)
 
     def test_full_requires_root_package(self) -> None:
@@ -337,7 +341,9 @@ class CliTests(unittest.TestCase):
             self.assertIn("mode native", out)
             self.assertIn("verity (full)", out)
             self.assertTrue((root / "verity" / "MyApp" / "Starter.lean").is_file())
-            self.assertEqual([c for c, _ in runner.calls], [["lake", "update"], ["lake", "exe", "cache", "get"]])
+            self.assertEqual([c for c, _ in runner.calls][:2], [["lake", "update"], ["lake", "exe", "cache", "get"]])
+            self.assertEqual(len(runner.calls), 3)
+            self.assertIn("lake_cache_evmyul_mappings.py", runner.calls[2][0][1])
             self.assertEqual(runner.calls[0][1], root / "verity")
             self.assertNotIn("solc", out + err)
             self.assertFalse((root / "verity" / "solidity").exists())
@@ -361,9 +367,37 @@ class CliTests(unittest.TestCase):
             self.assertIn("Foundry repository", out)
             self.assertIn("mode import", out)
             self.assertTrue((root / "proofs" / "solidity" / "Counter.sol").is_file())
-            self.assertEqual(len(runner.calls), 2)
+            self.assertEqual(len(runner.calls), 3)
             self.assertIn("setup_solc_import.py", runner.calls[1][0][1])
+            # Then the R2 cache mappings of the pinned verity-core revision.
+            self.assertEqual(runner.calls[2][0][1:], [".lake/packages/verity-core/scripts/lake_cache_evmyul_mappings.py",
+                                                      "--fetch", "--mappings-only"])
             self.assertIn("verity-core", out)
+
+    def test_cache_fetch_failure_is_not_fatal_but_other_steps_are(self) -> None:
+        class FailingRunner(Runner):
+            def __init__(self, failing: str) -> None:
+                super().__init__()
+                self.failing = failing
+
+            def __call__(self, cmd: list[str], cwd: Path) -> int:
+                super().__call__(cmd, cwd)
+                return 1 if any(self.failing in part for part in cmd) else 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FailingRunner("lake_cache_evmyul_mappings.py")
+            code, out, err = run_quiet(["--root", tmp, "--mode", "import"], fetch=self.fetch(),
+                                       ls_remote=no_remote, runner=runner)
+            self.assertEqual(code, 0, err)
+            self.assertIn("will compile Verity locally", err)
+            self.assertIn("Next steps:", out)
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FailingRunner("setup_solc_import.py")
+            code, _, err = run_quiet(["--root", tmp, "--mode", "import"], fetch=self.fetch(),
+                                     ls_remote=no_remote, runner=runner)
+            self.assertEqual(code, 1)
+            self.assertIn("failed with exit status 1", err)
+            self.assertEqual(len(runner.calls), 2)
 
     def test_refuses_overwrite_without_force(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
