@@ -271,8 +271,12 @@ conversions and `.balance` reads remain rejected), scalar
 state and mapping reads, read-only scalar member reads of storage structs
 (`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
 one- or two-key mappings to them), conditionals, local assignments, the admitted internal helper
-forms, and read-only Istanbul inline assembly (reusing the shared Yul lowering;
-see below). Function boundaries restore wrapping for 0.7.6 and checked arithmetic
+forms, read-only Istanbul inline assembly (reusing the shared Yul lowering;
+see below), and (under ABI coder v1 only) `pure`/`view`/`nonpayable`
+`bytes memory` root parameters, initialized local aliases and reassignments from
+existing `bytes memory` buffers, `.length`, and forwarding `bytes memory` buffers
+to internal helpers (including `using ... for bytes` internal library helpers).
+Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
 its explicit guard. Explicit integer-literal casts to unsigned types use the
@@ -292,7 +296,18 @@ type rather than rejected for noncanonical upper bits; boolean words normalize
 to zero or one. `pragma experimental ABIEncoderV2` and `pragma abicoder v2`
 select validation in the target contract's source unit. Inherited functions
 use the target contract's decoder, even when their defining file selects the
-other coder. Dynamic and aggregate ABI, signed arithmetic, enum conversions,
+other coder. Under ABI coder v1, `bytes memory` root parameters are decoded with
+`AbiLowering.legacyBytesMemoryHead`: inclusive `2^32` offset and length bounds,
+empty-data (`0x`) revert on any failure (never `Panic(0x41)`), word-rounded
+allocation at `0x40`, and an unaligned zero word stored at `data + length` to
+clear trailing padding bytes. Under `pragma experimental ABIEncoderV2` or
+`pragma abicoder v2`, `bytes memory` root parameters are rejected (inside
+per-root survey recovery, leaving scalar siblings covered) because 0.7.6's
+v2 allocator can execute `INVALID` on oversized lengths before checking
+calldata bounds. Remaining dynamic and aggregate ABI (`bytes` returns, `bytes`
+indexing/writes, `new bytes`, `delete` on `bytes memory`, `bytes` literals,
+`bytes` storage/constants/events/mappings, `bytes memory` modifier parameters,
+`abi.decode`, `bytes calldata`, `string`), signed arithmetic, enum conversions,
 fixed bytes narrower than bytes32, loops, external calls,
 and builtins other than `require`/`revert` are outside this first slice.
 For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
@@ -341,6 +356,8 @@ PYTHONPATH=scripts python3 -m solidity_differential.check_legacy --output .lake/
 python3 scripts/solidity_import_differential.py --mutations \
   --mutant import-legacy-root-checked --mutant import-legacy-helper-checked \
   --mutant import-legacy-asm-clean-param \
+  --mutant import-legacy-bytes-v1-decoder --mutant import-legacy-bytes-offset-bound \
+  --mutant import-legacy-bytes-tail-bound --mutant import-legacy-bytes-padding \
   --output .lake/legacy-mutants
 ```
 

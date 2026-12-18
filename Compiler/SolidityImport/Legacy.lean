@@ -164,6 +164,9 @@ private partial def inlineAssemblyDeclRefs (node : Json) : Array Nat :=
     fields.foldl (fun acc _ v => acc ++ inlineAssemblyDeclRefs v) own
   | _ => #[]
 
+private def nodeTypeStr (node : Json) : String :=
+  (field? node "typeDescriptions").bind (optStr · "typeString") |>.getD ""
+
 private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := false)
     (readOnly : Bool := false) : M Unit := do
   match node with
@@ -188,48 +191,101 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         unless readOnly do
           failAt node "Solidity 0.7.6 inline assembly requires a read-only function"
         return ()
+      let ty := nodeTypeStr node
       if kind == "FunctionDefinition" then
         -- Nonpayable functions may write storage and emit; value transfer is not admitted.
         let mutability := optStr node "stateMutability"
         unless #[some "pure", some "view", some "nonpayable"].contains mutability do
           failAt node "Solidity 0.7.6 scalar slice does not admit payable functions"
         childReadOnly := #[some "pure", some "view"].contains mutability
-      if let some ty := (field? node "typeDescriptions").bind (optStr · "typeString") then
+        for ret in (← mArr (← mField (← mField node "returnParameters") "parameters")) do
+          if nodeTypeStr ret == "bytes" then
+            failAt ret "Solidity 0.7.6 dynamic bytes returns are outside the decoding slice"
+      if kind == "EventDefinition" then
+        for p in (← mArr (← mField (← mField node "parameters") "parameters")) do
+          if nodeTypeStr p == "bytes" then
+            failAt p "Solidity 0.7.6 scalar slice does not support type bytes"
+      if !ty.isEmpty then
         if ty.contains '[' || ty.startsWith "struct " || ty.startsWith "enum " ||
             (ty.startsWith "int" && !ty.startsWith "int_const") ||
-            ty == "bytes" || ty == "string" ||
-            ty.startsWith "bytes " || ty.startsWith "string " then
+            (ty.startsWith "bytes " && ty != "bytes memory") ||
+            ty == "string" || ty.startsWith "string " then
           failAt node s!"Solidity 0.7.6 scalar slice does not support type {ty}"
         if let some width := fixedBytesWidth? ty then
           unless width == 32 do
             failAt node s!"Solidity 0.7.6 scalar slice does not support type {ty}"
+      if kind == "VariableDeclaration" && ty == "bytes" then
+        let isState := (field? node "stateVariable").bind (·.getBool?.toOption) == some true
+        let isConst := (field? node "constant").bind (·.getBool?.toOption) == some true
+        unless optStr node "storageLocation" == some "memory" && !isState && !isConst do
+          failAt node "Solidity 0.7.6 byte decoding requires a bytes memory parameter or local"
+      if kind == "Identifier" && ty == "bytes memory" then
+        let env ← get
+        if let some id := (field? node "referencedDeclaration").bind (·.getInt?.toOption) then
+          if id < 0 || env.stateVars.contains id.toNat || env.numericConstants.contains id.toNat then
+            failAt node "Solidity 0.7.6 byte decoding requires a bytes memory parameter or local"
+      if kind == "VariableDeclarationStatement" then
+        let decls := (field? node "declarations").bind (·.getArr?.toOption) |>.getD #[]
+        if decls.any (fun d => !d.isNull && nodeTypeStr d == "bytes") then
+          let init := field? node "initialValue" |>.getD Json.null
+          unless decls.size == 1 && optStr init "nodeType" == some "Identifier" &&
+              nodeTypeStr init == "bytes memory" do
+            failAt node "Solidity 0.7.6 bytes locals require an existing memory buffer"
+      if kind == "Mapping" then
+        let keyTy := (field? node "keyType").map nodeTypeStr |>.getD ""
+        let valTy := (field? node "valueType").map nodeTypeStr |>.getD ""
+        if keyTy == "bytes" || keyTy.startsWith "bytes " then
+          failAt node "Solidity 0.7.6 scalar slice does not support bytes mapping keys"
+        if valTy == "bytes" || valTy.startsWith "bytes " then
+          failAt node "Solidity 0.7.6 scalar slice does not support type bytes"
+      if kind == "UnaryOperation" && optStr node "operator" == some "delete" &&
+          (field? node "subExpression").map nodeTypeStr == some "bytes memory" then
+        failAt node "Solidity 0.7.6 delete on bytes memory is outside the decoding slice"
+      if kind == "IndexAccess" then
+        let baseTy := (field? node "baseExpression").map nodeTypeStr |>.getD ""
+        if baseTy == "bytes memory" then
+          failAt node "Solidity 0.7.6 bytes indexing may execute INVALID"
+        if baseTy.startsWith "mapping(bytes " then
+          failAt node "Solidity 0.7.6 scalar slice does not support bytes mapping keys"
+      if kind == "MemberAccess" && (field? node "expression").map nodeTypeStr == some "bytes memory" &&
+          optStr node "memberName" != some "length" && !ty.startsWith "function " then
+        failAt node "Solidity 0.7.6 bytes memory supports only .length and internal helpers"
+      if kind == "Assignment" then
+        let lhs := field? node "leftHandSide" |>.getD Json.null
+        let rhs := field? node "rightHandSide" |>.getD Json.null
+        if nodeTypeStr lhs == "bytes memory" then
+          unless optStr rhs "nodeType" == some "Identifier" && nodeTypeStr rhs == "bytes memory" do
+            failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
+        if optStr lhs "nodeType" == some "TupleExpression" &&
+            ((field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]).any
+              (fun c => !c.isNull && nodeTypeStr c == "bytes memory") then
+          failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
       if kind == "BinaryOperation" || kind == "Assignment" then
         if #[some "/", some "%", some "/=", some "%="].contains (optStr node "operator") then
           failAt node ("Solidity 0.7.6 division/modulo may execute INVALID; " ++
             "legacy exceptional halt is not modeled")
+      if kind == "FunctionCall" && ty == "bytes memory" then
+        failAt node "Solidity 0.7.6 byte construction is outside the decoding slice"
       if kind == "FunctionCall" && optStr node "kind" == some "typeConversion" then
-        let target := (field? node "typeDescriptions").bind (optStr · "typeString") |>.getD ""
-        unless target.startsWith "uint" || target.startsWith "address" do
+        unless ty.startsWith "uint" || ty.startsWith "address" do
           failAt node "Solidity 0.7.6 scalar slice admits only unsigned/address conversions"
         for arg in (← mArr (← mField node "arguments")) do
-          let source := (field? arg "typeDescriptions").bind (optStr · "typeString") |>.getD ""
+          let source := nodeTypeStr arg
           -- `address(this)` is the only admitted contract-to-address conversion.
           let isThis := optStr arg "nodeType" == some "Identifier" &&
             optStr arg "name" == some "this" &&
             (field? arg "referencedDeclaration").bind (·.getInt?.toOption) == some (-28)
           unless source.startsWith "uint" || source.startsWith "address" ||
               source.startsWith "int_const" ||
-              (target.startsWith "address" && source.startsWith "contract " && isThis) do
+              (ty.startsWith "address" && source.startsWith "contract " && isThis) do
             failAt node "Solidity 0.7.6 scalar slice admits only unsigned/address conversions"
       if kind == "MemberAccess" && optStr node "memberName" == some "balance" then
-        let baseTy := (field? node "expression").bind (field? · "typeDescriptions") |>.bind
-          (optStr · "typeString") |>.getD ""
-        if baseTy.startsWith "address" then
+        if ((field? node "expression").map nodeTypeStr |>.getD "").startsWith "address" then
           failAt node "Solidity 0.7.6 scalar slice does not admit account balance reads"
       if kind == "FunctionCall" && optStr node "kind" == some "functionCall" then
         let callee ← mField node "expression"
-        let ty := (field? callee "typeDescriptions").bind (optStr · "typeString") |>.getD ""
-        if (ty.splitOn " external").length > 1 then
+        let calleeTy := nodeTypeStr callee
+        if (calleeTy.splitOn " external").length > 1 then
           failAt node "Solidity 0.7.6 external calls are outside the scalar slice"
         if optStr callee "nodeType" == some "Identifier" then
           -- Legacy builtins retain duplicate negative overloadedDeclarations.
@@ -238,6 +294,12 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
             if id < 0 && !#[some "require", some "revert"].contains (optStr callee "name") then
               failAt node ("Solidity 0.7.6 builtin call is outside the scalar slice " ++
                 "(assert/INVALID is not modeled)")
+        if optStr callee "nodeType" == some "MemberAccess" &&
+            optStr callee "memberName" == some "decode" then
+          if let some base := field? callee "expression" then
+            if optStr base "nodeType" == some "Identifier" &&
+                ((field? base "referencedDeclaration").bind (·.getInt?.toOption)).any (· < 0) then
+              failAt node "Solidity 0.7.6 abi.decode is outside the scalar slice"
     let env ← get
     let memberIndexes? :=
       if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env

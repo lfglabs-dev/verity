@@ -222,10 +222,16 @@ failing closed on missing, ambiguous, or mismatched source roots). The
 pinned solc binary stays in the elaborating package's
 `.lake/solidity-import/solc-<version>` for the explicitly selected release.
 
-The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default
-and per-source-unit ABI coder admission. Its conservative declaration boundary
-rejects unmodeled legacy exceptional halts and composite/dynamic ABI rather
-than interpreting them with 0.8 semantics. It also admits read-only scalar
+The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default,
+per-source-unit ABI coder admission, and non-`payable` ABI coder v1 `bytes memory`
+root parameters (aliases/reassignments, `.length`, and internal-helper forwarding,
+decoded with inclusive `2^32` bounds, `0x` revert, word-rounded `0x40` allocation,
+and a trailing zero word at `data + length`). Its conservative declaration boundary
+rejects coder v2 `bytes memory` (whose 0.7.6 allocator can execute `INVALID`),
+`bytes` returns/indexing/literals/storage/constants/events/mappings/modifier parameters,
+`new bytes`, `delete`, `abi.decode`, `bytes calldata`, `string`, unmodeled legacy
+exceptional halts, and remaining composite/dynamic ABI rather than interpreting
+them with 0.8 semantics. It also admits read-only scalar
 member reads of state-variable storage structs and one- or two-key mappings to
 them (`s.f`, `m[k].f`, `g[k1][k2].f`) plus public auto-generated getters whose
 keys and members are all admitted scalars, copying packed slot and byte-offset
