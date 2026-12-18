@@ -855,6 +855,8 @@ MUTANTS.update({
     'import-yul-result-scope': ('{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames.insert name expr,', '{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames,'),
     'import-yul-result-id-guard': ('unless (← get).helperReturnId == some targetId do', 'unless true do'),
     'import-solc-viair-guard': ('if profile.viaIR && !release.supportsViaIR then', 'if false then'),
+    'import-legacy-asm-yul-fn-guard': ('"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"', '"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionDefinition"'),
+    'import-legacy-asm-const-ref-guard': ('for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do', 'for id in referencedDecls decl do'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -2523,6 +2525,15 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
 ''')
+    elif name in ('import-legacy-asm-yul-fn-guard', 'import-legacy-asm-const-ref-guard'):
+        using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "ipfs" }'
+        if name == 'import-legacy-asm-yul-fn-guard':
+            diagnostic = 'Solidity 0.7.6 inline assembly does not support YulFunctionDefinition'
+            body = 'function checked(uint256 x) external pure returns (uint256 r) { assembly { function tload(z) -> y { y := add(z, 1) } r := x } }'
+        else:
+            diagnostic = 'Solidity 0.7.6 scalar slice does not support type int256'
+            body = 'int256 private constant C_BAD = -1; function checked(uint256) external pure returns (uint256 r) { assembly { r := C_BAD } }'
+        (target / 'Fixture.sol').write_text(f'// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\ncontract C {{ {body} }}\n')
     elif name == 'import-solc-uncollected-source-guard':
         # solc takes `u/Uncollected.sol` to the source unit `./Uncollected.sol` (a remapping's
         # result is not normalized) and, with no `--no-import-callback` in 0.8.10, reads it from
@@ -3717,6 +3728,7 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
+                                  else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-asm-')
                                   else 'Compiler/SolidityImport/Import.lean')
 
 def preflight_mutation_anchors(directory, selected=None):
@@ -3831,7 +3843,9 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-bytes-arg-copy-guard',
                                   'import-struct-array-bytes-arg-memory-write-guard',
                                   'import-struct-array-bytes-arg-string-guard',
-                                  'import-payable-root-self-delegatecall-guard'}
+                                  'import-payable-root-self-delegatecall-guard',
+                                  'import-legacy-asm-yul-fn-guard',
+                                  'import-legacy-asm-const-ref-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

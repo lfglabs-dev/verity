@@ -8,10 +8,68 @@ from being silently applied to a legacy declaration. -/
 open Lean
 namespace Compiler.CompilationModel.SolidityImport
 
-private partial def validateLegacySyntax (node : Json) : M Unit := do
+/-- Yul AST node types admitted in Solidity 0.7.6 inline assembly.
+`YulFunctionDefinition` and `YulLeave` stay excluded because in 0.7.6 / Istanbul
+post-Istanbul builtins (`tload`, `tstore`, `mcopy`, `clz`, ...) are ordinary
+identifiers, so a user-defined Yul function could shadow a builtin that the
+shared lowering matches before user-defined calls. -/
+private def legacyYulNodeTypes : Array String := #[
+  "YulBlock", "YulAssignment", "YulVariableDeclaration", "YulExpressionStatement",
+  "YulFunctionCall", "YulIdentifier", "YulLiteral", "YulTypedName",
+  "YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"
+]
+
+/-- Read-only Istanbul-or-earlier Yul builtins accepted by the shared lowering.
+Post-Istanbul builtins (`basefee`, `prevrandao`, `push0`, `tload`, `tstore`,
+`mcopy`, `blobhash`, `blobbasefee`, `clz`), state-modifying and external-call
+builtins (`sstore`, `call`, `staticcall`, `delegatecall`, `create2`, `gas`,
+`returndatasize`, `returndatacopy`, `extcodecopy`), raw exits (`return`, `revert`), and
+unmodeled legacy context reads (`selfbalance`, `origin`, `callvalue`) stay
+excluded until separately evidenced. -/
+private def legacyIstanbulYulBuiltins : Array String := #[
+  "add", "sub", "mul", "div", "sdiv", "mod", "smod", "addmod", "mulmod", "exp", "signextend",
+  "lt", "gt", "slt", "sgt", "eq", "iszero", "and", "or", "xor", "not", "byte", "shl", "shr", "sar",
+  "keccak256", "mload", "mstore", "mstore8", "sload",
+  "address", "caller", "calldataload", "calldatasize", "calldatacopy",
+  "extcodesize", "timestamp", "number", "chainid"
+]
+
+private partial def validateLegacyYul (node : Json) : M Unit := do
   match node with
-  | .arr children => children.forM validateLegacySyntax
+  | .arr children => children.forM validateLegacyYul
   | .obj fields =>
+    if let some kind := optStr node "nodeType" then
+      unless legacyYulNodeTypes.contains kind do
+        failAt node s!"Solidity 0.7.6 inline assembly does not support {kind}"
+      if kind == "YulFunctionCall" then
+        let callee ← mField node "functionName"
+        unless optStr callee "nodeType" == some "YulIdentifier" do
+          failAt callee "Solidity 0.7.6 inline assembly requires a named Yul builtin call"
+        let fname ← mStr (← mField callee "name")
+        unless legacyIstanbulYulBuiltins.contains fname do
+          failAt node s!"Solidity 0.7.6 inline assembly does not support Yul builtin {fname}"
+    for (_, child) in fields do
+      validateLegacyYul child
+  | _ => pure ()
+
+/-- Every `externalReferences` `declaration` id inside any `InlineAssembly` below `node`. -/
+private partial def inlineAssemblyDeclRefs (node : Json) : Array Nat :=
+  match node with
+  | .arr children => children.foldl (fun acc c => acc ++ inlineAssemblyDeclRefs c) #[]
+  | .obj fields =>
+    let own := if optStr node "nodeType" == some "InlineAssembly" then
+      match (field? node "externalReferences").bind (·.getArr?.toOption) with
+      | some refs => refs.filterMap fun r => (field? r "declaration").bind (·.getNat?.toOption)
+      | none => #[]
+    else #[]
+    fields.foldl (fun acc _ v => acc ++ inlineAssemblyDeclRefs v) own
+  | _ => #[]
+
+private partial def validateLegacySyntax (node : Json) (readOnly : Bool := false) : M Unit := do
+  match node with
+  | .arr children => children.forM (validateLegacySyntax · readOnly)
+  | .obj fields =>
+    let mut childReadOnly := readOnly
     if let some kind := optStr node "nodeType" then
       unless #["FunctionDefinition", "ParameterList", "VariableDeclaration", "Block",
           "ExpressionStatement", "VariableDeclarationStatement", "IfStatement", "Return",
@@ -20,13 +78,21 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
           "MemberAccess", "IndexAccess", "Mapping", "TupleExpression",
           "UserDefinedTypeName", "OverrideSpecifier", "StructuredDocumentation",
           "EmitStatement", "EventDefinition", "ModifierDefinition",
-          "ModifierInvocation", "PlaceholderStatement"].contains kind do
+          "ModifierInvocation", "PlaceholderStatement", "InlineAssembly"].contains kind do
         failAt node s!"Solidity 0.7.6 scalar slice does not support {kind}"
+      if kind == "InlineAssembly" then
+        unless optStr node "evmVersion" == some "istanbul" do
+          failAt node "Solidity 0.7.6 inline assembly requires evmVersion istanbul"
+        validateLegacyYul (← mField node "AST")
+        unless readOnly do
+          failAt node "Solidity 0.7.6 inline assembly requires a read-only function"
+        return ()
       if kind == "FunctionDefinition" then
         -- Nonpayable functions may write storage and emit; value transfer is not admitted.
-        unless #[some "pure", some "view", some "nonpayable"].contains
-            (optStr node "stateMutability") do
+        let mutability := optStr node "stateMutability"
+        unless #[some "pure", some "view", some "nonpayable"].contains mutability do
           failAt node "Solidity 0.7.6 scalar slice does not admit payable functions"
+        childReadOnly := #[some "pure", some "view"].contains mutability
       if let some ty := (field? node "typeDescriptions").bind (optStr · "typeString") then
         if ty.contains '[' || ty.startsWith "struct " || ty.startsWith "enum " ||
             (ty.startsWith "int" && !ty.startsWith "int_const") ||
@@ -72,7 +138,7 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
               failAt node ("Solidity 0.7.6 builtin call is outside the scalar slice " ++
                 "(assert/INVALID is not modeled)")
     for (_, child) in fields do
-      validateLegacySyntax child
+      validateLegacySyntax child childReadOnly
   | _ => pure ()
 
 /-- Check a reached declaration and the constants, immutables and events it uses.
@@ -87,7 +153,7 @@ partial def validateLegacyDeclaration (root : Json) : M Unit := do
   while let decl :: rest := pending do
     pending := rest
     validateLegacySyntax decl
-    for id in referencedDecls decl do
+    for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do
       let referenced := constants.find? id <|>
         (immutables.find? id).filter (optStr · "mutability" == some "immutable") <|>
         events.find? id
