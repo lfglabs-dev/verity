@@ -21,6 +21,7 @@ from solidity_differential.engine import HarnessError, command, write_json
 from solidity_differential.mutations import release, snapshot
 
 IMPORT = 'Compiler/SolidityImport/Import.lean'
+EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
 ABI_LOWERING = 'Compiler/SolidityImport/AbiLowering.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
@@ -31,6 +32,9 @@ PRECOMPILE = 'Compiler/SolidityImport/PrecompileResponderMocks.lean'
 REENTRANT_MOCK = 'Compiler/SolidityImport/ReentrantCallResponderMocks.lean'
 YUL = ('solidity_differential.check_yul_memory_call', '--transactions', '64', '--seed', '2531',
        'Contracts.SolidityImportSmoke.YulMemoryCallSequenceModel')
+RETURNDATA_COPY = ('solidity_differential.check_yul_memory_call', '--variant', 'returndata-copy',
+                   '--transactions', '145', '--seed', '2531',
+                   'Contracts.SolidityImportSmoke.YulReturndataCopySequenceModel')
 YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value',
              '--transactions', '96', '--seed', '2531',
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
@@ -115,6 +119,12 @@ MUTANTS = {
         'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module true result) xs.toList],', YUL),
     'import-yul-returndata-bubble': (IMPORT,
         'out := out.push .revertReturndata', 'out := out.push .revertEmpty', YUL),
+    'import-yul-returndata-revert-prefix-len': (IMPORT, 'let revSize : Expr := if prefixLen == 0 then .localVar lenVar else .add (.localVar lenVar) (.literal prefixLen)', 'let revSize : Expr := .localVar lenVar', RETURNDATA_COPY),
+    'import-yul-returndata-revert-src-offset': (IMPORT, '.returndataCopy (mkAddr copyOff) (.localVar srcVar) (.localVar lenVar),', '.returndataCopy (mkAddr copyOff) (.literal 0) (.localVar lenVar),', guard_check_case('Contracts/SolidityImportSmoke/YulReturndataCopySequenceModel.lean', 'oobHalts')),
+    'import-yul-returndata-copy-temp-ptr': (EXPR_HELPERS, 'if isTemp then\n      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!', 'if false then\n      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!', positive_case('solidity_differential.check_yul_memory_call_rejections', 'copy-bump-first-temp', 'unsupported Yul expression statement returndatacopy')),
+    'import-yul-returndata-revert-written-guard': (IMPORT, 'unless (List.range (copyOff - revOff)).all (sb.writtenBytes.testBit <| revOff + ·) do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-unwritten-free-ptr')),
+    'import-yul-returndata-revert-len-guard': (IMPORT, 'unless rLit == cLit + prefixLen && optPureEq rOther? cOther? do', 'unless optPureEq rOther? cOther? do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-revert-len-over')),
+    'import-yul-returndata-revert-src-overflow-guard': (IMPORT, 'if (yulScratchConstNat? env.yulNames sbName cargs[1]!).any (· ≥ 2 ^ 64) then', 'if false then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-src-overflow')),
     'denote-yul-call-copy-length': (DENOTE,
         'let copied := Nat.min outSize observed.returndata.length',
         'let copied := Nat.min outSize (observed.returndata.length - 1)', YUL),
