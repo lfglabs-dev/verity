@@ -12,6 +12,7 @@ deletion-minimal sequence.
 """
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import random
 import re
@@ -22,7 +23,7 @@ from eth_abi import encode
 from eth_utils import keccak
 import rlp
 
-from .anvil import SequenceAdapter as EVM
+from .anvil import Anvil, SequenceAdapter as EVM
 from .denote import SequenceAdapter as Denote
 from .engine import SOLC, HarnessError, command, solc_compile, write_json
 from .stateful import replay_three_routes, shrink_sequence
@@ -35,6 +36,7 @@ VALUE_FREE_FIXTURE = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSe
 VALUE_FREE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSequenceModel.lean')
 ASSIGN_FIXTURE = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequence.sol')
 ASSIGN_DRIVER = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequenceModel.lean')
+RETURNDATA_FIXTURE = Path('Contracts/SolidityImportSmoke/YulReturndataCopySequence.sol')
 # `ping(uint256)` of the assignment fixture: the selector its `delegatecall` roots dispatch to.
 PING = keccak(text='ping(uint256)')[:4]
 # `noop()` of the assignment fixture: a void self-callee, so the delegatecall returns no data.
@@ -431,15 +433,78 @@ def campaign(directory, source, template, transactions, seed, shrink_attempts, s
     return 0, report
 
 
+def returndata_copy_transactions_for(count, seed, caller, responders):
+    """Prefixed `returndatacopy` reverts, EIP-211 OOB windows, and reordered `bytes` copies."""
+    resp, rng, calls = responders[0], random.Random(seed), []
+    fns2 = ('scratchPrefixedDelegateRevert(address,bytes)', 'copyBumpFirstDirect(address,bytes)',
+            'freePtrPrefixedDelegateRevert(address,bytes)', 'copyBumpFirstTemp(address,bytes)',
+            'copyTempAligned(address,bytes)')
+    def add(fn, types, vals):
+        idx, enc = len(calls), encode(types, vals)
+        calls.append({'id': str(idx), 'function': fn[:fn.index('(')],
+                      'args': [int.from_bytes(enc[i:i + 32], 'big') for i in range(0, len(enc), 32)],
+                      'sender': SENDER, 'target': caller, 'value': '0x0',
+                      'data': '0x' + keccak(text=fn)[:4].hex() + enc.hex(),
+                      'timestamp': 1000000100 + idx, 'blockNumber': len(responders) + 2 + idx})
+    for i, n in enumerate((0, 1, 31, 32, 33, 64, 65)):
+        for fail in (0, 1):
+            p = encode(['uint256'] * 3, [17 + 7 * i + fail, fail, n])
+            for fn in fns2:
+                add(fn, ['address', 'bytes'], [resp, p])
+            add('freePtrBumpedRevert(address,bytes,uint8)', ['address', 'bytes', 'uint8'], [resp, p, (i + fail) % 3])
+            add('conditionalRevert(address,bytes,bool)', ['address', 'bytes', 'bool'], [resp, p, bool(fail)])
+    for n, s, ln in ((0, 0, 0), (32, 0, 1), (32, 1, 31), (32, 31, 1), (65, 32, 33), (65, 64, 1), (65, 0, 65)):
+        p = encode(['uint256'] * 3, [55 + n, n % 2, n])
+        for sc in (False, True):
+            add('windowRevert(address,bytes,uint256,uint256,bool)',
+                ['address', 'bytes', 'uint256', 'uint256', 'bool'], [resp, p, s, ln, sc])
+    for empty in (EMPTY, SENDER):
+        add(fns2[2], ['address', 'bytes'], [empty, b'']); add(fns2[3], ['address', 'bytes'], [empty, b''])
+    add('readState()', [], [])
+    while len(calls) < count:
+        p = encode(['uint256'] * 3, [rng.getrandbits(8), rng.randrange(2), rng.choice((0, 1, 31, 32, 33, 64, 65))])
+        add(rng.choice(fns2), ['address', 'bytes'], [rng.choice((resp, EMPTY)), p])
+    return calls
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=('memory', 'value', 'value-free', 'assignment'),
-                        default='memory')
+    parser.add_argument('--variant', choices=('memory', 'value', 'value-free', 'assignment',
+                                              'returndata-copy'), default='memory')
+    parser.add_argument('--legacy', action='store_true')
     parser.add_argument('--transactions', type=int, default=None)
     parser.add_argument('--seed', type=int, default=2531)
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if args.variant == 'returndata-copy':
+        txs = args.transactions if args.transactions is not None else 145
+        out = (args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='yul-returndata-copy-', dir='.lake')).resolve())
+        out.mkdir(parents=True, exist_ok=args.output is None)
+        drv = Path('Contracts/SolidityImportSmoke/YulReturndataCopySequenceModel.lean')
+        code, _ = campaign(out, RETURNDATA_FIXTURE.read_text(), drv.read_text(), txs, args.seed,
+                           args.shrink_attempts, contract='YulReturndataCopyFixture',
+                           anchor='from "Contracts/SolidityImportSmoke" entry "YulReturndataCopySequence.sol"',
+                           plan=returndata_copy_transactions_for, responder=RETURNDATA_FIXTURE,
+                           responder_contract='EchoSliceResponder', parameters=[(0, False, 0)],
+                           program='echo-slice-responder-v1', via_ir=not args.legacy)
+        if code: raise SystemExit(f'Yul returndatacopy divergence: {out}')
+        sc = json.loads((out / 'solc.output.json').read_text())['contracts']
+        gc = next(iter(json.loads((out / 'compiled-solc.output.json').read_text())['contracts']['Model.yul'].values()))['evm']['bytecode']['object']
+        mb = '0x' + sc[RETURNDATA_FIXTURE.name]['EchoSliceResponder']['evm']['bytecode']['object'] + '00' * 96
+        sel, m = '0x' + keccak(text='windowRevert(address,bytes,uint256,uint256,bool)')[:4].hex(), 2**256 - 1
+        for tag, bc in (('A', '0x' + sc['Sequence.sol']['YulReturndataCopyFixture']['evm']['bytecode']['object']), ('C', '0x' + gc)):
+            with Anvil(out / f'oob-{tag}') as node:
+                s = node.rpc('eth_accounts')[0]
+                t = node.transact({'from': s, 'data': bc, 'gas': hex(5000000)})['receipt']['contractAddress']
+                r = node.transact({'from': s, 'data': mb, 'gas': hex(5000000)})['receipt']['contractAddress']
+                for n, src, ln in ((0, 0, 1), (0, 1, 0), (65, 32, 34), (16, 0, m), (16, m, 1), (16, m, 0)):
+                    p = encode(['uint256'] * 3, [55 + n, n % 2, n])
+                    for fl in (False, True):
+                        rec = node.transact({'from': s, 'to': t, 'gas': hex(5000000), 'data': sel + encode(['address', 'bytes', 'uint256', 'uint256', 'bool'], [r, p, src, ln, fl]).hex()})
+                        if rec['receipt']['status'] != '0x0' or rec['call'].get('output', '0x') != '0x' or rec['call'].get('error') not in ('OutOfOffset', 'out of gas: invalid operand'):
+                            raise SystemExit(f'OOB mismatch on {tag} ({n},{src},{ln},{fl}): {rec["call"].get("error")}')
+        print(f'Yul returndatacopy A/B/C agree: {out}'); return 0
     if args.variant == 'value-free':
         minimum = 6 * (len(RESPONDERS) + 2) + (len(RESPONDERS) + 2) // 2 + 1
         transactions = args.transactions if args.transactions is not None else 96

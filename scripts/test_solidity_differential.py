@@ -423,6 +423,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-memory-arena-solc0838",
     "yul-memory-value-call",
     "yul-narrow-result",
+    "yul-returndata-copy",
+    "yul-returndata-copy-legacy",
     "yul-scratch-keccak",
     "yul-scratch-keccak-legacy",
     "yul-scratch-position-key",

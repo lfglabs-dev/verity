@@ -108,13 +108,14 @@ structure YulArenaSite where
 
 /-- Active non-bumping inline-assembly scratch base (`let m := mload(0x40)`) whose lifetime
 is confined to its declaring Yul block and whose writes are statically bounded and tracked
-by byte bitmask for `keccak256`. -/
+by byte bitmask for `keccak256` or a contiguous `returndatacopy` + `revert`. -/
 structure YulScratchBase where
   yulName : String
   binding : String
   declNode : Json
   writtenBytes : Nat := 0
   sawKeccak : Bool := false
+  sawRevert : Bool := false
 
 /-- Root-sticky state for inline-assembly scratch-arena checks, stored on `BytesStructEnv` so
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
@@ -4452,7 +4453,7 @@ private def yulLitNat? (e : Json) : Option Nat :=
     (optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?
   else none
 
-private def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
+def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
   if optStr e "nodeType" == some "YulFunctionCall" &&
       (field? e "functionName").bind (optStr · "name") == some fname then
     match field? e "arguments" with
@@ -4460,12 +4461,12 @@ private def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
     | _ => none
   else none
 
-private def yulExprCallArgs? (st : Json) (fname : String) : Option (Array Json) :=
+def yulExprCallArgs? (st : Json) (fname : String) : Option (Array Json) :=
   if optStr st "nodeType" == some "YulExpressionStatement" then
     (field? st "expression").bind (yulCallArgs? · fname)
   else none
 
-private def yulIdentName? (e : Json) : Option String :=
+def yulIdentName? (e : Json) : Option String :=
   if optStr e "nodeType" == some "YulIdentifier" then optStr e "name" else none
 
 private def isYulZeroArgCall (e : Json) (fname : String) : Bool :=
@@ -4699,116 +4700,83 @@ private def yulStatements? (asm : Json) : Option (Array Json) := do
   guard (optStr ast "nodeType" == some "YulBlock")
   (field? ast "statements").bind (·.getArr?.toOption)
 
-/-- Matches the standard OpenZeppelin v5 `LowLevelCall.returnData()` inline-assembly block
-that allocates a `bytes memory` buffer at the free-memory pointer and copies the complete
-return data into it:
-
-    result := mload(0x40)
-    mstore(result, returndatasize())
-    returndatacopy(add(result, 0x20), 0x00, returndatasize())
-    mstore(0x40, add(result, add(0x20, returndatasize())))
-
-Also admits an optional leading `let size := returndatasize()` and standard 32-byte-aligned
-free-memory pointer updates. Returns `some resName` on match. -/
+/-- Matches an inline-assembly block that allocates a `bytes memory` buffer at the free-memory
+pointer and copies the complete return data into it, writing the length word, copying
+`returndatasize()` bytes to `add(p, 0x20)` from offset `0`, and advancing `0x40` past the payload
+(in any order of those three statements). Admits an optional `let size := returndatasize()`
+before or after the `mload(0x40)`, direct `res := mload(0x40)` or a temporary
+`let p := mload(0x40)` followed by `res := p`, and unaligned or 32-byte-aligned free-memory
+pointer updates. Returns `some resName` on match. -/
 def matchYulReturndataCopyBlock? (stmts : Array Json) : Option String := do
-  let yulLit? (e : Json) : Option Nat :=
-    if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then
-      (optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?
-    else none
-  let yulCall? (e : Json) (fname : String) : Option (Array Json) :=
-    if optStr e "nodeType" == some "YulFunctionCall" &&
-        (field? e "functionName").bind (optStr · "name") == some fname then
-      match field? e "arguments" with
-      | some (.arr args) => some args
-      | _ => none
-    else none
-  let yulExprCall? (st : Json) (fname : String) : Option (Array Json) :=
-    if optStr st "nodeType" == some "YulExpressionStatement" then
-      (field? st "expression").bind (yulCall? · fname)
-    else none
-  let isIdent (e : Json) (name : String) : Bool :=
-    optStr e "nodeType" == some "YulIdentifier" && optStr e "name" == some name
-  let isRds (e : Json) : Bool :=
-    match yulCall? e "returndatasize" with
-    | some #[] => true
-    | _ => false
-  let (szVar?, rest) : Option String × Array Json :=
-    if stmts.size == 5 then
-      let st0 := stmts[0]!
-      if optStr st0 "nodeType" == some "YulVariableDeclaration" then
-        match field? st0 "variables", field? st0 "value" with
-        | some (.arr #[v]), some val =>
-            if optStr v "type" == some "" && isRds val then
-              match optStr v "name" with
-              | some nm => (some nm, stmts.extract 1 5)
-              | none => (none, #[])
-            else (none, #[])
-        | _, _ => (none, #[])
-      else (none, #[])
-    else if stmts.size == 4 then
-      (none, stmts)
-    else (none, #[])
-  guard (rest.size == 4)
-  let isLen (e : Json) : Bool :=
-    isRds e || szVar?.any (isIdent e ·)
-  -- 1. `res := mload(0x40)`
-  let stAssign := rest[0]!
-  guard (optStr stAssign "nodeType" == some "YulAssignment")
-  let resName ← match field? stAssign "variableNames", field? stAssign "value" with
-    | some (.arr #[v]), some val =>
-        if optStr v "nodeType" == some "YulIdentifier" then
-          match yulCall? val "mload" with
-          | some #[a] => if yulLit? a == some 0x40 then optStr v "name" else none
-          | _ => none
-        else none
-    | _, _ => none
-  let isResPlus (e : Json) (off : Nat) : Bool :=
-    match yulCall? e "add" with
-    | some #[a, b] => (isIdent a resName && yulLit? b == some off) ||
-                      (isIdent b resName && yulLit? a == some off)
-    | _ => false
-  -- 2. `mstore(res, len)`
-  let #[mDst, mLen] ← yulExprCall? rest[1]! "mstore" | none
-  guard (isIdent mDst resName && isLen mLen)
-  -- 3. `returndatacopy(add(res, 0x20), 0, len)`
-  let #[cDst, cSrc, cLen] ← yulExprCall? rest[2]! "returndatacopy" | none
-  guard (isResPlus cDst 0x20 && yulLit? cSrc == some 0 && isLen cLen)
-  -- 4. `mstore(0x40, <fmpUpdate>)`
-  let #[fmpSlot, fmpVal] ← yulExprCall? rest[3]! "mstore" | none
-  guard (yulLit? fmpSlot == some 0x40)
+  let isIdent (e : Json) (name : String) : Bool := yulIdentName? e == some name
+  let isRds (e : Json) : Bool := isYulZeroArgCall e "returndatasize"
+  let untypedLet? (st : Json) : Option (String × Json) := do
+    guard (optStr st "nodeType" == some "YulVariableDeclaration")
+    let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
+    guard (optStr v "type" == some "")
+    return (← optStr v "name", ← field? st "value")
+  let isMloadFmp (e : Json) : Bool :=
+    (yulCallArgs? e "mload").any fun a => a.size == 1 && yulLitNat? a[0]! == some 0x40
+  let allocOf (st : Json) : Option (String × Bool) :=
+    match yulSingleAssign? st with
+    | some (nm, val) => if isMloadFmp val then some (nm, false) else none
+    | none => (untypedLet? st).bind fun (nm, val) => if isMloadFmp val then some (nm, true) else none
+  let rdsLetOf (st : Json) : Option String := do
+    let (nm, val) ← untypedLet? st
+    guard (isRds val)
+    return nm
+  guard (stmts.size ≥ 4 && stmts.size ≤ 6)
+  let (szVar?, ptrName, isTemp, bodyStart) ←
+    match rdsLetOf stmts[0]!, allocOf stmts[1]! with
+    | some sz, some (p, tmp) => some (some sz, p, tmp, 2)
+    | _, _ =>
+        let (p, tmp) ← allocOf stmts[0]!
+        match rdsLetOf stmts[1]! with
+        | some sz => some (some sz, p, tmp, 2)
+        | none => some (none, p, tmp, 1)
+  guard (szVar? != some ptrName)
+  let (resName, bodyEnd) ←
+    if isTemp then
+      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!
+      guard (isIdent rhs ptrName && res != ptrName && szVar? != some res)
+      some (res, stmts.size - 1)
+    else some (ptrName, stmts.size)
+  guard (bodyEnd == bodyStart + 3)
+  let isLen (e : Json) : Bool := isRds e || szVar?.any (isIdent e ·)
+  let isAddPair (e : Json) (p q : Json → Bool) : Bool :=
+    (yulCallArgs? e "add").any fun a => a.size == 2 &&
+      ((p a[0]! && q a[1]!) || (p a[1]! && q a[0]!))
+  let isPtrPlus (e : Json) (off : Nat) : Bool :=
+    isAddPair e (isIdent · ptrName) (yulLitNat? · == some off)
+  let isPtrPlusLen (e : Json) : Bool := isAddPair e (isIdent · ptrName) isLen
   let isNot31 (e : Json) : Bool :=
-    match yulCall? e "not" with
-    | some #[a] => yulLit? a == some 0x1f
-    | _ => false
-  let isAddLitLen (e : Json) (k : Nat) : Bool :=
-    match yulCall? e "add" with
-    | some #[a, b] => (isLen a && yulLit? b == some k) || (isLen b && yulLit? a == some k)
-    | _ => false
+    (yulCallArgs? e "not").any fun a => a.size == 1 && yulLitNat? a[0]! == some 0x1f
+  let isAddLitLen (e : Json) (k : Nat) : Bool := isAddPair e isLen (yulLitNat? · == some k)
   let isAligned (e : Json) (k : Nat) : Bool :=
-    match yulCall? e "and" with
-    | some #[a, b] => (isAddLitLen a k && isNot31 b) || (isAddLitLen b k && isNot31 a)
-    | _ => false
-  let fmpOk : Bool :=
-    match yulCall? fmpVal "add" with
-    | some #[a, b] =>
-        (isIdent a resName && (isAddLitLen b 0x20 || isAligned b 0x3f)) ||
-        (isIdent b resName && (isAddLitLen a 0x20 || isAligned a 0x3f)) ||
-        (isResPlus a 0x20 && (isLen b || isAligned b 0x1f)) ||
-        (isResPlus b 0x20 && (isLen a || isAligned a 0x1f))
-    | _ =>
-        match yulCall? fmpVal "and" with
-        | some #[a, b] =>
-            let checkInner (inner : Json) : Bool :=
-              match yulCall? inner "add" with
-              | some #[x, y] =>
-                  (isResPlus x 0x20 && isAddLitLen y 0x1f) ||
-                  (isResPlus y 0x20 && isAddLitLen x 0x1f) ||
-                  (isIdent x resName && isAddLitLen y 0x3f) ||
-                  (isIdent y resName && isAddLitLen x 0x3f)
-              | _ => false
-            (checkInner a && isNot31 b) || (checkInner b && isNot31 a)
-        | _ => false
-  guard fmpOk
+    (yulCallArgs? e "and").any fun a => a.size == 2 &&
+      ((isAddLitLen a[0]! k && isNot31 a[1]!) || (isAddLitLen a[1]! k && isNot31 a[0]!))
+  let fmpOk (fmpVal : Json) : Bool :=
+    isAddPair fmpVal (isIdent · ptrName) (fun b => isAddLitLen b 0x20 || isAligned b 0x3f) ||
+    isAddPair fmpVal (isPtrPlus · 0x20) (fun b => isLen b || isAligned b 0x1f) ||
+    isAddPair fmpVal isPtrPlusLen (yulLitNat? · == some 0x20) ||
+    (yulCallArgs? fmpVal "and").any fun a => a.size == 2 &&
+      let innerOk (x : Json) : Bool :=
+        isAddPair x (isPtrPlus · 0x20) (isAddLitLen · 0x1f) ||
+        isAddPair x (isIdent · ptrName) (isAddLitLen · 0x3f)
+      (innerOk a[0]! && isNot31 a[1]!) || (innerOk a[1]! && isNot31 a[0]!)
+  let mut sawLen := false
+  let mut sawCopy := false
+  let mut sawFmp := false
+  for st in stmts.extract bodyStart bodyEnd do
+    if let some #[d, v] := yulExprCallArgs? st "mstore" then
+      if isIdent d ptrName && isLen v then sawLen := true
+      else if yulLitNat? d == some 0x40 && fmpOk v then sawFmp := true
+      else failure
+    else if let some #[cDst, cSrc, cLen] := yulExprCallArgs? st "returndatacopy" then
+      guard (isPtrPlus cDst 0x20 && yulLitNat? cSrc == some 0 && isLen cLen)
+      sawCopy := true
+    else failure
+  guard (sawLen && sawCopy && sawFmp)
   return resName
 
 /-- `ok := staticcall(gas(), t, add(d, 0x20), mload(d), 0, 0)` or
