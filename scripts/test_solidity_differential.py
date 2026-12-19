@@ -238,6 +238,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "selector-responder",
     "self-code-length",
     "self-code-length-rejections",
+    "yul-extcodecopy",
+    "yul-extcodecopy-legacy",
     "self-code-7702",
     "self-code-7702-legacy",
     "self-code-7702-legacy-solc0828",
