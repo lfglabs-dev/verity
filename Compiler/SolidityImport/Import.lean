@@ -520,6 +520,7 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
       throwError "unsupported scalar mapping value encoding {leafEncoding} for {name}"
     let rawLeafType ← mStr (← mField structTy "label")
     let leafType := (← get).userValueTypes.find? rawLeafType |>.getD rawLeafType
+    let signedWidth? : Option Nat := (signedBitsOf leafType).filter (· < 256)
     let width ←
       if leafType == "bool" then pure 8
       else if leafType == "address" || leafType == "address payable" || leafType.startsWith "contract " then pure 160
@@ -529,6 +530,7 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
         unless bits > 0 && bits ≤ 256 && bits % 8 == 0 do
           throwError "invalid mapping uint width {bits}"
         pure bits
+      else if let some bits := signedWidth? then pure bits
       else throwError "unsupported scalar mapping value type {rawLeafType}"
     let bytes ← mNat (← mField structTy "numberOfBytes")
     unless bytes * 8 == width do
@@ -543,7 +545,8 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
     let field : Field := { name, ty, slot := some slot }
     return { slot, field, keyCount := if key2.isSome then 2 else 1,
              memberNames := #[], opaqueNames := #[], scalarMapping := true,
-             booleanMapping := leafType == "bool" }
+             booleanMapping := leafType == "bool",
+             signedMembers := (signedWidth?.map fun w => ("__solidity_value", w)).toArray }
   let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
       structBytesMembers, subStructs, signedMembers, fixedBytesMembers) ←
     decodeStructLayoutMembers name "" 0 types structTy
@@ -1192,6 +1195,13 @@ private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ 
       | none => read
   pure { pre, expr }
 
+/-- Sign-extend a loaded narrow signed (`int8`..`int248`) scalar mapping lane, matching
+solc's `cleanup_from_storage_t_intN` while ignoring dirty upper slot bits. -/
+private def signExtendScalarMapping (info : FieldInfo) (word : Expr) : Expr :=
+  match info.signedMembers.find? (·.1 == "__solidity_value") with
+  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word
+  | none => word
+
 /-- The slot solc assigns to a storage struct reached by a top-level or mapping-indexed path,
 from the resolved storage layout: the value of `<pointer>.slot` in inline assembly. -/
 private def storageStructPathSlot (path : SPath) (at_ : Json) : M (Array Stmt × Expr) := do
@@ -1225,6 +1235,7 @@ private def scalarMappingRead (pre : Array Stmt) (path : SPath) (at_ : Json) : M
   unless info.scalarMapping && info.keyCount == count do
     failAt at_ "storage or memory path used as a value"
   markField name
+  let read := signExtendScalarMapping info read
   -- Solidity cleans a storage bool by testing the loaded byte for nonzero.
   let expr := if info.booleanMapping then Expr.logicalNot (.logicalNot read) else read
   pure { pre, expr }
@@ -30139,9 +30150,17 @@ private partial def combineCompound (operator : String) (ty : String) (lhs rhs :
     -- narrow signed local assigned in Yul. The raw word sum/difference of the cleaned operands is
     -- exact; it fits `intN` iff it equals its own sign extension. Checked code panics with 0x11
     -- otherwise, as solc does.
+    let extend (e : Expr) : Expr := .signextend (.literal (sbits / 8 - 1)) e
+    if sbits < 256 && operator == "*=" then
+      let lhsExt : Val := { pre := #[], expr := extend lhs }
+      let rhsExt : Val := { pre := #[], expr := extend rhs }
+      if isUnchecked then
+        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }
+      let product ← checkedSignedMul lhsExt rhsExt
+      let prodGuard := Stmt.ite (.eq product.expr (extend product.expr)) [] [overflowPanic]
+      return { product with pre := product.pre.push prodGuard }
     unless sbits < 256 && (operator == "+=" || operator == "-=") do
       failAt at_ s!"unsupported compound assignment operator {operator} for {ty}"
-    let extend (e : Expr) : Expr := .signextend (.literal (sbits / 8 - 1)) e
     let raw := if operator == "+=" then Expr.add (extend lhs) (extend rhs)
       else Expr.sub (extend lhs) (extend rhs)
     if isUnchecked then
@@ -30462,6 +30481,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
     let rhsVal ← captureAssignedValue (← lowerRhs ty)
     let lhsVar ← fresh
     let combined ← combineCompound operator ty (.localVar lhsVar) rhsVal.expr expression
+    let read := signExtendScalarMapping info read
     return (rhsVal.pre ++ pre).push (.letVar lhsVar read) ++ combined.pre |>.push (write combined.expr)
   unless (← mKind target) == "Identifier" do
     failAt target "only a resolved scalar storage identifier is writable"
@@ -30752,6 +30772,7 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
     unless isSupportedIncDecTy ty do
       failAt target s!"unsupported mapping increment/decrement type {ty}"
     markField name
+    let read := signExtendScalarMapping info read
     let oldVar ← fresh
     let newVar ← fresh
     let combined ← combineCompound compoundOp ty (.localVar oldVar) (.literal 1) j

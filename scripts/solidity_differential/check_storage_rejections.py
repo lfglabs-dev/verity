@@ -457,7 +457,17 @@ def main():
         ('mapping-three-keys', 'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) value;', 'return value[x][x][x];', 'uint256', None),
         ('mapping-four-keys', 'mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256)))) value;', 'return value[x][x][x][x];', 'uint256', 'unsupported 3-key mapping value encoding'),
         ('mapping-signed-value', 'mapping(uint256 => int256) value;', 'return value[x];', 'int256', None),
-        ('mapping-narrow-signed-value', 'mapping(uint256 => int128) value;', 'delete value[x]; return x;', 'uint256', 'unsupported scalar mapping value type'),
+        # 1- and 2-key narrow signed scalar mapping values (int8..int248) import and sign-extend on read
+        # (8 added cases total, preserving --part 4 sharding of later entries).
+        ('mapping-narrow-signed-value', 'mapping(uint256 => int128) value;', 'delete value[x]; return x;', 'uint256', None),
+        ('mapping-narrow-signed-two-keys', 'mapping(uint8 => mapping(int16 => int24)) value;', 'value[uint8(x)][int16(int256(x))] = -5; return value[uint8(x)][int16(int256(x))];', 'int24', None),
+        ('mapping-narrow-signed-udvt', 'type Delta24 is int24; mapping(uint256 => Delta24) value;', 'value[x] = Delta24.wrap(-3); return Delta24.unwrap(value[x]);', 'int24', None),
+        ('mapping-narrow-signed-storage-param', 'mapping(uint256 => int24) value; function h(mapping(uint256 => int24) storage m, uint256 k) internal returns (int24) { m[k] *= -2; return m[k]; }', 'value[x] = -5; return h(value, x);', 'int24', None),
+        ('mapping-narrow-signed-div-rejected', 'mapping(uint256 => int24) value;', 'value[x] /= 2; return x;', 'uint256', 'unsupported compound assignment operator'),
+        ('mapping-enum-value', 'enum Mode { Idle, Active } mapping(uint256 => Mode) value;', 'return value[x];', 'Mode', 'unsupported scalar mapping value type'),
+        ('mapping-struct-narrow-signed-value', 'struct Box { mapping(uint256 => int24) m; } Box box;', 'return box.m[x];', 'int24', 'opaque'),
+        ('mapping-narrow-signed-two-key-storage-param-rejected', 'mapping(uint8 => mapping(uint8 => int24)) value; function h(mapping(uint8 => mapping(uint8 => int24)) storage m, uint8 k) internal view returns (int24) { return m[k][k]; }', 'return h(value, uint8(x));', 'int24', 'only one-key struct or scalar mapping storage arguments are supported'),
+        ('mapping-narrow-signed-storage-param-outer-slice-rejected', 'mapping(uint8 => mapping(uint8 => int24)) value; function h(mapping(uint8 => int24) storage m, uint8 k) internal view returns (int24) { return m[k]; }', 'return h(value[uint8(x)], uint8(x));', 'int24', 'only one-key struct or scalar mapping storage arguments are supported'),
         ('mapping-bytes16-value', 'mapping(uint256 => bytes16) value;', 'return value[x];', 'bytes16', 'unsupported scalar mapping value type'),
         ('mapping-signed-key', 'mapping(int256 => uint256) value;', 'return value[0];', 'uint256', None),
         ('mapping-narrow-key', 'mapping(uint128 => uint256) value;', 'return value[uint128(x)];', 'uint256', None),

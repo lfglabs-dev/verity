@@ -320,7 +320,8 @@ constant literals `n < 2 ^ bits` alongside matching direct parameters. Full-widt
 two's-complement 256-bit words (`slt`/`sgt`/`sdiv`), with `Panic(0x11)` on checked
 signed `+`, `-`, `*`, `/`, and unary `-` overflow (including `-type(int256).min` and
 `type(int256).min / -1`) and wrapping two's-complement arithmetic inside
-`UncheckedBlock` (preserving division-by-zero `Panic(0x12)`). Contract/interface
+`UncheckedBlock` (preserving division-by-zero `Panic(0x12)`).
+One- and two-key narrow signed scalar mapping values (`int8`–`int248`, including UDVTs wrapping them) store the low `N` two's-complement bits in an offset-0 packed lane (so writes and `delete` preserve unused upper slot bits) and sign-extend on read, public-getter return, compound update, increment/decrement, and one-key `storage` mapping helper parameters (checked `+=`, `-=`, `*=`, `++`, `--` emit `Panic(0x11)` on overflow/underflow, with `*=` checking both 256-bit `checkedSignedMul` and `intN` width; `UncheckedBlock` wraps); three-key and struct-member mappings with narrow signed values, two-key/outer-sliced mapping `storage` helper parameters, and standalone narrow signed scalar storage fields remain rejected. Contract/interface
 and `address payable` scalar values use 160-bit address representations for
 parameters, locals, returns, storage fields, mapping values, and explicit
 `Contract(addr)` / `address(contractVal)` casts. Empty-body root functions without
