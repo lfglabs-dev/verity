@@ -41,6 +41,7 @@ STORAGE_FIXTURES = (
     'yul-continue',
     'yul-leave',
     'signed-struct-member-read',
+    'signed-mapping-values',
     'packed-signed-int',
     'fixed-memory-arrays',
     'inline-array-literals',

@@ -1344,6 +1344,37 @@ def stateful_yul_buffer_mcopy_source(fixture: str, variant: str) -> str:
     raise ValueError(f'unknown yul-buffer-mcopy variant: {variant}')
 
 
+def stateful_signed_mapping_values_source(fixture: str, variant: str) -> str:
+    """Narrow and full-width signed scalar mapping values agree with renamed non-ABI
+    identifiers and with reads bound to typed locals first."""
+    if variant == 'baseline':
+        return fixture
+    if variant == 'renamed':
+        out = fixture
+        for old, new in (('hiddenSigned', 'privateSigned'), ('deltaSigned', 'wrappedSigned'),
+                         ('SignedDelta', 'DeltaTag'), ('row', 'innerMap'), ('mode', 'branch'),
+                         ('k8', 'key8'), ('k16', 'key16'), ('k24', 'key24'), ('acc', 'total')):
+            if len(re.findall(rf'\b{old}\b', out)) < 2:
+                raise ValueError(f'missing signed-mapping-values anchor {old}')
+            out = re.sub(rf'\b{old}\b', new, out)
+        return out
+    if variant == 'local-reads':
+        out = fixture
+        for old, new in (
+                ('            if (tinySigned[k8] < 0) {\n',
+                 '            int8 curTiny = tinySigned[k8];\n            if (curTiny < 0) {\n'),
+                ('            acc = int256(tinySigned[1]) * 17 + int256(mediumSigned[5]) +\n',
+                 '            int8 t1 = tinySigned[1];\n            int24 m5 = mediumSigned[5];\n'
+                 '            acc = int256(t1) * 17 + int256(m5) +\n'),
+                ('            if (mediumSigned[6] < 0) {\n',
+                 '            int24 m6 = mediumSigned[6];\n            if (m6 < 0) {\n')):
+            if out.count(old) != 1:
+                raise ValueError(f'missing signed-mapping-values anchor {old!r}')
+            out = out.replace(old, new)
+        return out
+    raise ValueError(f'unknown signed-mapping-values variant: {variant}')
+
+
 def stateful_signed_struct_member_read_source(fixture: str, variant: str) -> str:
     """Reads of negative narrow signed packed struct members (storage array, mapping, state
     variable, storage reference, memory copy) agree with renamed identifiers and with the same

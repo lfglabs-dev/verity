@@ -740,6 +740,24 @@ MUTANTS.update({
     'import-yul-revert-memory-offset': (
         '            out := out.push (.revertMemory (.literal off) (.literal size))\n',
         '            out := out.push (.revertMemory (.literal 0) (.literal size))\n'),
+    'import-signed-mapping-read': (
+        '  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word',
+        '  | some (_, _) => word'),
+    'import-signed-mapping-read-width': (
+        '  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word',
+        '  | some (_, width) => Expr.signextend (.literal (width / 8)) word'),
+    'import-signed-mapping-incdec-read': (
+        '    markField name\n    let read := signExtendScalarMapping info read\n    let oldVar ← fresh',
+        '    markField name\n    let read := read\n    let oldVar ← fresh'),
+    'import-signed-mapping-mul-overflow': (
+        '      let prodGuard := Stmt.ite (.eq product.expr (extend product.expr)) [] [overflowPanic]',
+        '      let prodGuard := Stmt.ite (.literal 1) [] [overflowPanic]'),
+    'import-signed-mapping-mul-wide': (
+        '      let product ← checkedSignedMul lhsExt rhsExt',
+        '      let product : Val := { pre := #[], expr := .mul lhsExt.expr rhsExt.expr }'),
+    'import-signed-mapping-mul-unchecked': (
+        '      if isUnchecked then\n        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }',
+        '      if false then\n        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }'),
     'import-signed-struct-member-raw-read': ('      | some bits => if bits < 256 then Expr.signextend (.literal (bits / 8 - 1)) masked else masked',
                                              '      | some bits => if bits < 256 then masked else masked'),
     'import-signed-struct-member-layout-read': ('      | some (_, bits) => Expr.signextend (.literal (bits / 8 - 1)) read',
@@ -2083,6 +2101,8 @@ def run(directory, output, name):
         fixture = "SignedCompoundAssignmentSequence"
     if name.startswith("import-signed-modulo-"):
         fixture = "SignedModuloSequence"
+    if name.startswith("import-signed-mapping-"):
+        fixture = "SignedMappingValuesSequence"
     if name.startswith("import-signed-struct-member-"):
         fixture = "SignedStructMemberReadSequence"
     if name.startswith("import-packed-signed-"):
@@ -2542,6 +2562,10 @@ def run(directory, output, name):
         from solidity_differential.check_storage import YUL_BUFFER_MCOPY_PREFIX
         argv[argv.index('--transactions') + 1] = '24'
         argv.extend(['--evm-version', 'cancun', '--change-prefix', *map(str, YUL_BUFFER_MCOPY_PREFIX)])
+    if fixture == 'SignedMappingValuesSequence':
+        from solidity_differential.check_storage import SIGNED_MAPPING_VALUES_PREFIX
+        argv[argv.index('--transactions') + 1] = '24'
+        argv.extend(['--change-prefix', *map(str, SIGNED_MAPPING_VALUES_PREFIX)])
     if fixture == 'SignedStructMemberReadSequence':
         from solidity_differential.check_storage import SIGNED_STRUCT_MEMBER_READ_PREFIX
         argv[argv.index('--transactions') + 1] = '24'
