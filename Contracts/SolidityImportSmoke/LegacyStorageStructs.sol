@@ -46,7 +46,7 @@ contract LegacyStorageStructs is LegacyStorageStructBase {
     function rejectStorageParam() external view returns (uint8) { return helperPtr(values); }
     function rejectMapStorageLocal(address k) external view returns (uint8) { mapping(address => Values) storage m = byAddr; return m[k].tiny; }
     function rejectMemoryCopy() external view returns (uint8) { Values memory m = values; return m.tiny; }
-    function rejectConstructor() external pure returns (uint8) { return Single(1).only; }
+    function rejectConstructor() external pure returns (uint8) { return Outer(1, Inner(2, true)).lead; }
     function rejectNested() external view returns (uint16) { return outer.sub.p; }
     function rejectInnerMap(uint256 k) external view returns (uint256) { return opaqueRec.inner[k]; }
     function rejectInnerDynLen() external view returns (uint256) { return opaqueRec.items.length; }

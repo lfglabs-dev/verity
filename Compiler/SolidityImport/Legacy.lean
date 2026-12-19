@@ -13,6 +13,10 @@ private def isLegacyScalarType (ty : String) : Bool :=
   ty == "bool" || ty == "address" || ty == "address payable" || ty == "bytes32" ||
     (bitsOf ty).any fun n => 0 < n && n ≤ 256 && n % 8 == 0 && ty == s!"uint{n}"
 
+/-- Read a non-negative `referencedDeclaration` AST id from a node. -/
+private def legacyRefNat? (node : Json) : Option Nat :=
+  (field? node "referencedDeclaration").bind (·.getNat?.toOption)
+
 /-- Admitted elementary mapping-key `typeName` in the conservative 0.7.6 slice. -/
 private def isLegacyMappingKeyNode (keyType : Json) : Bool :=
   (do
@@ -167,11 +171,104 @@ private partial def inlineAssemblyDeclRefs (node : Json) : Array Nat :=
 private def nodeTypeStr (node : Json) : String :=
   (field? node "typeDescriptions").bind (optStr · "typeString") |>.getD ""
 
+/-- Resolve a `StructDefinition` by AST id and confirm every field is an admitted 0.7.6 scalar. -/
+private def isLegacyMemoryScalarStruct (structId : Nat) (env : Env) : Bool :=
+  (do
+    let decl ← env.structs.find? structId
+    guard (optStr decl "nodeType" == some "StructDefinition")
+    let members ← (field? decl "members").bind (·.getArr?.toOption)
+    guard (!members.isEmpty)
+    guard (members.all isLegacyScalarMember)
+    return true : Option Bool).getD false
+
+/-- Extract the declaration id from a solc `t_struct$_<Name>_$<id>_memory_ptr` identifier. -/
+private def legacyMemoryStructId? (node : Json) : Option Nat := do
+  let tid ← (field? node "typeDescriptions").bind (optStr · "typeIdentifier")
+  guard (tid.startsWith "t_struct$_" && tid.endsWith "_memory_ptr")
+  let stem := (tid.dropEnd 11).toString
+  let seg ← (stem.splitOn "_$").getLast?
+  guard (!seg.isEmpty && seg.all Char.isDigit)
+  seg.toNat?
+
+/-- Confirm a callee is a resolved internal or private `FunctionDefinition` (never `abi.*`,
+an external call, or a public/external library call). -/
+private def isLegacyInternalFnCallee (callee : Json) (env : Env) : Bool :=
+  (do
+    let kind ← optStr callee "nodeType"
+    guard (kind == "Identifier" || kind == "MemberAccess")
+    let fn ← env.funs.find? (← legacyRefNat? callee)
+    guard (optStr fn "nodeType" == some "FunctionDefinition")
+    return #[some "internal", some "private"].contains (optStr fn "visibility")
+      : Option Bool).getD false
+
+/-- Whether `node` (with `ty.startsWith "struct "`) is an admitted 0.7.6 flat memory struct
+declaration, its `typeName`, constructor call, identifier, parenthesized expression, or
+internal/private helper return. Storage/calldata structs, whole-struct assignments, arrays,
+and structs containing non-scalar fields return `false`. -/
+private def isLegacyMemoryStructUse (kind ty : String) (node : Json)
+    (allowStructTypeName : Bool) (env : Env) : Bool :=
+  if ty.contains '[' then false
+  else match kind with
+  | "UserDefinedTypeName" =>
+      allowStructTypeName && (legacyRefNat? node).any (isLegacyMemoryScalarStruct · env)
+  | "VariableDeclaration" =>
+      (do
+        guard (optStr node "storageLocation" == some "memory")
+        guard ((field? node "stateVariable").bind (·.getBool?.toOption) != some true)
+        guard ((field? node "constant").bind (·.getBool?.toOption) != some true)
+        let typeName ← field? node "typeName"
+        guard (optStr typeName "nodeType" == some "UserDefinedTypeName")
+        guard (nodeTypeStr typeName == ty)
+        let sid ← legacyRefNat? typeName
+        guard (legacyMemoryStructId? node == some sid)
+        return isLegacyMemoryScalarStruct sid env : Option Bool).getD false
+  | "Identifier" =>
+      ty.endsWith " memory" &&
+        ((legacyRefNat? node).any fun id =>
+          !env.stateVars.contains id && !env.numericConstants.contains id) &&
+        (legacyMemoryStructId? node).any (isLegacyMemoryScalarStruct · env)
+  | "FunctionCall" =>
+      ty.endsWith " memory" &&
+        (legacyMemoryStructId? node).any fun sid =>
+          isLegacyMemoryScalarStruct sid env &&
+            if optStr node "kind" == some "structConstructorCall" then
+              (field? node "expression").any fun callee =>
+                #[some "Identifier", some "MemberAccess"].contains (optStr callee "nodeType") &&
+                  legacyRefNat? callee == some sid
+            else if optStr node "kind" == some "functionCall" then
+              (field? node "expression").any (isLegacyInternalFnCallee · env)
+            else false
+  | "TupleExpression" =>
+      ty.endsWith " memory" && (field? node "isInlineArray") != some (.bool true) &&
+        ((field? node "components").bind (·.getArr?.toOption)).any (·.size == 1) &&
+        (legacyMemoryStructId? node).any (isLegacyMemoryScalarStruct · env)
+  | _ => false
+
+/-- Strip up to `fuel` layers of single-element parenthesized `TupleExpression`s. -/
+private def unwrapLegacyParens : Nat → Json → Json
+  | 0, node => node
+  | fuel + 1, node =>
+      if optStr node "nodeType" == some "TupleExpression" &&
+          (field? node "isInlineArray") != some (.bool true) then
+        match (field? node "components").bind (·.getArr?.toOption) with
+        | some #[inner] => if inner.isNull then node else unwrapLegacyParens fuel inner
+        | _ => node
+      else node
+
+/-- Whether a `UnaryOperation` targets a memory struct or direct member of one. -/
+private def isLegacyStructDeleteTarget (node : Json) : Bool :=
+  (field? node "subExpression").any fun raw =>
+    let isMem (n : Json) := let t := nodeTypeStr n; t.startsWith "struct " && t.endsWith " memory"
+    let sub := unwrapLegacyParens 32 raw
+    isMem sub || (optStr sub "nodeType" == some "MemberAccess" &&
+      (field? sub "expression").any (isMem ∘ unwrapLegacyParens 32))
+
 private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := false)
-    (readOnly : Bool := false) : M Unit := do
+    (readOnly : Bool := false) (allowStructTypeName : Bool := false) : M Unit := do
   match node with
   | .arr children =>
-      children.forM (validateLegacySyntax · (inWriteTarget := inWriteTarget) (readOnly := readOnly))
+      children.forM (validateLegacySyntax · (inWriteTarget := inWriteTarget)
+        (readOnly := readOnly) (allowStructTypeName := false))
   | .obj fields =>
     let mut childReadOnly := readOnly
     if let some kind := optStr node "nodeType" then
@@ -192,6 +289,7 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
           failAt node "Solidity 0.7.6 inline assembly requires a read-only function"
         return ()
       let ty := nodeTypeStr node
+      let env ← get
       if kind == "FunctionDefinition" then
         -- Nonpayable functions may write storage and emit; value transfer is not admitted.
         let mutability := optStr node "stateMutability"
@@ -201,12 +299,26 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         for ret in (← mArr (← mField (← mField node "returnParameters") "parameters")) do
           if nodeTypeStr ret == "bytes" then
             failAt ret "Solidity 0.7.6 dynamic bytes returns are outside the decoding slice"
+        unless #[some "internal", some "private"].contains (optStr node "visibility") do
+          for param in (← mArr (← mField (← mField node "parameters") "parameters")) do
+            let pTy := nodeTypeStr param
+            if pTy.startsWith "struct " then
+              failAt param
+                s!"Solidity 0.7.6 scalar slice does not support type {pTy} in public/external ABI"
+          for ret in (← mArr (← mField (← mField node "returnParameters") "parameters")) do
+            let rTy := nodeTypeStr ret
+            if rTy.startsWith "struct " then
+              failAt ret
+                s!"Solidity 0.7.6 scalar slice does not support type {rTy} in public/external ABI"
       if kind == "EventDefinition" then
         for p in (← mArr (← mField (← mField node "parameters") "parameters")) do
           if nodeTypeStr p == "bytes" then
             failAt p "Solidity 0.7.6 scalar slice does not support type bytes"
       if !ty.isEmpty then
-        if ty.contains '[' || ty.startsWith "struct " || ty.startsWith "enum " ||
+        if ty.contains '[' ||
+            (ty.startsWith "struct " &&
+              !isLegacyMemoryStructUse kind ty node allowStructTypeName env) ||
+            ty.startsWith "enum " ||
             (ty.startsWith "int" && !ty.startsWith "int_const") ||
             (ty.startsWith "bytes " && ty != "bytes memory") ||
             ty == "string" || ty.startsWith "string " then
@@ -220,7 +332,6 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         unless optStr node "storageLocation" == some "memory" && !isState && !isConst do
           failAt node "Solidity 0.7.6 byte decoding requires a bytes memory parameter or local"
       if kind == "Identifier" && ty == "bytes memory" then
-        let env ← get
         if let some id := (field? node "referencedDeclaration").bind (·.getInt?.toOption) then
           if id < 0 || env.stateVars.contains id.toNat || env.numericConstants.contains id.toNat then
             failAt node "Solidity 0.7.6 byte decoding requires a bytes memory parameter or local"
@@ -241,6 +352,9 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
       if kind == "UnaryOperation" && optStr node "operator" == some "delete" &&
           (field? node "subExpression").map nodeTypeStr == some "bytes memory" then
         failAt node "Solidity 0.7.6 delete on bytes memory is outside the decoding slice"
+      if kind == "UnaryOperation" && optStr node "operator" == some "delete" &&
+          isLegacyStructDeleteTarget node then
+        failAt node "Solidity 0.7.6 memory struct delete is outside this slice"
       if kind == "IndexAccess" then
         let baseTy := (field? node "baseExpression").map nodeTypeStr |>.getD ""
         if baseTy == "bytes memory" then
@@ -256,10 +370,15 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         if nodeTypeStr lhs == "bytes memory" then
           unless optStr rhs "nodeType" == some "Identifier" && nodeTypeStr rhs == "bytes memory" do
             failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
-        if optStr lhs "nodeType" == some "TupleExpression" &&
-            ((field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]).any
-              (fun c => !c.isNull && nodeTypeStr c == "bytes memory") then
-          failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
+        if optStr lhs "nodeType" == some "TupleExpression" then
+          let comps := (field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]
+          if comps.any (fun c => !c.isNull && nodeTypeStr c == "bytes memory") then
+            failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
+          if comps.any (fun c =>
+              !c.isNull &&
+                let cTy := nodeTypeStr (unwrapLegacyParens 32 c)
+                cTy.startsWith "struct " && cTy.endsWith " memory") then
+            failAt node "Solidity 0.7.6 whole-struct memory assignment is outside this slice"
       if kind == "BinaryOperation" || kind == "Assignment" then
         if #[some "/", some "%", some "/=", some "%="].contains (optStr node "operator") then
           failAt node ("Solidity 0.7.6 division/modulo may execute INVALID; " ++
@@ -287,6 +406,9 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
         let calleeTy := nodeTypeStr callee
         if (calleeTy.splitOn " external").length > 1 then
           failAt node "Solidity 0.7.6 external calls are outside the scalar slice"
+        if ty.startsWith "tuple(" && (ty.splitOn "struct ").length > 1 &&
+            !isLegacyInternalFnCallee callee env then
+          failAt node s!"Solidity 0.7.6 scalar slice does not support type {ty}"
         if optStr callee "nodeType" == some "Identifier" then
           -- Legacy builtins retain duplicate negative overloadedDeclarations.
           -- Ordinary reference/overload resolution is checked by the lowering.
@@ -305,6 +427,8 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
     let kind := optStr node "nodeType"
     let mutatesUnary := kind == some "UnaryOperation" &&
       #[some "delete", some "++", some "--"].contains (optStr node "operator")
+    let allowChildTypeName := kind == some "VariableDeclaration" &&
+      optStr node "storageLocation" == some "memory" && (nodeTypeStr node).startsWith "struct "
     for (key, child) in fields do
       match memberIndexes?, key with
       | some indexes, "expression" => indexes.forM (validateLegacySyntax · (readOnly := childReadOnly))
@@ -314,6 +438,7 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
           (mutatesUnary && key == "subExpression") ||
           (inWriteTarget && kind == some "TupleExpression" && key == "components")
         validateLegacySyntax child (inWriteTarget := childWrite) (readOnly := childReadOnly)
+          (allowStructTypeName := allowChildTypeName && key == "typeName")
   | _ => pure ()
 
 /-- Check a reached declaration and the constants, immutables and events it uses.

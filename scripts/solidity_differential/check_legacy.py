@@ -14,6 +14,7 @@ import sys
 
 from . import legacy_sequence
 from .cases import keccak
+from .check_legacy_memory_structs import run as check_memory_structs
 from .check_legacy_storage_structs import run as check_storage_structs
 from .engine import (BUILD_LOCK, ROOT, SOLC, WORKSPACE, HarnessError, campaign, command,
                      execute, parse_evm, prepare, run_bounded, solc_compile, source_compiler,
@@ -861,6 +862,7 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
     check_assembly_context(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_v2(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_rejections(output)
+    check_memory_structs(output)
     return reports
 
 
