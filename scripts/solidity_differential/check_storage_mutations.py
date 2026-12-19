@@ -980,7 +980,10 @@ MUTANTS.update({
     'import-modifier-unchecked-compound-op': ('checkedAdd bits { pre := #[], expr := lhs } { pre := #[], expr := rhs }', 'checkedSub { pre := #[], expr := lhs } { pre := #[], expr := rhs }'),
     'import-modifier-unchecked-assignment-expr-write': ('return { pre := (pre ++ value.pre).push (.letVar resultVar value.expr) |>.push (.setStorage name stored),', 'let _ := stored\n  return { pre := (pre ++ value.pre).push (.letVar resultVar value.expr),'),
     'import-modifier-unchecked-constant-power': ('let power := a ^ b', 'let power := a * b'),
-    'import-modifier-unchecked-sibling-guard': ('if (assignmentIn leftNode && (!right.pre.isEmpty || !assignmentIndependent right.expr)) ||\n        (assignmentIn rightNode && (!left.pre.isEmpty || !assignmentIndependent left.expr)) then', 'if false then'),
+    'import-modifier-unchecked-sibling-guard': ('if (lhsAssign && (rhsAssign || !preservesAssignmentSibling left.pre.toList right)) ||\n        (rhsAssign && !preservesAssignmentSibling right.pre.toList left) then', 'if false then'),
+    'import-assignment-sibling-self-write-guard': ('| .letVar name _ | .assignVar name _ => !keys.contains name', '| .letVar _ _ | .assignVar _ _ => true'),
+    'import-assignment-sibling-comparison-guard': ('protectedScalarWord pre a && protectedScalarWord pre b', 'true'),
+    'import-assignment-sibling-prelude-guard': ('if !sibling.pre.isEmpty then false', 'if false then false'),
     'import-tuple-helper-return-swap': ('for i in [:results.size] do\n              let (binding, _, _) := results[i]!\n              pre := pre.push (.assignVar binding (vals.getD i (.literal 0)))', 'for i in [:results.size] do\n              let (binding, _, _) := results[i]!\n              pre := pre.push (.assignVar binding (vals.getD (results.size - 1 - i) (.literal 0)))'),
     'import-tuple-helper-local-drop': ('out := out ++ converted.pre |>.push (.letVar binding converted.expr)\n      let isZero := converted.pre.isEmpty', 'out := out ++ converted.pre |>.push (.letVar binding (.literal 0))\n      let isZero := converted.pre.isEmpty'),
     'import-tuple-helper-assign-storage-drop': ('assigns := assigns ++ pre ++ converted.pre |>.push (.setStorage name storedExpr)', 'assigns := assigns ++ pre ++ converted.pre'),
@@ -2893,6 +2896,27 @@ contract C {
  function checked(uint256 x) external returns (uint256) { return (v = x) + v; }
 }
 ''')
+    elif name == 'import-assignment-sibling-self-write-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256) { uint256 y = 1; require((x = x + y) >= x); return x; }
+}
+''')
+    elif name == 'import-assignment-sibling-comparison-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256 z) { uint256 a = x; require(((z = a + 1) >= a) == (z >= 0)); }
+}
+''')
+    elif name == 'import-assignment-sibling-prelude-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256 z) { require((z = x + 1) >= (1 / x)); }
+}
+''')
     elif name == 'import-tuple-helper-duplicate-target-guard':
         diagnostic = 'duplicate or invalid target in tuple assignment'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -4069,7 +4093,10 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/AbiMemoryDecode.lean' if name in ('import-struct-array-bytes-arg-memory-offset-bound',
                                                                                                   'import-struct-array-bytes-arg-memory-head-fit')
                                   else 'Compiler/SolidityImport/AbiSchema.lean' if name == 'import-struct-array-bytes-arg-string-guard'
-                                  else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
+                                  else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name in ('import-helper-effect-classifier',
+                                                                                                             'import-assignment-sibling-self-write-guard',
+                                                                                                             'import-assignment-sibling-comparison-guard',
+                                                                                                             'import-assignment-sibling-prelude-guard')
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
                                   else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-struct-')
@@ -4115,6 +4142,9 @@ def mutation_campaign(output, selected=None):
                                   'import-solc-uncollected-source-guard',
                                   'import-inheritance-duplicate-storage-guard',
                                   'import-modifier-unchecked-sibling-guard',
+                                  'import-assignment-sibling-self-write-guard',
+                                  'import-assignment-sibling-comparison-guard',
+                                  'import-assignment-sibling-prelude-guard',
                                   'import-tuple-helper-duplicate-target-guard',
                                   'import-fnptr-struct-delete-modifier-opaque-delete-guard',
                                   'import-empty-array-bytes-calldata-nonempty-body-guard',
