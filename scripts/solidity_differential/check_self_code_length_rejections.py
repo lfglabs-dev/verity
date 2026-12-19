@@ -17,6 +17,15 @@ MESSAGES = {
     'this-length': 'code length of the executing contract is unsupported outside a zero test',
     'self-alias-length': 'code length of an account that may be the executing contract is unsupported',
     'code-read': 'external contract code reads are outside this slice',
+    'extcopy-dst': 'Yul extcodecopy destination must be a compile-time constant',
+    'extcopy-off': 'Yul extcodecopy code offset must be a compile-time constant',
+    'extcopy-size': 'Yul extcodecopy size must be a compile-time constant',
+    'extcopy-range': 'Yul extcodecopy destination range must lie inside scratch memory below 0x40',
+    'extcopy-target': 'Yul extcodecopy target must be effect-free',
+    'extcopy-alias': 'code of an account that may be the executing contract is unsupported',
+    'extcopy-fp': 'Yul extcodecopy cannot run while the free-memory pointer is dirtied',
+    'extcopy-sb': 'Yul extcodecopy cannot run while an unbumped scratch-base pointer is active',
+    'mload-scratch': 'Yul mload below 0x80 must read a scratch word this block wrote or the zero slot',
 }
 
 # name, body, expected
@@ -77,6 +86,25 @@ CASES = [
      '        }\n        counter = size;', None),
     ('this-code-copy', 'flag = address(this).code.length == 0 && address(this).code[0] == 0;',
      ('address(this).code[0]', 0, 'MemberAccess', 'code-read')),
+    ('yul-extcodecopy-self', 'bool ok; assembly { extcodecopy(address(), 0, 0, 3) ok := eq(shr(232, mload(0)), 0xef0100) } flag = ok;', None),
+    ('yul-extcodecopy-memsafe', 'bool ok; assembly ("memory-safe") { extcodecopy(address(), 0, 0, 3) ok := eq(shr(232, mload(0)), 0xef0100) } flag = ok;', None),
+    ('yul-extcodecopy-full', 'uint256 r; assembly { extcodecopy(caller(), 0, 0, 32) r := mload(0) } counter = r;', None),
+    ('yul-extcodecopy-zero-edge', 'assembly { extcodecopy(caller(), 0x40, 0, 0) }', None),
+    ('yul-extcodecopy-oob', 'assembly { extcodecopy(caller(), 0x40, 0, 1) }', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-range')),
+    ('yul-extcodecopy-straddle', 'assembly { extcodecopy(caller(), 0x3e, 0, 4) }', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-range')),
+    ('yul-extcodecopy-dyn-dst', 'assembly { let x := sload(0) extcodecopy(caller(), x, 0, 4) }', ('x, 0, 4', 0, 'YulIdentifier', 'extcopy-dst')),
+    ('yul-extcodecopy-dyn-off', 'assembly { let x := sload(0) extcodecopy(caller(), 0, x, 4) }', ('x, 4', 0, 'YulIdentifier', 'extcopy-off')),
+    ('yul-extcodecopy-dyn-size', 'assembly { let x := sload(0) extcodecopy(caller(), 0, 0, x) }', ('x)', 0, 'YulIdentifier', 'extcopy-size')),
+    ('yul-extcodecopy-effectful', 'assembly { extcodecopy(extcodesize(caller()), 0, 0, 4) }', ('extcodesize(', 0, 'YulFunctionCall', 'extcopy-target')),
+    ('yul-extcodecopy-self-alias', 'assembly { let s := address() extcodecopy(s, 0, 0, 4) }', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-alias')),
+    ('yul-extcodecopy-sol-alias', 'address s = address(this); assembly { extcodecopy(s, 0, 0, 0) }', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-alias')),
+    ('yul-extcodecopy-dirty-fp', 'assembly { let fp := mload(0x40) mstore(0x40, 0x100) extcodecopy(caller(), 0, 0, 4) mstore(0x40, fp) }', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-fp')),
+    ('yul-extcodecopy-scratch-base', 'uint256 h; assembly { let m := mload(0x40) mstore(m, 1) extcodecopy(caller(), 0, 0, 4) h := keccak256(m, 32) } counter = h;', ('extcodecopy(', 0, 'YulFunctionCall', 'extcopy-sb')),
+    ('yul-extcodecopy-bare-mload', 'uint256 r; assembly { extcodecopy(caller(), 0, 0, 3) r := mload(0) } counter = r;', ('mload(0)', 0, 'YulFunctionCall', 'mload-scratch')),
+    ('yul-extcodecopy-unwritten-bit', 'uint256 r; assembly { extcodecopy(caller(), 0, 0, 3) r := shr(231, mload(0)) } counter = r;', ('mload(0)', 0, 'YulFunctionCall', 'mload-scratch')),
+    ('yul-extcodecopy-unwritten-byte', 'uint256 r; assembly { extcodecopy(caller(), 0, 0, 3) r := byte(3, mload(0)) } counter = r;', ('mload(0)', 0, 'YulFunctionCall', 'mload-scratch')),
+    ('yul-extcodecopy-unwritten-and', 'uint256 r; assembly { extcodecopy(caller(), 0, 0, 3) r := and(mload(0), 0xffffffff00000000000000000000000000000000000000000000000000000000) } counter = r;', ('mload(0)', 0, 'YulFunctionCall', 'mload-scratch')),
+    ('yul-extcodecopy-if-branch', 'uint256 r; assembly { if sload(0) { extcodecopy(caller(), 0, 0, 32) } r := mload(0) } counter = r;', ('mload(0)', 0, 'YulFunctionCall', 'mload-scratch')),
 ]
 
 

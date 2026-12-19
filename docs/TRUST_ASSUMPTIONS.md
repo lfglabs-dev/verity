@@ -3120,6 +3120,29 @@ Trust boundary changes:
   delegatecall proxy, and construction probe, on `solc` 0.8.28 and 0.8.34,
   legacy and via-IR), not a proof.
 
+### Imported inline-assembly `extcodecopy` into scratch memory
+
+`solidity_import` admits `extcodecopy(target, dst, codeOffset, size)` when `dst`,
+`codeOffset`, and `size` are compile-time constants (`< 2^256`) with
+`dst + size <= 0x40`, where `target` is either syntactic `address()` (lowered to
+`Expr.contractAddress`) or an effect-free expression checked by
+`lowerCodeReadTarget` / `checkCodeReadTargets` (aliases of `address(this)` fail
+closed). For nonzero `size` with `codeOffset < 2^64`, lowering reuses the
+existing closed `SolidityExtCodeCopy.module` transport, extracts the at most
+three overlapping 32-byte code words with dynamic length-bounded zero-padding,
+clears the temporary allocation via `calldatacopy(savedFp, calldatasize(),
+mload(0x40) - savedFp)`, restores `0x40` to `savedFp`, merges only `[dst, dst +
+size)` into the aligned scratch words `0x00` and `0x20` (preserving surrounding
+bytes), and marks `[dst, dst + size)` in `yulWrittenBytes` (updating
+`yulScratch0`/`yulScratch32` when a full word is covered). Nonzero copies fail
+closed while the free-memory pointer is dirtied or while an unbumped scratch-base
+pointer is active. A partially written `mload(0)` / `mload(0x20)` is also
+admitted when directly wrapped in a literal `shr`, `shl`, `byte`, or nonzero
+`and` mask that discards every byte absent from `yulWrittenBytes`. Self-code
+semantics, `selfCode` instantiation, and `proofStatus := .assumed` are identical
+to `address(this).code` above; validated by `YulExtCodeCopySequence`
+(`check_yul_extcodecopy.py`, via-IR and legacy).
+
 ### ABI memory proof integration
 
 The ABI reserve, clearing and byte-insertion proofs use the canonical physical

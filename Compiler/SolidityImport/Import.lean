@@ -1794,6 +1794,70 @@ private def yulScratchWordAfterMcopy (word : Nat → Expr) (dst src size w : Nat
     | e :: es => es.foldl Expr.bitOr e
   some (.bitOr (.bitAnd (word w) (.literal (2 ^ 256 - 1 - mask))) (.bitAnd copied (.literal mask)))
 
+/-- Scratch word `w` after copying `size` bytes from zero-padded code words `codeWords` starting
+at `codeOff` into `[dst, dst + size)` (`dst + size ≤ 0x40`), or `none` when `w` is untouched.
+Bytes outside `[dst, dst + size)` keep their prior value from `mload(w)`. -/
+private def yulScratchWordAfterCodeCopy (codeWords : List (Nat × Expr))
+    (dst codeOff size w : Nat) : Option Expr :=
+  let lo := max dst w
+  let hi := min (dst + size) (w + 32)
+  if hi ≤ lo then none else
+  let mask := yulByteMask (lo - w) (hi - w)
+  let moved := codeWords.filterMap fun (s, word) =>
+    if dst + s ≤ w + codeOff then
+      let d := w + codeOff - (dst + s)
+      if d < 32 then some (if d == 0 then word else Expr.shl (.literal (8 * d)) word) else none
+    else
+      let d := dst + s - (w + codeOff)
+      if d < 32 then some (Expr.shr (.literal (8 * d)) word) else none
+  let copied := match moved with
+    | [] => Expr.literal 0
+    | e :: es => es.foldl Expr.bitOr e
+  let keep := 2 ^ 256 - 1 - mask
+  some (if keep == 0 then copied
+        else .bitOr (.bitAnd (.mload (.literal w)) (.literal keep)) (.bitAnd copied (.literal mask)))
+
+/-- Partially written scratch-word load `mload(0)` / `mload(0x20)` wrapped in a literal `shr`,
+`shl`, `byte`, or nonzero `and` mask that discards every byte not set in `yulWrittenBytes`.
+Leaves fully written scratch words to the ordinary `lowerYul` path unchanged. -/
+private def yulMaskedScratchMload? (env : Env) (fname : String) (args : Array Json) : Option Expr :=
+  let litNat? (node : Json) : Option Nat := do
+    guard (optStr node "nodeType" == some "YulLiteral" &&
+      optStr node "kind" == some "number" && optStr node "type" == some "")
+    let raw ← optStr node "value"
+    (Compiler.Hex.parseHexNat? raw <|> raw.toNat?).filter (· < 2 ^ 256)
+  let scratchOff? (node : Json) : Option Nat := do
+    guard (optStr node "nodeType" == some "YulFunctionCall" &&
+      (field? node "functionName").bind (optStr · "name") == some "mload")
+    let some (.arr #[a]) := field? node "arguments" | none
+    match litNat? a with
+    | some 0 => if env.yulScratch0 then none else some 0
+    | some 32 => if env.yulScratch32 then none else some 32
+    | _ => none
+  let allWritten (off : Nat) (need : Nat → Bool) : Bool :=
+    (List.range 32).all fun k => !need k || env.yulWrittenBytes.testBit (off + k)
+  match fname, args with
+  | "shr", #[sNode, wNode] => do
+      let s ← litNat? sNode; let off ← scratchOff? wNode
+      guard (s < 256 && allWritten off (fun k => k < (256 - s + 7) / 8))
+      some (.shr (.literal s) (.mload (.literal off)))
+  | "shl", #[sNode, wNode] => do
+      let s ← litNat? sNode; let off ← scratchOff? wNode
+      guard (s < 256 && allWritten off (fun k => s / 8 ≤ k))
+      some (.shl (.literal s) (.mload (.literal off)))
+  | "byte", #[iNode, wNode] => do
+      let idx ← litNat? iNode; let off ← scratchOff? wNode
+      guard (idx < 32 && env.yulWrittenBytes.testBit (off + idx))
+      some (.byte (.literal idx) (.mload (.literal off)))
+  | "and", #[aNode, bNode] =>
+      let maskOk (mask off : Nat) : Bool :=
+        0 < mask && allWritten off (fun k => Nat.land mask (yulByteMask k (k + 1)) != 0)
+      (do let m ← litNat? aNode; let off ← scratchOff? bNode; guard (maskOk m off)
+          some (.bitAnd (.literal m) (.mload (.literal off)))) <|>
+      (do let off ← scratchOff? aNode; let m ← litNat? bNode; guard (maskOk m off)
+          some (.bitAnd (.mload (.literal off)) (.literal m)))
+  | _, _ => none
+
 /-- The `yulNames` key of a `<p>.offset` reference at Yul source position `src`
 (`bindYulExternalConstants`). No Yul identifier contains `@`, so an ordinary identifier
 lookup never sees it. -/
@@ -2318,6 +2382,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         | failAt j s!"unsupported Yul builtin {fname}"
       unless args.size == expectedArity do
         failAt j s!"unsupported Yul builtin {fname}"
+      if let some masked := yulMaskedScratchMload? (← get) fname args then
+        return { pre := #[], expr := masked }
       if fname == "keccak256" && args.size == 2 then
         if let some (sliceOff, sliceSize) ← yulMemoryArrayPayloadSlice? args[0]! args[1]! then
           return { pre := #[], expr := .keccak256 sliceOff sliceSize }
@@ -4591,6 +4657,70 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                      arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
           out := out ++ lenAtom.pre ++ srcVal.pre ++ dstAtom.pre
             |>.push (.calldatacopy dstAtom.expr .calldatasize lenAtom.expr)
+        else if fname == "extcodecopy" then
+          unless args.size == 4 do failAt expr "extcodecopy requires four arguments"
+          let envNow ← get
+          let some dst := yulScratchConstNat? envNow.yulNames "" args[1]!
+            | failAt args[1]! "Yul extcodecopy destination must be a compile-time constant"
+          let some codeOff := yulScratchConstNat? envNow.yulNames "" args[2]!
+            | failAt args[2]! "Yul extcodecopy code offset must be a compile-time constant"
+          let some size := yulScratchConstNat? envNow.yulNames "" args[3]!
+            | failAt args[3]! "Yul extcodecopy size must be a compile-time constant"
+          unless dst + size ≤ 0x40 do
+            failAt expr "Yul extcodecopy destination range must lie inside scratch memory below 0x40"
+          let isSelfCall := optStr args[0]! "nodeType" == some "YulFunctionCall" &&
+            (field? args[0]! "functionName").bind (optStr · "name") == some "address" &&
+            (match field? args[0]! "arguments" with | some (.arr #[]) => true | _ => false)
+          let target ← if isSelfCall then
+              pure { expr := .contractAddress, pre := #[] }
+            else
+              let lowered ← lowerYul args[0]! hook
+              unless lowered.pre.isEmpty do
+                failAt args[0]! "Yul extcodecopy target must be effect-free"
+              lowerCodeReadTarget lowered expr
+                "code of an account that may be the executing contract is unsupported"
+          out := out ++ target.pre
+          if size == 0 then continue
+          if freePointerDirty || (← get).arenaState.yulFreePointerDirty then
+            failAt expr "Yul extcodecopy cannot run while the free-memory pointer is dirtied"
+          if (← get).arenaState.yulScratchBase.isSome then
+            failAt expr "Yul extcodecopy cannot run while an unbumped scratch-base pointer is active"
+          let firstWord := codeOff / 32
+          let lastWord := (codeOff + size - 1) / 32
+          let wordOffs := (List.range (lastWord - firstWord + 1)).filterMap fun k =>
+            let wo := (firstWord + k) * 32
+            if wo < 2 ^ 64 then some wo else none
+          let mut codeWords : List (Nat × Expr) := []
+          unless wordOffs.isEmpty do
+            modify fun e => { e with encodingMemory := true }
+            let savedFp ← fresh; let array ← fresh; let lenVar ← fresh
+            out := out ++ #[
+              .letVar savedFp (.mload (.literal 64)),
+              .ecm (Compiler.ECM.SolidityExtCodeCopy.module array) [target.expr],
+              .letVar lenVar (.mload (.localVar array))]
+            for wo in wordOffs do
+              let cw ← fresh
+              let raw := Expr.mload (.add (.localVar array) (.literal (32 + wo)))
+              let drop := Expr.mul (.literal 8) (.sub (.literal (wo + 32)) (.localVar lenVar))
+              let masked := Stmt.ite (.lt (.localVar lenVar) (.literal (wo + 32)))
+                [.assignVar cw (.shl drop (.shr drop (.localVar cw)))] []
+              out := out ++ #[
+                .letVar cw (.literal 0),
+                .ite (.lt (.literal wo) (.localVar lenVar)) [.assignVar cw raw, masked] []]
+              codeWords := codeWords ++ [(wo, .localVar cw)]
+            out := out ++ #[
+              .calldatacopy (.localVar savedFp) .calldatasize
+                (.sub (.mload (.literal 64)) (.localVar savedFp)),
+              .mstore (.literal 64) (.localVar savedFp)]
+          for w in yulScratchWords do
+            if let some value := yulScratchWordAfterCodeCopy codeWords dst codeOff size w then
+              out := out.push (.mstore (.literal w) value)
+          modify fun e =>
+            let bytes := markYulWrittenBytes e.yulWrittenBytes dst size
+            { e with yulWrittenBytes := bytes,
+                     yulScratch0 := e.yulScratch0 || (List.range 32).all bytes.testBit,
+                     yulScratch32 := e.yulScratch32 ||
+                       (List.range 32).all fun k => bytes.testBit (32 + k) }
         else
           failAt stmt s!"unsupported Yul expression statement {fname} (unsupported statement InlineAssembly)"
     | "YulIf" =>
