@@ -28,9 +28,9 @@ def rejection_controls(output):
     for name, reason in (("division", "legacy exceptional halt is not modeled"),
                          ("helperDivision", "legacy exceptional halt is not modeled"),
                          ("modulo", "legacy exceptional halt is not modeled"),
-                         ("assertion", "assert/INVALID is not modeled"),
+                         ("gasLeft", "Solidity 0.7.6 builtin call is outside the scalar slice"),
                          ("payableMutation", "does not admit payable functions"),
-                         ("modifierAssertion", "assert/INVALID is not modeled"),
+                         ("modifierGasLeft", "Solidity 0.7.6 builtin call is outside the scalar slice"),
                          ("modifierDivision", "legacy exceptional halt is not modeled"),
                          ("fixedBytesConversion", "admits only unsigned/address conversions")):
         path = output / f"reject-{name}.lean"
@@ -296,7 +296,7 @@ STATE_WRITE_REJECTIONS = (
     ("divAssign(uint256)", "legacy exceptional halt is not modeled"),
     ("modAssign(uint256)", "legacy exceptional halt is not modeled"),
     ("readGas()", "builtin call is outside the scalar slice"),
-    ("helperAssert()", "assert/INVALID is not modeled"),
+    ("helperGas()", "builtin call is outside the scalar slice"),
 )
 
 
@@ -374,9 +374,9 @@ MODIFIER_ROOTS = ("baseAdd(uint256)", "branched(bool,uint8)", "callBaseDirect(ui
                   "stacked(uint8,uint8)", "state()", "stepPair(uint8)")
 
 MODIFIER_REJECTIONS = (
-    ("postAssert(uint256)", "assert/INVALID is not modeled"),
+    ("postGas()", "builtin call is outside the scalar slice"),
     ("postDiv(uint256)", "legacy exceptional halt is not modeled"),
-    ("helperAssert()", "assert/INVALID is not modeled"),
+    ("helperGas()", "builtin call is outside the scalar slice"),
     ("badConstant()", "legacy exceptional halt is not modeled"),
     ("badImmutable()", "admits only unsigned/address conversions"),
     ("emitNarrow()", "does not support type bytes4"),

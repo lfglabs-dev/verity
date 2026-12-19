@@ -157,6 +157,8 @@ inductive ByteTransport where
   | paddedCalldataInput (sizeVar : String)
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
+  /-- EVM `INVALID` (`0xfe`): exceptional frame halt with empty return data. -/
+  | invalid
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
   or `staticcall(gas(), target, inOffset, inSize, outOffset, outSize)` when `isStatic`, over
   the frame's physical memory. The success flag is bound; nothing reverts by itself. -/
@@ -1271,6 +1273,31 @@ def module : ExternalCallModule where
 
 end SolidityRevertMemory
 
+namespace SolidityInvalid
+
+/-- Closed `INVALID` (`0xfe`) instruction; unlike `REVERT` (`0xfd`), it consumes
+the frame's remaining gas and returns empty data. -/
+def compile (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [] => pure [.exprStmt (.call "invalid" [])]
+  | _ => throw "Solidity invalid expects no arguments"
+
+/-- A non-interacting exceptional halt with no continuation or committed world. -/
+def module : ExternalCallModule where
+  name := "solidityInvalid"
+  numArgs := 0
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .invalid
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_invalid"
+  summaryMutability := .staticcall
+
+end SolidityInvalid
+
 namespace ExternalCallModule
 
 /-- Compile closed byte transports from their data descriptor. Their metadata
@@ -1356,6 +1383,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"
       SolidityRevertMemory.compile args
+  | some .invalid =>
+      unless module == SolidityInvalid.module do
+        throw "closed Solidity invalid transport metadata differs"
+      SolidityInvalid.compile args
   | some (.yulMemoryCall isStatic resultVar) =>
       unless module == YulMemoryCall.module isStatic resultVar do
         throw "closed Yul memory call transport metadata differs"

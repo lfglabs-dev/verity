@@ -91,9 +91,12 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
         | some xs => pure ("ok", xs, xs.flatMap wordBytes, final.world)
         | none => throw "covered slice stopped without return words"
       | .revertWithData bytes => pure ("revert", [], bytes, initial.world)
+      | .invalid => pure ("invalid", [], [], initial.world)
       | .revert => throw "Denote failure has no exact revert observation"
       | _ => throw "covered slice did not return or revert"
-  unless publicResult.success == (status == "ok") && publicResult.returnWords == output do
+  unless publicResult.success == (status == "ok") &&
+      publicResult.invalid == (status == "invalid") &&
+      publicResult.returnWords == output do
     throw "exact observation disagrees with public Denote status/return words"
   return Json.mkObj [("id", toJson ident), ("status", toJson status),
     ("words", jsonWords output), ("data", jsonBytes data),

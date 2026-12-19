@@ -102,7 +102,7 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
           return (← args.mapM (expressionAccesses oracle fields state)).flatten
       | some (.create2 _) | some (.log _ _) | some (.extCodeSize _) | some (.extCodeHash _)
       | some (.extCodeCopy _) | some .returnMemory | some .returnRawMemory
-      | some .revertMemory | some (.scratchLeftover _) =>
+      | some .revertMemory | some (.scratchLeftover _) | some .invalid =>
           -- CREATE2, LOG, EXTCODESIZE, EXTCODEHASH, EXTCODECOPY, RETURN and REVERT touch no
           -- persistent slot of any account here: the created account's storage is empty and
           -- only its code is committed; code reads see only the account's code.
@@ -474,6 +474,10 @@ theorem traceStraightLine_agrees (oracle : DenoteOracle) (fields : List Field)
               cases h
               simp [execStmtList, he]
           | revertWithData bytes =>
+              simp [traceStraightLine, ha, he, bind, Except.bind, pure, Except.pure] at h
+              cases h
+              simp [execStmtList, he]
+          | invalid =>
               simp [traceStraightLine, ha, he, bind, Except.bind, pure, Except.pure] at h
               cases h
               simp [execStmtList, he]

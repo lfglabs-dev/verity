@@ -97,7 +97,7 @@ private def stepFn (m : CompilationModel) (name : String) (args : List Nat)
         match execStmtList oracle (effectiveFields m)
             { world, bindings, errors := m.errors } fn.body with
         | .stop out | .continue out | .return _ out => out.world
-        | .revert | .revertWithData _ => world
+        | .revert | .revertWithData _ | .invalid => world
   return (r.success, r.revertData, r.returnWords, post)
 
 private def twoDepositsThenTotal (m : CompilationModel) :
