@@ -454,6 +454,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-struct-bytes-array-param",
     "storage-struct-param-fields",
     "storage-struct-memory-array-helpers",
+    "struct-mapping-memory-key",
+    "struct-mapping-memory-key-legacy",
     "storage-struct-string-member-param",
     "storage-signed-struct-member-read",
     "storage-signed-mapping-values",

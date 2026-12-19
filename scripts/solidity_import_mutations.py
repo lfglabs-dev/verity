@@ -30,6 +30,8 @@ from solidity_differential.check_extcodecopy_struct_decode_mutations import (
     MUTANTS as EXTCODECOPY_STRUCT_DECODE_MUTANTS)
 from solidity_differential.check_extcodehash_mutations import MUTANTS as EXTCODEHASH_MUTANTS
 from solidity_differential.check_self_code_length_mutations import MUTANTS as SELF_CODE_LENGTH_MUTANTS
+from solidity_differential.check_struct_mapping_memory_key_mutations import (
+    MUTANTS as STRUCT_MAP_MEMKEY_MUTANTS)
 from solidity_differential.check_batch_permit_approval_mutations import MUTANTS as BATCH_PERMIT_APPROVAL_MUTANTS
 from solidity_differential.check_legacy_invalid import MUTANTS as LEGACY_INVALID_MUTANTS
 from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_CALL_MUTANTS
@@ -1109,6 +1111,22 @@ def self_code_length_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def struct_map_memkey_rejections() -> None:
+    module_campaign_output("check_struct_mapping_memory_key_mutations",
+                           "struct-mapping-memory-key-rejections", MUTANT_TIMEOUT, "--rejections-only")
+    print("pass struct-mapping memory-key located rejections", flush=True)
+
+
+def struct_map_memkey_mutant(mutant: str) -> None:
+    result = module_campaign("check_struct_mapping_memory_key_mutations", mutant,
+                             2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"struct-mapping memory-key mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
 def batch_permit_approval_mutant(mutant: str) -> None:
     result = module_campaign("check_batch_permit_approval_mutations", mutant,
                              2 * MUTANT_TIMEOUT, "--only", mutant)
@@ -1242,6 +1260,7 @@ def tasks(update_golden: bool) -> list:
              ("extcodecopy-struct-decode-rejections", 1, extcodecopy_struct_decode_rejections),
              ("extcodehash-rejections", 1, extcodehash_rejections),
              ("self-code-length-rejections", 1, self_code_length_rejections),
+             ("struct-mapping-memory-key-rejections", 1, struct_map_memkey_rejections),
              ("remap-mutants", 1, remap_mutants),
              ("unmodelled-deployment", 2, unmodelled_deployment_mutations)]
     items += [(m, 1, (lambda m=m: hashing_mutant(m))) for m in HASHING_MUTANTS]
@@ -1256,6 +1275,7 @@ def tasks(update_golden: bool) -> list:
               for m in EXTCODECOPY_STRUCT_DECODE_MUTANTS]
     items += [(m, 2, (lambda m=m: extcodehash_mutant(m))) for m in EXTCODEHASH_MUTANTS]
     items += [(m, 2, (lambda m=m: self_code_length_mutant(m))) for m in SELF_CODE_LENGTH_MUTANTS]
+    items += [(m, 2, (lambda m=m: struct_map_memkey_mutant(m))) for m in STRUCT_MAP_MEMKEY_MUTANTS]
     items += [(m, 2, (lambda m=m: batch_permit_approval_mutant(m))) for m in BATCH_PERMIT_APPROVAL_MUTANTS]
     items += [(m, 2, (lambda m=m: legacy_invalid_mutant(m))) for m in LEGACY_INVALID_MUTANTS]
     items += [(m, 2, (lambda m=m: memory_call_mutant(m))) for m in MEMORY_CALL_MUTANTS]

@@ -13508,11 +13508,36 @@ private partial def lowerRef (j : Json) : M Ref := do
       let base ← lowerRef baseExpression
       let indexExpression ← mField j "indexExpression"
       let baseTy ← mType baseExpression
-      -- An outer mapping key can still be a reference to a writable local.
-      -- Do not defer its read across an inner key that can change it.
+      -- An outer mapping key can still be a reference to a writable local or read
+      -- memory/storage observed by the inner key. Do not defer its read across an
+      -- inner key that can change it; admit a memory-writing struct-mapping inner
+      -- key only when every outer key/slot is immutable, both sides stay internal
+      -- and free of assignments/stateful calls, and there is no memory-order hazard.
       match base with
-      | .structMapping .. =>
-          if assignmentIn indexExpression || memoryWriteIn indexExpression (← get) then
+      | .structMapping _ path _ =>
+          let env ← get
+          let rec isImmutableOuterExpr : Expr → Bool
+            | .literal _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
+            | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
+            | .localVar name => !isMutableLocalBinding env name
+            | .add a (.literal _) | .add (.literal _) a => isImmutableOuterExpr a
+            | _ => false
+          let outerKeysImmutable := match path with
+            | .zero _ => true
+            | .rawSlot _ baseSlot => isImmutableOuterExpr baseSlot
+            | .one _ k1 => isImmutableOuterExpr k1
+            | .two _ k1 k2 => isImmutableOuterExpr k1 && isImmutableOuterExpr k2
+            | .outer _ _ | .bytesSlot _ _ => false
+          let memoryKeyAdmissible :=
+            outerKeysImmutable &&
+              !statefulCallIn indexExpression env &&
+              !nonInternalCallIn indexExpression env &&
+              !assignmentIn baseExpression &&
+              !statefulCallIn baseExpression env &&
+              !nonInternalCallIn baseExpression env &&
+              !memoryWriteOrderHazard baseExpression indexExpression env
+          if assignmentIn indexExpression ||
+              (memoryWriteIn indexExpression env && !memoryKeyAdmissible) then
             failAt indexExpression "effectful inner mapping key requires outer key capture"
       | .path _ (.outer ..) =>
           if assignmentIn indexExpression || statefulCallIn indexExpression (← get) ||
