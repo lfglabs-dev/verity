@@ -692,6 +692,15 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
             '--change-prefix', *map(str, [0, 1, 8, 2, 9, 3, 10, 17, 4, 5, 12, 6, 13, 20, 27, 2 ** 256 - 1]),
             '--output', str(output / check)]))
+    for check, model_driver, extra in (
+            ('yul-scratch-revert', 'YulScratchRevertSequenceModel', []),
+            ('yul-scratch-revert-legacy', 'YulScratchRevertLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [*range(20), 2 ** 256 - 1]),
+            '--output', str(output / check)]))
     checks.append(('yul-scratch-position-key', ['-m', 'solidity_differential.check_yul_scratch_position_key',
         '--transactions', str(capped('check_yul_scratch_position_key', transactions, 24)),
         '--seed', str(seed), '--output', str(output / 'yul-scratch-position-key')]))

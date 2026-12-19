@@ -46,6 +46,22 @@ MESSAGES = {
     'rd-dst-overflow': 'Yul scratch offset from p exceeds static bound 4096',
     'rd-bad-bump': 'Yul free-memory pointer update before returndatacopy revert must advance past the copied bytes',
     'rd-impure': 'Yul returndatacopy source and length must be pure scalar expressions',
+    'sr-unwritten-32': 'Yul scratch revert range [0, 32) reads unwritten bytes above mload(0x40)',
+    'sr-unwritten-33': 'Yul scratch revert range [0, 33) reads unwritten bytes above mload(0x40)',
+    'sr-unwritten-64': 'Yul scratch revert range [0, 64) reads unwritten bytes above mload(0x40)',
+    'sr-unwritten-96': 'Yul scratch revert range [0, 96) reads unwritten bytes above mload(0x40)',
+    'sr-dyn-len': 'Yul scratch revert length must be a compile-time constant',
+    'sr-dyn-off': 'Yul scratch offset from p must be a compile-time constant',
+    'sr-oob': 'Yul scratch revert range [0, 4097) exceeds static bound 4096',
+    'sr-bump-short': 'Yul scratch revert range [0, 32) exceeds free-memory pointer advance 16',
+    'sr-bump-oob': 'Yul scratch free-memory pointer advance 4097 exceeds static bound 4096',
+    'sr-dirty-fp': 'Yul scratch revert cannot use a dirtied free-memory pointer',
+    'sr-dirty-read': 'Yul mload(0x40) cannot read a dirtied free-memory pointer',
+    'sr-escape': 'Yul scratch base pointer p cannot escape or be used outside bounded mstore/keccak256',
+    'sr-reassign': 'Yul scratch base pointer p cannot be reassigned',
+    'sr-mload': 'unsupported Yul builtin mload',
+    'sr-revert-lit': 'Yul revert with revert data is supported only for a literal range below 0x40 '
+                     'that this Yul block wrote on every path',
 }
 
 CALL = 'call(gas(), token, 0, 0x00, 0x20, 0x00, 0x20)'
@@ -203,6 +219,28 @@ BLOCK_CASES = [
     ('copy-bump-first-temp', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, add(returndatasize(), 0x20))) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 0, returndatasize()) ret := p'], None),
     ('copy-missing-len-bump', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, 0x20)) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 0, returndatasize()) ret := p'], ('returndatacopy(add(p', 'returndatacopy', 'YulExpressionStatement')),
     ('copy-nonzero-src', 'bytes memory ret;', ['let p := mload(0x40) mstore(0x40, add(p, add(returndatasize(), 0x20))) mstore(p, returndatasize()) returndatacopy(add(p, 0x20), 1, returndatasize()) ret := p'], ('returndatacopy(add(p', 'returndatacopy', 'YulExpressionStatement')),
+    # Bounded scratch-base revert payloads at `mload(0x40)` (positive control + near misses).
+    ('scratch-revert-ok', '', ['let p := mload(0x40) mstore(p, 1) mstore(add(p, 4), amount) revert(p, 36)'], None),
+    ('scratch-revert-unwritten', '', ['let p := mload(0x40) revert(p, 0x20)'], ('revert(p,', 'sr-unwritten-32', 'YulFunctionCall')),
+    ('scratch-revert-tail', '', ['let p := mload(0x40) mstore(p, 1) revert(p, 33)'], ('revert(p,', 'sr-unwritten-33', 'YulFunctionCall')),
+    ('scratch-revert-gap', '', ['let p := mload(0x40) mstore(p, 1) mstore(add(p, 0x40), 2) revert(p, 0x60)'], ('revert(p,', 'sr-unwritten-96', 'YulFunctionCall')),
+    ('scratch-revert-cond-write', '', ['let p := mload(0x40) mstore(p, 1) if amount { mstore(add(p, 0x20), 2) } revert(p, 0x40)'], ('revert(p,', 'sr-unwritten-64', 'YulFunctionCall')),
+    ('scratch-revert-switch-no-default', '', ['let p := mload(0x40) mstore(p, 1) switch amount case 0 { mstore(add(p, 0x20), 2) } revert(p, 0x40)'], ('revert(p,', 'sr-unwritten-64', 'YulFunctionCall')),
+    ('scratch-revert-switch-missing-arm', '', ['let p := mload(0x40) mstore(p, 1) switch amount case 0 { mstore(add(p, 0x20), 2) } default {} revert(p, 0x40)'], ('revert(p,', 'sr-unwritten-64', 'YulFunctionCall')),
+    ('scratch-revert-for-only', '', ['let p := mload(0x40) mstore(p, 1) for { let i := 0 } lt(i, 1) { i := add(i, 1) } { mstore(add(p, 0x20), 2) } revert(p, 0x40)'], ('revert(p,', 'sr-unwritten-64', 'YulFunctionCall')),
+    ('scratch-revert-dyn-len', '', ['let p := mload(0x40) let sz := amount mstore(p, 1) revert(p, sz)'], ('sz)', 'sr-dyn-len', 'YulIdentifier')),
+    ('scratch-revert-dyn-off', '', ['let p := mload(0x40) let off := and(amount, 31) mstore(p, amount) mstore(add(p, 0x20), not(0)) revert(add(p, off), amount)'], ('off),', 'sr-dyn-off', 'YulIdentifier')),
+    ('scratch-revert-oob', '', ['let p := mload(0x40) mstore(p, 1) revert(p, 4097)'], ('revert(p,', 'sr-oob', 'YulFunctionCall')),
+    ('scratch-revert-bump-short', '', ['let p := mload(0x40) mstore(p, 1) mstore(0x40, add(p, 16)) revert(p, 32)'], ('revert(p,', 'sr-bump-short', 'YulFunctionCall')),
+    ('scratch-revert-bump-oob', '', ['let p := mload(0x40) mstore(p, 1) mstore(0x40, add(p, 4097)) revert(p, 32)'], ('mstore(0x40,', 'sr-bump-oob', 'YulFunctionCall')),
+    ('scratch-revert-bump-nonterminal', '', ['let p := mload(0x40) mstore(0x40, add(p, 32)) mstore(p, 1) if amount { revert(p, 32) }'], ('revert(p,', 'sr-revert-lit', 'YulFunctionCall')),
+    ('scratch-revert-dirty-before', '', ['mstore(0x21, 1) let p := mload(0x40) mstore(p, 1) revert(p, 32)'], ('mload(0x40)', 'sr-dirty-read', 'YulFunctionCall')),
+    ('scratch-revert-dirty-mid', '', ['let p := mload(0x40) mstore(0x21, 1) revert(p, 0)'], ('revert(p,', 'sr-dirty-fp', 'YulFunctionCall')),
+    ('scratch-revert-escape-alias', '', ['let p := mload(0x40) let q := p mstore(p, 1) revert(p, 32)'], ('p mstore', 'sr-escape', 'YulIdentifier')),
+    ('scratch-revert-escape-val', '', ['let p := mload(0x40) mstore(p, p) revert(p, 32)'], ('p) revert', 'sr-escape', 'YulIdentifier')),
+    ('scratch-revert-mstore8', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 33)'], ('p, 32)', 'sr-escape', 'YulIdentifier')),
+    ('scratch-revert-mload', '', ['let p := mload(0x40) mstore(p, 1) let v := mload(p) mstore(p, v) revert(p, 32)'], ('mload(p)', 'sr-mload', 'YulFunctionCall')),
+    ('scratch-revert-reassign', '', ['let p := mload(0x40) p := add(p, 32) mstore(p, 1) revert(p, 32)'], ('p := add', 'sr-reassign', 'YulAssignment')),
 ]
 
 
