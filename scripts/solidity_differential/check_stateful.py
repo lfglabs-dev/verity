@@ -1284,6 +1284,12 @@ def main():
         'inspectCalldata((uint8,uint8,uint8,bytes,bool),uint256)',
         'inspectMemory((uint8,uint8,uint8,bytes,bool),bytes)',
         'decodeCalldata(bytes)',
+        'tinySigned(uint8)',
+        'mediumSigned(uint24)',
+        'halfSigned(int16)',
+        'wideSigned(uint256)',
+        'fullSigned(uint256)',
+        'nestedSigned(uint8,int16)',
     ):
         if extra_name in source['methodIdentifiers']:
             names.append(extra_name)
@@ -1452,6 +1458,11 @@ def main():
         immutable_prefix = [('isGuard()', []), ('notDelegated()', []), ('payeeCredit()', []),
                             ('read()', [])]
         calls.extend(immutable_prefix[:max(0, args.transactions - len(calls))])
+    if 'tinySigned(uint8)' in source['methodIdentifiers']:
+        getter_prefix = [('change(uint256)', [(0xff << 16) | (0x800105 << 24) | (1 << 51)]),
+                         ('tinySigned(uint8)', [1]), ('mediumSigned(uint24)', [5]),
+                         ('nestedSigned(uint8,int16)', [1, (1 << 256) - 2])]
+        calls.extend(getter_prefix[:max(0, args.transactions - len(calls))])
     if 'scalarWords()' in source['methodIdentifiers']:
         # Reads of scalar immutables: constructor arguments, installed initializers, a literal
         # initializer and an unwritten one, through a tuple, arithmetic and public getters.

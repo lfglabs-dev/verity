@@ -84,6 +84,7 @@ from .programs import (
     stateful_root_param_source,
     stateful_short_circuit_source,
     stateful_signed_compound_assignment_source,
+    stateful_signed_mapping_values_source,
     stateful_signed_modulo_source,
     stateful_signed_struct_compound_source,
     stateful_signed_struct_member_read_source,
@@ -476,6 +477,17 @@ SIGNED_STRUCT_COMPOUND_PREFIX = [(1 << 16) | (128 << 8) | 1, (1 << 16) | (128 <<
                                  (1 << 16) | (1 << 18) | (128 << 8) | 4, (1 << 17) | (127 << 8) | 5,
                                  (1 << 17) | (255 << 8) | 6, (1 << 16) | (1 << 17) | (128 << 8) | 7,
                                  (255 << 8) | 8, (1 << 16) | 9, (1 << 256) - 1]
+# Covers negative/positive/min/max writes across int8..int256, 2-key nested mappings,
+# checked +=/-=/*= overflows (incl. int248.min * int248.min wrapping mod 2^256 to 0),
+# prefix/postfix ++/-- on negative slots, unchecked wrapping, delete, inner-mapping alias,
+# narrow signed UDVT leaf, and read-only mode.
+SIGNED_MAPPING_VALUES_PREFIX = [
+    (0xff << 16) | (0x800105 << 24) | (1 << 51), (0x80 << 16) | (0x800000 << 24) | (0xf << 48),
+    (0x7f << 16) | (5 << 24), (1 << 3) | (0xff << 16) | (1 << 51),
+    1 | (1 << 16) | (257 << 24), 1 | (1 << 3) | (0xff << 16) | (255 << 24),
+    2 | (2 << 16), 2 | (1 << 3) | (0xfd << 16), 2 | (1 << 24),
+    (1 << 3) | (0xff << 16) | (1 << 51), 3 | (1 << 3),
+    4 | (1 << 3) | (1 << 24), 4 | (1 << 3) | (0x7f << 16), 5 | (1 << 3), 6 | (0xfffd << 16), 7]
 # Bit 64 skips the writes; bit 65 scales the written values into each member's top byte (the
 # maxima, the minima and mid-range values, read back on the same call).
 SIGNED_STRUCT_MEMBER_READ_PREFIX = [0, 128 | (0xffff << 8) | (0xff << 24) | (0xffffffff << 32),
@@ -556,7 +568,7 @@ def _encode_pack_and_slice_args(
     return [off_a, off_b, mode, len_a, *words_a, len_b, *words_b]
 
 
-def _check_pipeline_routes(root: Path, output: Path, name: str, calls) -> dict:
+def _check_pipeline_routes(root: Path, output: Path, name: str, calls, seed_storage=None) -> dict:
     """Replay `calls` (signature, raw argument words) on solc 0.8.34 and 0.8.38,
     via-IR and legacy, each against a model imported with that pipeline (the
     fixture's Model.lean with `viaIR := false` for legacy), as A/B/C with no
@@ -611,6 +623,7 @@ def _check_pipeline_routes(root: Path, output: Path, name: str, calls) -> dict:
         senders = probe.rpc('eth_accounts')[:2]
         deployed = probe.transact({'from': senders[0], 'data': codes['0.8.34-via-ir'], 'gas': hex(10_000_000)})
         contract_addr = deployed['receipt']['contractAddress']
+        initial = seed_storage(probe, contract_addr, senders) if seed_storage is not None else ()
     sequence = list(calls) + [('read()', []), ('fail()', [])]
     txs = [{'id': f'{name}-{idx}', 'function': sig.partition('(')[0],
             'sender': senders[idx % len(senders)], 'target': contract_addr, 'value': '0x0',
@@ -620,9 +633,9 @@ def _check_pipeline_routes(root: Path, output: Path, name: str, calls) -> dict:
     for label, _, _, _, via_ir in targets:
         run_dir = sub / f'abc-{label}'
         report = replay_three_routes(txs, {
-            'source': EVMAdapter(run_dir / 'source', [codes[label]]),
-            'model': DenoteAdapter(run_dir / 'model', drivers[via_ir], contract_addr),
-            'compiled': EVMAdapter(run_dir / 'compiled', [verity[via_ir]]),
+            'source': EVMAdapter(run_dir / 'source', [codes[label]], initial_storage=initial),
+            'model': DenoteAdapter(run_dir / 'model', drivers[via_ir], contract_addr, initial_storage=initial),
+            'compiled': EVMAdapter(run_dir / 'compiled', [verity[via_ir]], initial_storage=initial),
         })
         write_json(run_dir / 'report.json', report)
         if report['divergences']:
@@ -764,6 +777,78 @@ def _check_bytes_concat_rebind_encode_call_routes(root: Path, output: Path) -> N
     if not neg_report['divergences']:
         raise RuntimeError('bytes-concat-rebind-encode-call negative control did not diverge')
 
+
+
+def _check_signed_mapping_values_routes(root: Path, output: Path) -> None:
+    """1- and 2-key narrow/full signed mapping values across 0.8.34 and 0.8.38 (via-IR and
+    legacy) with seeded dirty upper slot bits, public getters, compound updates, inc/dec,
+    delete, rollback, explicit upper-bit preservation checks, and a negative control."""
+    name = 'SignedMappingValuesSequence'
+    tracked = {}
+    neg2 = (1 << 256) - 2
+    neg7 = (1 << 256) - 7
+    def seed(probe, addr, _senders):
+        def mslot(base, key):
+            return int(probe.rpc('web3_sha3', '0x' + format(key, '064x') + format(base, '064x')), 16)
+        s_t1, s_t2 = mslot(0, 1), mslot(0, 2)
+        s_m5, s_m6 = mslot(1, 5), mslot(1, 6)
+        s_h7, s_w9 = mslot(2, neg7), mslot(3, 9)
+        s_n1 = mslot(mslot(5, 1), neg2)
+        tracked.update(t1=format(s_t1, '064x'), m5=format(s_m5, '064x'),
+                       w9=format(s_w9, '064x'), n1=format(s_n1, '064x'))
+        rows = [(s_t1, (0xab << 248) | (0x1234 << 8) | 0xff), (s_t2, (0xcd << 248) | (0x5678 << 8) | 0x7f),
+                (s_m5, (0xef << 248) | 0x800000), (s_m6, (0xde << 248) | 0x000005),
+                (s_h7, (0xbe << 248) | (1 << 127)), (s_w9, (0xab << 248) | ((1 << 247) - 1)),
+                (s_n1, (0x99 << 248) | ((1 << 128) - 1))]
+        return [[addr, '0x' + format(s, '064x'), '0x' + format(v, '064x')] for s, v in rows]
+    calls = [('tinySigned(uint8)', [1]), ('tinySigned(uint8)', [3]), ('mediumSigned(uint24)', [5]),
+             ('mediumSigned(uint24)', [6]), ('halfSigned(int16)', [neg7]), ('wideSigned(uint256)', [9]),
+             ('fullSigned(uint256)', [1]), ('nestedSigned(uint8,int16)', [1, neg2]),
+             ('change(uint256)', [7]), ('fail()', []), ('tinySigned(uint8)', [1]),
+             *[('change(uint256)', [v]) for v in SIGNED_MAPPING_VALUES_PREFIX],
+             ('tinySigned(uint8)', [1]), ('tinySigned(uint8)', [2]), ('fullSigned(uint256)', [1]),
+             ('nestedSigned(uint8,int16)', [1, neg2]), ('change(uint256)', [5]),
+             ('tinySigned(uint8)', [1]), ('wideSigned(uint256)', [9])]
+    run = _check_pipeline_routes(root, output, name, calls, seed_storage=seed)
+    want_neg1 = '0x' + 'f' * 64
+    del_idx = len(calls) - 3
+    for label, report in run['reports'].items():
+        obs = report['observations']['source']
+        if obs[0]['data'] != want_neg1 or int(obs[1]['data'], 16) != 0 or int(obs[3]['data'], 16) != 5:
+            raise RuntimeError(f'signed-mapping-values {label}: getter sign-extension mismatch')
+        if obs[7]['data'] != want_neg1 or int(obs[6]['data'], 16) != 0 or int(obs[del_idx - 2]['data'], 16) != 21:
+            raise RuntimeError(f'signed-mapping-values {label}: nested/fullSigned getter mismatch')
+        if obs[9]['status'] != 'revert' or obs[10]['data'] != want_neg1:
+            raise RuntimeError(f'signed-mapping-values {label}: fail() did not roll back tinySigned[1]')
+        last_slots = {slot.lower().removeprefix('0x'): int(val, 16) for _, slot, val in obs[del_idx]['storage']}
+        if (last_slots[tracked['t1']] >> 8) != ((0xab << 240) | 0x1234) or (last_slots[tracked['t1']] & 0xff) != 0:
+            raise RuntimeError(f'signed-mapping-values {label}: delete clobbered upper bits of tinySigned[1]')
+        if (last_slots[tracked['w9']] >> 248) != 0xab or (last_slots[tracked['w9']] & ((1 << 248) - 1)) != 0:
+            raise RuntimeError(f'signed-mapping-values {label}: delete clobbered upper bits of wideSigned[9]')
+        if (last_slots[tracked['n1']] >> 128) != (0x99 << 120):
+            raise RuntimeError(f'signed-mapping-values {label}: upper bits of nestedSigned[1][-2] changed')
+        if any(obs[i]['status'] != 'revert' for i in (11 + 4, 11 + 6, 11 + 8)):
+            raise RuntimeError(f'signed-mapping-values {label}: expected checked overflow revert')
+    source_text = (root / f'Contracts/SolidityImportSmoke/{name}.sol').read_text()
+    wrong = source_text.replace('int256(tinySigned[1]) * 17', 'int256(uint256(uint8(tinySigned[1]))) * 17', 1)
+    if wrong == source_text:
+        raise RuntimeError('signed-mapping-values negative control anchor missing')
+    wrong_code = '0x' + solc_compile({
+        'language': 'Solidity', 'sources': {'Sequence.sol': {'content': wrong}},
+        'settings': {'evmVersion': 'osaka', 'viaIR': True, 'optimizer': {'enabled': True, 'runs': 466},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, run['sub'], run['sub'] / 'solc-negative', solc=root / '.lake/solidity-import/solc-0.8.34'
+    )['contracts']['Sequence.sol']['SequenceFixture']['evm']['bytecode']['object']
+    neg_dir = run['sub'] / 'negative-sign-extend'
+    neg_seed = [[run['address'], '0x' + tracked['t1'], '0x' + format((0xab << 248) | 0xff, '064x')]]
+    neg_report = replay_three_routes([run['txs'][8]], {
+        'source': EVMAdapter(neg_dir / 'source', [wrong_code], initial_storage=neg_seed),
+        'model': DenoteAdapter(neg_dir / 'model', run['drivers'][True], run['address'], initial_storage=neg_seed),
+        'compiled': EVMAdapter(neg_dir / 'compiled', [run['verity'][True]], initial_storage=neg_seed),
+    })
+    write_json(neg_dir / 'report.json', neg_report)
+    if not neg_report['divergences']:
+        raise RuntimeError('signed-mapping-values negative control did not diverge')
 
 
 def _check_memory_struct_array_signed_routes(root: Path, output: Path) -> None:
@@ -1111,6 +1196,7 @@ FIXTURE_CONTRACTS = {
     'public-getters-and-builtins': 'PublicGettersAndBuiltinsSequence',
     'short-circuit': 'ShortCircuitSequence',
     'signed-compound-assignment': 'SignedCompoundAssignmentSequence',
+    'signed-mapping-values': 'SignedMappingValuesSequence',
     'signed-modulo': 'SignedModuloSequence',
     'signed-struct-compound': 'SignedStructCompoundSequence',
     'signed-struct-member-read': 'SignedStructMemberReadSequence',
@@ -1367,7 +1453,7 @@ def main():
         variants = ('baseline', 'renamed', 'commuted-add')
     if args.fixture == 'yul-leave':
         variants = ('baseline', 'renamed', 'commuted-add')
-    if args.fixture == 'signed-struct-member-read':
+    if args.fixture in ('signed-struct-member-read', 'signed-mapping-values'):
         variants = ('baseline', 'renamed', 'local-reads')
     if args.fixture == 'storage-string-members':
         variants = ('baseline', 'renamed', 'direct-members')
@@ -1474,6 +1560,7 @@ def main():
                           else stateful_inline_array_literal_source(fixture, variant) if args.fixture == "inline-array-literals"
                           else stateful_helper_name_independence_source(fixture, variant) if args.fixture == "helper-name-independence"
                           else stateful_dynamic_memory_array_source(fixture, variant) if args.fixture == "dynamic-memory-arrays"
+                          else stateful_signed_mapping_values_source(fixture, variant) if args.fixture == "signed-mapping-values"
                           else stateful_signed_modulo_source(fixture, variant) if args.fixture == "signed-modulo"
                           else stateful_signed_compound_assignment_source(fixture, variant) if args.fixture == "signed-compound-assignment"
                           else stateful_signed_struct_compound_source(fixture, variant) if args.fixture == "signed-struct-compound"
@@ -1535,6 +1622,8 @@ def main():
             extra = ['--change-prefix', *map(str, YUL_MCOPY_PREFIX)]
         if args.fixture == 'yul-buffer-mcopy':
             extra = ['--evm-version', 'cancun', '--change-prefix', *map(str, YUL_BUFFER_MCOPY_PREFIX)]
+        if args.fixture == 'signed-mapping-values':
+            extra = ['--change-prefix', *map(str, SIGNED_MAPPING_VALUES_PREFIX)]
         if args.fixture == 'signed-struct-member-read':
             # Negative, positive-extreme, top-byte and read-only calls on every cell and both struct paths.
             extra = ['--change-prefix', *map(str, SIGNED_STRUCT_MEMBER_READ_PREFIX)]
@@ -1713,6 +1802,8 @@ def main():
         _check_bytes_concat_rebind_encode_call_routes(Path.cwd(), output)
     if args.fixture == 'memory-struct-array-signed':
         _check_memory_struct_array_signed_routes(Path.cwd(), output)
+    if args.fixture == 'signed-mapping-values':
+        _check_signed_mapping_values_routes(Path.cwd(), output)
     if args.fixture == 'struct-array-param':
         _check_struct_array_routes(Path.cwd(), output)
     print(f'Imported storage variants agree: {output}')
