@@ -260,6 +260,10 @@ structure CodeReadSite where
 structure Env extends BytesStructEnv where
   /-- Selected solc pipeline: eager operand order and raw narrow stack words can differ. -/
   viaIR : Bool := true
+  /-- Whether the selected `evmVersion` provides EIP-3198 `BASEFEE` (London and later).
+  Defaults to `false` (fail closed) so pre-London targets never capture a user-defined Yul
+  function named `basefee` as the opcode. -/
+  hasBasefee : Bool := false
   /-- Some collected source unit is decoded with ABI coder v1 (`pragma abicoder v1`, or solc
   0.7.6 without `pragma abicoder v2`). Legacy ABI coder v1 copies a calldata array to memory
   raw, without the v2 copy's cleanup. -/
