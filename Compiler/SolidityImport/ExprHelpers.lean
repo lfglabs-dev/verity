@@ -118,6 +118,10 @@ structure YulScratchBase where
   writtenBytes : Nat := 0
   sawKeccak : Bool := false
   sawRevert : Bool := false
+  /-- Dynamic `bytes`/`string calldata` slices `(off, lengthBinding)` copied unconditionally into
+      `[binding + off, binding + off + lengthBinding)` from validated `CalldataBytesParam`s
+      (`off ≤ yulScratchBaseMaxBytes`, `!inMemory`, `!signedTail`, `offsetBinding != ""`). -/
+  copiedSlices : Array (Nat × String) := #[]
 
 /-- Root-sticky state for inline-assembly scratch-arena checks, stored on `BytesStructEnv` so
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
