@@ -8,9 +8,107 @@ from being silently applied to a legacy declaration. -/
 open Lean
 namespace Compiler.CompilationModel.SolidityImport
 
-private partial def validateLegacySyntax (node : Json) : M Unit := do
+/-- Admitted scalar Solidity type strings in the conservative 0.7.6 slice. -/
+private def isLegacyScalarType (ty : String) : Bool :=
+  ty == "bool" || ty == "address" || ty == "address payable" || ty == "bytes32" ||
+    (bitsOf ty).any fun n => 0 < n && n ≤ 256 && n % 8 == 0 && ty == s!"uint{n}"
+
+/-- Admitted elementary mapping-key `typeName` in the conservative 0.7.6 slice. -/
+private def isLegacyMappingKeyNode (keyType : Json) : Bool :=
+  (do
+    guard (optStr keyType "nodeType" == some "ElementaryTypeName")
+    let keyTy ← (field? keyType "typeDescriptions").bind (optStr · "typeString")
+    return keyTy != "address payable" && isLegacyScalarType keyTy : Option Bool).getD false
+
+/-- Admitted scalar struct member declaration in the conservative 0.7.6 slice. -/
+private def isLegacyScalarMember (member : Json) : Bool :=
+  (do
+    guard (optStr member "nodeType" == some "VariableDeclaration")
+    let typeName ← field? member "typeName"
+    guard (optStr typeName "nodeType" == some "ElementaryTypeName")
+    let ty ← (field? member "typeDescriptions").bind (optStr · "typeString")
+    let tnTy ← (field? typeName "typeDescriptions").bind (optStr · "typeString")
+    guard (ty == tnTy && isLegacyScalarType ty)
+    return true : Option Bool).getD false
+
+/-- Peel `depth` admitted `Mapping` layers down to a referenced `struct` `UserDefinedTypeName`. -/
+private def peelLegacyStructTypeName (typeName : Json) : Nat → Option (Nat × String)
+  | 0 => do
+      guard (optStr typeName "nodeType" == some "UserDefinedTypeName")
+      let structId ← (field? typeName "referencedDeclaration").bind (·.getNat?.toOption)
+      let leafTy ← (field? typeName "typeDescriptions").bind (optStr · "typeString")
+      guard (leafTy.startsWith "struct " && !leafTy.contains '[')
+      some (structId, leafTy)
+  | d + 1 => do
+      guard (optStr typeName "nodeType" == some "Mapping")
+      let keyType ← field? typeName "keyType"
+      guard (isLegacyMappingKeyNode keyType)
+      peelLegacyStructTypeName (← field? typeName "valueType") d
+
+/-- Resolve a mutable storage state variable holding a struct (or `depth`-key mapping to one). -/
+private def legacyStructStateVar? (decl : Json) (depth : Nat) (env : Env) :
+    Option (Json × String) := do
+  guard (optStr decl "nodeType" == some "VariableDeclaration")
+  guard ((field? decl "stateVariable").bind (·.getBool?.toOption) == some true)
+  guard ((field? decl "constant").bind (·.getBool?.toOption) != some true)
+  guard (optStr decl "mutability" == some "mutable")
+  guard (optStr decl "storageLocation" == some "default")
+  guard ((field? decl "value").all (·.isNull))
+  let (structId, leafTy) ← peelLegacyStructTypeName (← field? decl "typeName") depth
+  let structDecl ← env.structs.find? structId
+  guard (optStr structDecl "nodeType" == some "StructDefinition")
+  let declTy ← (field? decl "typeDescriptions").bind (optStr · "typeString")
+  guard (if depth == 0 then declTy == leafTy else declTy.startsWith "mapping(")
+  some (structDecl, leafTy)
+
+/-- Recognize a direct scalar member read on a state-variable storage struct or 1- or 2-key mapping
+to one (`s.f`, `m[k].f`, `g[k1][k2].f`) by AST declaration IDs, returning the index expressions so
+the caller still validates them. Whole structs, pointers, nested paths and arrays return `none`. -/
+private def legacyScalarStorageMemberIndexes? (node : Json) (env : Env) : Option (Array Json) := do
+  guard (optStr node "nodeType" == some "MemberAccess")
+  let base ← field? node "expression"
+  let mut cur := base
+  let mut indexes : Array Json := #[]
+  for _ in [0:2] do
+    if optStr cur "nodeType" == some "IndexAccess" then
+      let idx ← (field? cur "indexExpression").filter (!·.isNull)
+      indexes := #[idx] ++ indexes
+      cur ← field? cur "baseExpression"
+  guard (optStr cur "nodeType" == some "Identifier")
+  let rootId ← (field? cur "referencedDeclaration").bind (·.getNat?.toOption)
+  let root ← env.stateVars.find? rootId
+  let (structDecl, leafTy) ← legacyStructStateVar? root indexes.size env
+  let baseTy ← (field? base "typeDescriptions").bind (optStr · "typeString")
+  guard (baseTy == leafTy ++ " storage ref")
+  let members ← (field? structDecl "members").bind (·.getArr?.toOption)
+  let memberId ← (field? node "referencedDeclaration").bind (·.getNat?.toOption)
+  let member ← members.find? fun m =>
+    (field? m "id").bind (·.getNat?.toOption) == some memberId
+  guard (optStr member "name" == optStr node "memberName")
+  let ty ← (field? member "typeDescriptions").bind (optStr · "typeString")
+  guard ((field? node "typeDescriptions").bind (optStr · "typeString") == some ty)
+  guard (isLegacyScalarMember member)
+  some indexes
+
+/-- Recognize a public auto-generated getter for a storage struct (or 1- or 2-key mapping to one)
+whose keys and members are all admitted legacy scalars. -/
+private def legacyPublicStructGetter (decl : Json) (env : Env) : Bool :=
+  (do
+    let id ← (field? decl "id").bind (·.getNat?.toOption)
+    guard (env.stateVars.contains id)
+    guard (optStr decl "visibility" == some "public")
+    let (structDecl, _) ←
+      legacyStructStateVar? decl 0 env <|>
+      legacyStructStateVar? decl 1 env <|>
+      legacyStructStateVar? decl 2 env
+    let members ← (field? structDecl "members").bind (·.getArr?.toOption)
+    guard (!members.isEmpty && members.all isLegacyScalarMember)
+    return true : Option Bool).getD false
+
+private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := false) :
+    M Unit := do
   match node with
-  | .arr children => children.forM validateLegacySyntax
+  | .arr children => children.forM (validateLegacySyntax · inWriteTarget)
   | .obj fields =>
     if let some kind := optStr node "nodeType" then
       unless #["FunctionDefinition", "ParameterList", "VariableDeclaration", "Block",
@@ -71,8 +169,21 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
             if id < 0 && !#[some "require", some "revert"].contains (optStr callee "name") then
               failAt node ("Solidity 0.7.6 builtin call is outside the scalar slice " ++
                 "(assert/INVALID is not modeled)")
-    for (_, child) in fields do
-      validateLegacySyntax child
+    let env ← get
+    let memberIndexes? :=
+      if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env
+    let kind := optStr node "nodeType"
+    let mutatesUnary := kind == some "UnaryOperation" &&
+      #[some "delete", some "++", some "--"].contains (optStr node "operator")
+    for (key, child) in fields do
+      match memberIndexes?, key with
+      | some indexes, "expression" => indexes.forM (validateLegacySyntax · false)
+      | _, _ =>
+        let childWrite :=
+          (kind == some "Assignment" && key == "leftHandSide") ||
+          (mutatesUnary && key == "subExpression") ||
+          (inWriteTarget && kind == some "TupleExpression" && key == "components")
+        validateLegacySyntax child childWrite
   | _ => pure ()
 
 /-- Check a reached declaration and the constants, immutables and events it uses.
@@ -86,7 +197,9 @@ partial def validateLegacyDeclaration (root : Json) : M Unit := do
   let mut pending := [root]
   while let decl :: rest := pending do
     pending := rest
-    validateLegacySyntax decl
+    unless optStr decl "nodeType" == some "VariableDeclaration" &&
+        legacyPublicStructGetter decl env do
+      validateLegacySyntax decl
     for id in referencedDecls decl do
       let referenced := constants.find? id <|>
         (immutables.find? id).filter (optStr · "mutability" == some "immutable") <|>

@@ -225,7 +225,15 @@ pinned solc binary stays in the elaborating package's
 The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default
 and per-source-unit ABI coder admission. Its conservative declaration boundary
 rejects unmodeled legacy exceptional halts and composite/dynamic ABI rather
-than interpreting them with 0.8 semantics. Its differential comparisons observe
+than interpreting them with 0.8 semantics. It also admits read-only scalar
+member reads of state-variable storage structs and one- or two-key mappings to
+them (`s.f`, `m[k].f`, `g[k1][k2].f`) plus public auto-generated getters whose
+keys and members are all admitted scalars, copying packed slot and byte-offset
+layouts from solc 0.7.6 `storageLayout` and normalizing `bool` reads while
+continuing to reject struct writes, storage pointers, memory/calldata structs,
+nested structs, struct arrays, and mappings of three or more keys; unread
+non-scalar sibling fields remain unaccessed and are exercised only for layout
+isolation. Its differential comparisons observe
 0.7.6/Istanbul source bytecode on an Osaka EVM and exclude gas. These are sampled
 execution checks; they establish neither frontend equivalence nor historical
 fork/deployed-bytecode equivalence. See `SOLIDITY_IMPORT.md` for the subset and

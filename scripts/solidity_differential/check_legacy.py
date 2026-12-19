@@ -14,6 +14,7 @@ import sys
 
 from . import legacy_sequence
 from .cases import keccak
+from .check_legacy_storage_structs import run as check_storage_structs
 from .engine import ROOT, HarnessError, campaign, execute, parse_evm, prepare, write_json
 
 FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "abi-v1", "abi-v2", "abi-v2-directive",
@@ -535,6 +536,7 @@ def run(output, count=32, fixtures=FIXTURES):
         "LegacyModifiersOverrideRejected",
         (("overrideMod()", "virtual modifiers are outside this slice"),))
     write_json(output / "results.json", reports)
+    check_storage_structs(output)
     return reports
 
 
