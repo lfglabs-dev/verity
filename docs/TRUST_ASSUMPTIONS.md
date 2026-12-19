@@ -2472,8 +2472,12 @@ Trust boundary changes:
   `mstore` must restore it (unless the `mstore(0x40, bump)` immediately borders the terminal
   `returndatacopy` + `revert` and advances `p` past the copied bytes).
 - The memory a call sends or receives obeys the same rule. A nonempty input range must be
-  the payload of a `bytes memory` local (`add(buf, 0x20)` with size `mload(buf)`) or literal
-  bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally; a
+  the payload of a `bytes memory` local (`add(buf, 0x20)` with size `mload(buf)`), literal
+  bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally, or a
+  statically bounded non-bumping scratch-base slice `(ptr [+ off], size)` (`off + size <= 4096`)
+  with clean `0x40` whose every byte in `[off, off + size)` is marked written (`mstore`/`mstore8`)
+  on every reaching path (admitted only as `inOffset`/`inSize` of `staticcall`, value-free `call`,
+  or `delegatecall`, never as `outOffset`, `target`, `value`, `gas`, or `outSize`); a
   nonempty output range must be such a payload or written scratch bytes below `0x40`, so a
   call never writes the free-memory pointer or the zero slot. Writes inside an `if` body do
   not count after it. `add(buf, 0x20)` is admitted only as a call operand: the model's

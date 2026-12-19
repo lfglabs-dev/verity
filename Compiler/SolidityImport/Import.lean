@@ -2446,6 +2446,56 @@ private def yulScratchCalldataLengthBinding? (env : Env) (node : Json) : Option 
   let .localVar lenB ← env.yulNames.find? (yulCalldataLengthKey src) | none
   return lenB
 
+/-- Resolve the active non-bumping `YulScratchBase` as a `call`/`staticcall`/`delegatecall` input
+range `(ptr [+ off], size)`. Rejects a dirtied `0x40`, non-constant `size`, out-of-bounds range,
+and any unwritten byte in `[off, off + size)`. -/
+private def resolveYulScratchCallInput? (callNode inOffNode inSizeNode : Json) (fname : String) :
+    M (Option (Expr × Expr)) := do
+  let envNow ← get
+  let some sb := envNow.arenaState.yulScratchBase | return none
+  match parseYulScratchBaseAddr envNow.yulNames sb inOffNode with
+  | .notBase => return none
+  | .invalid errNode msg => failAt errNode msg
+  | .offset off =>
+      if envNow.arenaState.yulFreePointerDirty then
+        failAt callNode s!"Yul scratch {fname} cannot use a dirtied free-memory pointer"
+      let some size := yulScratchConstNat? envNow.yulNames sb.yulName inSizeNode
+        | failAt inSizeNode s!"Yul scratch {fname} input length must be a compile-time constant"
+      unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+        failAt callNode s!"Yul scratch {fname} input range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+      unless (List.range size).all (fun b => sb.writtenBytes.testBit (off + b)) do
+        failAt callNode s!"Yul scratch {fname} input range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+      let addrExpr :=
+        if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+      return some (addrExpr, .literal size)
+
+/-- Lower `[target, inOffset, inSize, outOffset, outSize]` for a Yul memory call, admitting an
+active non-bumping `YulScratchBase` solely at the input-range positions (`inOffset`, `inSize`). -/
+private def lowerYulCallOperands (callNode : Json) (fname : String) (operands : Array Json)
+    (lower : Json → M Val) : M (Array Expr × Bool) := do
+  let scratchInput? ← resolveYulScratchCallInput? callNode operands[1]! operands[2]! fname
+  let mut xs : Array Expr := #[]
+  for i in List.range operands.size do
+    let operand := operands[i]!
+    let v ← match i, scratchInput? with
+      | 1, some (addrExpr, _) => pure { pre := #[], expr := addrExpr }
+      | 2, some (_, sizeExpr) => pure { pre := #[], expr := sizeExpr }
+      | _, _ =>
+          match ← yulBytePayloadAddress? operand with
+          | some v => pure v
+          | none => lower operand
+    unless v.pre.isEmpty do failAt operand s!"Yul {fname} operands must be effect-free"
+    xs := xs.push v.expr
+  return (xs, scratchInput?.isSome)
+
+private def markYulScratchCall : M Unit :=
+  modify fun e =>
+    match e.arenaState.yulScratchBase with
+    | some cur =>
+        { e with encodingMemory := true,
+                 arenaState := { e.arenaState with yulScratchBase := some { cur with sawCall := true } } }
+    | none => e
+
 /-- Hook that inlines a call to a user-defined Yul function: the call node, the number of results
 the call site consumes (`0` in statement position, `1` as an expression), and the inlined statements
 with the expression holding the result. `none` means the name is not a user-defined Yul function, so
@@ -2571,16 +2621,14 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           failAt gasArg "Yul delegatecall must forward gas(); the call boundary supplies the allowance"
         -- operands: target, input offset and size, output offset and size.
         let operands := args.extract 1 6
-        let mut xs : Array Expr := #[]
-        for operand in operands do
-          let v ← match ← yulBytePayloadAddress? operand with
-            | some v => pure v
-            | none => lowerYul operand lowerUser?
-          unless v.pre.isEmpty do failAt operand "Yul delegatecall operands must be effect-free"
-          xs := xs.push v.expr
+        let (xs, isScratchInput) ←
+          lowerYulCallOperands j "delegatecall" operands (lowerYul · lowerUser?)
         let x (i : Nat) : Expr := xs.getD i (.literal 0)
-        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
-          "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
+        if isScratchInput then
+          markYulScratchCall
+        else
+          checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+            "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
         checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
           "Yul delegatecall output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
         if !(x 4 matches .literal 0) then
@@ -2618,21 +2666,17 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           else
             pure none
         -- Yul evaluates arguments right to left; effect-free operands make the order moot.
+        -- `add(buf, 0x20)` of a `bytes memory` local is admitted only as a call operand; an active
+        -- non-bumping scratch base is admitted only at the input-range positions (`inOffset`, `inSize`).
         let operands := if isStatic then args.extract 1 6 else #[args[1]!] ++ args.extract 3 7
-        let mut xs : Array Expr := #[]
-        for operand in operands do
-          -- `add(buf, 0x20)` of a `bytes memory` local is the address of its payload; it is
-          -- admitted only here, where the call consumes the address (the model's
-          -- allocations differ from solc's, so the address itself is not a value).
-          let v ← match ← yulBytePayloadAddress? operand with
-            | some v => pure v
-            | none => lowerYul operand lowerUser?
-          unless v.pre.isEmpty do failAt operand s!"Yul {fname} operands must be effect-free"
-          xs := xs.push v.expr
+        let (xs, isScratchInput) ← lowerYulCallOperands j fname operands (lowerYul · lowerUser?)
         -- operands: target, input offset and size, output offset and size.
         let x (i : Nat) : Expr := xs.getD i (.literal 0)
-        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
-          s!"Yul {fname} input must be a bytes memory payload or bytes this block wrote below 0x80"
+        if isScratchInput then
+          markYulScratchCall
+        else
+          checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+            s!"Yul {fname} input must be a bytes memory payload or bytes this block wrote below 0x80"
         let leftover? ←
           if (isStatic && !allowGuardedStaticcallLeftover) || valueArg?.isSome then pure none
           else yulLeftoverCallOutput? operands[3]! (x 3) (x 4)
@@ -3940,6 +3984,26 @@ private def yulFpWritesOnlyRevertScratch (name : String) : Nat → Json → Bool
       !isRawFpWrite && kvs.foldl (fun acc _ v => acc && yulFpWritesOnlyRevertScratch name fuel v) true
   | _ + 1, _ => true
 
+/-- Whether any `staticcall`, `call`, or `delegatecall` inside `ast` mentions `name` in its input
+offset argument and passes a literal or identifier input size. -/
+private def yulAstHasCallInputFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs => xs.any (yulAstHasCallInputFor name fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      let isConstSize (e : Json) : Bool :=
+        match optStr e "nodeType" with
+        | some "YulLiteral" | some "YulIdentifier" => true
+        | _ => false
+      let here :=
+        optStr j "nodeType" == some "YulFunctionCall" &&
+          match (field? j "functionName").bind (optStr · "name"), field? j "arguments" with
+          | some "staticcall", some (.arr #[_, _, inOff, inSize, _, _])
+          | some "delegatecall", some (.arr #[_, _, inOff, inSize, _, _])
+          | some "call", some (.arr #[_, _, _, inOff, inSize, _, _]) =>
+              yulAstMentionsIdent name 64 inOff && isConstSize inSize
+          | _, _ => false
+      here || kvs.foldl (fun acc _ v => acc || yulAstHasCallInputFor name fuel v) false
+  | _ + 1, _ => false
 private inductive YulFreePointerDeclKind where
   | none
   | saveRestore
@@ -3950,8 +4014,9 @@ private inductive YulFreePointerDeclKind where
 - `saveRestore`: every other use of `name` restores `0x40` or places a bubbled revert.
 - `arena`: the block itself writes `0x40`, so `lowerYul` lowers `mload(0x40)` via `yulArenaSites`.
 - `scratchBase`: non-bumping block (or terminal scratch-revert `0x40` bump) containing `keccak256`,
-  a bounded scratch `revert`, or a contiguous `returndatacopy` + `revert` (with optional adjacent
-  `mstore(0x40, ...)`) over `name`, admitted only with exact written-byte tracking and no escape. -/
+  a bounded scratch `revert`, a bounded call input, or a contiguous `returndatacopy` + `revert`
+  (with optional adjacent `mstore(0x40, ...)`) over `name`, admitted only with exact written-byte
+  tracking and no escape. -/
 private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulFreePointerDeclKind := do
   let some value := (field? stmt "value").filter (!·.isNull) | return .none
   unless optStr value "nodeType" == some "YulFunctionCall" &&
@@ -3968,7 +4033,8 @@ private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulF
     if yulAstHasScratchRevertFor name 256 ast && yulFpWritesOnlyRevertScratch name 256 ast then
       return .scratchBase value
     return .arena
-  if yulAstHasKeccakFor name 256 ast || yulAstHasScratchRevertFor name 256 ast then
+  if yulAstHasKeccakFor name 256 ast || yulAstHasScratchRevertFor name 256 ast ||
+      yulAstHasCallInputFor name 256 ast then
     return .scratchBase value
   failAt value "Yul reads of the free-memory pointer may only restore it or place a bubbled revert"
 
@@ -4351,14 +4417,15 @@ private partial def assignedBindings : Stmt → List String
   | .matchAdt _ _ branches => branches.flatMap fun (_, _, body) => body.flatMap assignedBindings
   | _ => []
 
-/-- Restore `yulScratchBase` to `snap`'s active base and `writtenBytes`, preserving `sawKeccak`
-when the same base was hashed inside the completed branch or loop body. -/
+/-- Restore `yulScratchBase` to `snap`'s active base and `writtenBytes`, preserving `sawKeccak`,
+`sawRevert`, and `sawCall` when the same base was consumed inside the completed branch or loop body. -/
 private def restoreYulScratchBase (snap cur : Option YulScratchBase) : Option YulScratchBase :=
   match snap, cur with
   | some s, some c =>
       if s.binding == c.binding then
         some { s with sawKeccak := s.sawKeccak || c.sawKeccak,
-                      sawRevert := s.sawRevert || c.sawRevert }
+                      sawRevert := s.sawRevert || c.sawRevert,
+                      sawCall := s.sawCall || c.sawCall }
       else some s
   | some s, none => some s
   | none, _ => none
@@ -5627,6 +5694,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let mut armWrittenIntersection : Option Nat := none
         let mut armSawKeccak := false
         let mut armSawRevert := false
+        let mut armSawCall := false
         for c in cases do
           unless (← mKind c) == "YulCase" do failAt c "unsupported Yul switch case"
           let label? : Option Nat ←
@@ -5655,6 +5723,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             if armSb.binding == baseSb.binding then
               armSawKeccak := armSawKeccak || armSb.sawKeccak
               armSawRevert := armSawRevert || armSb.sawRevert
+              armSawCall := armSawCall || armSb.sawCall
               armWrittenIntersection := match armWrittenIntersection with
                 | none => some armSb.writtenBytes
                 | some acc => some (Nat.land acc armSb.writtenBytes)
@@ -5672,7 +5741,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                 yulScratchBase := some { baseSb with
                   writtenBytes := mergedWritten,
                   sawKeccak := baseSb.sawKeccak || armSawKeccak,
-                  sawRevert := baseSb.sawRevert || armSawRevert } } }
+                  sawRevert := baseSb.sawRevert || armSawRevert,
+                  sawCall := baseSb.sawCall || armSawCall } } }
         let mut chain : Array Stmt := defaultArm
         for (n, armOut) in arms.reverse do
           chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
@@ -5950,8 +6020,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     failAt j "inline assembly must restore the free-memory pointer at 0x40 before it ends"
   if declaredScratchBase then
     if let some sb := (← get).arenaState.yulScratchBase then
-      unless sb.sawKeccak || sb.sawRevert do
-        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256 or revert over it"
+      unless sb.sawKeccak || sb.sawRevert || sb.sawCall do
+        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256, revert, or call over it"
     modify fun e => { e with arenaState := { e.arenaState with yulScratchBase := none } }
   if pushedFunScope then
     modify fun e => { e with yulFns := some { e.yulFnsGet with

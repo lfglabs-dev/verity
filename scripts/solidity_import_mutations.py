@@ -36,6 +36,7 @@ from solidity_differential.check_batch_permit_approval_mutations import MUTANTS 
 from solidity_differential.check_legacy_invalid import MUTANTS as LEGACY_INVALID_MUTANTS
 from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_CALL_MUTANTS
 from solidity_differential.check_contract_constant_mutations import MUTANTS as CONTRACT_CONSTANT_MUTANTS
+from solidity_differential.check_yul_scratch_call_input_mutations import MUTANTS as YUL_SCRATCH_CALL_INPUT_MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
 SOLC = ROOT / ".lake/solidity-import/solc-0.8.34"
@@ -1098,6 +1099,12 @@ def extcodehash_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def yul_scratch_call_input_mutant(mutant: str) -> None:
+    r = module_campaign("check_yul_scratch_call_input_mutations", mutant, 2 * MUTANT_TIMEOUT, "--only", mutant)
+    if r["exit"] != 0 or r["selected"] != [mutant] or [x["mutant"] for x in r["results"]] != [mutant] or not all(x["detected"] and x["baselinePassed"] for x in r["results"]):
+        raise SystemExit(f"scratch call-input mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
 def self_code_length_rejections() -> None:
     module_campaign_output("check_self_code_length_rejections", "self-code-length-rejections",
                            MUTANT_TIMEOUT)
@@ -1283,6 +1290,7 @@ def tasks(update_golden: bool) -> list:
     items += [(m, 2, (lambda m=m: legacy_invalid_mutant(m))) for m in LEGACY_INVALID_MUTANTS]
     items += [(m, 2, (lambda m=m: memory_call_mutant(m))) for m in MEMORY_CALL_MUTANTS]
     items += [(m, 2, (lambda m=m: contract_constant_mutant(m))) for m in CONTRACT_CONSTANT_MUTANTS]
+    items += [(m, 2, (lambda m=m: yul_scratch_call_input_mutant(m))) for m in YUL_SCRATCH_CALL_INPUT_MUTANTS]
     return items
 
 
