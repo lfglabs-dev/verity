@@ -554,6 +554,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "sequence-overloaded-first-candidate",
                    "import-overloaded-inheritance-override-dedup",
                    "import-storage-pointer-mapping-helper-slot",
+                   "import-scalar-mapping-helper-slot",
                    'import-mapping-layout',
                    'import-mapping-read-one',
                    'import-mapping-read-two',
@@ -697,7 +698,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-payable-root-receive-as-fallback')
 
 # Removing an order guard must change a located rejection to admission.
-GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
+GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-scalar-mapping-helper-nested-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
                  'import-struct-array-return-delete-guard', 'import-struct-array-return-stateful-source-guard',
                  'import-struct-array-return-new-only-guard', 'import-struct-array-return-member-kind-guard',
                  'import-while-prefix-exit-guard',

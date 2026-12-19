@@ -17921,18 +17921,20 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
           vals := vals.push (.storagePath valSid (.rawSlot valSid (.localVar binding))
             ((pre ++ slotPre).push (.letVar binding mapSlotExpr)))
       | .state name pre =>
-          -- A one-key mapping state variable of structs: the parameter aliases the variable
-          -- itself (`SPath.zero name` on a mapping-typed parameter; see `lowerRef`), so
-          -- `m[k]` in the helper is the same `.one name k` path as a direct `name[k]`.
-          -- Scalar-valued, nested and array-valued mappings keep the rejection below.
+          -- A one-key mapping state variable of structs or supported scalars: the parameter
+          -- aliases the variable itself (`SPath.zero name` on a mapping-typed parameter; see
+          -- `lowerRef`), so `m[k]` in the helper is the same `.one name k` path as a direct
+          -- `name[k]`, preserving layout slot, key cleaning, narrow-value packing and bool reads.
+          -- Nested, bytes/string and array-valued mappings keep the rejection below.
           let info ← resolveField name arg
           let valueTy := (argTy.splitOn " => ").drop 1 |> " => ".intercalate
-          unless info.keyCount == 1 && !info.scalarMapping && info.fixedArrayLength.isNone &&
+          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&
+              !info.bytesStorage && info.fixedArrayLength.isNone &&
               info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&
-              valueTy.startsWith "struct " && !valueTy.contains "[" && !valueTy.contains "mapping(" do
-            failAt arg "only struct mapping storage arguments are supported"
+              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do
+            failAt arg "only one-key struct or scalar mapping storage arguments are supported"
           vals := vals.push (.storagePath 0 (.zero name) pre)
-      | _ => failAt arg "only struct mapping storage arguments are supported"
+      | _ => failAt arg "only one-key struct or scalar mapping storage arguments are supported"
     else if let some (sid, _) ← structMemArrayOf? arg then
       -- `S[] memory`: the array pointer is passed (no copy), as solc does.
       let (arrPre, desc) ← lowerDynArrayValue arg (structMemArrayTag sid)

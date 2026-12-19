@@ -398,6 +398,7 @@ The slice makes no dynamic ABI-head claim: that unrelated denotation extension
 is not part of this change. Solidity sources are Lake inputs only when the
 consumer declares them (`input_dir` + `needs`); consumers should also
 re-elaborate in CI to verify freshness against a compiled import.
+In `lowerCallArgs`, one-key scalar-valued `mapping(K => V) storage` state variables (and forwarded helper parameters bound to them) are also admitted for `mapping(K => V) storage` helper parameters by reusing the existing `SPath.zero name` binding (`bindHelperParams` / `lowerRef`) already used for one-key struct mappings, keeping `<param>.slot` erased in Yul and rejecting nested, `string`/`bytes`-valued, fixed-array-valued, outer-sliced, ternary, stateful-key, and local-alias forms fail-closed; this adds no new axiom, `Denote` constructor, or ECM summary, and is backed by `ScalarMappingHelperSequence` A/B/C differential tests (0.8.34 via-IR and legacy), `ScalarMappingHelperChecks`, `scalar-mapping-helper-*-rejected`, and `import-scalar-mapping-helper-{slot,nested-guard}` / `import-storage-pointer-mapping-helper-value-guard`.
 
 ### Trusted importer shortcuts
 

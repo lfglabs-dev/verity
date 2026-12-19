@@ -241,6 +241,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "rejections",
     "scalar-array-abi",
     "scalar-array-abi-rejections",
+    "scalar-mapping-helper",
+    "scalar-mapping-helper-legacy",
     "scoped",
     "selector-responder",
     "self-code-length",
