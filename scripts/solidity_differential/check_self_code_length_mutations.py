@@ -55,6 +55,26 @@ MUTANTS = {
         '      pure { pre := #[], expr := .contractAddress }',
         '      pure { pre := #[], expr := .caller }',
         'runtime-7702', None),
+    'import-yul-extcodecopy-self-target': (IMPORT,
+        'pure { expr := .contractAddress, pre := #[] }',
+        'pure { expr := .caller, pre := #[] }', 'runtime-extcopy', None),
+    'import-yul-extcodecopy-preserve-mask': (IMPORT,
+        'else .bitOr (.bitAnd (.mload (.literal w)) (.literal keep)) (.bitAnd copied (.literal mask)))',
+        'else .bitAnd copied (.literal mask))', 'runtime-extcopy', None),
+    'import-yul-extcodecopy-zero-pad': (IMPORT,
+        'let keep := 2 ^ 256 - 1 - mask',
+        'let keep := 2 ^ 256 - 1', 'runtime-extcopy', None),
+    'import-yul-extcodecopy-bound-guard': (IMPORT,
+        'unless dst + size ≤ 0x40 do',
+        'unless dst + size ≤ 0x60 do', 'admission', 'yul-extcodecopy-oob'),
+    'import-yul-extcodecopy-self-alias-guard': (IMPORT,
+        '              lowerCodeReadTarget lowered expr\n'
+        '                "code of an account that may be the executing contract is unsupported"',
+        '              atom lowered', 'admission', 'yul-extcodecopy-self-alias'),
+    'import-yul-masked-mload-bound': (IMPORT,
+        'guard (s < 256 && allWritten off (fun k => k < (256 - s + 7) / 8))',
+        'guard (s < 256 && allWritten off (fun k => k < (256 - s) / 8))',
+        'admission', 'yul-extcodecopy-unwritten-bit'),
 }
 
 
@@ -64,10 +84,8 @@ def environment(directory):
     return env
 
 
-def runtime(directory, output):
-    argv = [sys.executable, '-m', 'solidity_differential.check_self_code_length',
-            '--transactions', '48', '--seed', '2919', '--shrink-attempts', '40',
-            '--output', str(output)]
+def run_runtime(directory, output, module, *extra):
+    argv = [sys.executable, '-m', f'solidity_differential.{module}', *extra, '--output', str(output)]
     result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
                             capture_output=True, timeout=10800)
     output.with_suffix('.log').write_text(result.stdout + result.stderr)
@@ -78,18 +96,11 @@ def runtime(directory, output):
     raise HarnessError(f'no differential verdict; tool failure is not detection: {output.with_suffix(".log")}')
 
 
-def runtime_7702(directory, output):
-    argv = [sys.executable, '-m', 'solidity_differential.check_self_code_7702',
-            '--transactions', '24', '--seed', '3107', '--shrink-attempts', '40',
-            '--output', str(output)]
-    result = subprocess.run(argv, cwd=directory, env=environment(directory), text=True,
-                            capture_output=True, timeout=10800)
-    output.with_suffix('.log').write_text(result.stdout + result.stderr)
-    if result.returncode == 0 and (output / 'summary.json').exists():
-        return 0
-    if result.returncode == 1 and (output / 'divergence.json').exists():
-        return 1
-    raise HarnessError(f'no differential verdict; tool failure is not detection: {output.with_suffix(".log")}')
+RUNTIME_ARGS = {
+    'runtime': ('check_self_code_length', '--transactions', '48', '--seed', '2919', '--shrink-attempts', '40'),
+    'runtime-7702': ('check_self_code_7702', '--transactions', '24', '--seed', '3107', '--shrink-attempts', '40'),
+    'runtime-extcopy': ('check_yul_extcodecopy',),
+}
 
 
 def rejection(directory, case, output):
@@ -118,11 +129,8 @@ def mutation_campaign(output, selected=None):
             modules = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
                        'Compiler.SolidityImport.SequenceRunner', 'Compiler.Codegen', 'Compiler.Yul.PrettyPrint']
             command(['lake', 'build', *modules], cwd=directory, timeout=3600, log=directory / 'baseline-build.log')
-            if kind == 'runtime':
-                if runtime(directory, directory / '.lake/baseline'):
-                    raise HarnessError(f'{name}: unmodified positive control failed')
-            elif kind == 'runtime-7702':
-                if runtime_7702(directory, directory / '.lake/baseline'):
+            if kind in RUNTIME_ARGS:
+                if run_runtime(directory, directory / '.lake/baseline', *RUNTIME_ARGS[kind]):
                     raise HarnessError(f'{name}: unmodified positive control failed')
             else:
                 code, log = rejection(directory, case, directory / '.lake/baseline-rejection')
@@ -134,15 +142,9 @@ def mutation_campaign(output, selected=None):
                 raise HarnessError(f'{name}: nonunique mutation anchor')
             source.write_text(text.replace(before, after))
             command(['lake', 'build', *modules], cwd=directory, timeout=3600, log=directory / 'build.log')
-            if kind == 'runtime':
+            if kind in RUNTIME_ARGS:
                 campaign = directory / '.lake/mutated'
-                if runtime(directory, campaign) == 0:
-                    raise HarnessError(f'{name}: mutation survived')
-                entry = {'divergence': json.loads((campaign / 'divergence.json').read_text()),
-                         'campaign': str(campaign)}
-            elif kind == 'runtime-7702':
-                campaign = directory / '.lake/mutated'
-                if runtime_7702(directory, campaign) == 0:
+                if run_runtime(directory, campaign, *RUNTIME_ARGS[kind]) == 0:
                     raise HarnessError(f'{name}: mutation survived')
                 entry = {'divergence': json.loads((campaign / 'divergence.json').read_text()),
                          'campaign': str(campaign)}
