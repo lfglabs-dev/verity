@@ -177,7 +177,7 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
     if let some kind := optStr node "nodeType" then
       unless #["FunctionDefinition", "ParameterList", "VariableDeclaration", "Block",
           "ExpressionStatement", "VariableDeclarationStatement", "IfStatement", "Return",
-          "BinaryOperation", "UnaryOperation", "Assignment", "Identifier", "Literal",
+          "BinaryOperation", "UnaryOperation", "Assignment", "Identifier", "Literal", "Conditional",
           "ElementaryTypeName", "ElementaryTypeNameExpression", "FunctionCall",
           "MemberAccess", "IndexAccess", "Mapping", "TupleExpression",
           "UserDefinedTypeName", "OverrideSpecifier", "StructuredDocumentation",
@@ -260,6 +260,12 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
             ((field? lhs "components").bind (·.getArr?.toOption) |>.getD #[]).any
               (fun c => !c.isNull && nodeTypeStr c == "bytes memory") then
           failAt node "Solidity 0.7.6 bytes assignment requires an existing memory buffer"
+      if kind == "Conditional" then
+        unless isLegacyScalarType ty do
+          failAt node ("Solidity 0.7.6 scalar slice conditionals require an unsigned, bool, " ++
+            "address, or bytes32 result")
+        unless (← mType (← mField node "condition")) == "bool" do
+          failAt node "Solidity 0.7.6 scalar slice conditional condition must be bool"
       if kind == "BinaryOperation" || kind == "Assignment" then
         if #[some "/", some "%", some "/=", some "%="].contains (optStr node "operator") then
           failAt node ("Solidity 0.7.6 division/modulo may execute INVALID; " ++

@@ -1,0 +1,9 @@
+[
+  {"name": "wrap-widen-true", "flag": 1, "alt": 0, "a": 255, "b": 5, "n": 3},
+  {"name": "wrap-widen-false", "flag": 0, "alt": 0, "a": 255, "b": 5, "n": 3},
+  {"name": "skip-revert-false", "flag": 0, "alt": 1, "a": 1, "b": 9, "n": 0},
+  {"name": "take-revert-true", "flag": 1, "alt": 1, "a": 1, "b": 9, "n": 0},
+  {"name": "right-assoc-mid", "flag": 0, "alt": 1, "a": 0, "b": 65535, "n": 42},
+  {"name": "right-assoc-end", "flag": 0, "alt": 0, "a": 0, "b": 65535, "n": 42},
+  {"name": "max-wrap", "flag": 0, "alt": 1, "a": 255, "b": 12, "n": "115792089237316195423570985008687907853269984665640564039457584007913129639935"}
+]

@@ -270,7 +270,25 @@ wrapping), boolean/address/bytes32 values, unsigned/address conversions
 conversions and `.balance` reads remain rejected), scalar
 state and mapping reads, read-only scalar member reads of storage structs
 (`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
-one- or two-key mappings to them), conditionals, local assignments, the admitted internal helper
+one- or two-key mappings to them), `if` statements and scalar conditional expressions
+(`c ? a : b` over unsigned, `bool`, `address`, `address payable`, and `bytes32`
+results, reusing the existing short-circuiting `Conditional` lowering across
+`pure`, `view`, and `nonpayable` roots—including modifiers, internal `public`
+calls, `address(this)` and constructor self-address immutables, read-only storage
+struct member arms, read-only inline assembly helpers, `bytes memory` root
+parameters/helpers (scalar results only; `c ? bytesA : bytesB` fails closed),
+`assert` (`INVALID`) in conditions and short-circuited helpers (void
+`c ? assert(...) : assert(...)` fails closed), attached `using`-`for` calls,
+stateful helper calls, ordered multi-return/call siblings, order-independent
+assignment-expression siblings in conditions and arms (e.g.
+`(x = a + 1) >= a ? x : y`, `c ? (x = a + 1) >= a : false`, while self-writing
+or unmodeled conditional siblings such as `(c ? (x = 1) : y) + x` fail closed),
+scalar storage
+assignments, and `++`/`--` in arms; mixed-width unsigned arms wrap and clean
+before widening, non-scalar ternary results such as tuples, structs, `bytes memory`,
+void, mappings, and fixed-point literals fail closed, direct conditional event
+arguments remain rejected by `lowerEmit`, and division/modulo remains rejected in
+either arm), local assignments, the admitted internal helper
 forms, read-only Istanbul inline assembly (reusing the shared Yul lowering;
 see below), and (under ABI coder v1 only) `pure`/`view`/`nonpayable`
 `bytes memory` root parameters, initialized local aliases and reassignments from
@@ -367,7 +385,11 @@ python3 scripts/solidity_import_differential.py --mutations \
   --output .lake/legacy-mutants
 python3 scripts/solidity_import_mutations.py \
   --task import-legacy-assert-as-revert --task ecm-solidity-invalid-as-revert \
-  --task import-legacy-builtin-guard
+  --task import-legacy-builtin-guard \
+  --task import-legacy-conditional-type-guard \
+  --task import-legacy-conditional-branch \
+  --task import-legacy-conditional-eager-arm \
+  --task import-legacy-conditional-widen-clean
 ```
 
 The campaign compares original 0.7.6 bytecode, the imported Denote model, and
