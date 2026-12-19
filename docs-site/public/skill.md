@@ -44,7 +44,7 @@ In its `lakefile.lean`:
       path := ".lake/packages/verity/Compiler/SolidityImport"
       filter := .extension "lean"
 
-Pin `<tag>` to the newest weekly snapshot release (`tag` in
+Pin `<tag>` to the newest daily snapshot release (`tag` in
 `https://github.com/lfglabs-dev/verity/releases/latest/download/latest.json`,
 e.g. `v2026.12.20`; use `"main"` only if no release exists yet) and copy that
 release's `lean-toolchain` into the package.

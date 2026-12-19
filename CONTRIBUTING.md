@@ -31,12 +31,13 @@ after resolving to resume. It never pushes: it prints the
 
 ## Releases
 
-`.github/workflows/snapshot-release.yml` publishes a snapshot every Sunday at
-04:00 UTC: it picks the newest `main` commit whose Verify proofs run passed
+`.github/workflows/snapshot-release.yml` publishes a snapshot every day at
+01:00 UTC: it picks the newest `main` commit whose Verify proofs run passed
 `checks` and `ci-gate` and whose Lean code was built green (its own `build` job,
 or the last Lean commit's with every commit since green; never an unverified
-commit), skips it if that commit
-already has a snapshot tag, tags it `vYYYY.MM.DD` (`.N` if taken), and attaches
+commit), skips it if that commit or a newer one already has a snapshot tag,
+publishes that commit's R2 `.olean` cache (`lake-r2-cache.yml`; if this fails,
+nothing is released that day), tags it `vYYYY.MM.DD` (`.N` if taken), and attaches
 the `verity-import-check` binaries (same build as `importer-cli-build.yml`),
 `lean-toolchain`, `SHA256SUMS.txt` and `latest.json`, with the R2 cache status
 in the notes. The selection logic is `scripts/snapshot_release.py` (tests in

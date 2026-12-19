@@ -13,7 +13,7 @@ R2 layout (public reads through `lake-cache.toml`, `<tc>` = `lean-toolchain` tag
 - `lfglabs-dev/verity-deps/<pkg>/<tc>/<pkg-rev>.jsonl`: each pinned dependency.
 
 This script supports both directions:
-1. Upload helper (`lake-r2-cache.yml` on `push` to `main`): packages
+1. Upload helper (`lake-r2-cache.yml`, daily for the released commit): packages
    `<LAKE_CACHE_DIR>/outputs/<pkg>` into Lake `2026-03-17` JSONL maps for every
    dependency in `lake-manifest.json` so `lake cache put --package <pkg>` uploads
    `evmyul`, `mathlib`, and all transitive packages to R2 (`--only-unpublished`

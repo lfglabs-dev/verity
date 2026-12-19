@@ -1,51 +1,48 @@
 name: Lake R2 Cache
 
-# Publishes Lake `.olean` cache mappings for every Lean-relevant push to `main`
-# to Verity's public R2 cache (https://verity.lfg.rs, read via lake-cache.toml)
+# Publishes the Lake `.olean` cache mappings of one `main` commit to Verity's
+# public R2 cache (https://verity.lfg.rs, read via lake-cache.toml)
 # so a cold consumer of a Verity SHA downloads instead of compiling (#3042,
 # #3131). Published scopes (`<tc>` = lean-toolchain tag):
 #   lfglabs-dev/verity/<tc>/<sha>.jsonl            root `verity` (Verity, Compiler)
 #   lfglabs-dev/verity-core/<tc>/<sha>.jsonl       packages/verity-core
 #   lfglabs-dev/verity-deps/<pkg>/<tc>/<rev>.jsonl each pinned dependency, once per rev
 #
-# Separate workflow on purpose: it never runs on pull requests (0 s added to PR
-# CI) and is not a required check, so it can never gate `main`. The Verify
-# workflow builds with turbo-lean, whose tree has no Lake traces, so this job
-# runs a plain Lake build instead. It is incremental across pushes: it first
+# Runs once a day, called by the snapshot release (snapshot-release.yml) for the
+# commit it is about to tag, so every release has its cache; `workflow_dispatch`
+# publishes the current `main` by hand. It never runs on merges or pull requests
+# (0 s added to PR CI) and is not a required check, so it can never gate `main`.
+# The Verify workflow builds with turbo-lean, whose tree has no Lake traces, so this job
+# runs a plain Lake build instead. It is incremental across runs: it first
 # fetches the mappings of the nearest published ancestor (Lake backtracks up to
 # 100 revisions), so only modules whose inputs changed are rebuilt. Mathlib
 # comes from Mathlib's own `lake exe cache get`. Secrets are only exposed to
-# the upload step, which skips cleanly when they are unset.
+# the upload step. A missing secret, a failed upload of Verity's own maps or an
+# unreadable published map fails the job, and with it that day's release.
 #
 # Post-merge check: run this workflow by workflow_dispatch on main; consumer
 # commands are in README.md ("Prebuilt `.olean` cache for downstream projects").
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'Verity/**'
-      - 'Verity.lean'
-      - 'Compiler/**'
-      - 'Compiler.lean'
-      # `Compiler` test modules import `Contracts.*`.
-      - 'Contracts/**'
-      - 'Contracts.lean'
-      - 'packages/verity-core/**'
-      - 'lakefile.lean'
-      - 'lake-manifest.json'
-      - 'lean-toolchain'
-      - 'lake-cache.toml'
-      - 'scripts/lake_cache_evmyul_mappings.py'
-      - '.github/workflows/lake-r2-cache.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build and publish (default: the calling run's commit)"
+        type: string
+        required: false
+        default: ''
+    secrets:
+      LAKE_CACHE_KEY:
+        required: true
+      LAKE_CACHE_S3_ENDPOINT:
+        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One publisher at a time; a newer push waits (GitHub keeps only the newest
-# pending run), so a burst of merges publishes the latest SHA and consumers of
-# the skipped SHAs backtrack to the nearest published ancestor.
+# One publisher at a time, never cancelled mid-upload. Consumers of a SHA that was
+# not published backtrack to the nearest published ancestor.
 concurrency:
   group: lake-r2-cache-${{ github.ref }}
   cancel-in-progress: false
@@ -68,6 +65,7 @@ jobs:
           # Lake looks for the nearest published ancestor among the last 100
           # revisions of `main`.
           fetch-depth: 101
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Bound Lean threads by VM memory
@@ -137,7 +135,7 @@ jobs:
             --only-unpublished \
             --emit-tsv > "${RUNNER_TEMP}/dep-rows.tsv"
           {
-            echo "### Lake R2 cache build (${GITHUB_SHA})"
+            echo "### Lake R2 cache build ($(git rev-parse HEAD))"
             echo "- root \`verity\` (${VERITY_PUBLISHED_ROOT_TARGETS}): $((mid - start)) s, $(($(wc -l < "${RUNNER_TEMP}/verity-outputs.jsonl") - 1)) mappings"
             echo "- \`packages/verity-core\`: $((end - mid)) s, $(($(wc -l < "${RUNNER_TEMP}/verity-core-outputs.jsonl") - 1)) mappings"
             echo "- dependency maps not yet on R2: $(cut -f1 "${RUNNER_TEMP}/dep-rows.tsv" | tr '\n' ' ')"
@@ -151,8 +149,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]; then
-            echo "::notice::Skipping Lake R2 cache upload (LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured)."
-            exit 0
+            echo "::error::Cannot publish the Lake R2 cache: LAKE_CACHE_KEY or LAKE_CACHE_S3_ENDPOINT secret not configured."
+            exit 1
           fi
           endpoint="${LAKE_CACHE_S3_ENDPOINT%/}"
           export LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"
@@ -182,8 +180,20 @@ jobs:
         run: |
           set -euo pipefail
           base="https://verity.lfg.rs/r0"
+          # The checked-out commit: `inputs.ref` when given, GITHUB_SHA otherwise.
+          sha="$(git rev-parse HEAD)"
           for scope in verity verity-core; do
-            url="${base}/lfglabs-dev/${scope}/${TOOLCHAIN_TAG}/${GITHUB_SHA}.jsonl"
-            code="$(curl -s -o /dev/null -w '%{http_code}' "${url}")"
+            url="${base}/lfglabs-dev/${scope}/${TOOLCHAIN_TAG}/${sha}.jsonl"
+            code=000
+            # The CDN may briefly keep a 404 from before the upload: retry up to ~6 min.
+            for attempt in $(seq 1 13); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "${url}" || true)"
+              [ "${code}" != 200 ] || break
+              [ "${attempt}" = 13 ] || sleep 30
+            done
             echo "${url} -> ${code}" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "${code}" != 200 ]; then
+              echo "::error::Published map is not publicly readable: ${url} (HTTP ${code})."
+              exit 1
+            fi
           done

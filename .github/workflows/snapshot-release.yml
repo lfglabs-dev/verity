@@ -1,17 +1,20 @@
 name: Snapshot release
 
-# Weekly tagged Verity snapshot (#3131): consumers pin
+# Daily tagged Verity snapshot (#3131): consumers pin
 #   require verity from git "https://github.com/lfglabs-dev/verity.git" @ "vYYYY.MM.DD"
 # instead of a raw SHA. Only a `main` commit whose Verify proofs run passed both
 # required jobs (`checks`, `ci-gate`), and whose Lean code was built green (its own
 # `build`, or the last Lean commit's with every commit since green), is ever
 # released (scripts/snapshot_release.py);
 # a commit that already has a snapshot tag is skipped, so reruns are no-ops.
-# The R2 `.olean` cache is only checked and reported, never published here.
+# The R2 `.olean` cache of that same commit is published first (lake-r2-cache.yml):
+# if that or the binaries fail, nothing is tagged and the next day tries again.
+# So the commit must contain the #3131 cache tooling; older ones fail here.
 
 on:
   schedule:
-    - cron: '0 4 * * 0'
+    # 01:00 UTC: 02:00 in Paris/Berlin in winter, 03:00 in summer.
+    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       sha:
@@ -106,9 +109,22 @@ jobs:
     permissions:
       contents: read
 
+  publish-cache:
+    name: Publish R2 cache
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/lake-r2-cache.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+    secrets:
+      LAKE_CACHE_KEY: ${{ secrets.LAKE_CACHE_KEY }}
+      LAKE_CACHE_S3_ENDPOINT: ${{ secrets.LAKE_CACHE_S3_ENDPOINT }}
+    permissions:
+      contents: read
+
   release:
     name: Publish snapshot release
-    needs: [plan, build-cli]
+    needs: [plan, build-cli, publish-cache]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,7 +1,7 @@
 name: Importer Native CLI Build
 
 # Reusable build of the native `verity-import-check` archives, shared by the
-# rolling `cache-main` prerelease (importer-cli-cache.yml) and the weekly
+# rolling `cache-main` prerelease (importer-cli-cache.yml) and the daily
 # snapshot release (snapshot-release.yml). Each archive embeds the exact
 # commit it was built from and ships with a `<archive>.sha256` file; both are
 # uploaded as `verity-import-check-<target>` artifacts of the calling run.
