@@ -402,6 +402,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-struct-memory-array-helpers",
     "storage-struct-string-member-param",
     "storage-signed-struct-member-read",
+    "storage-signed-mapping-values",
     "storage-storage-string-members",
     "storage-tuple-destructuring",
     "storage-unchecked-blocks",
