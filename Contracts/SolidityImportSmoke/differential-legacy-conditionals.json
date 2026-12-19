@@ -1,0 +1,10 @@
+{
+  "project": ".", "entry": "LegacyConditionals.sol", "contract": "LegacyConditionals", "function": "evaluate",
+  "solc": "0.7.6+commit.7338295f",
+  "settings": { "evmVersion": "istanbul", "viaIR": false,
+                "optimizer": { "enabled": false, "runs": 200 }, "metadata": { "bytecodeHash": "ipfs" } },
+  "param_types": ["bool", "bool", "uint8", "uint16", "uint256"],
+  "variables": { "flag": 1, "alt": 1, "a": 8, "b": 16, "n": 256 },
+  "arguments": { "flag": "flag", "alt": "alt", "a": "a", "b": "b", "n": "n" },
+  "storage": [], "corpus": "legacy-conditionals-corpus.json"
+}

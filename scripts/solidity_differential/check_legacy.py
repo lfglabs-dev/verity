@@ -14,15 +14,16 @@ import sys
 
 from . import legacy_sequence
 from .cases import keccak
+from .check_legacy_conditionals import check_conditionals
 from .check_legacy_memory_structs import run as check_memory_structs
 from .check_legacy_storage_structs import run as check_storage_structs
 from .engine import (BUILD_LOCK, ROOT, SOLC, WORKSPACE, HarnessError, campaign, command,
                      execute, parse_evm, prepare, run_bounded, solc_compile, source_compiler,
                      write_json)
 
-FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "type-bounds", "abi-v1", "abi-v2",
-            "abi-v2-directive", "abi-v1-inherits-v2", "abi-v2-inherits-v1", "asm-scalars",
-            "asm-words")
+FIXTURES = ("arithmetic", "helper", "wrapThenCheck", "type-bounds", "conditionals", "abi-v1",
+            "abi-v2", "abi-v2-directive", "abi-v1-inherits-v2", "abi-v2-inherits-v1",
+            "asm-scalars", "asm-words")
 
 
 def rejection_controls(output):
@@ -988,6 +989,7 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
     check_assembly_rejections(output)
     check_memory_structs(output)
     check_type_bounds(output)
+    check_conditionals(output)
     return reports
 
 

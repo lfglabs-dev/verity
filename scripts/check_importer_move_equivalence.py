@@ -392,6 +392,7 @@ MUTANT_TABLES = {
     "check_hashing_mutations": "path",
     "check_interface_static_call_mutations": "path",
     "check_interface_word_static_call_mutations": "path",
+    "check_legacy_conditional_mutations": "path",
     "check_legacy_invalid": "path",
     "check_linked_library_call_rejections": "path",
     "check_memory_call_mutations": "path",
