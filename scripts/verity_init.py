@@ -3,7 +3,7 @@
 
 Run it from the root of the repository that should hold the proofs:
 
-    curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode native
+    curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode native
     python3 /path/to/verity/scripts/verity_init.py --mode import --sol src/Token.sol
 
 It writes a self-contained Lake package into `verity/` (or `--dir`):
@@ -654,6 +654,39 @@ def install_steps(s: Scaffold) -> list[list[str]]:
     return steps
 
 
+# Marker of the consumer-aware fetch script (`scripts/lake_cache_evmyul_mappings.py`).
+# Revisions without it predate consumer support: their script treats the consumer
+# project as the Verity checkout, so `verity init` skips the step for them.
+CONSUMER_FETCH_MARKER = "def plan_root_fetches("
+
+
+def fetch_supported(project_dir: Path, cmd: list[str]) -> bool:
+    script = next((part for part in cmd if part.endswith("lake_cache_evmyul_mappings.py")), None)
+    if script is None:
+        return True
+    path = project_dir / script
+    try:
+        return CONSUMER_FETCH_MARKER in path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def quiet_run(cmd: list[str], cwd: Path) -> int:
+    """Run a best-effort step, showing its output only when it fails (Lake prints
+    `error: ... no outputs found` for every unpublished map, which is expected)."""
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    lines = [line for line in (proc.stderr or "").splitlines() if line.startswith("Registered ")]
+    for line in lines:
+        print(f"  {line}")
+    if proc.returncode != 0:
+        tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()[-15:]
+        for line in tail:
+            print(f"  | {line}", file=sys.stderr)
+    elif not lines:
+        print("  no prebuilt .oleans published for this revision yet; `lake build` compiles Verity locally")
+    return proc.returncode
+
+
 def is_cache_fetch(cmd: list[str]) -> bool:
     """The R2 mapping fetch is an optimisation: its failure never aborts `verity init`."""
     return any(part.endswith("lake_cache_evmyul_mappings.py") for part in cmd)
@@ -760,8 +793,13 @@ def run(argv: list[str] | None = None, *, fetch: Fetch = http_fetch, ls_remote: 
         else:
             run_cmd = runner or (lambda cmd, cwd: subprocess.run(cmd, cwd=cwd).returncode)
             for cmd in install_steps(s):
+                if is_cache_fetch(cmd) and not fetch_supported(project_dir, cmd):
+                    print(f"note: Verity {pin.rev} predates the downstream .olean cache; skipping it "
+                          "(`lake build` compiles Verity locally)", file=sys.stderr)
+                    continue
                 print(f"+ (cd {project_dir} && {' '.join(cmd)})")
-                code = run_cmd(cmd, project_dir)
+                step = quiet_run if (is_cache_fetch(cmd) and runner is None) else run_cmd
+                code = step(cmd, project_dir)
                 if code != 0 and is_cache_fetch(cmd):
                     print(f"warning: `{' '.join(cmd)}` failed with exit status {code}; no prebuilt .oleans "
                           "registered, `lake build` will compile Verity locally", file=sys.stderr)
