@@ -268,7 +268,9 @@ The initial slice admits unsigned scalar arithmetic (including narrow-width
 wrapping), boolean/address/bytes32 values, unsigned/address conversions
 (including the contract-to-address conversion `address(this)`; non-`this` contract
 conversions and `.balance` reads remain rejected), scalar
-state and mapping reads, conditionals, local assignments, and the admitted internal helper
+state and mapping reads, read-only scalar member reads of storage structs
+(`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
+one- or two-key mappings to them), conditionals, local assignments, and the admitted internal helper
 forms. Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
@@ -292,6 +294,13 @@ use the target contract's decoder, even when their defining file selects the
 other coder. Dynamic and aggregate ABI, signed arithmetic, enum conversions,
 fixed bytes narrower than bytes32, loops, assembly, external calls,
 and builtins other than `require`/`revert` are outside this first slice.
+For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
+`address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
+(unread non-scalar sibling members remain inaccessible, so their slot offsets
+stay preserved without exposing their values); struct writes, `storage` pointers
+(locals or parameters), `memory`/`calldata` structs, whole-struct copies or
+`delete`, nested structs, struct arrays, struct-internal mappings/arrays, and
+mappings of three or more keys remain rejected.
 Division and modulo are rejected even with a nonzero-looking denominator:
 0.7.6 can execute `INVALID`, whereas 0.8 emits a panic payload. Legacy assertions
 are likewise rejected. Neither empty `REVERT` nor a 0.8 panic is substituted
