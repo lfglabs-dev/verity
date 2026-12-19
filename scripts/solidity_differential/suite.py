@@ -542,6 +542,17 @@ def stateful_campaign(output, transactions, seed, jobs=1):
                                        14, 6, 16367, 1375, 7, 35184372088817, 18, 13, 105, 10, 12, 14,
                                        303, 8, 2473, 12, 2 ** 256 - 1]),
         '--output', str(output / 'storage-pointer-mapping-helper')]))
+    # Plain one-key scalar mapping state variables as helper arguments (via-IR and legacy).
+    for name, driver, extra in (
+            ('scalar-mapping-helper', 'ScalarMappingHelperSequenceModel', []),
+            ('scalar-mapping-helper-legacy', 'ScalarMappingHelperLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/ScalarMappingHelperSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [0, 10, 20, 40, 120, 140, 41, 122, 43, 4, 24, 84, 5, 40005, 6, 6,
+                                           47, 57, 48, 9, 19, 160, 170, 2 ** 256 - 1]),
+            '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.
     checks.append(('struct-copy-write-order', ['-m', 'solidity_differential.check_stateful',

@@ -292,10 +292,20 @@ MUTANTS.update({
         '          let valSid := (← refInt (← mField (← mField decl "typeName") "valueType")).toNat\n'
         '          vals := vals.push (.storagePath valSid (.rawSlot valSid (.literal (info.slot + 1))) pre)\n'),
     'import-storage-pointer-mapping-helper-value-guard': (
-        '          unless info.keyCount == 1 && !info.scalarMapping && info.fixedArrayLength.isNone &&\n'
+        '          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&\n'
+        '              !info.bytesStorage && info.fixedArrayLength.isNone &&\n'
         '              info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&\n'
-        '              valueTy.startsWith "struct " && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
+        '              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
         '          unless true do\n'),
+    'import-scalar-mapping-helper-nested-guard': (
+        '          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&\n'
+        '              !info.bytesStorage && info.fixedArrayLength.isNone &&\n'
+        '              info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&\n'
+        '              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
+        '          unless true do\n'),
+    'import-scalar-mapping-helper-slot': (
+        '          vals := vals.push (.storagePath 0 (.zero name) pre)\n',
+        '          vals := vals.push (.storagePath 0 (if info.scalarMapping then .rawSlot 0 (.literal (info.slot + 1)) else .zero name) pre)\n'),
     'import-storage-pointer-mapping-helper-yul-slot-guard': (
         '              yul := yul.erase pname |>.erase s!"{pname}.slot"\n',
         '              yul := yul.erase pname\n')})
@@ -2014,6 +2024,8 @@ def run(directory, output, name):
         fixture = "AbiEncodeStringHelperSequence"
     if name.startswith("import-storage-pointer-mapping-helper-"):
         fixture = "StoragePointerMappingHelperSequence"
+    if name.startswith("import-scalar-mapping-helper-"):
+        fixture = "ScalarMappingHelperSequence"
     if name.startswith("import-copy-order-") and not name.endswith("-guard"):
         fixture = "StructCopyWriteOrderSequence"
     if name.startswith("import-encoding-order-") and not name.endswith("-guard"):
@@ -2159,6 +2171,12 @@ def run(directory, output, name):
         argv[argv.index('--shrink-attempts') + 1] = '200'
         argv.extend(['--change-prefix', *map(str, [8, 16, 24, 1, 23612620949129, 10, 2, 171, 19, 251, 3, 12, 20, 4,
                      14, 6, 16367, 1375, 7, 35184372088817, 18, 13, 105, 10, 12, 14, 303, 8, 2473, 12, 2 ** 256 - 1])])
+    if fixture == 'ScalarMappingHelperSequence':
+        argv[argv.index('--transactions') + 1] = '40'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv[argv.index('--shrink-attempts') + 1] = '200'
+        argv.extend(['--change-prefix', *map(str, [0, 10, 20, 40, 120, 140, 41, 122, 43, 4, 24, 84, 5, 40005, 6, 6,
+                     47, 57, 48, 9, 19, 160, 170, 2 ** 256 - 1])])
     if fixture == 'MultiReturnBufferSequence':
         # The `stateful_campaign` prefix (`multi-return-buffers`): x = 8 * n + c.
         argv[argv.index('--transactions') + 1] = '32'
@@ -3206,17 +3224,30 @@ contract C {
 }
 ''')
     elif name == 'import-storage-pointer-mapping-helper-value-guard':
-        # A scalar-valued mapping state variable as a helper argument stays rejected.
-        diagnostic = 'only struct mapping storage arguments are supported'
+        # A string-valued mapping state variable as a helper argument stays rejected.
+        diagnostic = 'only one-key struct or scalar mapping storage arguments are supported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 contract C {
- mapping(address => uint256) internal bal;
- function credit(mapping(address => uint256) storage m, address who, uint256 v) internal returns (uint256) {
-  m[who] += v;
-  return m[who];
+ mapping(uint256 => string) internal names;
+ function len(mapping(uint256 => string) storage m, uint256 k) internal view returns (uint256) {
+  return bytes(m[k]).length;
  }
- function checked(uint256 x) external returns (uint256) {
-  return credit(bal, address(uint160(x)), x);
+ function checked(uint256 x) external view returns (uint256) {
+  return len(names, x);
+ }
+}
+''')
+    elif name == 'import-scalar-mapping-helper-nested-guard':
+        # A two-key scalar mapping state variable as a helper argument stays rejected.
+        diagnostic = 'only one-key struct or scalar mapping storage arguments are supported'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ mapping(uint256 => mapping(uint256 => uint256)) internal grid;
+ function get(mapping(uint256 => mapping(uint256 => uint256)) storage m, uint256 k) internal view returns (uint256) {
+  return m[k][k];
+ }
+ function checked(uint256 x) external view returns (uint256) {
+  return get(grid, x);
  }
 }
 ''')
@@ -3687,6 +3718,7 @@ def mutation_campaign(output, selected=None):
                 raise HarnessError(f'{name}: unmodified positive control failed')
             order_guard = name in {'import-helper-effect-binary-guard',
                                   'import-storage-pointer-mapping-helper-value-guard',
+                                  'import-scalar-mapping-helper-nested-guard',
                                   'import-storage-pointer-mapping-helper-yul-slot-guard',
                                   'import-helper-effect-argument-guard',
                                   'import-helper-effect-classifier',
