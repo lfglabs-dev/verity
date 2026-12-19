@@ -395,6 +395,7 @@ MUTANT_TABLES = {
     "check_legacy_invalid": "path",
     "check_linked_library_call_rejections": "path",
     "check_memory_call_mutations": "path",
+    "check_yul_scratch_call_input_mutations": "path",
     "check_multiple_dynamic_abi_mutations": "path",
     "check_nested_dynamic_struct_abi_mutations": "path",
     "check_scalar_array_abi_mutations": "path",

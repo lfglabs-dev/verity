@@ -110,7 +110,7 @@ structure YulArenaSite where
 
 /-- Active non-bumping inline-assembly scratch base (`let m := mload(0x40)`) whose lifetime
 is confined to its declaring Yul block and whose writes are statically bounded and tracked
-by byte bitmask for `keccak256` or a contiguous `returndatacopy` + `revert`. -/
+by byte bitmask for `keccak256`, `revert`, a contiguous `returndatacopy` + `revert`, or call inputs. -/
 structure YulScratchBase where
   yulName : String
   binding : String
@@ -118,6 +118,7 @@ structure YulScratchBase where
   writtenBytes : Nat := 0
   sawKeccak : Bool := false
   sawRevert : Bool := false
+  sawCall : Bool := false
   /-- Dynamic `bytes`/`string calldata` slices `(off, lengthBinding)` copied unconditionally into
       `[binding + off, binding + off + lengthBinding)` from validated `CalldataBytesParam`s
       (`off ≤ yulScratchBaseMaxBytes`, `!inMemory`, `!signedTail`, `offsetBinding != ""`). -/
