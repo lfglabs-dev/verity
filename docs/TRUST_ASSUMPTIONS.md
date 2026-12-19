@@ -237,10 +237,16 @@ member reads of state-variable storage structs and one- or two-key mappings to
 them (`s.f`, `m[k].f`, `g[k1][k2].f`) plus public auto-generated getters whose
 keys and members are all admitted scalars, copying packed slot and byte-offset
 layouts from solc 0.7.6 `storageLayout` and normalizing `bool` reads while
-continuing to reject struct writes, storage pointers, memory/calldata structs,
-nested structs, struct arrays, and mappings of three or more keys; unread
-non-scalar sibling fields remain unaccessed and are exercised only for layout
-isolation. Its differential comparisons observe
+continuing to reject struct writes, storage pointers, calldata structs,
+storage-to-memory copies, nested structs, struct arrays, and mappings of three
+or more keys; unread non-scalar sibling fields remain unaccessed and are
+exercised only for layout isolation. Inside `pure`/`view`/`nonpayable`
+functions and internal/private helpers, it additionally admits flat scalar
+`memory` structs (resolved by `StructDefinition` AST id) via the shared
+scalarized flat-struct lowering, while keeping public/external struct ABI,
+struct event parameters, non-scalar/signed/narrow-fixed-bytes/enum fields,
+`delete`, whole-struct rebinding, aliasing, and `abi.decode` rejected. Its
+differential comparisons observe
 0.7.6/Istanbul source bytecode on an Osaka EVM and exclude gas. These are sampled
 execution checks; they establish neither frontend equivalence nor historical
 fork/deployed-bytecode equivalence. See `SOLIDITY_IMPORT.md` for the subset and
