@@ -66,10 +66,10 @@ Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity
 
 ### Pinning a release
 
-Every Sunday (04:00 UTC) a snapshot release tags the newest `main` commit whose
+Every day (01:00 UTC) a snapshot release tags the newest `main` commit whose
 Verify proofs `checks` and `ci-gate` jobs passed and whose Lean code was built
 green (its own `build` job, or that of the last Lean commit with every commit
-since green), as `vYYYY.MM.DD` (`.N` if that name is taken). Pin the tag instead of a raw SHA:
+since green), as `vYYYY.MM.DD` (`.N` if that name is taken); a day with nothing new to release is skipped. Pin the tag instead of a raw SHA:
 
 ```lean
 require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"
@@ -85,10 +85,11 @@ always points at the newest snapshot).
 
 ### Prebuilt `.olean` cache for downstream projects
 
-Every Lean-relevant push to `main` publishes Lake cache mappings to `https://verity.lfg.rs`
+Every daily snapshot release first publishes the Lake cache mappings of its commit to `https://verity.lfg.rs`
 (`.github/workflows/lake-r2-cache.yml`) for root `verity` (`Verity`, `Compiler`),
 `packages/verity-core`, and each pinned dependency (`evmyul`, `mathlib`, ...). After `lake update`,
-a consumer pinning a Verity commit downloads them instead of compiling:
+a consumer pinning a release downloads them instead of compiling (a commit between two releases reuses the
+nearest published ancestor, and Lake compiles what changed since):
 
 ```sh
 lake update

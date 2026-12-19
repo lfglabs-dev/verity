@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan and package the weekly Verity snapshot release (#3131).
+"""Plan and package the daily Verity snapshot release (#3131).
 
 Used by `.github/workflows/snapshot-release.yml`:
 
@@ -8,14 +8,16 @@ Used by `.github/workflows/snapshot-release.yml`:
   successful. An explicit ``--sha`` must be on `main` and pass the same test:
   an unverified commit is never released. A commit that already carries a
   snapshot tag (``vYYYY.MM.DD`` or ``vYYYY.MM.DD.N``) is skipped, so reruns are
-  no-ops. The tag is ``vYYYY.MM.DD`` (UTC run date), or the first free
+  no-ops; so is one older than an already released commit, so the latest release
+  never moves backwards. The tag is ``vYYYY.MM.DD`` (UTC run date), or the first free
   ``.N`` suffix. The plan also records ``lean-toolchain`` at that commit and
   whether its Lake mappings exist on the public R2 read path
   (``https://verity.lfg.rs``); a missing or unreachable cache is reported, never
-  fatal.
+  fatal here (the workflow publishes it next, and that job must succeed).
 * ``assets``: from the plan and the built ``verity-import-check`` archives,
   write ``lean-toolchain``, ``SHA256SUMS.txt``, ``latest.json`` and the
-  release notes.
+  release notes, with the cache status checked again (the plan ran before the
+  cache was published).
 
 Only read-only GitHub API calls are made here (``GITHUB_TOKEN`` is optional for
 public reads). Creating the tag and release is left to the workflow.
@@ -490,7 +492,15 @@ def make_plan(
     ]
 
     targets = gh.tag_targets()
-    existing_for_sha = snapshot_tags_by_sha(targets).get(candidate.sha, [])
+    released = snapshot_tags_by_sha(targets)
+    existing_for_sha = released.get(candidate.sha, [])
+    # A released commit can stop being "verified" (its Verify run is re-run): the
+    # newest verified commit is then an older one, which must not become the latest.
+    newer_released = (
+        []
+        if sha
+        else [(c, released[c]) for c in commits[: commits.index(candidate.sha)] if c in released]
+    )
     if tag:
         if not is_snapshot_tag(tag):
             raise PlanError(f"tag {tag!r} is not of the form vYYYY.MM.DD or vYYYY.MM.DD.N")
@@ -500,6 +510,13 @@ def make_plan(
         plan["skip"] = True
         plan["reason"] = f"{candidate.sha} is already tagged {', '.join(existing_for_sha)}"
         plan["tag"] = existing_for_sha[-1]
+    elif newer_released:
+        newer_sha, newer_tags = newer_released[0]
+        plan["skip"] = True
+        plan["reason"] = (
+            f"{candidate.sha} is older than {newer_sha}, already tagged {', '.join(newer_tags)}"
+        )
+        plan["tag"] = newer_tags[-1]
     else:
         plan["tag"] = tag or next_snapshot_tag(today, targets)
         plan["reason"] = f"release {plan['tag']} at {candidate.sha}"
@@ -524,6 +541,13 @@ def make_plan(
         "mappings": entries,
     }
     return plan
+
+
+def refresh_cache_status(plan: dict[str, Any], probe: Callable[[str], str]) -> None:
+    """Probe the planned mappings again: the cache is published after the plan."""
+    for entry in plan["cache"]["mappings"]:
+        entry["status"] = probe(entry["url"])
+    plan["cache"]["status"] = summarize_cache(plan["cache"]["mappings"])
 
 
 def render_plan_summary(plan: dict[str, Any], dry_run: bool) -> str:
@@ -608,7 +632,7 @@ def render_release_notes(plan: dict[str, Any], binaries: list[dict[str, str]]) -
         "unknown": "the public R2 cache could not be checked when this release was made.",
     }[cache["status"]]
     lines = [
-        f"Weekly Verity snapshot of `main` at [`{sha}`](https://github.com/{repo}/commit/{sha}).",
+        f"Daily Verity snapshot of `main` at [`{sha}`](https://github.com/{repo}/commit/{sha}).",
         "",
         f"- Verified by Verify proofs ({', '.join(f'`{k}`={v}' for k, v in plan.get('required_jobs', {}).items())}): "
         f"{plan.get('verify_run') or 'n/a'}",
@@ -716,6 +740,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 def cmd_assets(args: argparse.Namespace) -> int:
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    refresh_cache_status(plan, http_status)
     try:
         latest = write_assets(plan, Path(args.dist), Path(args.out))
     except PlanError as exc:

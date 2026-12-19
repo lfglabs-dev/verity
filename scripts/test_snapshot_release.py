@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Tests for the weekly snapshot release planner and workflow (#3131)."""
+"""Tests for the daily snapshot release planner and workflow (#3131)."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
+import io
 import json
 import re
 import sys
@@ -12,6 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -273,6 +276,21 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan["tag"], "v2026.12.13")
         self.assertIn("already tagged", plan["reason"])
 
+    def test_never_releases_a_commit_older_than_a_released_one(self) -> None:
+        # A is released, then its Verify run is re-run: B is the newest verified commit.
+        gh = FakeGitHub([A, B], [run(1, A, "in_progress"), run(2, B)], {2: GREEN}, tags={"v2026.12.19": A})
+        plan = sr.make_plan(gh, today=DAY, probe=all_present)
+        self.assertTrue(plan["skip"])
+        self.assertEqual((plan["sha"], plan["tag"]), (B, "v2026.12.19"))
+        self.assertIn("is older than", plan["reason"])
+        # An older released commit does not block a newer one, nor does a non-snapshot tag.
+        gh = FakeGitHub([A, B, C], [run(1, A, "in_progress"), run(2, B)], {2: GREEN},
+                        tags={"v2026.12.19": C, "v1.0.0": A})
+        self.assertFalse(sr.make_plan(gh, today=DAY, probe=all_present)["skip"])
+        # An explicit commit stays allowed.
+        gh = FakeGitHub([A, B], [run(1, A), run(2, B)], {1: GREEN, 2: GREEN}, tags={"v2026.12.19": A})
+        self.assertFalse(sr.make_plan(gh, sha=B, today=DAY, probe=all_present)["skip"])
+
     def test_no_verified_commit_fails_closed(self) -> None:
         gh = FakeGitHub([A], [run(1, A)], {1: [job("checks", "failure"), job("ci-gate", "failure", 2)]})
         with self.assertRaisesRegex(sr.PlanError, "no verified commit"):
@@ -355,6 +373,23 @@ class AssetTests(unittest.TestCase):
             self.assertIn('require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"', notes)
             self.assertIn("leanprover/lean4:v4.36.0", notes)
 
+    def test_assets_report_the_cache_published_after_the_plan(self) -> None:
+        gh = FakeGitHub([A], [run(1, A)], {1: GREEN})
+        plan = sr.make_plan(gh, today=DAY, probe=lambda url: "missing")
+        self.assertEqual(plan["cache"]["status"], "missing")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plan.json").write_text(json.dumps(plan))
+            argv = ["assets", "--plan", str(root / "plan.json"), "--dist", str(self._dist(root)),
+                    "--out", str(root / "out"), "--notes", str(root / "notes.md")]
+            with mock.patch.object(sr, "http_status", all_present), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sr.main(argv), 0)
+            latest = json.loads((root / "out" / "latest.json").read_text())
+            self.assertEqual(latest["cache"]["status"], "complete")
+            self.assertEqual(set(latest["cache"]["mappings"].values()), {"present"})
+            self.assertIn("**complete**", (root / "notes.md").read_text())
+
     def test_bad_checksum_or_skip_plan_rejected(self) -> None:
         plan = self._plan()
         with tempfile.TemporaryDirectory() as tmp:
@@ -376,7 +411,7 @@ class WorkflowTests(unittest.TestCase):
         self.text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_triggers(self) -> None:
-        self.assertIn("    - cron: '0 4 * * 0'", self.text)
+        self.assertEqual(re.findall(r"- cron: '([^']*)'", self.text), ["0 1 * * *"])
         self.assertRegex(self.text, r"(?m)^  workflow_dispatch:\n    inputs:")
         for name in ("sha", "tag", "dry_run"):
             self.assertRegex(self.text, rf"(?m)^      {name}:$")
@@ -388,13 +423,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.text.count("contents: write"), 1)
         release = self.text[self.text.index("\n  release:\n"):]
         self.assertIn("contents: write", release)
-        self.assertNotRegex(self.text, r"secrets\.")
+        # The R2 write key is passed, by name, only to the cache-publishing job.
+        cache = self.text[self.text.index("\n  publish-cache:\n"):self.text.index("\n  release:\n")]
+        self.assertEqual(
+            sorted(re.findall(r"secrets\.(\w+)", self.text)), ["LAKE_CACHE_KEY", "LAKE_CACHE_S3_ENDPOINT"]
+        )
+        self.assertEqual(len(re.findall(r"secrets\.", cache)), 2)
+        self.assertNotIn("secrets: inherit", self.text)
+
+    def test_release_waits_for_the_cache_of_the_same_commit(self) -> None:
+        cache = self.text[self.text.index("\n  publish-cache:\n"):self.text.index("\n  release:\n")]
+        self.assertIn("uses: ./.github/workflows/lake-r2-cache.yml", cache)
+        self.assertIn("ref: ${{ needs.plan.outputs.sha }}", cache)
+        self.assertIn("if: needs.plan.outputs.publish == 'true'", cache)
+        release = self.text[self.text.index("\n  release:\n"):]
+        self.assertIn("needs: [plan, build-cli, publish-cache]", release)
+        self.assertNotRegex(self.text, r"always\(\)|!cancelled\(\)|continue-on-error")
 
     def test_publish_is_gated(self) -> None:
         self.assertIn("python3 scripts/snapshot_release.py", self.text)
         self.assertIn("uses: ./.github/workflows/importer-cli-build.yml", self.text)
         self.assertIn("ref: ${{ needs.plan.outputs.sha }}", self.text)
-        self.assertEqual(self.text.count("if: needs.plan.outputs.publish == 'true'"), 2)
+        self.assertEqual(self.text.count("if: needs.plan.outputs.publish == 'true'"), 3)
         self.assertIn('refs/heads/main', self.text)
         self.assertIn("--draft", self.text)
         self.assertIn("--latest", self.text)

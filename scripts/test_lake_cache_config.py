@@ -86,7 +86,7 @@ class LakeCacheConfigTests(unittest.TestCase):
 
     def test_verify_yml_never_sees_r2_write_secrets(self) -> None:
         # PR CI (verify.yml) must never reference the R2 write key: publishing lives in
-        # the separate main-only lake-r2-cache.yml workflow (0 s added to PR CI).
+        # the separate main-only, daily lake-r2-cache.yml workflow (0 s added to PR CI).
         text = VERIFY_YML.read_text(encoding="utf-8")
         without_comments = "\n".join(
             line for line in text.splitlines() if not line.lstrip().startswith("#")
@@ -99,30 +99,23 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertTrue(LAKE_R2_CACHE_YML.is_file(), "lake-r2-cache.yml must exist")
         text = LAKE_R2_CACHE_YML.read_text(encoding="utf-8")
 
-        # Never on pull requests; push to main + manual dispatch only; never cancelled mid-upload.
-        self.assertNotRegex(text, r"(?m)^  pull_request")
-        self.assertNotRegex(text, r"(?m)^  pull_request_target")
-        self.assertRegex(text, r"(?m)^  push:\n    branches: \[main\]")
-        self.assertRegex(text, r"(?m)^  workflow_dispatch:")
+        # Never on pull requests or merges: only called by the daily snapshot release or
+        # dispatched by hand; never cancelled mid-upload.
+        triggers = re.search(r"(?m)^on:\n(?P<body>(?:(?: .*)?\n)+)", text)
+        self.assertIsNotNone(triggers)
+        self.assertEqual(
+            re.findall(r"(?m)^  (\w+):", triggers.group("body")), ["workflow_call", "workflow_dispatch"]
+        )
         self.assertIn("cancel-in-progress: false", text)
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read")
         self.assertIn(
             "if: github.repository == 'lfglabs-dev/verity' && github.ref == 'refs/heads/main'", text
         )
-        for path_glob in (
-            "Verity/**",
-            "Compiler/**",
-            "packages/verity-core/**",
-            "lakefile.lean",
-            "lake-manifest.json",
-            "lean-toolchain",
-            "lake-cache.toml",
-            "scripts/lake_cache_evmyul_mappings.py",
-            ".github/workflows/lake-r2-cache.yml",
-        ):
-            self.assertIn(f"'{path_glob}'", text)
+        # Builds and checks the requested commit, which need not be the run's GITHUB_SHA.
+        self.assertIn("          ref: ${{ inputs.ref }}\n", text)
+        self.assertNotIn("${GITHUB_SHA}", text)
 
-        # The write key is only visible to the single upload step, which skips without it.
+        # The write key is only visible to the single upload step, which fails without it.
         self.assertEqual(text.count("secrets.LAKE_CACHE_KEY"), 1)
         self.assertEqual(text.count("secrets.LAKE_CACHE_S3_ENDPOINT"), 1)
         upload = re.search(
@@ -132,6 +125,7 @@ class LakeCacheConfigTests(unittest.TestCase):
         body = upload.group("body")
         self.assertIn("secrets.LAKE_CACHE_KEY", body)
         self.assertIn('if [ -z "${LAKE_CACHE_KEY:-}" ] || [ -z "${LAKE_CACHE_S3_ENDPOINT:-}" ]', body)
+        self.assertRegex(body, r"secret not configured\.\"\n +exit 1\n")
         self.assertIn('LAKE_CACHE_ARTIFACT_ENDPOINT="${endpoint}/a0"', body)
         self.assertIn('LAKE_CACHE_REVISION_ENDPOINT="${endpoint}/r0"', body)
 
@@ -153,6 +147,11 @@ class LakeCacheConfigTests(unittest.TestCase):
         self.assertIn('cd packages/verity-core && lake build -o "${RUNNER_TEMP}/verity-core-outputs.jsonl"', text)
         self.assertIn("--only-unpublished", text)
         self.assertIn("git diff --exit-code -- lake-manifest.json", text)
+
+        # An unreadable published map fails the job (and so the release that calls it).
+        check = text[text.index("- name: Verify the published maps are publicly readable"):]
+        self.assertIn('sha="$(git rev-parse HEAD)"', check)
+        self.assertRegex(check, r"::error::Published map is not publicly readable.*\n +exit 1\n")
 
     def test_importer_cli_workflow_triggers_and_permissions(self) -> None:
         self.assertTrue(IMPORTER_CLI_YML.is_file(), "importer-cli-cache.yml must exist")

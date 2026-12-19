@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The build matrix lives in importer-cli-build.yml, shared with the weekly
+  # The build matrix lives in importer-cli-build.yml, shared with the daily
   # snapshot release (snapshot-release.yml).
   build-cli:
     name: Build verity-import-check
