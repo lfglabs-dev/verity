@@ -291,9 +291,8 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
           -- Legacy builtins retain duplicate negative overloadedDeclarations.
           -- Ordinary reference/overload resolution is checked by the lowering.
           if let some id := (field? callee "referencedDeclaration").bind (·.getInt?.toOption) then
-            if id < 0 && !#[some "require", some "revert"].contains (optStr callee "name") then
-              failAt node ("Solidity 0.7.6 builtin call is outside the scalar slice " ++
-                "(assert/INVALID is not modeled)")
+            if id < 0 && id != -3 && !#[some "require", some "revert"].contains (optStr callee "name") then
+              failAt node "Solidity 0.7.6 builtin call is outside the scalar slice"
         if optStr callee "nodeType" == some "MemberAccess" &&
             optStr callee "memberName" == some "decode" then
           if let some base := field? callee "expression" then

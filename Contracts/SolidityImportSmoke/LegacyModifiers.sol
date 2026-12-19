@@ -150,8 +150,10 @@ contract LegacyModifiersRejected {
     event NarrowBytes(bytes4 tag);
 
     modifier mPostAssert(uint256 x) { _; assert(x != 0); }
+    modifier mPostGas() { _; total = gasleft(); }
     modifier mPostDiv(uint256 x) { _; total = 12 / x; }
     modifier mHelperAssert() { hAssert(); _; }
+    modifier mHelperGas() { hGas(); _; }
     modifier mBadConst() { require(BAD_QUOTIENT > 0); _; }
     modifier mBadImmut() { require(BAD_SIGNED > 0); _; }
     modifier mEmitNarrow() { _; emit NarrowBytes(0x12345678); }
@@ -164,14 +166,17 @@ contract LegacyModifiersRejected {
     modifier mTwice() { _; _; }
 
     function hAssert() private { total = 1; assert(total == 0); }
+    function hGas() private { total = 1; total = gasleft(); }
     function pubTarget() external { total += 1; }
     function pubPayable() public payable { total += 1; }
     function pubDiv(uint256 x) public { total = 12 / x; }
     function pubTwice() public mTwice { total += 1; }
 
     function postAssert(uint256 x) external mPostAssert(x) {}
+    function postGas() external mPostGas {}
     function postDiv(uint256 x) external mPostDiv(x) {}
     function helperAssert() external mHelperAssert {}
+    function helperGas() external mHelperGas {}
     function badConstant() external mBadConst {}
     function badImmutable() external mBadImmut {}
     function emitNarrow() external mEmitNarrow {}

@@ -179,6 +179,10 @@ theorem toSourceResult_revertData (r : Denote.DenoteResult) (data : Option (List
     toSourceResult { r with revertData := data } =
       { toSourceResult r with revertData := data.getD [] } := rfl
 
+/-- `SourceSemantics` has no separate `invalid` bit; setting it preserves `toSourceResult`. -/
+theorem toSourceResult_invalid (r : Denote.DenoteResult) (flag : Bool) :
+    toSourceResult { r with invalid := flag } = toSourceResult r := rfl
+
 @[simp] theorem toSourceResult_revertedResult
     (spec : CompilationModel) (world : Verity.ContractState) :
     toSourceResult (Denote.revertedResult sourceOracle spec world) =
@@ -226,7 +230,7 @@ theorem denoteFunction_eq
             { world := SourceSemantics.withTransactionContext initialWorld tx,
               immutable := fun _ => 0, bindings := bindings,
               selector := tx.functionSelector, errors := spec.errors }) fn.body <;>
-        simp [toStmtResult, toRuntimeState, toSourceResult_revertData]
+        simp [toStmtResult, toRuntimeState, toSourceResult_revertData, toSourceResult_invalid]
 
 end DenoteAgreement
 

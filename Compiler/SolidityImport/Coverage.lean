@@ -204,6 +204,8 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
       mod == Compiler.ECM.PaddedCalldataInput.module sizeVar && args.length == 1 && exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
+  | some .invalid =>
+      mod == Compiler.ECM.SolidityInvalid.module && args.isEmpty
   | some (.yulMemoryCall isStatic resultVar) =>
       mod == Compiler.ECM.YulMemoryCall.module isStatic resultVar && args.length == 5 &&
         exprListCovered args
@@ -623,6 +625,15 @@ theorem execStmt_ecm_revertMemory_arm (oracle : DenoteOracle) (fields : List Fie
           Compiler.ECM.SolidityRevertMemory.module args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
+
+/-- The closed `INVALID` arm halts with `.invalid` when given no arguments, and
+fails closed with payload-free `.revert` on malformed arguments. -/
+theorem execStmt_ecm_invalid_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (args : List Expr) :
+    execStmt oracle fields state (.ecm Compiler.ECM.SolidityInvalid.module args) =
+      (if Compiler.ECM.SolidityInvalid.module == Compiler.ECM.SolidityInvalid.module &&
+          args.isEmpty then .invalid
+       else .revert) := rfl
 
 theorem execStmt_revertEmpty_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) :
@@ -1183,7 +1194,7 @@ def denoteScalarBody
       { world := { world with blockTimestamp := Verity.Core.Uint256.ofNat timestamp }
         bindings := bindings } body with
   | .stop state | .continue state | .return _ state => state.observedReturnWords
-  | .revert | .revertWithData _ => none
+  | .revert | .revertWithData _ | .invalid => none
 
 private theorem boolAnd2 {a b : Bool} (h : (a && b) = true) : a = true ∧ b = true := by
   cases a <;> cases b <;> simp_all
@@ -1196,7 +1207,7 @@ private theorem boolAnd3 {a b c : Bool} (h : (a && b && c) = true) :
 A revert has no successor state. -/
 def preservesWorld (origin : DenoteState) : StmtOutcome → Prop
   | .continue next | .stop next | .return _ next => next.world = origin.world
-  | .revert | .revertWithData _ => True
+  | .revert | .revertWithData _ | .invalid => True
 
 mutual
 
@@ -1267,6 +1278,7 @@ theorem execStmtList_slice_world
         simpa [preservesWorld, hExec] using hone
       · rename_i value next
         simpa [preservesWorld, hExec] using hone
+      · simp [preservesWorld]
       · simp [preservesWorld]
       · simp [preservesWorld]
 

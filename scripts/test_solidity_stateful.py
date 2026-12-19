@@ -49,6 +49,20 @@ class StatefulTests(unittest.TestCase):
         data['model'][0]['data'] = '0x4e487b71' + '00' * 31 + '12'
         self.assertEqual(compare_sequences(['tx'], data)[0]['signature'][0][0], 'data')
 
+    def test_invalid_status_distinguished_from_revert(self):
+        data = traces()
+        for route in ROUTES:
+            data[route][0].update(status='invalid', data='0x')
+        self.assertEqual(compare_sequences(['tx'], data), [])
+        data['compiled'][0]['status'] = 'revert'
+        self.assertEqual(compare_sequences(['tx'], data)[0]['signature'][0][0], 'status')
+        for bad in ({**row(), 'status': 'invalid', 'data': '0x01'},
+                    {**row(), 'status': 'invalid', 'events': [{'address': ACCOUNT, 'topics': [], 'data': '0x'}]}):
+            bad_traces = traces()
+            bad_traces['model'][0] = bad
+            with self.assertRaises(HarnessError):
+                compare_sequences(['tx'], bad_traces)
+
     def test_missing_cross_route_observation_requires_replay(self):
         data = traces()
         data['compiled'][0].update(touched=[], storage=[])

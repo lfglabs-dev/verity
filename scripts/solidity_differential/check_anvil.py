@@ -67,6 +67,11 @@ def main():
             assert 'exceptional halt' in str(error)
         else:
             raise AssertionError('invalid opcode was misclassified as a contract revert')
+        invalid_record = node.transact({'from': sender, 'to': address, 'gas': hex(1000000),
+                                        'data': '0x' + evm['methodIdentifiers']['exceptional()']})
+        invalid_obs = node.observe(invalid_record, 'exceptional-invalid', allow_invalid=True)
+        assert (invalid_obs['status'] == 'invalid' and invalid_obs['data'] == '0x'
+                and invalid_obs['events'] == [])
     transactions = [
         {'id': str(index), 'sender': sender, 'target': address, 'value': '0x0',
          'data': '0x' + evm['methodIdentifiers']['change(uint256)'] + format(value, '064x'),

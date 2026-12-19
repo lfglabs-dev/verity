@@ -120,4 +120,6 @@ contract LegacyStateWritesRejected {
     function readGas() external returns (uint256) { total = gasleft(); return total; }
     function helperAssert() external { checkAssert(); }
     function checkAssert() private { total = 1; assert(total == 0); }
+    function helperGas() external { checkGas(); }
+    function checkGas() private { total = 1; total = gasleft(); }
 }

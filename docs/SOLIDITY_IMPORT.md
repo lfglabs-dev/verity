@@ -312,7 +312,7 @@ indexing/writes, `new bytes`, `delete` on `bytes memory`, `bytes` literals,
 `bytes` storage/constants/events/mappings, `bytes memory` modifier parameters,
 `abi.decode`, `bytes calldata`, `string`), signed arithmetic, enum conversions,
 fixed bytes narrower than bytes32, loops, external calls,
-and builtins other than `require`/`revert` are outside this first slice.
+and builtins other than `require`/`revert`/`assert` are outside this first slice.
 For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
 `address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
 (unread non-scalar sibling members remain inaccessible, so their slot offsets
@@ -346,22 +346,28 @@ caller parameters and locals cannot stand in for a helper's constant or
 assembly follow the target contract's ABI coder (cleaned under coder v1;
 validated under coder v2), and legacy narrow stack bindings preserve dirty bits
 until a typed consumer. Enums in assembly remain outside this slice.
-Division and modulo are rejected even with a nonzero-looking denominator:
-0.7.6 can execute `INVALID`, whereas 0.8 emits a panic payload. Legacy assertions
-are likewise rejected. Neither empty `REVERT` nor a 0.8 panic is substituted
-for an exceptional halt. These are support boundaries, not claims that the
-rejected source is incorrect.
+Legacy `assert(cond)` lowers to the closed `Compiler.ECM.SolidityInvalid.module`
+transport (`StmtOutcome.invalid`, emitting Yul `invalid()` / EVM `0xfe`) rather
+than substituting empty `REVERT` (`0xfd`) or 0.8 `Panic(0x01)`. Division and
+modulo remain rejected even with a nonzero-looking denominator until lowered
+with explicit `INVALID` guards. Neither empty `REVERT` nor a 0.8 panic is
+substituted for an exceptional halt. These are support boundaries, not claims
+that the rejected source is incorrect.
 
-Run the reusable execution campaign and semantic mutations:
+Run the reusable execution campaigns and semantic mutations:
 
 ```sh
 PYTHONPATH=scripts python3 -m solidity_differential.check_legacy --output .lake/legacy-run
+PYTHONPATH=scripts python3 -m solidity_differential.check_legacy_invalid --output .lake/legacy-invalid-run
 python3 scripts/solidity_import_differential.py --mutations \
   --mutant import-legacy-root-checked --mutant import-legacy-helper-checked \
   --mutant import-legacy-asm-clean-param \
   --mutant import-legacy-bytes-v1-decoder --mutant import-legacy-bytes-offset-bound \
   --mutant import-legacy-bytes-tail-bound --mutant import-legacy-bytes-padding \
   --output .lake/legacy-mutants
+python3 scripts/solidity_import_mutations.py \
+  --task import-legacy-assert-as-revert --task ecm-solidity-invalid-as-revert \
+  --task import-legacy-builtin-guard
 ```
 
 The campaign compares original 0.7.6 bytecode, the imported Denote model, and

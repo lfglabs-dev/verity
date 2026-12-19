@@ -131,6 +131,12 @@ def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | some .revertMemory => mod == Compiler.ECM.SolidityRevertMemory.module
   | _ => false
 
+/-- The closed EVM `INVALID` (`0xfe`) halt transport emitted by the importer. -/
+def isClosedInvalid (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some .invalid => mod == Compiler.ECM.SolidityInvalid.module
+  | _ => false
+
 /-- The closed typed-interface `staticcall` transport emitted by the importer. -/
 def isClosedStaticCall (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -187,7 +193,7 @@ partial def eraseClosedTransports : Stmt → Stmt
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
-      else if isClosedRevertMemory mod then .revertEmpty
+      else if isClosedRevertMemory mod || isClosedInvalid mod then .revertEmpty
       else .ecm mod args
   | .ite cond yes no => .ite cond (yes.map eraseClosedTransports) (no.map eraseClosedTransports)
   | .forEach name count body => .forEach name count (body.map eraseClosedTransports)
@@ -213,6 +219,7 @@ partial def eraseAccountPreservingTransports : Stmt → Stmt
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
+      else if isClosedInvalid mod then .revertEmpty
       else .ecm mod args
   | .ite cond yes no =>
       .ite cond (yes.map eraseAccountPreservingTransports) (no.map eraseAccountPreservingTransports)
@@ -321,7 +328,8 @@ partial def stmtAfterTrailingCall : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
       ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod || isClosedInvalid mod) &&
+          args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -348,7 +356,8 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
       (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod || isClosedInvalid mod) &&
+          args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
