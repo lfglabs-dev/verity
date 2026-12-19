@@ -6,6 +6,7 @@ interface VmSlice {
     function readFileBinary(string calldata) external view returns (bytes memory);
     function writeFile(string calldata, string calldata) external;
     function writeLine(string calldata, string calldata) external;
+    function keyExistsJson(string calldata, string calldata) external view returns (bool);
     function parseJsonString(string calldata, string calldata) external pure returns (string memory);
     function parseJsonUint(string calldata, string calldata) external pure returns (uint256);
     function parseJsonBytes(string calldata, string calldata) external pure returns (bytes memory);
@@ -15,6 +16,8 @@ interface VmSlice {
     function store(address, bytes32, bytes32) external;
     function load(address, bytes32) external view returns (bytes32);
     function warp(uint256) external;
+    function fee(uint256) external;
+    function txGasPrice(uint256) external;
     function snapshotState() external returns (uint256);
     function revertToStateAndDelete(uint256) external returns (bool);
     function record() external;
@@ -51,6 +54,10 @@ contract SliceDifferentialTest {
                     bytes32(number(json, string.concat(row, "[1]"))));
             }
             vm.warp(number(json, string.concat(prefix, ".timestamp")));
+            string memory baseFeeKey = string.concat(prefix, ".basefee");
+            vm.fee(vm.keyExistsJson(json, baseFeeKey) ? number(json, baseFeeKey) : 0);
+            string memory gasPriceKey = string.concat(prefix, ".gasprice");
+            vm.txGasPrice(vm.keyExistsJson(json, gasPriceKey) ? number(json, gasPriceKey) : 0);
             bytes memory data = vm.parseJsonBytes(json, string.concat(prefix, ".", route, "Calldata"));
             vm.record();
             uint256 beforeGas = gasleft();

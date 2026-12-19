@@ -264,6 +264,11 @@ private def solcEvmVersion (release : SolcRelease) (evmVersion : String) : Strin
   | some entry => entry.2
   | none => evmVersion
 
+/-- Whether `evmVersion` includes EIP-3198 `BASEFEE` (London and later). Fail closed on
+earlier or unknown names so pre-London user-defined Yul `function basefee()` stays unbound. -/
+private def evmVersionHasBasefee (evmVersion : String) : Bool :=
+  ["london", "paris", "shanghai", "cancun", "prague", "osaka", "amsterdam"].contains evmVersion
+
 private def buildField (types item : Json) (isTransient : Bool := false) : M FieldInfo := do
   let name ← mStr (← mField item "label")
   if name == rawStorageFieldName || name.startsWith "_verity_struct_" then
@@ -2299,9 +2304,11 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         return { pre := #[], expr := .returndataSize }
       if fname == "create2" then
         failAt j "Yul create2 must be the whole value of a Yul assignment or variable declaration"
+      let hasBasefee := (← get).hasBasefee
       let expectedArity? : Option Nat := match fname with
         | "caller" | "address" | "timestamp" | "number" | "chainid"
-        | "selfbalance" | "origin" | "calldatasize" | "callvalue" => some 0
+        | "selfbalance" | "origin" | "gasprice" | "calldatasize" | "callvalue" => some 0
+        | "basefee" => if hasBasefee then some 0 else none
         | "iszero" | "not" | "tload" | "sload" | "clz" => some 1
         | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "exp"
         | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
@@ -2402,8 +2409,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       | "origin", #[] => pure { pre, expr := .txOrigin }
       | "calldatasize", #[] => pure { pre, expr := .calldatasize }
       | "callvalue", #[] => pure { pre, expr := .msgValue }
-      -- Unreachable while the arity table above omits them: Yul basefee() / gasprice() stay
-      -- rejected until a differential route pins a base fee and a gas price (#2831).
+      -- `basefee` is gated by `hasBasefee` (London+, EIP-3198); pinned fee differential checks
+      -- (`YulFeeContext`) exercise both builtins against `solc`.
       | "basefee", #[] => pure { pre, expr := .baseFee }
       | "gasprice", #[] => pure { pre, expr := .gasPrice }
       | "keccak256", #[a, b] => do
@@ -35700,6 +35707,7 @@ def importSlice
   let mut env := Env.init
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
+                    hasBasefee := evmVersionHasBasefee profile.evmVersion,
                     linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
   let sourcesOut ← field parsed "sources"

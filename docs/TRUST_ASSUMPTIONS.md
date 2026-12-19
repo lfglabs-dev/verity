@@ -399,6 +399,14 @@ is not part of this change. Solidity sources are Lake inputs only when the
 consumer declares them (`input_dir` + `needs`); consumers should also
 re-elaborate in CI to verify freshness against a compiled import.
 
+Zero-argument inline-assembly `basefee()` (gated on London and later `evmVersion` values per
+EIP-3198, matching `solc`) and `gasprice()` reuse the existing `Expr.baseFee` and `Expr.gasPrice`
+expressions (with no new `Expr` constructor or trust assumption). `YulFeeContext` runs A/B/C across
+pinned 64-bit `baseFee` / `gasPrice` inputs (via-IR and legacy; Foundry's `vm.fee` / `vm.txGasPrice`
+bound), `YulFeeContextChecks` covers full 256-bit wrapping in Denote, and
+`check_environment_mutations.py` (`import-yul-basefee`, `import-yul-gasprice`,
+`import-yul-basefee-evm-guard`) pins lowering and the London+ guard.
+
 ### Trusted importer shortcuts
 
 Three inline-assembly blocks are not translated by the importer. When a block's

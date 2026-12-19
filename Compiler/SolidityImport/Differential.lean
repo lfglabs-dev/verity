@@ -62,9 +62,17 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
   unless (storage.map Prod.fst).eraseDups.length == storage.length do
     throw "duplicate initial storage slot"
   let timestamp ← word (← j.getObjVal? "timestamp")
-  let world := storage.foldl
+  let baseFee ← match j.getObjVal? "basefee" with
+    | .ok v => word v
+    | .error _ => pure 0
+  let gasPrice ← match j.getObjVal? "gasprice" with
+    | .ok v => word v
+    | .error _ => pure 0
+  let baseWorld := storage.foldl
     (fun current entry => current.writePhysicalSlot entry.1 (Uint256.ofNat entry.2))
     Verity.defaultState
+  let world :=
+    { baseWorld with baseFee := Uint256.ofNat baseFee, gasPrice := Uint256.ofNat gasPrice }
   let tx : DenoteTransaction :=
     { sender := 0, functionSelector := 0x12345678, args := args,
       blockTimestamp := Uint256.ofNat timestamp }
