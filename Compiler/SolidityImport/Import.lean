@@ -3461,6 +3461,49 @@ private def yulAstHasReturndataRevertFor (name : String) : Nat → Json → Bool
       kvs.foldl (fun acc _ v => acc || yulAstHasReturndataRevertFor name fuel v) false
   | _ + 1, _ => false
 
+private def isYulScratchRevertStmt (name : String) (stmt : Json) : Bool :=
+  match yulExprCallArgs? stmt "revert" with
+  | some #[off, sz] =>
+      let k := optStr sz "nodeType"
+      yulAstMentionsIdent name 64 off && (k == some "YulLiteral" || k == some "YulIdentifier")
+  | _ => false
+
+private def yulAstHasScratchRevertFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs => xs.any (yulAstHasScratchRevertFor name fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      isYulScratchRevertStmt name j ||
+        kvs.foldl (fun acc _ v => acc || yulAstHasScratchRevertFor name fuel v) false
+  | _ + 1, _ => false
+
+private def yulTailRevertsScratch (name : String) (stmts : Array Json) (start : Nat) : Bool :=
+  Id.run do
+    for idx in [start:stmts.size] do
+      let s := stmts[idx]!
+      if isYulScratchRevertStmt name s then return true
+      match yulExprCallArgs? s "mstore" with
+      | some #[dst, _] => if !yulAstMentionsIdent name 64 dst then return false
+      | _ => return false
+    return false
+
+private def yulFpWritesOnlyRevertScratch (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs =>
+      (List.range xs.size).all fun i =>
+        let s := xs[i]!
+        match yulExprCallArgs? s "mstore" with
+        | some #[dst, rhs] =>
+            if yulLitVal? dst == some 0x40 then
+              yulAstMentionsIdent name 64 rhs && !yulAstWritesFreePointer fuel rhs &&
+                yulTailRevertsScratch name xs (i + 1)
+            else yulFpWritesOnlyRevertScratch name fuel s
+        | _ => yulFpWritesOnlyRevertScratch name fuel s
+  | fuel + 1, j@(.obj kvs) =>
+      let isRawFpWrite := (yulCallArgs? j "mstore").any fun a =>
+        a.size == 2 && yulLitVal? a[0]! == some 0x40
+      !isRawFpWrite && kvs.foldl (fun acc _ v => acc && yulFpWritesOnlyRevertScratch name fuel v) true
+  | _ + 1, _ => true
+
 private inductive YulFreePointerDeclKind where
   | none
   | saveRestore
@@ -3470,9 +3513,9 @@ private inductive YulFreePointerDeclKind where
 /-- Classify `let name := mload(0x40)` in the block `j`:
 - `saveRestore`: every other use of `name` restores `0x40` or places a bubbled revert.
 - `arena`: the block itself writes `0x40`, so `lowerYul` lowers `mload(0x40)` via `yulArenaSites`.
-- `scratchBase`: non-bumping block containing `keccak256` or a contiguous `returndatacopy` +
-  `revert` (with optional adjacent `mstore(0x40, ...)`) over `name`, admitted only with exact
-  written-byte tracking and no escape. -/
+- `scratchBase`: non-bumping block (or terminal scratch-revert `0x40` bump) containing `keccak256`,
+  a bounded scratch `revert`, or a contiguous `returndatacopy` + `revert` (with optional adjacent
+  `mstore(0x40, ...)`) over `name`, admitted only with exact written-byte tracking and no escape. -/
 private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulFreePointerDeclKind := do
   let some value := (field? stmt "value").filter (!·.isNull) | return .none
   unless optStr value "nodeType" == some "YulFunctionCall" &&
@@ -3487,8 +3530,10 @@ private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulF
   if yulAstHasReturndataRevertFor name 256 ast then
     return .scratchBase value
   if yulAstWritesFreePointer 256 ast then
+    if yulAstHasScratchRevertFor name 256 ast && yulFpWritesOnlyRevertScratch name 256 ast then
+      return .scratchBase value
     return .arena
-  if yulAstHasKeccakFor name 256 ast then
+  if yulAstHasKeccakFor name 256 ast || yulAstHasScratchRevertFor name 256 ast then
     return .scratchBase value
   failAt value "Yul reads of the free-memory pointer may only restore it or place a bubbled revert"
 
@@ -4347,6 +4392,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
   -- even when the save sits outside it.
   let mut freePointerSaves : Array String := outerFreePointerSaves
   let mut declaredScratchBase := false
+  let mut scratchBumpLimit : Option (String × Nat) := none
   let mut skipCount : Nat := 0
   for i in [:stmts.size] do
     let stmt := stmts[i]!
@@ -4567,12 +4613,26 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           unless args.size == 2 do failAt expr "mstore requires two arguments"
           let envNow ← get
           if let some sb := envNow.arenaState.yulScratchBase then
+            let activeBump? := scratchBumpLimit.bind fun (b, lim) => if b == sb.binding then some lim else none
+            if yulLitVal? args[0]! == some 0x40 && !envNow.arenaState.yulFreePointerDirty &&
+                scratchBumpLimit.isNone && yulTailRevertsScratch sb.yulName stmts (i + 1) then
+              match parseYulScratchBaseAddr envNow.yulNames sb args[1]! with
+              | .invalid errNode msg => failAt errNode msg
+              | .offset bump =>
+                  unless bump ≤ yulScratchBaseMaxBytes do
+                    failAt expr s!"Yul scratch free-memory pointer advance {bump} exceeds static bound {yulScratchBaseMaxBytes}"
+                  let bumpExpr := if bump == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal bump)
+                  modify fun e => { e with encodingMemory := true, arenaState := { e.arenaState with yulFreePointerDirty := true } }
+                  scratchBumpLimit := some (sb.binding, bump)
+                  out := out.push (.mstore (.literal 64) bumpExpr)
+                  continue
+              | .notBase => pure ()
             match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
             | .invalid errNode msg => failAt errNode msg
             | .offset off =>
                 unless off + 32 ≤ yulScratchBaseMaxBytes do
                   failAt expr s!"Yul scratch mstore range [{off}, {off + 32}) exceeds static bound {yulScratchBaseMaxBytes}"
-                if envNow.arenaState.yulFreePointerDirty then
+                if envNow.arenaState.yulFreePointerDirty && activeBump?.isNone then
                   failAt expr "Yul scratch mstore cannot use a dirtied free-memory pointer"
                 let valVal ← lowerYul args[1]! hook
                 let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
@@ -4651,6 +4711,37 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           out := out ++ addrVal.pre ++ valVal.pre |>.push (.mstore wordAddr (.bitOr cleared newByte))
         else if fname == "revert" then
           unless args.size == 2 do failAt expr "revert requires two arguments"
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            let activeBump? := scratchBumpLimit.bind fun (b, lim) => if b == sb.binding then some lim else none
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                if envNow.arenaState.yulFreePointerDirty && activeBump?.isNone then
+                  failAt expr "Yul scratch revert cannot use a dirtied free-memory pointer"
+                let some size := yulScratchConstNat? envNow.yulNames sb.yulName args[1]!
+                  | failAt args[1]! "Yul scratch revert length must be a compile-time constant"
+                unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch revert range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+                if let some bump := activeBump? then
+                  unless off + size ≤ bump do
+                    failAt expr s!"Yul scratch revert range [{off}, {off + size}) exceeds free-memory pointer advance {bump}"
+                if size > 0 then
+                  unless (List.range size).all (fun k => sb.writtenBytes.testBit (off + k)) do
+                    failAt expr s!"Yul scratch revert range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+                let wasBumped := activeBump?.isSome
+                if wasBumped then scratchBumpLimit := none
+                modify fun e =>
+                  { e with encodingMemory := true, arenaState := { e.arenaState with
+                    yulFreePointerDirty := !wasBumped && e.arenaState.yulFreePointerDirty,
+                    yulScratchBase := e.arenaState.yulScratchBase.map ({ · with sawRevert := true }) } }
+                if size == 0 then
+                  out := out.push .revertEmpty
+                else
+                  let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+                  out := out.push (.revertMemory addrExpr (.literal size))
+                continue
+            | .notBase => pure ()
           if (← yulNumber? args[1]!) == some 0 then
             let offVal ← lowerYul args[0]! hook
             out := out ++ offVal.pre |>.push .revertEmpty
@@ -5296,12 +5387,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         break
   if zeroSlotDirty then
     failAt j "inline assembly must restore the zero slot at 0x60 to zero before it ends"
-  if freePointerDirty then
+  if freePointerDirty || scratchBumpLimit.isSome then
     failAt j "inline assembly must restore the free-memory pointer at 0x40 before it ends"
   if declaredScratchBase then
     if let some sb := (← get).arenaState.yulScratchBase then
       unless sb.sawKeccak || sb.sawRevert do
-        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256 over it"
+        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256 or revert over it"
     modify fun e => { e with arenaState := { e.arenaState with yulScratchBase := none } }
   if pushedFunScope then
     modify fun e => { e with yulFns := some { e.yulFnsGet with

@@ -62,4 +62,8 @@ contract YulRevertData {
     function helperFreePointerRevert(uint256 x) external pure {
         Bad.selector.revertWith(x);
     }
+    function _revertUnwritten(bytes4 sel) internal pure {
+        assembly ("memory-safe") { let ptr := mload(0x40) mstore(ptr, sel) revert(ptr, 0x24) }
+    }
+    function helperUnwrittenFreePointerRevert() external pure { _revertUnwritten(Bad.selector); }
 }

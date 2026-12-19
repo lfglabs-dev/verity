@@ -78,17 +78,25 @@ solidity_import freePointerForm from "Contracts/SolidityImportSmoke" entry "YulR
   contract YulRevertData
   function freePointerRevert(uint256)
 
--- A `revertWith(bytes4, ...)` helper whose assembly allocates revert data via `mload(0x40)`
--- inlines and rejects at the free-memory pointer read instead of matching a name-keyed shortcut.
-/--
-error: YulRevertData.sol:12:24: YulFunctionCall: [solidity-import:unsupported] Yul reads of the free-memory pointer may only restore it or place a bubbled revert
-closure: YulRevertData.helperFreePointerRevert -> SelectorRevertHelpers.revertWith
-mload(0x40)
--/
-#guard_msgs in
+-- A `revertWith(bytes4, ...)` helper writing `[0, 0x24)` at `mload(0x40)` now imports via the
+-- bounded scratch-base `revert` lowering; a sibling helper reading unwritten tail bytes still
+-- fails closed at `revert` with a located diagnostic.
 solidity_import helperFreePointerForm from "Contracts/SolidityImportSmoke" entry "YulRevertData.sol"
   using yulRevert
   contract YulRevertData
   function helperFreePointerRevert(uint256)
+
+#guard helperFreePointerForm.report.functions.all (·.denoteCovered)
+
+/--
+error: YulRevertData.sol:66:76: YulFunctionCall: [solidity-import:unsupported] Yul scratch revert range [0, 36) reads unwritten bytes above mload(0x40)
+closure: YulRevertData.helperUnwrittenFreePointerRevert -> YulRevertData._revertUnwritten
+revert(ptr, 0x24)
+-/
+#guard_msgs in
+solidity_import helperUnwrittenFreePointerForm from "Contracts/SolidityImportSmoke" entry "YulRevertData.sol"
+  using yulRevert
+  contract YulRevertData
+  function helperUnwrittenFreePointerRevert()
 
 end SolidityImportSmoke.YulRevertDataChecks

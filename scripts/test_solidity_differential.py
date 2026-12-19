@@ -428,6 +428,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-scratch-keccak",
     "yul-scratch-keccak-legacy",
     "yul-scratch-position-key",
+    "yul-scratch-revert",
+    "yul-scratch-revert-legacy",
 )
 
 
