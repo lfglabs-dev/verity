@@ -108,9 +108,9 @@ From the root of your repository (Foundry or not), with [elan](https://github.co
 
 ```sh
 # Write Verity contracts directly (no importer, no solc):
-curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode native
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode native
 # Import Solidity (default when foundry.toml exists); --sol picks your contract:
-curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py | python3 - --mode import --sol src/Token.sol
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode import --sol src/Token.sol
 ```
 
 It creates `verity/` (`--dir` to change it) with `lean-toolchain`, `lakefile.toml`, `lake-cache.toml`, a starter `.lean` file and `.gitignore`, then runs `lake update` and registers the pinned revision's prebuilt `.olean` cache (see above; best-effort, Lake compiles whatever is not published). Build with `LAKE_CONFIG=./lake-cache.toml lake build`. Existing files are never overwritten without `--force`; `--dry-run` prints the plan, `--no-install` only writes files.

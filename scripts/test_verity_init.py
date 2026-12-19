@@ -57,11 +57,23 @@ def main_remote(repo: str, ref: str) -> str | None:
 
 
 class Runner:
-    def __init__(self) -> None:
+    """Fake command runner. `lake update` materializes the pinned Verity's fetch
+    script (consumer-aware unless `legacy_fetch`), as the real one would."""
+
+    def __init__(self, legacy_fetch: bool = False) -> None:
         self.calls: list[tuple[list[str], Path]] = []
+        self.legacy_fetch = legacy_fetch
 
     def __call__(self, cmd: list[str], cwd: Path) -> int:
         self.calls.append((cmd, cwd))
+        if cmd == ["lake", "update"]:
+            body = "def fetch_workspace_cache(): pass\n"
+            if not self.legacy_fetch:
+                body += vi.CONSUMER_FETCH_MARKER + "): pass\n"
+            for pkg in ("verity", "verity-core"):
+                script = cwd / ".lake" / "packages" / pkg / "scripts" / "lake_cache_evmyul_mappings.py"
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text(body, encoding="utf-8")
         return 0
 
 
@@ -373,6 +385,16 @@ class CliTests(unittest.TestCase):
             self.assertEqual(runner.calls[2][0][1:], [".lake/packages/verity-core/scripts/lake_cache_evmyul_mappings.py",
                                                       "--fetch", "--mappings-only"])
             self.assertIn("verity-core", out)
+
+    def test_revision_without_consumer_fetch_skips_cache_step(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Runner(legacy_fetch=True)
+            code, out, err = run_quiet(["--root", tmp, "--mode", "import"], fetch=self.fetch(),
+                                       ls_remote=no_remote, runner=runner)
+            self.assertEqual(code, 0, err)
+            self.assertIn("predates the downstream .olean cache", err)
+            self.assertFalse(any(vi.is_cache_fetch(c) for c, _ in runner.calls))
+            self.assertIn("Next steps:", out)
 
     def test_cache_fetch_failure_is_not_fatal_but_other_steps_are(self) -> None:
         class FailingRunner(Runner):
