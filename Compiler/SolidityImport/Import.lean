@@ -14617,12 +14617,10 @@ private partial def lowerBinary (j : Json) : M Val := do
   let mut left := initLeft
   let mut right := initRight
   unless op == "&&" || op == "||" do
-    -- An assignment does not change `address(this).balance`, and an operand that also makes a
-    -- call was rejected above, so the balance stays an admitted sibling of an assignment.
-    let assignmentIndependent := fun (e : Expr) =>
-      isOrderIndependentSibling e || e matches .selfBalance
-    if (assignmentIn leftNode && (!right.pre.isEmpty || !assignmentIndependent right.expr)) ||
-        (assignmentIn rightNode && (!left.pre.isEmpty || !assignmentIndependent left.expr)) then
+    let lhsAssign := assignmentIn leftNode
+    let rhsAssign := assignmentIn rightNode
+    if (lhsAssign && (rhsAssign || !preservesAssignmentSibling left.pre.toList right)) ||
+        (rhsAssign && !preservesAssignmentSibling right.pre.toList left) then
       failAt j "assignment operand with non-atomic sibling requires explicit evaluation-order support"
     -- Reorder at each eager binary node, not just the ancestor of a slice.
     -- A literal has no effects to order; leave its empty prelude intact for

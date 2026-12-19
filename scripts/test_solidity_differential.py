@@ -40,6 +40,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "anvil",
     "assert-statement",
     "assignment-arguments",
+    "assignment-siblings",
+    "assignment-siblings-legacy",
     "baseline",
     "block-rejections",
     "bytes-member-struct",

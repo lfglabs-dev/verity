@@ -594,4 +594,48 @@ def memoryWriteOrderHazard (a b : Json) (env : Env) : Bool :=
     (memAlloc a && (yulReads b || yulWrites b)) ||
     (memAlloc b && (yulReads a || yulWrites a))
 
+mutual
+/-- A prelude statement that can only continue or revert without modifying the world or rebinding
+any name in `keys` (mirrors `SolidityImport.prefixStmt` without importing `Proofs`). -/
+def preludePreservesStmt (keys : List String) : Stmt → Bool
+  | .letVar name _ | .assignVar name _ => !keys.contains name
+  | .ite _ yes no => preludePreserves keys yes && preludePreserves keys no
+  | .panic _ => true
+  | _ => false
+
+/-- Every statement in `pre` satisfies `preludePreservesStmt keys`. -/
+def preludePreserves (keys : List String) : List Stmt → Bool
+  | [] => true
+  | s :: ss => preludePreservesStmt keys s && preludePreserves keys ss
+end
+
+/-- A total scalar leaf read (including `cleanHelperResultExpr` width, sign, and `bool` cleanup
+wrappers) whose value is preserved across `pre`. -/
+def protectedScalarWord (pre : List Stmt) : Expr → Bool
+  | .literal _ => preludePreserves [] pre
+  | .localVar name | .param name => preludePreserves [name] pre
+  | .bitAnd inner (.literal _) | .signextend (.literal _) inner
+  | .logicalNot (.logicalNot inner) => protectedScalarWord pre inner
+  | _ => false
+
+/-- A total scalar comparison whose operands are both preserved across `pre`. -/
+def protectedComparison (pre : List Stmt) : Expr → Bool
+  | .eq a b | .lt a b | .le a b | .gt a b | .ge a b | .slt a b | .sgt a b =>
+      protectedScalarWord pre a && protectedScalarWord pre b
+  | _ => false
+
+/-- Whether a lowered binary sibling `sibling` is order-independent of an assignment-bearing
+operand whose complete lowered prelude is `pre`: `sibling` has no prelude, and is either an
+`isOrderIndependentSibling` atom, `Expr.selfBalance` (which an assignment cannot change, and
+any call-bearing assignment operand is rejected above in `lowerBinary`), a local read preserved
+by `pre`, or a (possibly negated, as for `!=` and signed `<=`/`>=`) `protectedComparison`. -/
+def preservesAssignmentSibling (pre : List Stmt) (sibling : Val) : Bool :=
+  if !sibling.pre.isEmpty then false
+  else match sibling.expr with
+    | .localVar name => preludePreserves [name] pre
+    | .logicalNot inner => protectedComparison pre inner
+    | expr =>
+        isOrderIndependentSibling expr || expr matches .selfBalance ||
+          protectedComparison pre expr
+
 end Compiler.CompilationModel.SolidityImport.Lowering

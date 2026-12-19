@@ -622,6 +622,18 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--change-prefix', '2', '0', '3', '0', '1', '7', '4', '1', '25', '10', '5', '11', '8', '9',
         '6', '12', '13', '2', '14', str(2**256 - 1),
         '--output', str(output / 'assignment-arguments')]))
+    # Independent assignment-expression siblings (via-IR and legacy).
+    for name, driver, extra in (
+            ('assignment-siblings', 'AssignmentSiblingSequenceModel', []),
+            ('assignment-siblings-legacy', 'AssignmentSiblingLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/AssignmentSiblingSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(48, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', '0', '98', '1', '155', '2', '3', '4', '18', '74', '36125', '360645',
+            '6', '20', '34', '48', '7', '8', '22', '36', '50', '9', '5371', '5385', '10', '24', '11', '12',
+            '26', '13', '83',
+            '--output', str(output / name)]))
     checks.append(('named-arguments', ['-m', 'solidity_differential.check_stateful',
         '--source-fixture', 'Contracts/SolidityImportSmoke/NamedArgumentsSequence.sol',
         '--model-driver', 'Contracts/SolidityImportSmoke/NamedArgumentsSequenceModel.lean',
