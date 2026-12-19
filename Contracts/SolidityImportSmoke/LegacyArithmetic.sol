@@ -121,4 +121,18 @@ contract LegacyArithmetic {
     function fixedBytesConversion(uint256 x, uint256) external pure returns (bytes32) {
         return bytes32(x);
     }
+
+    function gasLeft(uint256, uint256) external view returns (uint256) {
+        return gasleft();
+    }
+
+    modifier checkGasLeft() {
+        require(gasleft() > 0);
+        _;
+    }
+
+    function modifierGasLeft(uint256 x, uint256) external checkGasLeft returns (uint256) {
+        stored = x;
+        return stored;
+    }
 }

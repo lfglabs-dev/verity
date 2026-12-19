@@ -370,6 +370,10 @@ inductive StmtOutcome where
       represents unsupported evaluation, so differential tests must not invent
       bytes for it. -/
   | revertWithData (data : List UInt8)
+  /-- Explicit EVM `INVALID` (`0xfe`), distinct from `REVERT` (`0xfd`) and
+      unsupported evaluation. Rolls back the enclosing frame with empty return
+      data; the gas-free model records the halt kind, not gas consumption. -/
+  | invalid
 
 /-- Canonical big-endian ABI word bytes. -/
 def wordBytes (value : Nat) : List UInt8 :=
@@ -2175,6 +2179,7 @@ def execForEachLoop
       | .return value next => .return value next
       | .revert => .revert
       | .revertWithData data => .revertWithData data
+      | .invalid => .invalid
 
 def msbIndex (bitmap : Nat) : Nat :=
   if bitmap = 0 then 0 else Nat.log2 bitmap
@@ -2201,6 +2206,7 @@ def execForEachSetBitLoop
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 
 /-- `Stmt.forEachWhile` iteration (#2916): before every iteration check the guard
     is evaluated (failure reverts); the loop stops once `remaining` reaches zero or
@@ -2232,6 +2238,7 @@ def execForEachWhileLoop
             | .return value next => .return value next
             | .revert => .revert
             | .revertWithData data => .revertWithData data
+            | .invalid => .invalid
 
 mutual
   def execStmt (oracle : DenoteOracle) (fields : List Field) :
@@ -2682,6 +2689,9 @@ mutual
             match executeByteRevertMemory oracle fields state mod args with
             | .ok outcome => outcome
             | .error _ => .revert
+        | some .invalid =>
+            if mod == Compiler.ECM.SolidityInvalid.module && args.isEmpty then .invalid
+            else .revert
         | some (.yulMemoryCall isStatic resultVar) =>
             match executeByteYulMemoryCall oracle fields state mod isStatic resultVar args with
             | .ok (outcome, _) => outcome
@@ -2754,6 +2764,7 @@ mutual
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 end
 
 /-! ## Function denotation (mirrors `SourceSemantics.interpretFunction`) -/
@@ -2782,6 +2793,8 @@ structure DenoteResult where
   returnWords : List Nat := []
   /-- Exact bytes from an observed revert; none is not an invented empty payload. -/
   revertData : Option (List UInt8) := none
+  /-- Explicit EVM `INVALID` (`0xfe`); strictly distinct from an ordinary empty `REVERT`. -/
+  invalid : Bool := false
   /-- Exact bytes of a byte-level success return (`Stmt.returnReturndata`); `none` when the
       frame returned ABI words (`returnValue` / `returnWords`) or nothing. -/
   returnData : Option (List UInt8) := none
@@ -2961,6 +2974,7 @@ def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
       .ok (true, commitSelfDelegateWorld callerWorld final.world, wordBytes value)
   | .revert => .error "self-delegatecall child failed without an exact revert payload"
   | .revertWithData bytes => .ok (false, callerWorld, bytes)
+  | .invalid => .error "self-delegatecall child halted with INVALID"
 
 /-- Default recursion-depth fuel for in-place self-`delegatecall` dispatch. -/
 def defaultSelfDelegateFuel : Nat := 8
@@ -3063,6 +3077,8 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
       | .revert => revertedResult oracle spec worldWithTx
       | .revertWithData bytes =>
           { (revertedResult oracle spec worldWithTx) with revertData := some bytes }
+      | .invalid =>
+          { (revertedResult oracle spec worldWithTx) with invalid := true }
 
 /-! ## Smoke checks (oracle-independent scenarios) -/
 

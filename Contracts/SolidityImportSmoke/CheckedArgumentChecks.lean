@@ -64,6 +64,7 @@ private def runCall (world : Verity.ContractState) (name : String) (args : List 
   | .return v st => some (true, some v, none, Denote.encodeEvents st.world.events, st.world)
   | .revert => some (false, none, none, [], world)
   | .revertWithData bytes => some (false, none, some bytes, [], world)
+  | .invalid => some (false, none, none, [], world)
 
 private def panicData (code : Nat) : List UInt8 := Denote.panicBytes code
 

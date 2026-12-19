@@ -37,7 +37,7 @@ theorem Triple.conseq {pre pre' post post' : DenoteState → Prop}
     have hres := h.run state (hpre state hpre')
     cases hrun : execStmtList oracle fields state stmts with
     | «continue» next => exact hpost next (by simpa [hrun, LoopOutcomePost] using hres)
-    | stop _ | «return» _ _ | revert | revertWithData _ =>
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid =>
         exact hexit _ (by simpa [hrun, LoopOutcomePost] using hres)⟩
 
 /-- Sequential composition over two abstract/opaque statement lists.
@@ -52,7 +52,7 @@ theorem Triple.seq {pre mid post : DenoteState → Prop} {exit : StmtOutcome →
     have h1 := hfirst.run state hpre
     cases hrun : execStmtList oracle fields state first with
     | «continue» next => exact hsecond.run next (by simpa [hrun, LoopOutcomePost] using h1)
-    | stop _ | «return» _ _ | revert | revertWithData _ => simpa [hrun, LoopOutcomePost] using h1⟩
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid => simpa [hrun, LoopOutcomePost] using h1⟩
 
 /-- Sequential composition across an explicit split equation `body = first ++ second`. -/
 theorem Triple.seq_eq {pre mid post : DenoteState → Prop} {exit : StmtOutcome → Prop}
@@ -104,7 +104,7 @@ theorem Triple.of_terminal {pre post : DenoteState → Prop} {exit : StmtOutcome
     rw [hrun]
     cases out with
     | «continue» next => exact False.elim (hterm next rfl)
-    | stop _ | «return» _ _ | revert | revertWithData _ => exact hexit⟩
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid => exact hexit⟩
 
 /-- Lift an already-proved single continuing step into `Triple`. -/
 theorem Triple.of_step_continue {pre post : DenoteState → Prop} {exit : StmtOutcome → Prop}
@@ -126,7 +126,7 @@ theorem Triple.of_step_terminal {pre post : DenoteState → Prop} {exit : StmtOu
     rw [hrun]
     cases out with
     | «continue» next => exact False.elim (hterm next rfl)
-    | stop _ | «return» _ _ | revert | revertWithData _ => exact hexit
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid => exact hexit
 
 /-- Conditional rule for `Stmt.ite`, handling condition evaluation failure explicitly. -/
 theorem Triple.ite {pre post : DenoteState → Prop} {exit : StmtOutcome → Prop}
@@ -173,6 +173,6 @@ theorem Triple.forEach {pre post : DenoteState → Prop} {exit : StmtOutcome →
       simpa only [execStmt, heval state hpre, Nat.zero_add] using hloop
     cases hrun : execStmt oracle fields state (.forEach varName count body) with
     | «continue» after => exact hpost state after hpre (by simpa [hrun, LoopOutcomePost] using hres)
-    | stop _ | «return» _ _ | revert | revertWithData _ => simpa [hrun, LoopOutcomePost] using hres
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid => simpa [hrun, LoopOutcomePost] using hres
 
 end Compiler.Proofs.SolidityImport.ProgramLogic

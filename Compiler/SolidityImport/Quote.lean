@@ -201,6 +201,10 @@ partial def quoteStmt : Stmt → m Term
           unless module == Compiler.ECM.SolidityRevertMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityRevertMemory.module $quotedArgs)
+      | some .invalid =>
+          unless module == Compiler.ECM.SolidityInvalid.module do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityInvalid.module $quotedArgs)
       | some (.yulMemoryCall isStatic resultVar) =>
           unless module == Compiler.ECM.YulMemoryCall.module isStatic resultVar do
             throwError "internal: closed ECM metadata differs from its descriptor"

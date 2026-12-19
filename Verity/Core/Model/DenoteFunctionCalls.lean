@@ -557,6 +557,7 @@ mutual
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 end
 
 /-- Execution-level result retained for composition into an explicit callee
@@ -566,6 +567,8 @@ structure FunctionExecution where
   world : ContractState
   /-- Byte observation kept separately from the legacy word-return interface. -/
   revertBytes : Option (List UInt8) := none
+  /-- Retained for exact frame observations, never inferred from generic failure. -/
+  invalid : Bool := false
 
 /-- Execute a FunctionSpec with raw / linked calls in-fragment. -/
 def executeFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
@@ -587,6 +590,7 @@ def executeFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
       | .revert => { result := .revert [], world := worldWithTx }
       | .revertWithData data =>
           { result := .revert [], world := worldWithTx, revertBytes := some data }
+      | .invalid => { result := .failure [], world := worldWithTx, invalid := true }
 
 /-- Canonical FunctionSpec denotation, projected from the composable
 execution result so the two semantics cannot drift. -/
@@ -597,7 +601,8 @@ def denoteFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
   match execution.result with
   | .success [] => successResult env.oracle spec execution.world none
   | .success (word :: _) => successResult env.oracle spec execution.world (some word)
-  | .failure _ | .revert _ => revertedResult env.oracle spec execution.world
+  | .failure _ | .revert _ =>
+      { (revertedResult env.oracle spec execution.world) with invalid := execution.invalid }
 
 /-- Adapt a source-shaped FunctionSpec execution to the official framed
 multi-contract boundary.  The frame's pre-credit callee snapshot is supplied

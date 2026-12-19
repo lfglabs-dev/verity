@@ -88,6 +88,7 @@ private def runCall (world : Verity.ContractState) (name : String) (args : List 
   | .return v st => some (true, [v], none, Denote.encodeEvents st.world.events, st.world)
   | .revert => some (false, [], none, [], world)
   | .revertWithData bytes => some (false, [], some bytes, [], world)
+  | .invalid => some (false, [], none, [], world)
 
 private def customErrorData (name : String) (args : List Nat) : Option (List UInt8) :=
   Denote.customErrorBytes SolidityImport.Differential.oracle fixture.model.errors name args

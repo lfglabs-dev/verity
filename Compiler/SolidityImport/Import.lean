@@ -31855,8 +31855,8 @@ private partial def lowerRequireWith (statement : Json) (lowerCondition : Json �
   let condition ← atom (← lowerCondition args[0]!)
   return condition.pre.push (.require condition.expr value)
 
-/-- Builtin `assert(c)` (solc declaration id `-3`): both solc 0.8.34 pipelines evaluate
-`c` once and, when it is false, revert with `Panic(0x01)`. -/
+/-- Builtin `assert(c)` (solc declaration id `-3`): evaluates `c` once and, when false,
+halts with EVM `INVALID` (`0xfe`) on Solidity 0.7.6 or reverts with `Panic(0x01)` on 0.8.x. -/
 private partial def lowerAssert (statement : Json) : M (Array Stmt) := do
   let call ← mField statement "expression"
   let callee ← mField call "expression"
@@ -31871,6 +31871,8 @@ private partial def lowerAssert (statement : Json) : M (Array Stmt) := do
   let args ← mArr (← mField call "arguments")
   unless args.size == 1 do failAt call "assert(bool) requires one argument"
   let condition ← atom (← lowerExpr args[0]!)
+  if (← get).legacyWrapping then
+    return condition.pre.push (.ite condition.expr [] [.ecm Compiler.ECM.SolidityInvalid.module []])
   return condition.pre.push (.ite condition.expr [] [.panicCode (.literal 0x01)])
 
 /-- An expression statement whose value is discarded (`x;`, `this;`, `a / b;`, `-x;`,

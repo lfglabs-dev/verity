@@ -197,13 +197,13 @@ def runCallback (model : CompilationModel) (oracle : DenoteOracle) (world : Veri
         (KeccakEngine.keccak256_selector (functionSignature fn)).toNat == selector with
   | [fn] =>
       match bindExternalParams selector fn.bindingParams frame.calldata with
-      | none => some ⟨false, [], beginReentrantFrame frame⟩
+      | none => some ⟨false, [], beginReentrantFrame frame, false⟩
       | some bindings =>
           match executeReentrantBody oracle (effectiveFields model) frame bindings fn.body
               model.errors (byteCalls := nestedCalls) with
           | .ok result => some result
           | .error _ => none
-  | [] => some ⟨false, [], beginReentrantFrame frame⟩
+  | [] => some ⟨false, [], beginReentrantFrame frame, false⟩
   | _ => none
 
 /-- Commit a successful callback into the caller: `commitCalleeWorld`, with the callback's logs

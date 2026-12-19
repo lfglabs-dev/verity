@@ -192,6 +192,7 @@ def toStmtResult : StmtOutcome → SourceSemantics.StmtResult
   | .return v st => .return v (toRuntimeState st)
   | .revert => .revert .empty
   | .revertWithData data => .revert (.raw data)
+  | .invalid => .revert .empty
 
 theorem storageArraySetAt_eq :
     ∀ (xs : List Verity.Core.Uint256) (idx : Nat) (v : Verity.Core.Uint256),
@@ -533,7 +534,8 @@ theorem execForEachLoop_agree {varName : String}
             | .stop next => .stop next
             | .return value next => .return value next
             | .revert => .revert
-            | .revertWithData data => .revertWithData data) = _
+            | .revertWithData data => .revertWithData data
+            | .invalid => .invalid) = _
       cases runBody ls <;>
         first
           | rfl
@@ -561,7 +563,8 @@ theorem execForEachWhileLoop_agree_step {varName : String}
         | .stop next => .stop next
         | .return value next => .return value next
         | .revert => .revert
-        | .revertWithData data => .revertWithData data) =
+        | .revertWithData data => .revertWithData data
+        | .invalid => .invalid) =
       (match runBody' { (toRuntimeState st) with
           bindings := SourceSemantics.bindValue st.bindings varName
             (SourceSemantics.wordNormalize index) } with
@@ -583,7 +586,8 @@ theorem execForEachWhileLoop_agree_step {varName : String}
         | .stop next => .stop next
         | .return value next => .return value next
         | .revert => .revert
-        | .revertWithData data => .revertWithData data) = _
+        | .revertWithData data => .revertWithData data
+        | .invalid => .invalid) = _
   cases runBody ls <;> first | rfl | exact ih _
 
 theorem execForEachWhileLoop_agree {varName : String}
@@ -639,7 +643,8 @@ theorem execForEachSetBitLoop_agree {varName : String}
             | .stop next => .stop next
             | .return value next => .return value next
             | .revert => .revert
-            | .revertWithData data => .revertWithData data) = _
+            | .revertWithData data => .revertWithData data
+            | .invalid => .invalid) = _
         cases runBody ls <;>
           first
             | rfl

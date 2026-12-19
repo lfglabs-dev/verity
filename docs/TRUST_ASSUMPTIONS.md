@@ -252,8 +252,9 @@ internal calls to `public` functions (including `super.` and qualified base
 calls) reuse the existing modifier and helper inlining semantics with 0.7.6
 wrapping restored at declaration boundaries, while each reached modifier and
 callee remains gated by the 0.7.6 declaration boundary (rejecting `payable`,
-division/modulo, `assert`, non-scalar types, and overridden modifiers, including
-virtual ones with several same-name definitions in the bases). Read-only
+division/modulo, builtins outside `require`/`revert`/`assert`, non-scalar types,
+and overridden modifiers, including virtual ones with several same-name
+definitions in the bases). Read-only
 `InlineAssembly` blocks in `pure`/`view` functions on `evmVersion := "istanbul"`
 reuse the shared Yul lowering over an explicit allowlist of read-only
 Istanbul-or-earlier builtins and Yul AST node types (excluding `mstore8`,
@@ -3569,3 +3570,32 @@ equivalence. Those account inputs, complete gas/memory integration and the
 remaining source-admission obligations still have to be implemented.
 
 `Compiler.SolidityImport.AdversarialEntryPointInvariants` lifts explicit per-entry-point invariants to finite sequences with a separately selected permitted Denote oracle at each call. Permission and context preservation are hypotheses, not trusted axioms or claims that arbitrary external behavior preserves an invariant. The execution relation is the real `Transactions.executeBody`; unobserved instrumentation failures cannot form steps. This is a frame-level rule, with ABI/dispatch/value-transfer obligations left explicit.
+
+
+### Solidity 0.7.6 closed `INVALID` (`0xfe`) halt transport (`Compiler.ECM.SolidityInvalid`)
+
+`solidity_import` admits Solidity 0.7.6 `assert(cond)` by lowering a failing
+condition to a new closed byte transport, `Compiler.ECM.SolidityInvalid.module`
+(`ByteTransport.invalid`, emitting Yul `invalid()` / EVM `0xfe`), while Solidity
+0.8.x `assert(cond)` keeps emitting `Panic(0x01)`. Its Denote arm is pinned by
+`execStmt_ecm_invalid_arm` and admitted by `closedTransportCovered`.
+
+Trust boundary changes:
+- `Denote` represents an explicit `INVALID` halt with `StmtOutcome.invalid`
+  (`DenoteResult.invalid = true`, `FrameResult.invalid = true`), strictly
+  distinct from both `StmtOutcome.revertWithData []` (empty `REVERT`, `0xfd`)
+  and payload-free `StmtOutcome.revert` (unsupported evaluation). The enclosing
+  frame rolls back to the pre-call world with empty return bytes (`finishFrame_invalid`).
+  Self-`delegatecall` child frames (`selfDelegateChildOutcome`) fail closed on
+  `.invalid` rather than conflating child `INVALID` with `REVERT`.
+- `SolidityInvalid.module` models the gas-free halt kind (`0xfe` vs `0xfd`) and
+  frame rollback, not gas consumption. It keeps `proofStatus := .assumed` and
+  `axioms := []`; `DenoteAgreement` excludes every closed byte transport.
+- Three-route A/B/C differential evidence (`check_legacy_invalid`, opt-in
+  `allow_invalid=True` on `Anvil.observe` requiring exact `invalid opcode: INVALID`,
+  `structLogs[-1].op == 'INVALID'`, `depth == 1`, and `gasUsed == tx.gas`, while
+  default `Anvil.observe` continues rejecting unexpected exceptional halts) and
+  mutation coverage (`import-legacy-assert-as-revert`,
+  `ecm-solidity-invalid-as-revert`, `import-legacy-builtin-guard`) confirm that
+  substituting empty `REVERT` for `INVALID` in either lowering or Yul codegen is
+  detected; this is sampled differential evidence, not a compiler simulation proof.
