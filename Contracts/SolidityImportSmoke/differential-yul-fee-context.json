@@ -1,0 +1,22 @@
+{
+  "project": ".",
+  "entry": "YulFeeContext.sol",
+  "contract": "FeeContext",
+  "function": "readFees",
+  "param_types": [],
+  "variables": {
+    "baseFee": 64,
+    "gasPrice": 64
+  },
+  "arguments": {},
+  "basefee": "baseFee",
+  "gasprice": "gasPrice",
+  "cases": [
+    {"name": "zero-zero", "baseFee": 0, "gasPrice": 0},
+    {"name": "distinct-low-high", "baseFee": 13, "gasPrice": 17},
+    {"name": "distinct-high-low", "baseFee": 17, "gasPrice": 13},
+    {"name": "basefee-max-u64", "baseFee": 18446744073709551615, "gasPrice": 1},
+    {"name": "gasprice-max-u64", "baseFee": 0, "gasPrice": 18446744073709551615},
+    {"name": "both-max-u64", "baseFee": 18446744073709551615, "gasPrice": 18446744073709551615}
+  ]
+}

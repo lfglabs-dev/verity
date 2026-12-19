@@ -98,6 +98,8 @@ def materialize(config, metadata, abi, layout, values, name):
         storage.setdefault(slot, MODULUS - slot - 1)
     observed = sorted(storage)
     return {"id": name, "args": list(map(str, model_args)), "timestamp": str(values.get(config.get("timestamp", ""), 0)),
+            "basefee": str(values.get(config.get("basefee", ""), 0)),
+            "gasprice": str(values.get(config.get("gasprice", ""), 0)),
             "storage": [[str(k), str(v)] for k, v in sorted(storage.items())], "observe": list(map(str, observed)),
             "storageCount": len(storage), "observeCount": len(observed),
             "sourceCalldata": "0x" + source_data.hex(), "compiledCalldata": "0x" + compiled_data.hex()}
@@ -106,8 +108,9 @@ def materialize(config, metadata, abi, layout, values, name):
 def generate(config, count, seed, corpus):
     rng = random.Random(seed)
     domains = config["variables"]
-    seeds = [{key: int(row.get(key, config.get("defaults", {}).get(key, 0))) for key in domains} for row in corpus] or [{key: 0 for key in domains}]
-    result = [(row.get("name", f"corpus-{i}"), values) for i, (row, values) in enumerate(zip(corpus, seeds))]
+    rows = corpus or config.get("cases", [])
+    seeds = [{key: int(row.get(key, config.get("defaults", {}).get(key, 0))) for key in domains} for row in rows] or [{key: 0 for key in domains}]
+    result = [(row.get("name", f"corpus-{i}"), values) for i, (row, values) in enumerate(zip(rows, seeds))]
     for i in range(count):
         values = dict(seeds[i % len(seeds)]) if i % 3 else {}
         for key, bits in domains.items():
