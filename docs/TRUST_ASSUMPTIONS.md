@@ -3340,6 +3340,15 @@ Trust boundary changes and caveats:
   construction contexts, plus located rejections and mutation tests in
   `check_self_code_length_{rejections,mutations}.py`), not a proof.
 
+### Imported inline-assembly non-bumping scratch `calldatacopy` + `keccak256`
+
+`solidity_import` extends `YulScratchBase` (`let p := mload(0x40)`, clean `0x40`, non-bumping) to admit `calldatacopy(p [+ off], d.offset, d.length)` + `keccak256(p [+ off], d.length)` for validated `bytes`/`string calldata` parameters `d` (`!inMemory`, `!signedTail`, `offsetBinding != ""`) and compile-time constant `off <= 4096`. Lowering emits existing `Stmt.calldatacopy` and `Expr.keccak256` with `encodingMemory := true` and adds no axiom, `sorry`, `native_decide`, or ECM.
+
+Trust boundary changes:
+- Only exact `(off, d.lengthBinding)` pairs copied unconditionally on the reaching path are recorded in `YulScratchBase.copiedSlices` (`writtenBytes` bits are not set, since `d.length` may be `0`, so fixed-size `keccak256`/`revert` never relies on a dynamic copy, and dynamic `revert(p, d.length)` remains rejected). Slices recorded inside `if`/`for`/`switch`/`{ ... }` are discarded on exit. `AbiLowering.bytesCalldataHead` (`offset, length < 2^64`, `data = 4 + offset + 32`, `data + length <= calldatasize()`) and `off <= 4096` prevent selector `0..3` reads and 256-bit wrap.
+- Subsequent `mstore`/`mstore8`/`calldatacopy` overwrites preserve byte-definedness of previously copied slices; `0x40` stays clean, leaving live allocations intact. Mismatched parameters/offsets, uncopied/arithmetic/constant lengths, arbitrary/`calldatasize()` sources, `off > 4096`, dirty `0x40`, raw `mload(0x40)` escapes, `mload(p)`, calldata slices/views, and bumping arenas remain rejected.
+- Evidence is differential across `solc` 0.8.34 and 0.8.35 via-IR and legacy (`check_yul_scratch_calldatacopy.py`, A/B/C aligned + A/C raw), located rejections (`check_yul_scratch_calldatacopy_rejections.py`), and mutations (`import-yul-scratch-calldatacopy-*`), not a source-equivalence proof.
+
 ### ABI memory proof integration
 
 The ABI reserve, clearing and byte-insertion proofs use the canonical physical

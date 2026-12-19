@@ -1658,6 +1658,16 @@ MUTANTS.update({
         '          body.toList.any stmtContainsClosedSelfDelegateCall then\n'
         '        (failAt fn "payable self-delegatecall is outside this slice").run\' env\n',
         ''),
+    'import-yul-scratch-calldatacopy-drop': ('out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.localVar cb.lengthBinding))',
+                                             'out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.literal 0))'),
+    'import-yul-scratch-calldatacopy-offset': ('                let addrExpr :=\n                  if off == 0 then Expr.localVar sb.binding\n                  else .add (.localVar sb.binding) (.literal off)',
+                                               '                let addrExpr := Expr.localVar sb.binding'),
+    'import-yul-scratch-calldatacopy-param-guard': ('unless yulScratchCalldataLengthBinding? envNow args[2]! == some cb.lengthBinding do',
+                                                    'unless (yulScratchCalldataLengthBinding? envNow args[2]!).isSome do'),
+    'import-yul-scratch-calldatacopy-slice-guard': ('unless sb.copiedSlices.contains (off, lenB) do',
+                                                    'unless off ≤ yulScratchBaseMaxBytes do'),
+    'import-yul-scratch-calldatacopy-bound-guard': ('                unless off ≤ yulScratchBaseMaxBytes do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"',
+                                                    '                unless true do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"'),
 })
 MUTANTS.update({
     # A non-payable fallback reached by a raw payload keeps solc's value guard: the mutant hands
@@ -1703,6 +1713,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
+    'import-yul-scratch-calldatacopy-': ('check_yul_scratch_calldatacopy', 80, 3401),
 }
 
 
@@ -3737,6 +3748,16 @@ contract C {
  }
 }
 ''')
+    elif name.startswith('import-yul-scratch-calldatacopy-'):
+        signature = 'checked(bytes,bytes)'
+        diagnostic, body = {
+            'import-yul-scratch-calldatacopy-param-guard': ("Yul scratch calldatacopy length must match the copied calldata parameter's .length", 'calldatacopy(p, a.offset, b.length) h := keccak256(p, a.length)'),
+            'import-yul-scratch-calldatacopy-slice-guard': ('Yul scratch keccak256 dynamic slice at offset 0 was not copied from matching calldata above mload(0x40)', 'h := keccak256(p, a.length)'),
+            'import-yul-scratch-calldatacopy-bound-guard': ('Yul scratch calldatacopy offset 4097 exceeds static bound 4096', 'calldatacopy(add(p, 4097), a.offset, a.length) h := keccak256(add(p, 4097), a.length)'),
+        }[name]
+        (target / 'Fixture.sol').write_text(
+            'pragma solidity 0.8.34;\ncontract C { function checked(bytes calldata a, bytes calldata b) '
+            f'external pure returns (bytes32 h) {{ assembly {{ let p := mload(64) {body} }} }} }}\n')
     else:
         argument = name.endswith('argument-guard')
         expression = 'bump().add(bump())' if argument else 'bump() | bump()'
@@ -3923,7 +3944,10 @@ def mutation_campaign(output, selected=None):
                                   'import-payable-root-self-delegatecall-guard',
                                   'import-legacy-asm-yul-fn-guard',
                                   'import-legacy-asm-const-ref-guard',
-                                  'import-legacy-asm-opt-keccak-guard'}
+                                  'import-legacy-asm-opt-keccak-guard',
+                                  'import-yul-scratch-calldatacopy-param-guard',
+                                  'import-yul-scratch-calldatacopy-slice-guard',
+                                  'import-yul-scratch-calldatacopy-bound-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

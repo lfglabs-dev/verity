@@ -2216,6 +2216,26 @@ private def yulNarrowedByteBufferLoad? (fname : String) (kNode innerNode : Json)
   return (← yulDynamicByteBufferLoad? innerNode addrNode readEnd lowerYulFn).map
     fun v => { v with expr := wrap v.expr }
 
+/-- Resolve a validated `bytes`/`string calldata` parameter's `.offset` reference in Yul
+(bound by `bindYulExternalConstants` with `offsetBinding != ""`, so `offset < 2^64`,
+`data = 4 + offset + 32`, and `data + length ≤ calldatasize()`). -/
+private def yulScratchCalldataParam? (env : Env) (node : Json) : Option CalldataBytesParam := do
+  guard (optStr node "nodeType" == some "YulIdentifier")
+  let src ← optStr node "src"
+  guard (src != "")
+  let .localVar dataB ← env.yulNames.find? (yulCalldataOffsetKey src) | none
+  (env.calldataBytes.toList.find? fun (_, cb) =>
+    !cb.inMemory && !cb.signedTail && cb.offsetBinding != "" &&
+      cb.dataBinding == dataB && cb.lengthBinding != "").map Prod.snd
+
+/-- Resolve a validated `bytes`/`string calldata` parameter's `.length` binding in Yul. -/
+private def yulScratchCalldataLengthBinding? (env : Env) (node : Json) : Option String := do
+  guard (optStr node "nodeType" == some "YulIdentifier")
+  let src ← optStr node "src"
+  guard (src != "")
+  let .localVar lenB ← env.yulNames.find? (yulCalldataLengthKey src) | none
+  return lenB
+
 /-- Hook that inlines a call to a user-defined Yul function: the call node, the number of results
 the call site consumes (`0` in statement position, `1` as an expression), and the inlined statements
 with the expression holding the result. `none` means the name is not a user-defined Yul function, so
@@ -2512,12 +2532,22 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           | .offset off =>
               if envNow.arenaState.yulFreePointerDirty then
                 failAt j "Yul scratch keccak256 cannot use a dirtied free-memory pointer"
-              let some size := yulScratchConstNat? envNow.yulNames sb.yulName args[1]!
-                | failAt args[1]! "Yul scratch keccak256 length must be a compile-time constant"
-              unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
-                failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
-              unless (List.range size).all (fun i => sb.writtenBytes.testBit (off + i)) do
-                failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+              let sizeExpr ←
+                match yulScratchConstNat? envNow.yulNames sb.yulName args[1]! with
+                | some size =>
+                    unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+                      failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+                    unless (List.range size).all (fun i => sb.writtenBytes.testBit (off + i)) do
+                      failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+                    pure (Expr.literal size)
+                | none =>
+                    match yulScratchCalldataLengthBinding? envNow args[1]! with
+                    | some lenB =>
+                        unless sb.copiedSlices.contains (off, lenB) do
+                          failAt j s!"Yul scratch keccak256 dynamic slice at offset {off} was not copied from matching calldata above mload(0x40)"
+                        pure (Expr.localVar lenB)
+                    | none =>
+                        failAt args[1]! "Yul scratch keccak256 length must be a compile-time constant"
               modify fun e =>
                 match e.arenaState.yulScratchBase with
                 | some cur =>
@@ -2525,7 +2555,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
                              arenaState := { e.arenaState with yulScratchBase := some { cur with sawKeccak := true } } }
                 | none => e
               let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
-              return { pre := #[], expr := .keccak256 addrExpr (.literal size) }
+              return { pre := #[], expr := .keccak256 addrExpr sizeExpr }
           | .notBase => pure ()
       if (fname == "byte" || fname == "shr") && args.size == 2 then
         if let some v ← yulNarrowedByteBufferLoad? fname args[0]! args[1]! (lowerYul · lowerUser?) then
@@ -5142,6 +5172,36 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                   "wrote on every path")
         else if fname == "calldatacopy" then
           unless args.size == 3 do failAt expr "calldatacopy requires three arguments"
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                if envNow.arenaState.yulFreePointerDirty then
+                  failAt expr "Yul scratch calldatacopy cannot use a dirtied free-memory pointer"
+                unless off ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"
+                let some cb := yulScratchCalldataParam? envNow args[1]!
+                  | failAt args[1]! "Yul scratch calldatacopy source must be a validated bytes or string calldata parameter's .offset"
+                unless yulScratchCalldataLengthBinding? envNow args[2]! == some cb.lengthBinding do
+                  failAt args[2]! "Yul scratch calldatacopy length must match the copied calldata parameter's .length"
+                let addrExpr :=
+                  if off == 0 then Expr.localVar sb.binding
+                  else .add (.localVar sb.binding) (.literal off)
+                let slice := (off, cb.lengthBinding)
+                modify fun e =>
+                  match e.arenaState.yulScratchBase with
+                  | some cur =>
+                      let nextSlices :=
+                        if cur.copiedSlices.contains slice then cur.copiedSlices
+                        else cur.copiedSlices.push slice
+                      { e with encodingMemory := true,
+                               arenaState := { e.arenaState with
+                                 yulScratchBase := some { cur with copiedSlices := nextSlices } } }
+                  | none => e
+                out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.localVar cb.lengthBinding))
+                continue
+            | .notBase => pure ()
           let dstVal ← lowerYul args[0]!
           let srcVal ← lowerYul args[1]!
           let lenVal ← lowerYul args[2]!
