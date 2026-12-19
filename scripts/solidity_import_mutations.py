@@ -719,7 +719,11 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-struct-array-bytes-arg-copy-guard',
                  'import-struct-array-bytes-arg-memory-write-guard',
                  'import-struct-array-bytes-arg-string-guard',
-                 'import-payable-root-self-delegatecall-guard')
+                 'import-payable-root-self-delegatecall-guard',
+                 'import-legacy-struct-scalar-member-guard',
+                 'import-legacy-struct-mapping-key-guard',
+                 'import-legacy-struct-public-member-guard',
+                 'import-legacy-struct-write-target-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of

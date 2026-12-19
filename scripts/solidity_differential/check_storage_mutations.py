@@ -845,6 +845,10 @@ MUTANTS.update({
     'import-yul-result-scope': ('{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames.insert name expr,', '{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames,'),
     'import-yul-result-id-guard': ('unless (← get).helperReturnId == some targetId do', 'unless true do'),
     'import-solc-viair-guard': ('if profile.viaIR && !release.supportsViaIR then', 'if false then'),
+    'import-legacy-struct-scalar-member-guard': ('guard (isLegacyScalarMember member)', 'guard true'),
+    'import-legacy-struct-mapping-key-guard': ('guard (isLegacyMappingKeyNode keyType)', 'guard true'),
+    'import-legacy-struct-public-member-guard': ('guard (!members.isEmpty && members.all isLegacyScalarMember)', 'guard (!members.isEmpty)'),
+    'import-legacy-struct-write-target-guard': ('if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env', 'legacyScalarStorageMemberIndexes? node env'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -2484,6 +2488,18 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
 ''')
+    elif name in ('import-legacy-struct-scalar-member-guard', 'import-legacy-struct-mapping-key-guard', 'import-legacy-struct-public-member-guard', 'import-legacy-struct-write-target-guard'):
+        diagnostic = 'Solidity 0.7.6 scalar slice does not support type struct C.S'
+        using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "none" }'
+        body = ('struct S { I peer; } S private s; function checked() external view returns (I) { return s.peer; }'
+                if name.endswith('scalar-member-guard') else
+                'struct S { uint8 a; } mapping(I => S) private m; function checked(I k) external view returns (uint8) { return m[k].a; }'
+                if name.endswith('mapping-key-guard') else
+                'struct S { uint8 a; } S private s; function checked(uint8 x) external { s.a = x; }'
+                if name.endswith('write-target-guard') else 'struct S { uint8 a; I peer; } S public checked;')
+        signature = ('checked(I)' if name.endswith('mapping-key-guard') else
+                     'checked(uint8)' if name.endswith('write-target-guard') else 'checked()')
+        (target / 'Fixture.sol').write_text(f'pragma solidity 0.7.6;\ninterface I {{ function f() external view returns (uint256); }}\ncontract C {{ {body} }}\n')
     elif name == 'import-solc-uncollected-source-guard':
         diagnostic = 'solc loaded uncollected source Uncollected.sol'
         using_clause = '{ solc := "0.8.10+commit.fc410830", evmVersion := "london", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }'
@@ -3661,6 +3677,7 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
+                                  else 'Compiler/SolidityImport/Legacy.lean' if name.startswith('import-legacy-struct-')
                                   else 'Compiler/SolidityImport/Import.lean')
 
 def preflight_mutation_anchors(directory, selected=None):
@@ -3692,6 +3709,10 @@ def mutation_campaign(output, selected=None):
                                   'import-helper-effect-classifier',
                                   'import-yul-result-id-guard',
                                   'import-solc-viair-guard',
+                                  'import-legacy-struct-scalar-member-guard',
+                                  'import-legacy-struct-mapping-key-guard',
+                                  'import-legacy-struct-public-member-guard',
+                                  'import-legacy-struct-write-target-guard',
                                   'import-solc-uncollected-source-guard',
                                   'import-inheritance-duplicate-storage-guard',
                                   'import-modifier-unchecked-sibling-guard',
