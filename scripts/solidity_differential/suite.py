@@ -980,6 +980,12 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   transactions, seed, 200))
     checks.extend(pipeline_checks(output, 'payable-root', 'check_payable_root',
                                   transactions, seed, 400, floor=260))
+    checks.extend(pipeline_checks(output, 'yul-scratch-calldatacopy',
+                                  'check_yul_scratch_calldatacopy', transactions, seed, 120,
+                                  floor=80))
+    checks.append(('yul-scratch-calldatacopy-rejections', ['-m',
+        'solidity_differential.check_yul_scratch_calldatacopy_rejections',
+        '--output', str(output / 'yul-scratch-calldatacopy-rejections')]))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))
