@@ -267,7 +267,8 @@ own exact settings; this profile does not assert deployed-bytecode identity.
 The initial slice admits unsigned scalar arithmetic (including narrow-width
 wrapping), boolean/address/bytes32 values, unsigned/address conversions
 (including the contract-to-address conversion `address(this)`; non-`this` contract
-conversions and `.balance` reads remain rejected), scalar
+conversions and `.balance` reads remain rejected), flat scalar `memory` structs
+inside `pure`/`view`/`nonpayable` functions and internal helpers, scalar
 state and mapping reads, read-only scalar member reads of storage structs
 (`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
 one- or two-key mappings to them), conditionals, local assignments, the admitted internal helper
@@ -317,9 +318,22 @@ For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `addre
 `address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
 (unread non-scalar sibling members remain inaccessible, so their slot offsets
 stay preserved without exposing their values); struct writes, `storage` pointers
-(locals or parameters), `memory`/`calldata` structs, whole-struct copies or
-`delete`, nested structs, struct arrays, struct-internal mappings/arrays, and
-mappings of three or more keys remain rejected.
+(locals or parameters), `calldata` structs, storage-to-memory copies, whole-struct
+copies or `delete`, nested structs, struct arrays, struct-internal mappings/arrays,
+and mappings of three or more keys remain rejected.
+For flat `memory` structs (`uint8`–`uint256`, `bool`, `address`, `address payable`,
+and `bytes32` fields resolved by `StructDefinition` AST id, including file, base,
+and library declarations), the 0.7.6 gate admits positional and named construction
+(evaluated in declaration order, matching solc 0.7.6 legacy codegen), zero-default
+locals, captured locals, field reads and updates (including wrapping compound/inc-dec
+updates), by-reference internal helper parameters, non-aliased internal helper
+returns, and whole-struct `keccak256(s, 32 * n)` hashing inside read-only 0.7.6
+inline assembly (with raw `mload`/`mstore`/pointer reads on `s` staying rejected). Public/external struct ABI parameters and returns, struct event
+parameters, `storage`/`calldata` structs, storage-to-memory copies,
+nested/dynamic/array/interface/enum/signed/narrow-fixed-bytes fields, struct arrays,
+`delete` on structs or their fields, whole-struct rebinding, local aliasing,
+returning an aliased struct parameter, and builtin struct-returning calls
+(`abi.decode`) remain rejected fail-closed.
 Read-only inline assembly (`InlineAssembly` in `pure`/`view` functions with
 `evmVersion == "istanbul"`) is admitted whenever the shared Yul lowering
 accepts it, covering straight-line and control-flow Yul over read-only
