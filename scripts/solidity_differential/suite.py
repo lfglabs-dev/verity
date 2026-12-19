@@ -902,6 +902,14 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         checks.append((f'yul-guarded-staticcall-scratch{suffix}', ['-m', 'solidity_differential.check_yul_memory_call',
             '--variant', 'guarded-staticcall', *extra, '--transactions', str(max(96, transactions)),
             '--seed', str(seed), '--output', str(output / f'yul-guarded-staticcall-scratch{suffix}')]))
+    for check, extra in (('yul-scratch-call-input', []),
+                         ('yul-scratch-call-input-legacy', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_yul_scratch_call_input',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            '--output', str(output / check)]))
+    checks.append(('yul-scratch-call-input-rejections', ['-m',
+        'solidity_differential.check_yul_scratch_call_input', '--rejections',
+        '--output', str(output / 'yul-scratch-call-input-rejections')]))
     checks.append(('self-delegate-call', ['-m', 'solidity_differential.check_self_delegate_call',
         '--transactions', str(max(48, min(transactions, 64))), '--seed', str(seed),
         '--output', str(output / 'self-delegate-call')]))
