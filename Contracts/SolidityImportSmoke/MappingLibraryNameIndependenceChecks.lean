@@ -56,19 +56,21 @@ private def observe (name : String) (tick spacing : Int) : Option (Bool × List 
 #guard observe "viaOtherName" (-300) 60 == some (true, [2 ^ 212])
 #guard observe "viaOtherName" 7 5 == some (true, [2 ^ 7])
 
--- A `TickBitmap.flipTick` written in inline assembly (the structure of Uniswap v4's) is lowered
--- through its body: a located rejection where it reads the free-memory pointer to build its
--- custom-error revert payload, which the ordinary Yul lowering admits only to restore the pointer
--- or place a bubbled revert.
-/--
-error: MappingLibraryAssemblyFlip.sol:13:28: YulFunctionCall: [solidity-import:unsupported] Yul reads of the free-memory pointer may only restore it or place a bubbled revert
-closure: MappingLibraryAssemblyFlip.flip -> TickBitmap.flipTick
-mload(0x40)
--/
-#guard_msgs in
+-- A `TickBitmap.flipTick` written in inline assembly is lowered through its own body (now
+-- admitted by the bounded scratch-base `revert` lowering), reverting with the 68-byte custom
+-- error payload on misalignment rather than the removed shortcut's empty revert.
 solidity_import assemblyFlip from "Contracts/SolidityImportSmoke" entry "MappingLibraryAssemblyFlip.sol"
   using mappingLibraryName
   contract MappingLibraryAssemblyFlip
   function flip(int24, int24)
+
+#guard assemblyFlip.report.functions.all (·.denoteCovered)
+#guard match assemblyFlip.model.functions.find? (·.name == "flip") with
+  | some fn =>
+      let r := denoteFunction SolidityImport.Differential.oracle assemblyFlip.model fn
+        {sender := 0, functionSelector := 0, args := [7, 5]} Verity.defaultState
+      !r.success && r.revertData == some ([0xd4, 0xd8, 0xf3, 0xe6] ++
+        List.replicate 31 0 ++ [7] ++ List.replicate 31 0 ++ [5])
+  | none => false
 
 end SolidityImportSmoke.MappingLibraryNameIndependenceChecks
