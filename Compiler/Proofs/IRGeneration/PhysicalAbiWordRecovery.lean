@@ -1,6 +1,6 @@
 import Compiler.Proofs.IRGeneration.PhysicalAbiBytes
 import Verity.Core.Model.ByteMemoryInverse
-import Mathlib.Data.List.OfFn
+import Compiler.Imports.ListOfFn
 
 /-! Byte-by-byte recovery of the compiler's padded ABI chunks, through the
 physical word carrier rather than the historical offset-to-word map. -/

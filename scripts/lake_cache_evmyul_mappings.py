@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package and fetch Lake R2 cache mappings across Verity and all dependencies.
+"""Package and fetch Lake v4.37.1 R2 cache mappings across Verity and all dependencies.
 
 Lake's `lake build -o <file>` records input-to-output mappings only for the root
 package (`verity`), and `lake cache get` skips git-URL dependencies with empty
@@ -34,8 +34,10 @@ This script supports both directions:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -157,18 +159,20 @@ def parse_cache_map_jsonl(jsonl_text: str) -> list[tuple[str, object]]:
     lines = [ln.strip() for ln in jsonl_text.splitlines() if ln.strip()]
     if not lines:
         return []
+    if json.loads(lines[0]) != CACHE_MAP_SCHEMA_VERSION:
+        raise ValueError("unexpected Lake cache map schema")
     entries: list[tuple[str, object]] = []
     for line in lines[1:]:
         arr = json.loads(line)
-        if not isinstance(arr, list) or len(arr) < 2:
-            continue
+        if not isinstance(arr, list) or len(arr) != 2:
+            raise ValueError("malformed Lake cache map entry")
         raw_hash, data = arr[0], arr[1]
-        if isinstance(raw_hash, int):
+        if type(raw_hash) is int and 0 <= raw_hash < 2**64:
             input_hash = f"{raw_hash:016x}"
-        elif isinstance(raw_hash, str):
+        elif isinstance(raw_hash, str) and re.fullmatch(r"[a-f0-9]{16}", raw_hash):
             input_hash = raw_hash
         else:
-            continue
+            raise ValueError("invalid Lake cache input hash")
         entries.append((input_hash, data))
     return entries
 
@@ -237,6 +241,24 @@ def read_toolchain_tag(toolchain_path: Path) -> str:
     return raw.split(":", 1)[-1].strip()
 
 
+def cache_namespace(repo_root: Path) -> str:
+    """Share mappings only across equivalent pinned build environments."""
+    tag = read_toolchain_tag(repo_root / "lean-toolchain")
+    version = subprocess.check_output(["lean", "--version"], cwd=repo_root, text=True).strip()
+    match = re.fullmatch(r"Lean \(version ([^,]+), ([^,]+), commit ([a-f0-9]{40}), [^)]+\)", version)
+    if not match or "v" + match[1] != tag:
+        raise ValueError(f"expected Lean {tag}, found {version}")
+    inputs = {
+        file: hashlib.sha256((repo_root / file).read_bytes()).hexdigest()
+        for file in ("lakefile.lean", "lake-manifest.json")
+    }
+    inputs["lean"] = version  # Includes compiler commit, target triple and build mode.
+    for key in ("LEAN_CC", "LEAN_CFLAGS", "LEAN_LDFLAGS", "LEANC_OPTS"):
+        inputs[key] = os.environ.get(key, "")
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    return f"{tag}-{digest}"
+
+
 def resolve_lake_cache_dir(repo_root: Path, env: dict[str, str]) -> Path:
     explicit = env.get("LAKE_CACHE_DIR", "").strip()
     if explicit:
@@ -261,7 +283,10 @@ def http_get_bytes(url: str, timeout: int = 30) -> bytes | None:
             if resp.status == 200:
                 return resp.read()
             return None
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+    except urllib.error.HTTPError as error:
+        error.close()
+        return None
+    except (urllib.error.URLError, TimeoutError):
         return None
 
 
@@ -501,6 +526,7 @@ def fetch_workspace_cache(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--namespace", action="store_true", help="Print the current R2 cache namespace")
     parser.add_argument("--fetch", action="store_true", help="Fetch verity + dependency caches from R2")
     parser.add_argument(
         "--mappings-only",
@@ -541,6 +567,10 @@ def main(argv: list[str] | None = None) -> int:
         help="With --output-dir, skip dependencies whose pinned revision map R2 already serves",
     )
     args = parser.parse_args(argv)
+
+    if args.namespace:
+        print(cache_namespace(args.repo_root.resolve()))
+        return 0
 
     if args.fetch:
         try:

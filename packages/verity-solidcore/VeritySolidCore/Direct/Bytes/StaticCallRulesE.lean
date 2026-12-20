@@ -70,7 +70,7 @@ theorem stmtEvalsA_tryExternalCall_decodeFail {ans : Answerer} {table : Function
   change runAns ans (EvmCompiler.Simulation.Interaction.request
     (scCallQuery ctx rt₃ kind target cd) _ >>= _) = _
   rw [runAns_bind]; simp only [runAns]
-  simp only [decodeCallResponse_success, decodeCallResponse_output, hsucc, if_true, hdec]
+  simp only [decodeCallResponse, hsucc, if_true, hdec]
   rfl
 
 /-! ## Static word ABI encoding & decoding helpers -/

@@ -4,11 +4,7 @@
 -/
 
 import Verity.Core
-import Mathlib.Algebra.Order.Group.Abs
-import Mathlib.Algebra.Order.Group.Unbundled.Int
-import Mathlib.Tactic.Linarith
-import Mathlib.Tactic.Ring
-import Mathlib.Tactic.SplitIfs
+import Verity.Proofs.Stdlib.Int256Imports
 
 namespace Verity.Proofs.Stdlib.Int256
 

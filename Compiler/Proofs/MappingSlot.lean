@@ -1,5 +1,5 @@
 import EvmYul
-import Mathlib.Data.List.Nodup
+import Compiler.Imports.ListNodup
 import Compiler.Constants
 import Compiler.Proofs.KeccakBound
 import Compiler.Proofs.IRGeneration.IRStorageWord

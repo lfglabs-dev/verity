@@ -37,25 +37,13 @@ from pathlib import Path
 from property_utils import ROOT
 
 LAKE_MANIFEST = ROOT / "lake-manifest.json"
-ROOT_TOOLCHAIN = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
-
-
 EVMYUL_FREE_PACKAGES = frozenset({"verity-core"})
-
-
-def _package_uses_root_toolchain(manifest_path: Path) -> bool:
-    """Return False for standalone subpackages pinned to a different Lean toolchain."""
-    pkg_toolchain = manifest_path.parent / "lean-toolchain"
-    if not pkg_toolchain.exists():
-        return True
-    return pkg_toolchain.read_text(encoding="utf-8").strip() == ROOT_TOOLCHAIN
-
+SOLIDCORE_MANIFEST = ROOT / "packages/verity-solidcore/lake-manifest.json"
 
 PACKAGE_MANIFESTS = [
     manifest
     for manifest in sorted((ROOT / "packages").glob("*/lake-manifest.json"))
-    if _package_uses_root_toolchain(manifest)
-    and manifest.parent.name not in EVMYUL_FREE_PACKAGES
+    if manifest != SOLIDCORE_MANIFEST and manifest.parent.name not in EVMYUL_FREE_PACKAGES
 ]
 EVMYUL_FREE_MANIFESTS = [
     manifest
@@ -73,20 +61,42 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
+    "pinned_commit": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
+    # The standalone bridge needs the external-call snapshot API. A toolchain
+    # match does not imply that this fork is interchangeable with the root.
+    "solidcore": {
+        "manifest": "packages/verity-solidcore/lake-manifest.json",
+        "branch_point": "36c20dd054723f9003b1c956bb793828c0d5c912",
+        "pinned_commit": "7f67eca5ddf3b0e1385cc4c19f285ddb693e43f2",
+        "commits": [
+            {
+                "sha": "7f67eca5ddf3b0e1385cc4c19f285ddb693e43f2",
+                "title": "Add account code byte image and external-call return helper",
+                "file": "Conform/TestRunner.lean, EvmYul/{MachineStateOps,State/Account,StateOps}.lean",
+                "category": "builtin-addition",
+                "semantic_change": False,
+                "rationale": "OpenWorld needs accountCodeImage and codeBytes. Interaction needs finishExternalCall.",
+                "diff_summary": "4 files changed, 34 insertions(+), 1 deletion(-).",
+                "trust_impact": "Bridge only. Extends the account record and its derived equality. "
+                    "Existing EVM instruction semantics do not call the helpers. "
+                    "This does not certify external-call correspondence.",
+            },
+        ],
+    },
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 33,
+    "fork_ahead_by": 34,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 33 audited commits beyond the recorded upstream base, "
-        "covering Lean 4.22/4.24/4.31/4.36 compatibility, total D_J (#4), EVM "
+        "The fork has 34 audited commits beyond the recorded upstream base, "
+        "covering Lean 4.22/4.24/4.31/4.36/4.37.1 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
         "total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs, and Yul primCall "
         "EIP-214/frame fixes), two CI changes, a module-initialisation fix "
         "(no precompile fixture runs Python at start-up), a build fix (the "
         "FFI library looks for its EthereumTests submodule in its own package), "
-        "and three "
+        "Lean 4.37.1 / Mathlib v4.37.1 module-boundary imports, "
+        "and three further "
         "EVM-conformance fixes: "
         "the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), "
         "a Yul REVERT carries the bytes it returns (EIP-140), and a reverted "
@@ -393,11 +403,15 @@ FORK_AUDIT = {
             "sha": "b615ceca315c63059461f7a7a3085be33d829928",
             "title": "feat(evmyullean-2.0): consolidate Waves E1-E4, F4b/F4c/Osaka proofs, and Yul primCall fixes",
             "file": "EvmYul/UInt256.lean, EvmYul/EVM/Gas.lean, EvmYul/EVM/JumpdestTotal.lean, EvmYul/EVM/PragueOsakaSpecs.lean, EvmYul/EVM/Proof/{Interpreter,Observation}.lean, EvmYul/Specs/*, EvmYul/MetaSpecs/*, EvmYul/Yul/{GasInterpreter,MessageCallCombinator,Interpreter}.lean",
-            "category": "lemma-addition",
-            "semantic_change": False,
+            "category": "semantic-change",
+            "semantic_change": True,
+            "conformance_fix": {
+                "eip": "EIP-214",
+                "tests": ["yulSemanticsTests test₃", "yulSemanticsTests test₁₀"],
+            },
             "rationale": "Consolidate EVMYulLean 2.0 Waves E1-E4 (BitVec 256, total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs), F4b/F4c/Osaka proof layers, and Yul primCall EIP-214/frame restoration fixes.",
             "diff_summary": "31 files changed, 4500 insertions(+), 342 deletions(-).",
-            "trust_impact": "Zero sorryAx, zero native_decide, 460/460 tight specs verified by turbo-lean audit-spec.",
+            "trust_impact": "A static child violation fails the child and restores the caller frame. The cited tests cover that behavior, not all gas or fork changes in this commit.",
         },
         {
             "sha": "a132798069be50e8b03f88d6a96f2618c128ae7f",
@@ -514,6 +528,16 @@ FORK_AUDIT = {
             "diff_summary": "12 files changed, 38 insertions(+), 30 deletions(-).",
             "trust_impact": "None: no EVM/Yul execution semantics change; the reviewed equivalences (step, precompile dispatch) are definitional or pointwise.",
         },
+        {
+            "sha": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
+            "title": "chore: migrate Verity-pinned EVMYulLean base to Lean 4.37.1 and Mathlib v4.37.1",
+            "file": "lean-toolchain, lakefile.lean, lake-manifest.json, EvmYul/Imports/*.lean, EvmYul/**/*.lean, Conform/Wheels.lean",
+            "category": "toolchain",
+            "semantic_change": False,
+            "rationale": "Update Lean toolchain and Mathlib to v4.37.1 (58f6e1ab) and re-export narrowly grouped Mathlib modules under EvmYul/Imports/ for Lean 4.37 module-system compatibility on top of bd2b3b3f (#19), with zero EVM/Yul semantic changes.",
+            "diff_summary": "28 files changed, 74 insertions(+), 44 deletions(-).",
+            "trust_impact": "None: toolchain and import-boundary refactoring only; no EVM/Yul semantics or interpreter logic changes.",
+        },
     ],
     "audit_methodology": [
         "1. Clone lfglabs-dev/EVMYulLean at pinned commit into a local worktree.",
@@ -537,7 +561,7 @@ FORK_AUDIT = {
     "trust_boundary": (
         "Verity's effective trust boundary for Yul/EVM semantics is "
         "(upstream NethermindEth/EVMYulLean at commit "
-        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 33 fork commits "
+        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 34 fork commits "
         "enumerated above. The semantic ones are EVM-conformance fixes (each "
         "cites its EIP and tests); the others do not touch EVM/Yul execution "
         "semantics, so upstream Ethereum conformance test coverage applies "
@@ -588,7 +612,14 @@ def _validate_audit() -> None:
             "fork_behind_by must be 0 to guarantee upstream conformance "
             "coverage applies transitively"
         )
-    for commit in FORK_AUDIT["commits"]:
+    bridge = FORK_AUDIT["solidcore"]
+    if bridge["branch_point"] not in {c["sha"] for c in FORK_AUDIT["commits"]}:
+        raise RuntimeError("SolidCore must branch from an audited fork commit")
+    if not bridge["commits"] or bridge["commits"][-1]["sha"] != bridge["pinned_commit"]:
+        raise RuntimeError("SolidCore pin must match its audited tip")
+    if bridge["manifest"] != SOLIDCORE_MANIFEST.relative_to(ROOT).as_posix():
+        raise RuntimeError("SolidCore fork scope must match its exact package manifest")
+    for commit in FORK_AUDIT["commits"] + bridge["commits"]:
         if commit.get("category") not in ALLOWED_CATEGORIES:
             raise RuntimeError(
                 f"commit {commit['sha'][:10]} has unsupported category "
@@ -620,21 +651,23 @@ def _validate_audit() -> None:
 def _cross_check_manifest_pin() -> None:
     """Verify every tracked Lake manifest pins the audited fork commit."""
     expected_url = FORK_AUDIT["fork_url"] + ".git"
-    for manifest_path in LAKE_MANIFESTS:
+    for manifest_path in [*LAKE_MANIFESTS, SOLIDCORE_MANIFEST]:
+        expected = (FORK_AUDIT["solidcore"] if manifest_path == SOLIDCORE_MANIFEST
+                    else FORK_AUDIT)["pinned_commit"]
         pkg = _read_evmyul_package(manifest_path)
         pinned = pkg.get("rev", "")
         input_rev = pkg.get("inputRev", "")
-        label = str(manifest_path.relative_to(ROOT))
-        if pinned != FORK_AUDIT["pinned_commit"]:
+        label = str(manifest_path.relative_to(ROOT)) if manifest_path.is_relative_to(ROOT) else str(manifest_path)
+        if pinned != expected:
             raise RuntimeError(
                 f"{label} pins evmyul at {pinned} but the fork "
-                f"audit records pinned_commit={FORK_AUDIT['pinned_commit']}. "
+                f"audit records pinned_commit={expected}. "
                 f"The audit must be regenerated whenever the pin moves."
             )
-        if input_rev != FORK_AUDIT["pinned_commit"]:
+        if input_rev != expected:
             raise RuntimeError(
                 f"{label} records evmyul inputRev={input_rev} but the fork "
-                f"audit records pinned_commit={FORK_AUDIT['pinned_commit']}."
+                f"audit records pinned_commit={expected}."
             )
         if pkg.get("url") != expected_url:
             raise RuntimeError(
@@ -649,7 +682,7 @@ def _cross_check_manifest_pin() -> None:
             if isinstance(p, dict)
         ]
         if "evmyul" in pkgs or "mathlib" in pkgs:
-            label = str(manifest_path.relative_to(ROOT))
+            label = str(manifest_path.relative_to(ROOT)) if manifest_path.is_relative_to(ROOT) else str(manifest_path)
             raise RuntimeError(
                 f"{label} is an evmyul/mathlib-free package but lists {pkgs}"
             )

@@ -2515,7 +2515,9 @@ private theorem evalIRExprWithInternals_eq_evalIRExpr_call_core
       match evalIRCall state func args with
       | some value => .values [value] state
       | none => .revert state := by
-  rw [evalIRCall, evalIRCallWithInternals, hargs]
+  rw [evalIRCall, evalIRCallWithInternals]
+  dsimp only
+  rw [hargs]
   cases evalIRExprs state args with
   | none => rfl
   | some argVals =>
@@ -4127,6 +4129,7 @@ theorem execIRFunctionWithInternals_eq_execIRFunction_of_stmtListCompatibility
   let stateWithParams :=
     fn.params.zip args |>.foldl (fun s (p, v) => s.setVar p.name v) initialState
   rw [execIRFunctionWithInternals, execIRFunction]
+  dsimp only
   rw [hstmtList hinternal (sizeOf fn.body + 1) stateWithParams fn.body hbody]
   cases execIRStmts (sizeOf fn.body + 1) stateWithParams fn.body <;> rfl
 
@@ -4538,6 +4541,7 @@ theorem execIRFunctionWithInternals_eq_execIRFunction_of_bodyCallsDisjoint
   let stateWithParams :=
     fn.params.zip args |>.foldl (fun s (p, v) => s.setVar p.name v) initialState
   rw [execIRFunctionWithInternals, execIRFunction]
+  dsimp only
   rw [execIRStmtsWithInternals_eq_execIRStmts_of_callsDisjoint
     contract (sizeOf fn.body + 1) stateWithParams fn.body hbody]
   cases execIRStmts (sizeOf fn.body + 1) stateWithParams fn.body <;> rfl

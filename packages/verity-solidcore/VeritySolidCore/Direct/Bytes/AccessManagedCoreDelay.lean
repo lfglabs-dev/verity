@@ -280,10 +280,11 @@ private theorem ozCanCall_delay_cond {ctx : Context} {rt : Runtime} {w1 : Nat} (
   have hmod_sh : w1 / 4294967296 %
       115792089237316195423570985008687907853269984665640564039457584007913129639936 =
       w1 / 4294967296 := Nat.mod_eq_of_lt hsh
+  norm_num at hsh
   simp [Expr.evalFuel, Runtime.lookupStorageBase?, hlw1, Runtime.derefMemoryValue,
     BinaryOp.apply, BinaryOp.applyWord, BinaryOp.preservesFixedBytesWidth, uintCleanup?,
     uintCast?, normWord, SolidCore.Solidity.Shared.norm, wordModulus_eq, wordEq, boolWord,
-    hshrW, hlt256, hmod_sh, Value.forceAbiLazy, Value.asStorageWord?,
+    hshrW, hlt256, hmod_sh, Nat.not_le.mpr hsh, Value.forceAbiLazy, Value.asStorageWord?,
     SolI.ofExcept, liftM, monadLift, MonadLift.monadLift, solidcore_simps]
 
 /-- Helper: stepping the `if (w1 >> 32 == 0)` delay assignment inside `canCallWithDelay`. -/
@@ -317,8 +318,9 @@ theorem ozCanCall_delay_branch {ans : Answerer} {table : FunctionTable} {ctx : C
     intro fuel hfuel; obtain ⟨k, rfl⟩ : ∃ k, fuel = k + 4 := ⟨fuel - 4, by simp [Expr.orderFuel] at hfuel; omega⟩
     have hmod_w1 : w1 % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = w1 :=
       Nat.mod_eq_of_lt hw1
+    norm_num at hw1
     simp [Expr.evalFuel, Runtime.lookupStorageBase?, hlw1, Runtime.derefMemoryValue, uintCleanup?,
-      uintCast?, SolidCore.Solidity.Shared.norm, wordModulus_eq, hlt256, hmod_w1, Value.forceAbiLazy,
+      uintCast?, SolidCore.Solidity.Shared.norm, wordModulus_eq, hlt256, hmod_w1, Nat.not_le.mpr hw1, Value.forceAbiLazy,
       Value.asStorageWord?, SolI.ofExcept, liftM, monadLift, MonadLift.monadLift, solidcore_simps,
       ozCanCallDelayWord, show w1 < 4294967296 by omega]
   · rw [if_neg hz] at hcond

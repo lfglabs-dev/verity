@@ -38,9 +38,10 @@ theorem packedReadWord_val {raw : SWord} {offB wB : Nat} (ho : offB < 32) (hw : 
   have hm2 : (2 ^ (8 * wB) - 1) % 2 ^ 256 = 2 ^ (8 * wB) - 1 :=
     Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.two_pow_pos _) Nat.one_pos)
       (Nat.pow_le_pow_right (by decide) (by omega)))
-  rw [pow256_eq] at hm2
-  simp [Fin.shiftRight_val, Fin.and_val, sWordModulus_eq, laneOf, Nat.shiftRight_eq_div_pow]
-  rw [hm2, Nat.and_two_pow_sub_one_eq_mod]
+  change (((raw.val >>> (8 * offB)) % 2 ^ 256) &&& ((2 ^ (8 * wB) - 1) % 2 ^ 256)) % 2 ^ 256 = _
+  rw [Nat.mod_eq_of_lt hlt, hm2, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left hlt),
+    Nat.and_two_pow_sub_one_eq_mod, Nat.shiftRight_eq_div_pow]
+  rfl
 
 /-- A one-byte lane read as `bool`: both sides canonicalise to `0`/`1`. -/
 theorem leafRead_packed_bool {st : State} {slot : Nat} {raw : SWord} {offB : Nat}

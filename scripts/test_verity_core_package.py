@@ -52,8 +52,8 @@ class VerityCorePackageTests(unittest.TestCase):
             root = Path(tmp)
             pkg = root / "packages" / "verity-core"
             pkg.mkdir(parents=True)
-            (root / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
-            (pkg / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
+            (root / "lean-toolchain").write_text("leanprover/lean4:v4.37.1\n", encoding="utf-8")
+            (pkg / "lean-toolchain").write_text("leanprover/lean4:v4.37.1\n", encoding="utf-8")
             (root / "lake-manifest.json").write_text(
                 json.dumps({"packages": [{"name": "evmyul"}, {"name": "mathlib"}]}),
                 encoding="utf-8",

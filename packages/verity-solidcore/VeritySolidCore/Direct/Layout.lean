@@ -46,7 +46,7 @@ theorem stepN_sound : ∀ {c : StorageLayoutCursor} (l : StorageLayout)
       | some e =>
           simp only [stepN, hw, Option.map_some, Option.some.injEq] at h
           subst h
-          rw [StorageLayout.cursorStep, StorageLayouts.slotSpan, walkN_sound ls hw]
+          simp only [StorageLayout.cursorStep, StorageLayouts.slotSpan, walkN_sound ls hw]
   | _, .scalar _, _, h | _, .packedScalar .., _, h | _, .bytes, _, h | _, .string, _, h
   | _, .mapping .., _, h | _, .dynamicArray _, _, h => flatStep_sound h
   | c, .fixedArray n (.scalar t), r, h => by

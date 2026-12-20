@@ -14,8 +14,8 @@ timeout_secs = 900
 # out: scripts/.assurance_fixtures declares axioms, uses sorry, sets checking options and
 # adds @[csimp] on purpose, which turbo-lean's soundness hygiene gate refuses, and
 # UnionAxiomsControls and PrintAxioms.lean import them; Lake builds those.
-# packages/verity-solidcore is a standalone Lean v4.31.0 subpackage (own lakefile.lean and
-# lean-toolchain), not part of the root Lean v4.36.0 workspace.
+# packages/verity-solidcore is a standalone Lean subpackage (own lakefile.lean and
+# lean-toolchain), not part of the root Lean v4.37.1 workspace.
 exclude = ["experiments", "packages/verity-solidcore", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
 
 [hygiene]
@@ -116,9 +116,8 @@ trust = [
   "LeanSearchClient.LoogleSyntax",
   # `says`: in CI (env `CI`) it also re-checks the suggested tactic; the proof is the same.
   "Mathlib.Tactic.Says",
-  # `include_str` of git-tracked `widget/src/penrose/*` files of the pinned checkout.
-  "Mathlib.Tactic.Widget.StringDiagram",
-  "Mathlib.Tactic.Widget.CommDiag",
+  # Mathlib v4.37.1 stores Penrose programs as Lean string literals. CommDiag
+  # and StringDiagram no longer read widget files and need no exception.
   # `#clear_deprecations` maintenance command (file reads/writes on invocation only).
   "Mathlib.Tactic.Linter.FindDeprecations",
   # `#eval` of pure computations (parser / Float / list sanity checks): messages only.
@@ -137,11 +136,11 @@ trust = [
   # without the entry every module importing `Batteries` (the whole Mathlib and EVMYulLean closure)
   # inherits the taint and turbo-lean fails closed on the dependency checkout. Nothing in Verity or
   # its closure invokes `#lint` / `#list_linters`.
-  # The entry is name-based, so it only vouches for the pinned batteries `b4b25a3`: on every
-  # Batteries bump, re-read `Batteries/Tactic/Lint/Frontend.lean` at the exact new pinned commit and
+  # The entry is name-based, so it only vouches for the pinned batteries `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: on every
+  # Batteries bump, re-read `Batteries/Linter/Frontend.lean` at the exact new pinned commit and
   # re-assert the two properties above (no `#eval` / `run_cmd` / `include_str` / `unsafe*`, and
   # `initialize registerTraceClass` as the only import-time effect) before keeping this line.
-  "Batteries.Tactic.Lint.Frontend",
+  "Batteries.Linter.Frontend",
 ]
 
 [cache]
