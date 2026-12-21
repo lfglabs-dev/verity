@@ -91,9 +91,13 @@ def pipeline_checks(output, name, module, transactions, seed, cap, floor=0):
             for suffix, flags in PIPELINE_VARIANTS]
 
 
-def stateful_campaign(output, transactions, seed, jobs=1):
+def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_count=1):
     if transactions < 3:
         raise HarnessError('stateful campaign requires at least three transactions')
+    if shard_count < 1 or not 0 <= shard_index < shard_count:
+        raise HarnessError(
+            'invalid shard: require 0 <= shard_index < shard_count and shard_count >= 1 '
+            f'(got shard_index={shard_index}, shard_count={shard_count})')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     # Finish all compilation before taking executable snapshots in adapters.
@@ -914,7 +918,15 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     )
     priority = {name: rank for rank, name in enumerate(heavy_first)}
     checks.sort(key=lambda item: priority.get(item[0], len(heavy_first)))
-    return run_checks(output, checks, transactions, seed, jobs)
+    # Deterministic stride partition for the 4-way CI shards: interleaving
+    # spreads the adjacent multi-part/heavy checks evenly across all shards,
+    # so no shard owns a contiguous tail of slow checks.
+    if shard_count > 1:
+        checks = checks[shard_index::shard_count]
+    report = run_checks(output, checks, transactions, seed, jobs)
+    report['shard_index'] = shard_index
+    report['shard_count'] = shard_count
+    return report
 
 
 def run_checks(output, checks, transactions, seed, jobs=1):

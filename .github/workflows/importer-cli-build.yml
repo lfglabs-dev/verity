@@ -96,7 +96,7 @@ jobs:
             [ -d .lake/packages/evmyul/sha2 ] || (git init -q .lake/packages/evmyul/sha2 && git -C .lake/packages/evmyul/sha2 fetch --depth 1 https://github.com/amosnier/sha-2.git 565f65009bdd98267361b17d50cddd7c9beb3e6c && git -C .lake/packages/evmyul/sha2 checkout -q FETCH_HEAD) || true
             [ -d .lake/packages/evmyul/keccak256 ] || (git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD) || true
             [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests || true
-            [ -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ] || lake build evmyul/libleanffi || true
+            [ -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ] || scripts/build_evmyul_ffi.sh || true
           fi
           export TURBO_LEAN_HOME="${RUNNER_TEMP}/turbo-lean-home"
           mkdir -p "${TURBO_LEAN_HOME}"

@@ -38,6 +38,13 @@ inputs:
   disable-lake-cache-restore:
     description: Skip restoring the GitHub Actions `.lake` cache (used by manual clean-build runs)
     default: "false"
+  skip-lake-hydration:
+    description: >
+      Materialize git packages from lake-manifest.json with
+      scripts/materialize_lake_packages.py instead of running
+      `lake exe cache get` + `lake update` (zero-Lake runners that receive the
+      external package cones from cas.lean.ci)
+    default: "false"
 
 runs:
   using: composite
@@ -293,13 +300,13 @@ runs:
 
     - name: Fetch mathlib compiled cache
       id: fetch-mathlib-cache
-      if: steps.hydration.outputs.required == 'true'
+      if: steps.hydration.outputs.required == 'true' && inputs.skip-lake-hydration != 'true'
       shell: bash
       run: lake exe cache get
       continue-on-error: true
 
     - name: Retry mathlib compiled cache fetch on transient failures
-      if: steps.hydration.outputs.required == 'true' && steps.fetch-mathlib-cache.outcome != 'success'
+      if: steps.hydration.outputs.required == 'true' && inputs.skip-lake-hydration != 'true' && steps.fetch-mathlib-cache.outcome != 'success'
       shell: bash
       run: |
         set -u
@@ -314,13 +321,13 @@ runs:
 
     - name: Resolve Lake dependencies
       id: lake-resolve
-      if: steps.hydration.outputs.required == 'true'
+      if: steps.hydration.outputs.required == 'true' && inputs.skip-lake-hydration != 'true'
       shell: bash
       run: lake update
       continue-on-error: true
 
     - name: Retry Lake dependency resolution on transient failures
-      if: steps.hydration.outputs.required == 'true' && steps.lake-resolve.outcome != 'success'
+      if: steps.hydration.outputs.required == 'true' && inputs.skip-lake-hydration != 'true' && steps.lake-resolve.outcome != 'success'
       shell: bash
       run: |
         set -u
@@ -334,6 +341,13 @@ runs:
         echo "::error::Unable to update Lake dependencies after retries"
         exit 1
 
+    # Zero-Lake hydration: check out every lake-manifest.json git package at
+    # its pinned rev directly, without `lake update` or the mathlib cache.
+    - name: Materialize Lake packages from manifest
+      if: steps.hydration.outputs.required == 'true' && inputs.skip-lake-hydration == 'true'
+      shell: bash
+      run: python3 scripts/materialize_lake_packages.py
+
     - name: Ensure EVMYulLean FFI library
       shell: bash
       run: |
@@ -342,7 +356,7 @@ runs:
           git -C .lake/packages/evmyul/keccak256 rev-parse --verify -q HEAD >/dev/null 2>&1 || (rm -rf .lake/packages/evmyul/keccak256 && git init -q .lake/packages/evmyul/keccak256 && git -C .lake/packages/evmyul/keccak256 fetch --depth 1 https://github.com/brainhub/SHA3IUF.git fc8504750a5c2174a1874094dd05e6a0d8797753 && git -C .lake/packages/evmyul/keccak256 checkout -q FETCH_HEAD)
           [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
         fi
 
