@@ -91,7 +91,7 @@ jobs:
           TURBO_LEAN_NO_AUTO_PULL: "1"
         run: |
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" "${TURBO_LEAN}" build Compiler.SolidityImport.Import --trust-domain trusted
 

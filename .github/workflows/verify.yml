@@ -485,6 +485,10 @@ jobs:
       - name: Bound Lean threads by VM memory
         run: scripts/ci_lean_threads.sh
 
+      # turbo-lean's `cache pull --dep-cones` (next steps) hydrates all 9
+      # external package cones from cas.lean.ci; materialize the pinned
+      # checkouts from the manifest instead of `lake exe cache get` +
+      # `lake update` so this job never needs the `lake` front-end.
       - name: Setup Lean
         id: setup-lean
         uses: ./.github/actions/setup-lean
@@ -496,6 +500,7 @@ jobs:
           lake-packages-main-fallback-sticky-key: ${{ github.event_name == 'pull_request' && format('lake-packages-verify-{0}-{1}-{2}-{3}-{4}', env.VERIFY_MAIN_CACHE_BUCKET, runner.os, hashFiles('lean-toolchain'), hashFiles('lakefile.lean'), hashFiles('lake-manifest.json')) || '' }}
           use-build-sticky-disk: "false"
           disable-lake-cache-restore: ${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}
+          skip-lake-hydration: "true"
           cache-primary-key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
       - name: Install turbo-lean
@@ -516,7 +521,7 @@ jobs:
             [ -e .lake/packages/evmyul/EthereumTests ] || git -C .lake/packages/evmyul submodule update --init --depth 1 EthereumTests
           fi
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
 
       - name: Restore modules and dependency cones from cas.lean.ci
@@ -542,6 +547,15 @@ jobs:
           echo "cache pull exit $?"
           jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${report}" \
             | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      # The hermetic SolidityImportSmoke cache: on main, a digest hit skips the
+      # 18-minute 366-module `solc` rebuild entirely.
+      - name: Restore SolidityImportSmoke build from cas.lean.ci
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+        run: python3 scripts/solidity_import_smoke_cache.py restore
 
       - name: Build and verify all proofs
         env:
@@ -575,6 +589,21 @@ jobs:
           if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
             audit_args=(--audit)
           fi
+          # PRs audit axioms straight from the sources (`turbo-lean audit-axioms`,
+          # <3s) instead of elaborating the 690-import VerityUnionAxioms module
+          # (~5m on root edits). Main pushes keep VerityUnionAxioms +
+          # UnionAxiomsControls, which `build-audits` inspects.
+          union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms)
+          axiom_audit_args=()
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && "${TURBO_LEAN}" audit-axioms --help >/dev/null 2>&1; then
+            # The next step `Run Lean check executables` runs
+            # ./.lake/build/bin/audit-controls, which loads
+            # UnionAxiomsControls.olean (~1.5s to build): keep it prebuilt.
+            # Only VerityUnionAxioms (~5m on root edits) is replaced by
+            # `turbo-lean audit-axioms Verity Contracts Compiler`.
+            union_axiom_targets=(UnionAxiomsControls)
+            axiom_audit_args=(audit-axioms Verity Contracts Compiler)
+          fi
           smoke_targets=()
           if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
             smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
@@ -584,7 +613,7 @@ jobs:
             fi
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
-            build "${audit_args[@]}" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport \
+            build "${audit_args[@]}" AxiomAudit "${union_axiom_targets[@]}" StorageLayoutReport \
             audit-controls importer-digest-test "${smoke_targets[@]}" \
             --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log
           build_status=${PIPESTATUS[0]}
@@ -596,6 +625,17 @@ jobs:
             echo "::error title=Lean audit target diagnostics::${diagnostics}"
             exit "${build_status}"
           fi
+          if [ "${#axiom_audit_args[@]}" -gt 0 ]; then
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
+              "${axiom_audit_args[@]}"
+          fi
+
+      - name: Save SolidityImportSmoke build to cas.lean.ci
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
+        run: python3 scripts/solidity_import_smoke_cache.py save
 
       - name: Run Lean check executables
         run: |
@@ -656,6 +696,8 @@ jobs:
 
       - name: Publish Lean workspace build locally
         id: publish-lean-workspace
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh publish \
             --run-id "${{ github.run_id }}" \
@@ -774,9 +816,17 @@ jobs:
           disable-lake-cache-restore: ${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}
           cache-primary-key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
+      # Installed before the local restores so ci_local_persistence.sh can fall
+      # back to cas.lean.ci artifact-push/pull across OVH engines.
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh fetch \
             --run-id "${{ github.run_id }}" \
@@ -793,10 +843,6 @@ jobs:
         if: steps.local-restore-lean-workspace.outcome != 'success'
         run: tar -P --keep-directory-symlink -I zstd -xf lean-workspace-build.tar.zst
 
-      - name: Install turbo-lean
-        id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
-
       - name: Build split Lake packages independently
         run: python3 scripts/check_split_package_builds.py
 
@@ -810,6 +856,18 @@ jobs:
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
+          # PRs audit axioms from the sources (see `build`), so the workspace
+          # tarball carries UnionAxiomsControls but not VerityUnionAxioms:
+          # reuse it instead of rebuilding PrintAxioms without cas.lean.ci
+          # dependency cones.
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] \
+            && "${TURBO_LEAN}" audit-axioms --help >/dev/null 2>&1 \
+            && [ -f .lake/build/lib/lean/UnionAxiomsControls.olean ] \
+            && [ -x .lake/build/bin/audit-controls ] \
+            && [ -x .lake/build/bin/importer-digest-test ]; then
+            echo "Reusing prebuilt UnionAxiomsControls, audit-controls, and importer-digest-test from lean-workspace-build (PR axiom audit runs from the sources)."
+            exit 0
+          fi
           if [ -f .lake/build/lib/lean/VerityUnionAxioms.olean ] && [ -f .lake/build/lib/lean/UnionAxiomsControls.olean ] && [ -x .lake/build/bin/audit-controls ] && [ -x .lake/build/bin/importer-digest-test ]; then
             echo "Reusing prebuilt VerityUnionAxioms, UnionAxiomsControls, audit-controls, and importer-digest-test from lean-workspace-build."
             exit 0
@@ -1082,6 +1140,11 @@ jobs:
     timeout-minutes: 360
     needs: [changes, checks, build]
     if: needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.compiler == 'true'
+    # `id-token: write` lets cas.lean.ci OIDC artifact push/pull and the
+    # cone-native archive push/pull work seamlessly.
+    permissions:
+      contents: read
+      id-token: write
     env:
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -1190,9 +1253,17 @@ jobs:
           # cp -a restores the archive's old mtime; refresh the attach lease.
           touch "$CCACHE_DIR"
 
+      # Installed before the local restores so ci_local_persistence.sh can fall
+      # back to cas.lean.ci artifact-push/pull across OVH engines.
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh fetch \
             --run-id "${{ github.run_id }}" \
@@ -1211,10 +1282,6 @@ jobs:
 
       - name: Reset ccache statistics
         run: ccache -z
-
-      - name: Install turbo-lean
-        id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
 
       - name: Configure turbo-lean compiler environment
         run: |
@@ -1387,6 +1454,8 @@ jobs:
 
       - name: Publish compiler workspace build locally
         id: publish-compiler-workspace
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh publish \
             --run-id "${{ github.run_id }}" \
@@ -1814,6 +1883,15 @@ jobs:
     needs: [changes, checks, build, build-compiler-binaries]
     # ~2 runner-hours: main pushes, nightly, dispatch, or PRs labelled ci:full.
     if: needs.checks.result == 'success' && needs.build.result == 'success' && needs.build-compiler-binaries.result == 'success' && needs.changes.outputs.compiler == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    # 4-way shard of the ~82-minute stateful campaign (~20m each). `id-token:
+    # write` also lets every shard pull its dependency cones from cas.lean.ci.
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
@@ -1842,9 +1920,17 @@ jobs:
           cache-extra-restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
+      # Installed before the local restores so ci_local_persistence.sh can fall
+      # back to cas.lean.ci artifact-push/pull across OVH engines.
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh fetch \
             --run-id "${{ github.run_id }}" \
@@ -1866,6 +1952,8 @@ jobs:
       - name: Restore compiler workspace build (local)
         id: local-restore-compiler-workspace
         continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh fetch \
             --run-id "${{ github.run_id }}" \
@@ -1901,6 +1989,7 @@ jobs:
           version: v1.5.0
 
       - name: Compare Solidity, Denote and compiled models
+        if: matrix.shard == 0
         timeout-minutes: 10
         run: |
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
@@ -1911,16 +2000,18 @@ jobs:
 
       - name: Stateful Solidity instrument checks
         # Every check runs to the end and failures are reported together.
+        # The ordered checks are partitioned deterministically by stride
+        # across the 4 matrix shards (~82m -> ~20m each).
         timeout-minutes: 120
         run: |
           # 46 independent checks; scale concurrency with vCPUs (up to 10 on 16-vCPU VMs).
           stateful_jobs=$(( $(nproc) / 2 + 2 ))
           [ "$stateful_jobs" -lt 6 ] && stateful_jobs=6
           [ "$stateful_jobs" -gt 10 ] && stateful_jobs=10
-          scripts/check_solidity_differential.sh --stateful --cases 64 --seed 2449 --jobs "$stateful_jobs" --output .lake/import-differential/stateful
+          scripts/check_solidity_differential.sh --stateful --cases 64 --seed 2449 --jobs "$stateful_jobs" --output .lake/import-differential/stateful --shard-index "${{ matrix.shard }}" --shard-count 4
 
       - name: Extended Solidity slice campaigns
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.shard == 0
         timeout-minutes: 60
         run: |
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/nightly-inputs --cases 2048 --seed "$GITHUB_RUN_NUMBER"
@@ -1931,7 +2022,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: solidity-import-differential
+          # One artifact per matrix shard: the 4 shards never collide on
+          # actions/upload-artifact v7.
+          name: solidity-import-differential-${{ matrix.shard }}
           path: |
             .lake/import-differential/**
             .lake/stateful-*/**
@@ -1940,10 +2033,6 @@ jobs:
             !.lake/import-differential/**/.lake/packages/**
           include-hidden-files: true
           retention-days: 14
-
-      - name: Install turbo-lean
-        id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
 
       - name: Configure turbo-lean regression environment
         run: |
@@ -1956,27 +2045,37 @@ jobs:
           echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build compiler CLI regression executable
-        run: LEAN_CC="${GITHUB_WORKSPACE}/scripts/lean_cc_ccache_clang.sh" stdbuf -oL -eL lake build compiler-main-test
+        if: matrix.shard == 0
+        # Zero-Lake: compile the regression runner through turbo-lean instead
+        # of `lake build compiler-main-test` (407s of Lake front-end overhead).
+        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.MainTestRunner --trust-domain trusted
 
       - name: Run compiler CLI regression module
+        if: matrix.shard == 0
         # #2214: one phase per process. The whole suite in a single process
         # accumulated ~56 GB of interpreter/environment memory under Lean 4.31
         # and was OOM-killed; per-phase processes bound the peak to one phase.
         run: |
-          chmod +x ./.lake/build/bin/compiler-main-test
+          lean_path="$PWD/.lake/build/lib/lean"
+          for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
           for phase in flags compile gates mechanics; do
             echo "::group::compiler-main-test $phase"
-            stdbuf -oL -eL ./.lake/build/bin/compiler-main-test "$phase"
+            LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --run Compiler/MainTestRunner.lean "$phase"
             echo "::endgroup::"
           done
 
       - name: Build CompilationModel feature regression module
+        if: matrix.shard == 0
         run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted
 
       - name: Build four-features regression module
+        if: matrix.shard == 0
         run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.FourFeaturesTest --trust-domain trusted
 
       - name: Build panic-code regression module
+        if: matrix.shard == 0
         run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.PanicCodeRegressionTest --trust-domain trusted
 
   lean-profile:

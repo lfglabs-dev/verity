@@ -27,8 +27,10 @@ Usage:
 
 Subcommands:
   mount    Symlink a persistent host-local directory into the workspace.
-  publish  Copy a build artifact (file or directory) to the shared local store.
-  fetch    Wait for a local artifact to become ready, then extract/copy it.
+  publish  Copy a build artifact (file or directory) to the shared local store
+           (plus the artifact hub, and cas.lean.ci for file payloads).
+  fetch    Wait for a local artifact to become ready, then extract/copy it
+           (hub, then cas.lean.ci, then the GitHub artifact as fallbacks).
   cleanup  Remove artifact directories older than a threshold.
 EOF
 }
@@ -95,6 +97,65 @@ is_dir_empty() {
     return 0
   fi
   ! find "$dir" -mindepth 1 -print -quit | grep -q .
+}
+
+# Cross-host fallback store: cas.lean.ci's artifact exchange. A file artifact
+# (the ~10 MB zstd workspace tarballs) can also be pushed to / pulled from the
+# CAS, so a consumer host with neither the local store nor hub access skips the
+# ~20-minute GitHub actions/download-artifact fallback. Set
+# VERITY_CI_CAS_ARTIFACTS=0 to disable entirely.
+cas_turbo_bin() {
+  local turbo_bin="${TURBO_LEAN:-}"
+  if [ -z "$turbo_bin" ] && command -v turbo-lean >/dev/null 2>&1; then
+    turbo_bin="$(command -v turbo-lean)"
+  fi
+  printf '%s' "$turbo_bin"
+}
+
+cas_artifacts_enabled() {
+  [ "${VERITY_CI_CAS_ARTIFACTS:-}" != "0" ]
+}
+
+# Publish artifact NAME of RUN_ID to cas.lean.ci (file payload only; directory
+# artifacts keep flowing through the local store and hub).
+publish_to_cas() {
+  local run_id="$1" name="$2" path="$3"
+  cas_artifacts_enabled || return 0
+  [ -f "$path" ] || return 0
+  local turbo_bin
+  turbo_bin="$(cas_turbo_bin)"
+  [ -n "$turbo_bin" ] || return 0
+  "$turbo_bin" cache artifact-push --help >/dev/null 2>&1 || return 0
+  if "$turbo_bin" cache artifact-push --key "run-${run_id}-${name}" "$path" --keep 3; then
+    echo "Pushed artifact '${name}' to cas.lean.ci"
+  else
+    echo "::warning::Could not push '${name}' to cas.lean.ci; consumers use the GitHub artifact"
+  fi
+  return 0
+}
+
+# Pull artifact NAME of RUN_ID from cas.lean.ci into the local store, landing
+# the tarball at the exact place fetch_artifact consumes it
+# ("${ARTIFACT_ROOT}/${run_id}/${name}/${name}.tar.zst", extracted from there
+# into the caller's workspace). Returns nonzero on any miss or transport
+# failure so the caller falls back to the GitHub artifact.
+fetch_from_cas() {
+  local run_id="$1" name="$2"
+  cas_artifacts_enabled || return 1
+  local turbo_bin
+  turbo_bin="$(cas_turbo_bin)"
+  [ -n "$turbo_bin" ] || return 1
+  "$turbo_bin" cache artifact-pull --help >/dev/null 2>&1 || return 1
+  local target_dir="${ARTIFACT_ROOT}/${run_id}/${name}"
+  mkdir -p "$target_dir"
+  if ! "$turbo_bin" cache artifact-pull --key "run-${run_id}-${name}" \
+       --out "${target_dir}/${name}.tar.zst" >/dev/null 2>&1 \
+     || [ ! -s "${target_dir}/${name}.tar.zst" ]; then
+    rm -f "${target_dir}/${name}.tar.zst"
+    return 1
+  fi
+  touch "$target_dir/.ready"
+  echo "Fetched artifact '${name}' from cas.lean.ci"
 }
 
 mount_persistent_dir() {
@@ -236,6 +297,10 @@ publish_artifact() {
   elif hub_enabled; then
     [ -n "${GITHUB_OUTPUT:-}" ] && echo "hub=true" >> "$GITHUB_OUTPUT"
   fi
+
+  # Best-effort cross-host fallback (see fetch_from_cas): warning-only, so a
+  # local publish never fails because the CAS is offline.
+  publish_to_cas "$run_id" "$name" "$path"
   return 0
 }
 
@@ -304,9 +369,10 @@ fetch_artifact() {
 
   # Consumers start only after their producer job finished, so an artifact
   # directory that does not exist here means the producer ran on another host:
-  # waiting cannot help, fall back to the GitHub artifact at once.
+  # waiting cannot help. Try the artifact hub, then cas.lean.ci, and only then
+  # fall back to the slow GitHub artifact.
   if [ ! -d "$source_dir" ]; then
-    if ! fetch_from_hub "$run_id" "$name"; then
+    if ! fetch_from_hub "$run_id" "$name" && ! fetch_from_cas "$run_id" "$name"; then
       echo "::notice::Local artifact '${name}' was published on another runner host; using the GitHub artifact"
       return 2
     fi
@@ -319,8 +385,10 @@ fetch_artifact() {
   done
 
   if [ ! -f "$ready_marker" ]; then
-    echo "::warning::Local artifact '${name}' not ready after ${timeout}s; falling back to GitHub"
-    return 2
+    if ! fetch_from_cas "$run_id" "$name"; then
+      echo "::warning::Local artifact '${name}' not ready after ${timeout}s; falling back to GitHub"
+      return 2
+    fi
   fi
 
   # Find tarball in the artifact directory (zstd-compressed workspace builds

@@ -115,6 +115,10 @@ jobs:
           build-sticky-disk-key: turbo-lean-build-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
           build-main-fallback-sticky-key: ${{ github.event_name == 'pull_request' && format('turbo-lean-build-{0}-{1}-{2}-{3}-{4}-{5}', env.VERIFY_MAIN_CACHE_BUCKET, runner.os, runner.arch, hashFiles('lean-toolchain'), hashFiles('lakefile.lean'), hashFiles('lake-manifest.json')) || '' }}
           disable-lake-cache-restore: "true"
+          # `turbo-lean cache pull --dep-cones` below hydrates all 9 external
+          # package cones from cas.lean.ci; materialize the pinned checkouts
+          # from the manifest instead of `lake exe cache get` + `lake update`.
+          skip-lake-hydration: "true"
 
       - name: Pre-clone pinned EVMYulLean FFI C dependencies hermetically
         shell: bash
@@ -249,7 +253,7 @@ jobs:
           export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
           echo "Effective bounds: ulimit_n=$(ulimit -n) MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
           if jq -e '.dep_cones.cones >= 9 and .dep_cones.replay_authority_rows >= 3400' "${RUNNER_TEMP}/cas-pull.json" >/dev/null 2>&1; then
             echo "cas.lean.ci dependency cones installed (>=9 cones, >=3400 replay authority rows); skipping Lake dependency prebuild."

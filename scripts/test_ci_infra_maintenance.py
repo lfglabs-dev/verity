@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -343,6 +344,164 @@ class CiInfraMaintenanceTests(unittest.TestCase):
                                   env=dict(os.environ, VERITY_CI_HUB_ENV=str(tmp / "absent.env"),
                                            VERITY_CI_ARTIFACT_ROOT=str(tmp / "store")))
             self.assertEqual(r.returncode, 2)
+
+    def _cas_shim(self, tmp: Path, store: Path, *, fail_push: bool = False) -> Path:
+        """A fake `turbo-lean` implementing `cache artifact-push/pull` against
+        a scratch store, logging every invocation."""
+        shim_dir = tmp / "cas-shim"
+        shim_dir.mkdir()
+        log = tmp / "cas-calls.log"
+        shim = shim_dir / "turbo-lean"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'cmd="$1"; sub="$2"; shift 2\n'
+            f'echo "$cmd $sub $*" >> "{log}"\n'
+            # The capability probe must answer even when the store ops fail.
+            'for arg in "$@"; do\n'
+            '  [ "$arg" = "--help" ] && exit 0\n'
+            'done\n'
+            'key=""; out=""; path=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    --key) key="$2"; shift 2 ;;\n'
+            '    --out) out="$2"; shift 2 ;;\n'
+            '    --keep) shift 2 ;;\n'
+            '    *) path="$1"; shift ;;\n'
+            '  esac\n'
+            'done\n'
+            f'entry="{store}/${{key}}"\n'
+            'if [ "$cmd $sub" = "cache artifact-push" ]; then\n'
+            f'  {"exit 1" if fail_push else "true"}\n'
+            '  mkdir -p "$(dirname "$entry")"\n'
+            '  cp -f "$path" "$entry" || exit 1\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "$cmd $sub" = "cache artifact-pull" ]; then\n'
+            '  [ -f "$entry" ] || exit 1\n'
+            '  mkdir -p "$(dirname "$out")"\n'
+            '  cp -f "$entry" "$out" || exit 1\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 1\n',
+            encoding="utf-8",
+        )
+        shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+        return shim_dir
+
+    def _cas_env(self, tmp: Path, **overrides: str) -> dict:
+        env = dict(os.environ, VERITY_CI_HUB_ENV=str(tmp / "absent.env"))
+        env.pop("TURBO_LEAN", None)
+        env.update(overrides)
+        return env
+
+    def test_publish_pushes_file_artifacts_to_cas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store = tmp / "store"
+            cas_store = tmp / "cas-store"
+            payload = tmp / "lean-workspace-build.tar.zst"
+            payload.write_text("zstd payload", encoding="utf-8")
+            shim_dir = self._cas_shim(tmp, cas_store)
+            log = tmp / "cas-calls.log"
+            r = self._persistence(
+                "publish", "--run-id", "7", "--name", "lean-workspace-build",
+                "--path", str(payload),
+                env=self._cas_env(tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                                  VERITY_CI_ARTIFACT_ROOT=str(store)),
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("artifact-push --key run-7-lean-workspace-build", log.read_text())
+            self.assertIn("--keep 3", log.read_text())
+            self.assertTrue(
+                (cas_store / "run-7-lean-workspace-build").is_file(),
+                "the CAS store keeps one payload per key",
+            )
+
+    def test_publish_skips_cas_for_directory_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store = tmp / "store"
+            cas_store = tmp / "cas-store"
+            shim_dir = self._cas_shim(tmp, cas_store)
+            log = tmp / "cas-calls.log"
+            payload_dir = tmp / "compiler-yul"
+            payload_dir.mkdir()
+            (payload_dir / "A.yul").write_text("object \"A\" { code { } }", encoding="utf-8")
+            r = self._persistence(
+                "publish", "--run-id", "7", "--name", "generated-yul", "--path", str(payload_dir),
+                env=self._cas_env(tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                                  VERITY_CI_ARTIFACT_ROOT=str(store)),
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(log.exists(), "directory artifacts must not hit cas.lean.ci")
+
+    def test_publish_survives_cas_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store = tmp / "store"
+            cas_store = tmp / "cas-store"
+            payload = tmp / "x.tar.zst"
+            payload.write_text("payload", encoding="utf-8")
+            shim_dir = self._cas_shim(tmp, cas_store, fail_push=True)
+            r = self._persistence(
+                "publish", "--run-id", "7", "--name", "x", "--path", str(payload),
+                env=self._cas_env(tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                                  VERITY_CI_ARTIFACT_ROOT=str(store)),
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("::warning::Could not push 'x' to cas.lean.ci", r.stdout + r.stderr)
+            # The local copy landed before the CAS attempt.
+            self.assertTrue((store / "7" / "x" / "x.tar.zst").is_file())
+
+    def test_fetch_restores_from_cas_when_local_store_and_hub_miss(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            store = tmp / "store"
+            cas_store = tmp / "cas-store"
+            work = tmp / "work"
+            work.mkdir()
+            payload = tmp / "lean-workspace-build.tar.zst"
+            subprocess.run(["tar", "-I", "zstd", "-cf", str(payload), "-C", str(ROOT), "README.md"],
+                           check=True)
+            shim_dir = self._cas_shim(tmp, cas_store)
+            log = tmp / "cas-calls.log"
+            # Seed the CAS store directly, as a producer's publish would have
+            # (one payload file per key).
+            seed = cas_store / "run-7-lean-workspace-build"
+            seed.parent.mkdir(parents=True)
+            seed.write_bytes(payload.read_bytes())
+            r = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "ci_local_persistence.sh"), "fetch",
+                 "--run-id", "7", "--name", "lean-workspace-build"],
+                cwd=work,
+                env=self._cas_env(tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                                  VERITY_CI_ARTIFACT_ROOT=str(store)),
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("artifact-pull --key run-7-lean-workspace-build", log.read_text())
+            self.assertIn("from cas.lean.ci", r.stdout)
+            # The fetched tarball landed exactly where cmd_fetch extracts from,
+            # and the workspace got the payload.
+            self.assertTrue((store / "7" / "lean-workspace-build" / "lean-workspace-build.tar.zst").is_file())
+            self.assertTrue((work / "README.md").is_file())
+
+    def test_verity_ci_cas_artifacts_zero_disables_cas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cas_store = tmp / "cas-store"
+            payload = tmp / "x.tar.zst"
+            payload.write_text("payload", encoding="utf-8")
+            shim_dir = self._cas_shim(tmp, cas_store)
+            log = tmp / "cas-calls.log"
+            r = self._persistence(
+                "publish", "--run-id", "7", "--name", "x", "--path", str(payload),
+                env=self._cas_env(tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                                  VERITY_CI_ARTIFACT_ROOT=str(tmp / "store"),
+                                  VERITY_CI_CAS_ARTIFACTS="0"),
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(log.exists(), "VERITY_CI_CAS_ARTIFACTS=0 must skip cas.lean.ci")
 
     def _lean_threads(self, mem_total_kib: int | None, nproc: int) -> tuple[subprocess.CompletedProcess, str]:
         with tempfile.TemporaryDirectory() as tmp:
