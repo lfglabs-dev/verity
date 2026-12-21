@@ -88,12 +88,13 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.elan/bin:$PATH"
           elan toolchain install "$(tr -d '[:space:]' < lean-toolchain)"
+          cache_ns="$(python3 scripts/lake_cache_evmyul_mappings.py --namespace)"
           {
-            echo "LAKE_CACHE_DIR=${RUNNER_TEMP}/lake-r2-cache"
+            echo "LAKE_CACHE_DIR=${RUNNER_TEMP}/lake-r2-cache/${cache_ns}"
             echo "LAKE_CONFIG=${GITHUB_WORKSPACE}/lake-cache.toml"
             echo "TOOLCHAIN_TAG=$(sed 's|.*:||' lean-toolchain | tr -d '[:space:]')"
           } >> "$GITHUB_ENV"
-          mkdir -p "${RUNNER_TEMP}/lake-r2-cache"
+          mkdir -p "${RUNNER_TEMP}/lake-r2-cache/${cache_ns}"
 
       - name: Hydrate pinned dependencies (Mathlib cache, EVMYulLean FFI)
         run: |

@@ -31,6 +31,30 @@ def _manifest(url: str, rev: str, input_rev: str) -> dict[str, object]:
 
 
 class ForkAuditValidationTests(unittest.TestCase):
+    def test_solidcore_pin_is_scoped_and_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = root / audit.FORK_AUDIT["solidcore"]["manifest"]
+            bridge.parent.mkdir(parents=True)
+            main = root / "lake-manifest.json"
+            url = audit.FORK_AUDIT["fork_url"] + ".git"
+            tip = audit.FORK_AUDIT["pinned_commit"]
+            alt = audit.FORK_AUDIT["solidcore"]["pinned_commit"]
+            with patch.object(audit, "ROOT", root), patch.object(audit, "SOLIDCORE_MANIFEST", bridge), \
+                 patch.object(audit, "LAKE_MANIFESTS", [main]), patch.object(audit, "EVMYUL_FREE_MANIFESTS", []):
+                main.write_text(json.dumps(_manifest(url, tip, tip)))
+                bridge.write_text(json.dumps(_manifest(url, alt, alt)))
+                audit._validate_audit()
+                audit._cross_check_manifest_pin()
+                for bad in [_manifest(url, tip, tip), _manifest(url, alt, tip), _manifest(url+"x", alt, alt)]:
+                    bridge.write_text(json.dumps(bad))
+                    with self.assertRaises(RuntimeError):
+                        audit._cross_check_manifest_pin()
+                bridge.write_text(json.dumps(_manifest(url, alt, alt)))
+                main.write_text(json.dumps(_manifest(url, alt, alt)))
+                with self.assertRaises(RuntimeError):
+                    audit._cross_check_manifest_pin()
+
     def test_validate_audit_rejects_unsupported_category(self) -> None:
         fork_audit = deepcopy(audit.FORK_AUDIT)
         fork_audit["commits"][0]["category"] = "unreviewed"

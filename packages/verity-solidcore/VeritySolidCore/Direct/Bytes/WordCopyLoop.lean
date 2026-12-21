@@ -153,7 +153,7 @@ theorem wordCopyLoop_exec {iv srcV dstV : String} {s d N : Nat}
         (by omega) (by rw [show ls.world = st.world from rfl, hw]; rfl)
         (fun y hy => by rw [hlsb y hy, hb y hy])
       refine ⟨bs, ?_, hbs⟩
-      rw [execForEachLoop, hstep]; dsimp only
+      rw [execForEachLoop]; dsimp only; rw [hstep]; dsimp only
       rw [hrest, show k + 1 + n = k + (n + 1) by omega]
 
 /-- **Direct word-copy loop rule**: `forEach iv cnt [mstore (dst + iv * 32) (mload (src + iv * 32))]`. -/
@@ -248,7 +248,7 @@ theorem wordCopyTempLoop_exec {iv tmp srcV dstV : String} {s d N : Nat}
         (by omega) (by rw [show ls.world = st.world from rfl, hw]; rfl)
         (fun y h1 h2 => by rw [lookupValue_bindValue_other _ _ h2, hlsb y h1, hb y h1 h2])
       refine ⟨bs, ?_, hbs⟩
-      rw [execForEachLoop, hstep]; dsimp only
+      rw [execForEachLoop]; dsimp only; rw [hstep]; dsimp only
       rw [hrest, show k + 1 + n = k + (n + 1) by omega]
 
 /-- **Temp-bound word-copy loop rule**: `forEach iv cnt (wordCopyTempBody iv tmp srcV dstV)`. -/

@@ -1,4 +1,4 @@
-import Mathlib.Tactic.Attr.Register
+import Verity.Core.Free.IRStepAttrImports
 
 namespace Verity.Core.Free
 

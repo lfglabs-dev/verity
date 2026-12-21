@@ -759,7 +759,8 @@ private def withImporterEnv (verityRoot : FilePath) (k : Environment → IO α) 
           extraConstNames := #[]
           entries := #[]
         }
-        Lean.saveModuleData oleanPath mod stubData
+        -- The 4.37 import conflict check reads both prefix trees even for an empty header.
+        Lean.saveModuleDataParts mod #[(oleanPath, stubData)]
       let prevSearchPath ← Lean.searchPathRef.get
       -- Only the header import needs stubs. The survey resolves the active importer
       -- sources with Lean.findOLean and must never see a synthetic Import.olean.

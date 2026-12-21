@@ -27,6 +27,8 @@ Fetch prebuilt `.olean` artifacts from Verity's public R2 cache (`https://verity
 no credentials required) before building:
 
 ```sh
+scope="$(python3 scripts/lake_cache_evmyul_mappings.py --namespace)"
+export LAKE_CACHE_DIR="$PWD/.lake/cache/$scope"
 python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake build     # downloads only needed .oleans on demand
 make check     # repository checks run in CI (no Lean build)
@@ -47,7 +49,7 @@ LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 
 ### Downstream external projects (without cloning `mathlib4`)
 
-If your external Lean project only imports `Verity.Core`, `Verity.EVM.*`, `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), set your project's `lean-toolchain` to match `packages/verity-core/lean-toolchain` (`leanprover/lean4:v4.36.0`), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit, and run `lake update`:
+If your external Lean project only imports `Verity.Core`, `Verity.EVM.*`, `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), set your project's `lean-toolchain` to match `packages/verity-core/lean-toolchain` (`leanprover/lean4:v4.37.1`), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit, and run `lake update`:
 
 ```toml
 [[require]]

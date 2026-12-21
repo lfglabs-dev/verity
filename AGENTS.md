@@ -92,7 +92,7 @@ Note: `scripts/lean_repl_daemon.py check --file F --decl D` is retained only as 
 
 ### Repo Policy & Exclusions (`turbo-lean.toml`)
 `turbo-lean.toml` at the repository root defines project exclusions and verification policy:
-- `[project] exclude`: excludes `experiments` (standalone scripts outside Lake targets), `packages/verity-solidcore` (a standalone Lean `v4.31.0` subpackage with its own `lakefile.lean` and `lean-toolchain`), and the union-axiom negative-control fixtures (`scripts/.assurance_fixtures`, `scripts/UnionAxiomsControls.lean`, `PrintAxioms.lean`).
+- `[project] exclude`: excludes `experiments` (standalone scripts outside Lake targets), `packages/verity-solidcore` (a standalone Lean subpackage with its own `lakefile.lean` and `lean-toolchain`), and the union-axiom negative-control fixtures (`scripts/.assurance_fixtures`, `scripts/UnionAxiomsControls.lean`, `PrintAxioms.lean`).
 - `[hygiene] negative_control_modules`, `[csimp] allow`, `[axioms] allow`, `[implemented_by] allow`, `[unsafe] allow`, `[host_effects] trust` (clean git-pinned dependency modules), `[cache]`, and `[verify] protected_paths`.
 - Never widen allowlists or `[verify] protected_paths` to bypass a failing check.
 

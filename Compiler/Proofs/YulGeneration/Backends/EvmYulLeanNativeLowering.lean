@@ -5,7 +5,7 @@ import Compiler.Proofs.MappingSlot
 import Compiler.Proofs.YulGeneration.Calldata
 import EvmYul.Yul.Ast
 import EvmYul.UInt256
-import Mathlib.Data.Finmap
+import Compiler.Imports.Finmap
 
 namespace Compiler.Proofs.YulGeneration.Backends
 

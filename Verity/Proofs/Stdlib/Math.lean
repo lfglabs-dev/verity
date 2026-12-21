@@ -7,10 +7,7 @@
 
 import Verity.Core
 import Verity.Stdlib.Math
-import Mathlib.Analysis.Complex.Exponential
-import Mathlib.Analysis.Complex.ExponentialBounds
-import Mathlib.Tactic.Linarith
-import Mathlib.Tactic.Ring
+import Verity.Proofs.Stdlib.MathImports
 
 namespace Verity.Proofs.Stdlib.Math
 
@@ -439,7 +436,7 @@ theorem tickWExp_exp_decomp (xAbs : Nat) :
     Real.exp ((xAbs : ℝ) / (WAD_NAT : ℝ))
       = Real.exp ((wExpRangeR xAbs : ℝ) / (WAD_NAT : ℝ))
         * Real.exp ((WEXP_LN2 : ℝ) / (WAD_NAT : ℝ)) ^ (wExpRangeQ xAbs) := by
-  rw [wExpRangeReduction_real, Real.exp_add, Real.exp_nat_mul]
+  rw [wExpRangeReduction_real, Real.exp_add, Real.exp_natCast_mul]
 
 /-- One-step exponent reconciliation for the power telescoping bound:
 folds the `n * M^(n-1)` inductive estimate plus the trailing `M^n` term into the

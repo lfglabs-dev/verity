@@ -229,14 +229,21 @@
       "trust_impact": "Additive proof modules and byte-encoding lemmas; zero sorry, zero new axioms."
     },
     {
-      "category": "lemma-addition",
+      "category": "semantic-change",
+      "conformance_fix": {
+        "eip": "EIP-214",
+        "tests": [
+          "yulSemanticsTests test\u2083",
+          "yulSemanticsTests test\u2081\u2080"
+        ]
+      },
       "diff_summary": "31 files changed, 4500 insertions(+), 342 deletions(-).",
       "file": "EvmYul/UInt256.lean, EvmYul/EVM/Gas.lean, EvmYul/EVM/JumpdestTotal.lean, EvmYul/EVM/PragueOsakaSpecs.lean, EvmYul/EVM/Proof/{Interpreter,Observation}.lean, EvmYul/Specs/*, EvmYul/MetaSpecs/*, EvmYul/Yul/{GasInterpreter,MessageCallCombinator,Interpreter}.lean",
       "rationale": "Consolidate EVMYulLean 2.0 Waves E1-E4 (BitVec 256, total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs), F4b/F4c/Osaka proof layers, and Yul primCall EIP-214/frame restoration fixes.",
-      "semantic_change": false,
+      "semantic_change": true,
       "sha": "b615ceca315c63059461f7a7a3085be33d829928",
       "title": "feat(evmyullean-2.0): consolidate Waves E1-E4, F4b/F4c/Osaka proofs, and Yul primCall fixes",
-      "trust_impact": "Zero sorryAx, zero native_decide, 460/460 tight specs verified by turbo-lean audit-spec."
+      "trust_impact": "A static child violation fails the child and restores the caller frame. The cited tests cover that behavior, not all gas or fork changes in this commit."
     },
     {
       "category": "lemma-addition",
@@ -359,13 +366,23 @@
       "sha": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
       "title": "chore: upgrade to Lean 4.36.0 and Mathlib v4.36.0 (#19)",
       "trust_impact": "None: no EVM/Yul execution semantics change; the reviewed equivalences (step, precompile dispatch) are definitional or pointwise."
+    },
+    {
+      "category": "toolchain",
+      "diff_summary": "28 files changed, 74 insertions(+), 44 deletions(-).",
+      "file": "lean-toolchain, lakefile.lean, lake-manifest.json, EvmYul/Imports/*.lean, EvmYul/**/*.lean, Conform/Wheels.lean",
+      "rationale": "Update Lean toolchain and Mathlib to v4.37.1 (58f6e1ab) and re-export narrowly grouped Mathlib modules under EvmYul/Imports/ for Lean 4.37 module-system compatibility on top of bd2b3b3f (#19), with zero EVM/Yul semantic changes.",
+      "semantic_change": false,
+      "sha": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
+      "title": "chore: migrate Verity-pinned EVMYulLean base to Lean 4.37.1 and Mathlib v4.37.1",
+      "trust_impact": "None: toolchain and import-boundary refactoring only; no EVM/Yul semantics or interpreter logic changes."
     }
   ],
-  "divergence_summary": "The fork has 33 audited commits beyond the recorded upstream base, covering Lean 4.22/4.24/4.31/4.36 compatibility, total D_J (#4), EVM proof-facing step/block/memory/interpreter/observation layers (#5, #6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs, and Yul primCall EIP-214/frame fixes), two CI changes, a module-initialisation fix (no precompile fixture runs Python at start-up), a build fix (the FFI library looks for its EthereumTests submodule in its own package), and three EVM-conformance fixes: the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), a Yul REVERT carries the bytes it returns (EIP-140), and a reverted child call exposes them to the caller (EIP-211), with their tests.",
-  "fork_ahead_by": 33,
+  "divergence_summary": "The fork has 34 audited commits beyond the recorded upstream base, covering Lean 4.22/4.24/4.31/4.36/4.37.1 compatibility, total D_J (#4), EVM proof-facing step/block/memory/interpreter/observation layers (#5, #6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, total multi-fork Gas.lean, 7 Specs, 4 MetaSpecs, and Yul primCall EIP-214/frame fixes), two CI changes, a module-initialisation fix (no precompile fixture runs Python at start-up), a build fix (the FFI library looks for its EthereumTests submodule in its own package), Lean 4.37.1 / Mathlib v4.37.1 module-boundary imports, and three further EVM-conformance fixes: the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), a Yul REVERT carries the bytes it returns (EIP-140), and a reverted child call exposes them to the caller (EIP-211), with their tests.",
+  "fork_ahead_by": 34,
   "fork_behind_by": 0,
   "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
-  "pinned_commit": "bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb",
+  "pinned_commit": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
   "reproduction": {
     "script": "scripts/generate_evmyullean_fork_audit.py",
     "steps": [
@@ -378,7 +395,24 @@
     ]
   },
   "schema_version": 1,
-  "trust_boundary": "Verity's effective trust boundary for Yul/EVM semantics is (upstream NethermindEth/EVMYulLean at commit 047f63070309f436b66c61e276ab3b6d1169265a) plus the 33 fork commits enumerated above. The semantic ones are EVM-conformance fixes (each cites its EIP and tests); the others do not touch EVM/Yul execution semantics, so upstream Ethereum conformance test coverage applies transitively to them.",
+  "solidcore": {
+    "branch_point": "36c20dd054723f9003b1c956bb793828c0d5c912",
+    "commits": [
+      {
+        "category": "builtin-addition",
+        "diff_summary": "4 files changed, 34 insertions(+), 1 deletion(-).",
+        "file": "Conform/TestRunner.lean, EvmYul/{MachineStateOps,State/Account,StateOps}.lean",
+        "rationale": "OpenWorld needs accountCodeImage and codeBytes. Interaction needs finishExternalCall.",
+        "semantic_change": false,
+        "sha": "7f67eca5ddf3b0e1385cc4c19f285ddb693e43f2",
+        "title": "Add account code byte image and external-call return helper",
+        "trust_impact": "Bridge only. Extends the account record and its derived equality. Existing EVM instruction semantics do not call the helpers. This does not certify external-call correspondence."
+      }
+    ],
+    "manifest": "packages/verity-solidcore/lake-manifest.json",
+    "pinned_commit": "7f67eca5ddf3b0e1385cc4c19f285ddb693e43f2"
+  },
+  "trust_boundary": "Verity's effective trust boundary for Yul/EVM semantics is (upstream NethermindEth/EVMYulLean at commit 047f63070309f436b66c61e276ab3b6d1169265a) plus the 34 fork commits enumerated above. The semantic ones are EVM-conformance fixes (each cites its EIP and tests); the others do not touch EVM/Yul execution semantics, so upstream Ethereum conformance test coverage applies transitively to them.",
   "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
   "upstream_url": "https://github.com/NethermindEth/EVMYulLean"
 }

@@ -13,6 +13,8 @@ cache (`https://verity.lfg.rs`, no credentials required) before elaborating
 `solidity_import`:
 
 ```sh
+scope="$(python3 scripts/lake_cache_evmyul_mappings.py --namespace)"
+export LAKE_CACHE_DIR="$PWD/.lake/cache/$scope"
 python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake build Compiler.SolidityImport.Import
 ```

@@ -16,6 +16,7 @@ import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -23,7 +24,9 @@ from lake_cache_evmyul_mappings import (
     CACHE_MAP_SCHEMA_VERSION,
     CACHE_OUTPUT_SCHEMA_VERSION,
     DEP_SCOPE_PREFIX,
+    cache_namespace,
     classify_workspace,
+    parse_cache_map_jsonl,
     emit_all_package_mappings,
     fetch_dependency_caches,
     fetch_workspace_cache,
@@ -206,6 +209,41 @@ class LakeCacheConfigTests(unittest.TestCase):
             text,
         )
 
+    def test_namespace_rejects_mismatches_and_separates_inputs(self) -> None:
+        version = f"Lean (version 4.37.1, x86_64-unknown-linux-gnu, commit {'a' * 40}, Release)"
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output") as lean:
+            root = Path(tmp)
+            (root / "lean-toolchain").write_text("leanprover/lean4:v4.37.1")
+            manifest = root / "lake-manifest.json"
+            manifest.write_text("{}")
+            lakefile = root / "lakefile.lean"
+            lakefile.write_text("package verity")
+            lean.return_value = version
+            stable = cache_namespace(root)
+            self.assertEqual(stable, cache_namespace(root))
+            for other in ("4.36.0", "4.38.0-rc1"):
+                lean.return_value = version.replace("4.37.1", other)
+                with self.assertRaises(ValueError):
+                    cache_namespace(root)
+            for before, after in (("x86_64", "aarch64"), ("a" * 40, "b" * 40)):
+                lean.return_value = version.replace(before, after)
+                self.assertNotEqual(stable, cache_namespace(root))
+            lean.return_value = version
+            with patch.dict(os.environ, {"LEAN_CFLAGS": "-O0"}):
+                self.assertNotEqual(stable, cache_namespace(root))
+            manifest.write_text('{"packages":[]}')
+            self.assertNotEqual(stable, cache_namespace(root))
+            manifest.write_text("{}")
+            lakefile.write_text("package verity where")
+            self.assertNotEqual(stable, cache_namespace(root))
+
+    def test_invalid_maps_are_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_cache_map_jsonl('"2026-03-16"')
+        for bad in [True, -1, 2**64, "invalid", "abc", []]:
+            with self.assertRaises(ValueError):
+                parse_cache_map_jsonl(json.dumps(CACHE_MAP_SCHEMA_VERSION) + "\n" + json.dumps([bad, {}]))
+
     def test_dependency_mappings_packaging_and_r2_fetch(self) -> None:
         pkgs = dict(iter_manifest_packages(LAKE_MANIFEST))
         self.assertIn("evmyul", pkgs)
@@ -240,7 +278,7 @@ class LakeCacheConfigTests(unittest.TestCase):
 
             # Serve the emitted JSONL maps + artifacts on a local mock R2 HTTP server
             r2_root = tmp_path / "r2"
-            toolchain_tag = "v4.36.0"
+            toolchain_tag = "v4.37.1"
             for name, rev, jsonl_path, _ in emitted:
                 rev_dest = r2_root / "r0" / DEP_SCOPE_PREFIX / name / toolchain_tag / f"{rev}.jsonl"
                 rev_dest.parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +305,11 @@ class LakeCacheConfigTests(unittest.TestCase):
                 )
                 # 1. Always verify mappings-only registration (works on runners without `lake`)
                 map_only_cache = tmp_path / "map_only_cache"
+                for wrong_tag in ("v4.36.0", "v4.38.0-rc1"):
+                    self.assertEqual(
+                        fetch_dependency_caches(map_only_cache, LAKE_MANIFEST, mock_cfg, wrong_tag), {}
+                    )
+                    self.assertFalse(map_only_cache.exists())
                 counts = fetch_dependency_caches(
                     cache_dir=map_only_cache,
                     manifest_path=LAKE_MANIFEST,
@@ -477,6 +520,7 @@ class LakeCacheConfigTests(unittest.TestCase):
             text=True,
             check=False,
         )
+        self.assertNotIn("PANIC", survey_proc.stderr)
         self.assertEqual(survey_proc.returncode, 0, survey_proc.stderr + survey_proc.stdout)
         self.assertIn("warning: verity-import-check", survey_proc.stderr)
         payload = json.loads(survey_proc.stdout)
@@ -496,6 +540,7 @@ class LakeCacheConfigTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertNotIn("PANIC", foundry_proc.stderr)
             self.assertEqual(foundry_proc.returncode, 0, foundry_proc.stderr + foundry_proc.stdout)
             foundry_payload = json.loads(foundry_proc.stdout)
             self.assertTrue(foundry_payload["allSupported"])
@@ -513,6 +558,7 @@ class LakeCacheConfigTests(unittest.TestCase):
             text=True,
             check=False,
         )
+        self.assertNotIn("PANIC", unsup_proc.stderr)
         self.assertEqual(unsup_proc.returncode, 1, unsup_proc.stderr + unsup_proc.stdout)
         unsup_payload = json.loads(unsup_proc.stdout)
         self.assertFalse(unsup_payload["allSupported"])
@@ -680,6 +726,7 @@ class LakeCacheConfigTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
+            self.assertNotIn("PANIC", cold_res.stderr)
             self.assertEqual(cold_res.returncode, 0, cold_res.stderr + cold_res.stdout)
             cold_json = json.loads(cold_res.stdout)
             self.assertTrue(cold_json["allSupported"])
