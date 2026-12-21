@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -11,7 +12,15 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "build_evmyul_ffi.sh"
 
-SHA2_C = "int sha2_zero_lake_marker(void) { return 42; }\n"
+# Regression: sha-256.c pulls in standard C headers, which broke in CI when the
+# Lean toolchain's bundled clang could not find `#include <stddef.h>` on its
+# own. Both the system `cc`/`clang` path and the bundled-clang fallback (with
+# the appended `-isystem` toolchain include flags) must compile it.
+SHA2_C = (
+    "#include <stddef.h>\n"
+    "#include <stdint.h>\n"
+    "int sha2_zero_lake_marker(void) { size_t n = 42; return (int) n; }\n"
+)
 SHA3_C = "int sha3_zero_lake_marker(void) { return 7; }\n"
 FFI_C = "int ffi_zero_lake_marker(void) { return 1; }\n"
 
@@ -131,6 +140,73 @@ class BuildEvmyulFfiTests(unittest.TestCase):
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((evmyul / ".lake" / "build" / "lib" / "libleanffi.a").is_file())
+
+    def _run_with_bundled_clang(self, *, stubs_at_top_level: bool):
+        """Run the builder with a fake Lean toolchain prefix whose bundled
+        clang has no usable default C header search (the CI failure mode), so
+        `<stddef.h>`/`<stdint.h>` can only come from the `-isystem` flags the
+        builder appends for the toolchain's own headers. System `cc`/`clang`
+        are hidden from PATH so the bundled clang is selected."""
+        self._seed_package()
+        real_cc = shutil.which("cc") or shutil.which("clang")
+        real_ar = shutil.which("ar") or shutil.which("llvm-ar")
+        if real_cc is None or real_ar is None:
+            self.skipTest("no system C compiler/archiver to back the shims")
+        prefix = self.root / "lean-toolchain"
+        clang_include = prefix / "include" / "clang"
+        clang_include.mkdir(parents=True)
+        (prefix / "bin").mkdir()
+        stubs = {
+            "stddef.h": "typedef __SIZE_TYPE__ size_t;\n",
+            "stdint.h": "typedef signed char int8_t;\n",
+        }
+        for name, content in stubs.items():
+            target = prefix / "include" / name if stubs_at_top_level else clang_include / name
+            _write(target, content)
+        clang_log = self.root / "bundled-clang-flags.log"
+        clang = prefix / "bin" / "clang"
+        clang.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$*\" >> \"{clang_log}\"\n"
+            # Simulate the broken bundled clang: no default include path, only
+            # whatever flags the caller provides.
+            f"exec \"{real_cc}\" -nostdinc \"$@\"\n",
+            encoding="utf-8",
+        )
+        clang.chmod(clang.stat().st_mode | stat.S_IEXEC)
+        (prefix / "bin" / "llvm-ar").symlink_to(real_ar)
+        restricted = self.root / "restricted-bin"
+        restricted.mkdir()
+        for tool in ("as", "bash", "git", "grep", "mkdir", "rm"):
+            os.symlink(shutil.which(tool), restricted / tool)
+        lean = restricted / "lean"
+        lean.write_text(f"#!/usr/bin/env bash\necho '{prefix}'\n", encoding="utf-8")
+        lean.chmod(lean.stat().st_mode | stat.S_IEXEC)
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            cwd=self.root,
+            env=dict(os.environ, PATH=str(restricted)),
+            capture_output=True,
+            text=True,
+        )
+        return result, prefix, clang_log
+
+    def test_bundled_clang_gets_toolchain_clang_include_flag(self) -> None:
+        result, prefix, clang_log = self._run_with_bundled_clang(stubs_at_top_level=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        archive = self.root / ".lake" / "packages" / "evmyul" / ".lake" / "build" / "lib" / "libleanffi.a"
+        self.assertTrue(archive.is_file(), result.stdout + result.stderr)
+        log = clang_log.read_text(encoding="utf-8")
+        self.assertIn(f"-isystem {prefix}/include/clang", log)
+        # Top-level include/ carries no C headers here, so it is not needed.
+        self.assertNotIn(f"-isystem {prefix}/include ", log)
+
+    def test_bundled_clang_adds_top_level_include_when_needed(self) -> None:
+        result, prefix, clang_log = self._run_with_bundled_clang(stubs_at_top_level=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = clang_log.read_text(encoding="utf-8")
+        self.assertIn(f"-isystem {prefix}/include/clang", log)
+        self.assertIn(f"-isystem {prefix}/include ", log)
 
 
 if __name__ == "__main__":
