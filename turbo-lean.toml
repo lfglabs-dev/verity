@@ -145,6 +145,10 @@ trust = [
   # `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: no `#eval`, `run_cmd`, `include_str`,
   # `initialize`, or `unsafe*`, so its `.olean` cannot depend on host state.
   "Batteries.Lean.IO.Process",
+  # `#do` / `#do_meta` / `#clear_do` command elaborators at pinned batteries
+  # `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: only import-time effect is
+  # `registerEnvExtension (pure {})`; nothing in Verity or its closure invokes `#do`.
+  "Batteries.Tactic.DoCommand",
 ]
 
 [cache]
