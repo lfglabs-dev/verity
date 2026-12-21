@@ -5,8 +5,6 @@ import Compiler.CompilationModel.IssueRefs
 import Compiler.CompilationModel.LogicalPurity
 import Compiler.CompilationModel.EcmAxiomCollection
 
-set_option maxHeartbeats 800000
-
 namespace Compiler.CompilationModel
 
 def findParamType (params : List Param) (name : String) : Option ParamType :=

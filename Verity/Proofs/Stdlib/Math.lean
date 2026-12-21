@@ -212,11 +212,19 @@ theorem wExpCubicKernel_scaled_le_exact_cubic (r : Nat) :
   have hsecond : second * (2 * WAD_NAT) ≤ r * r := by
     simpa [second] using Nat.div_mul_le_self (r * r) (2 * WAD_NAT)
   have hsecondScaled : 6 * WAD_NAT^2 * second ≤ 3 * WAD_NAT * r^2 := by
-    nlinarith [hsecond]
+    have hmul := Nat.mul_le_mul_left (3 * WAD_NAT) hsecond
+    have hlhs : 3 * WAD_NAT * (second * (2 * WAD_NAT)) = 6 * WAD_NAT^2 * second := by ring
+    have hrhs : 3 * WAD_NAT * (r * r) = 3 * WAD_NAT * r^2 := by ring
+    omega
   have hthird : third * (3 * WAD_NAT) ≤ second * r := by
     simpa [third] using Nat.div_mul_le_self (second * r) (3 * WAD_NAT)
   have hthirdScaled : 6 * WAD_NAT^2 * third ≤ r^3 := by
-    nlinarith [hsecond, hthird]
+    have h1 := Nat.mul_le_mul_left (2 * WAD_NAT) hthird
+    have h2 := Nat.mul_le_mul_right r hsecond
+    have hlhs : 2 * WAD_NAT * (third * (3 * WAD_NAT)) = 6 * WAD_NAT^2 * third := by ring
+    have hmid : 2 * WAD_NAT * (second * r) = second * (2 * WAD_NAT) * r := by ring
+    have hrhs : r * r * r = r^3 := by ring
+    omega
   calc
     6 * WAD_NAT^2 * wExpCubicKernel r
         = 6 * WAD_NAT^3 + 6 * WAD_NAT^2 * r +
@@ -246,41 +254,40 @@ theorem exact_cubic_lt_wExpCubicKernel_scaled_add_error (r : Nat) :
   let second := (r * r) / (2 * WAD_NAT)
   let third := (second * r) / (3 * WAD_NAT)
   let q := r / (3 * WAD_NAT)
-  have h2W_pos : 0 < 2 * WAD_NAT := by nlinarith [WAD_NAT_pos]
-  have h3W_pos : 0 < 3 * WAD_NAT := by nlinarith [WAD_NAT_pos]
+  have h2W_pos : 0 < 2 * WAD_NAT := by decide
+  have h3W_pos : 0 < 3 * WAD_NAT := by decide
   have hsecond_lt : r * r < (second + 1) * (2 * WAD_NAT) := by
     simpa [second, Nat.mul_comm] using Nat.lt_mul_div_succ (r * r) h2W_pos
   have hsecondScaled_lt : 3 * WAD_NAT * r^2 < 6 * WAD_NAT^2 * (second + 1) := by
-    nlinarith [hsecond_lt]
+    calc 3 * WAD_NAT * r^2 = 3 * WAD_NAT * (r * r) := by ring
+      _ < 3 * WAD_NAT * ((second + 1) * (2 * WAD_NAT)) :=
+        Nat.mul_lt_mul_of_pos_left hsecond_lt (by decide)
+      _ = 6 * WAD_NAT^2 * (second + 1) := by ring
   have hthird_lt : second * r < (third + 1) * (3 * WAD_NAT) := by
     simpa [third, Nat.mul_comm] using Nat.lt_mul_div_succ (second * r) h3W_pos
   have hr_lt : r < (q + 1) * (3 * WAD_NAT) := by
     simpa [q, Nat.mul_comm] using Nat.lt_mul_div_succ r h3W_pos
   have hthirdScaled_lt : r^3 < 6 * WAD_NAT^2 * (third + q + 2) := by
-    have hsecond_mul_le :
-        r * r * r ≤ ((second + 1) * (2 * WAD_NAT)) * r := by
-      exact Nat.mul_le_mul_right r (Nat.le_of_lt hsecond_lt)
     have hr3_decomp : r^3 ≤ 2 * WAD_NAT * second * r + 2 * WAD_NAT * r := by
-      nlinarith [hsecond_mul_le]
-    have hthird_part : 2 * WAD_NAT * second * r <
-        6 * WAD_NAT^2 * (third + 1) := by
-      have hthird_mul_lt :
-          (2 * WAD_NAT) * (second * r) <
-            (2 * WAD_NAT) * ((third + 1) * (3 * WAD_NAT)) := by
-        exact Nat.mul_lt_mul_of_pos_left hthird_lt h2W_pos
-      nlinarith [hthird_mul_lt]
+      calc r^3 = r * r * r := by ring
+        _ ≤ (second + 1) * (2 * WAD_NAT) * r := Nat.mul_le_mul_right r (Nat.le_of_lt hsecond_lt)
+        _ = 2 * WAD_NAT * second * r + 2 * WAD_NAT * r := by ring
+    have hthird_part : 2 * WAD_NAT * second * r < 6 * WAD_NAT^2 * (third + 1) := by
+      calc 2 * WAD_NAT * second * r = 2 * WAD_NAT * (second * r) := by ring
+        _ < 2 * WAD_NAT * ((third + 1) * (3 * WAD_NAT)) := Nat.mul_lt_mul_of_pos_left hthird_lt h2W_pos
+        _ = 6 * WAD_NAT^2 * (third + 1) := by ring
     have hr_part : 2 * WAD_NAT * r < 6 * WAD_NAT^2 * (q + 1) := by
-      have hr_mul_lt :
-          (2 * WAD_NAT) * r < (2 * WAD_NAT) * ((q + 1) * (3 * WAD_NAT)) := by
-        exact Nat.mul_lt_mul_of_pos_left hr_lt h2W_pos
-      nlinarith [hr_mul_lt]
-    nlinarith
+      calc 2 * WAD_NAT * r < 2 * WAD_NAT * ((q + 1) * (3 * WAD_NAT)) :=
+            Nat.mul_lt_mul_of_pos_left hr_lt h2W_pos
+        _ = 6 * WAD_NAT^2 * (q + 1) := by ring
+    calc r^3 < 6 * WAD_NAT^2 * (third + 1) + 6 * WAD_NAT^2 * (q + 1) := by omega
+      _ = 6 * WAD_NAT^2 * (third + q + 2) := by ring
   calc
     6 * WAD_NAT^3 + 6 * WAD_NAT^2 * r + 3 * WAD_NAT * r^2 + r^3
         < 6 * WAD_NAT^3 + 6 * WAD_NAT^2 * r +
             6 * WAD_NAT^2 * (second + 1) +
             6 * WAD_NAT^2 * (third + q + 2) := by
-          nlinarith
+          omega
     _ = 6 * WAD_NAT^2 * (wExpCubicKernel r + (r / (3 * WAD_NAT) + 3)) := by
         simp [wExpCubicKernel, second, third, q]
         ring
@@ -352,7 +359,7 @@ theorem wExpCubicKernel_real_error {r : Nat} (hr : r ≤ WEXP_LN2) :
       exact_mod_cast h1nat
     dsimp [k, P, x]
     norm_num [WAD_NAT] at h1real ⊢
-    nlinarith [h1real]
+    linarith [h1real]
   have hge : P ≤ k + 3 / (WAD_NAT : ℝ) := by
     have h2nat := exact_cubic_lt_wExpCubicKernel_scaled_add_three (r := r) hr
     have h2real : 6 * (WAD_NAT : ℝ)^3 + 6 * (WAD_NAT : ℝ)^2 * r +
@@ -361,13 +368,13 @@ theorem wExpCubicKernel_real_error {r : Nat} (hr : r ≤ WEXP_LN2) :
       exact_mod_cast h2nat
     dsimp [k, P, x]
     norm_num [WAD_NAT] at h2real ⊢
-    nlinarith [h2real]
+    linarith [h2real]
   have hkP : |k - P| ≤ 3 / (WAD_NAT : ℝ) := by
     rw [abs_le]
     constructor
-    · nlinarith [hge]
+    · linarith [hge]
     · have hslack : (0 : ℝ) ≤ 3 / (WAD_NAT : ℝ) := by positivity
-      nlinarith [hle, hslack]
+      linarith [hle, hslack]
   have hPexp : |P - Real.exp x| ≤ x^4 * (5 / 96) := by
     rw [abs_sub_comm]
     exact hb2
@@ -526,7 +533,7 @@ theorem wExpLn2_pow_approx_two_pow (q : Nat) :
   have he_abs_le : |e| ≤ 2001 / 1000 := by
     rw [abs_of_nonneg he_nonneg]
     have he_upper : e - 2 ≤ 2 / 10 ^ 9 := (abs_le.mp herr).2
-    nlinarith
+    linarith
   have hmax_le : max |(2 : ℝ)| |e| ≤ 2001 / 1000 := by
     apply max_le
     · norm_num
@@ -730,13 +737,10 @@ private theorem neg_second_floor_slack_bounds (s : Nat) :
   intro secondNat
   have h2W : 0 < 2 * WAD_NAT := by decide
   have h := nat_div_floor_real_bounds (s * s) (2 * WAD_NAT) h2W
-  constructor
-  · have h0 := h.1
-    norm_num [WAD_NAT, secondNat, pow_two, mul_assoc, mul_comm, mul_left_comm] at h0 ⊢
-    exact h0
-  · have h1 := h.2
-    norm_num [WAD_NAT, secondNat, pow_two, mul_assoc, mul_comm, mul_left_comm] at h1 ⊢
-    exact h1
+  have heq : (((s * s : Nat) : ℝ) / ((2 * WAD_NAT : Nat) : ℝ) - (secondNat : ℝ)) =
+      (s : ℝ)^2 / (2 * (WAD_NAT : ℝ)) - (secondNat : ℝ) := by
+    push_cast; rw [sq]
+  simpa only [secondNat, heq] using h
 
 private theorem neg_third_floor_slack_bounds (s : Nat) :
     let secondNat := (s * s) / (2 * WAD_NAT)
@@ -746,13 +750,10 @@ private theorem neg_third_floor_slack_bounds (s : Nat) :
   intro secondNat thirdNat
   have h3W : 0 < 3 * WAD_NAT := by decide
   have h := nat_div_floor_real_bounds (secondNat * s) (3 * WAD_NAT) h3W
-  constructor
-  · have h0 := h.1
-    norm_num [WAD_NAT, thirdNat, mul_assoc, mul_comm, mul_left_comm] at h0 ⊢
-    exact h0
-  · have h1 := h.2
-    norm_num [WAD_NAT, thirdNat, mul_assoc, mul_comm, mul_left_comm] at h1 ⊢
-    exact h1
+  have heq : (((secondNat * s : Nat) : ℝ) / ((3 * WAD_NAT : Nat) : ℝ) - (thirdNat : ℝ)) =
+      (secondNat : ℝ) * (s : ℝ) / (3 * (WAD_NAT : ℝ)) - (thirdNat : ℝ) := by
+    push_cast; rfl
+  simpa only [thirdNat, heq] using h
 
 private theorem neg_third_exact_bridge_bounds {s : Nat} (hs : s ≤ WEXP_RANGE_OFFSET) :
     let secondNat := (s * s) / (2 * WAD_NAT)
@@ -761,15 +762,16 @@ private theorem neg_third_exact_bridge_bounds {s : Nat} (hs : s ≤ WEXP_RANGE_O
       (s : ℝ)^3 / (6 * (WAD_NAT : ℝ)^2) -
         (secondNat : ℝ) * (s : ℝ) / (3 * (WAD_NAT : ℝ)) < 1 := by
   intro secondNat
-  have hWpos : (0 : ℝ) < (WAD_NAT : ℝ) := by norm_num [WAD_NAT]
+  have hWpos : (0 : ℝ) < (WAD_NAT : ℝ) := by exact_mod_cast WAD_NAT_pos
   have hWne : (WAD_NAT : ℝ) ≠ 0 := ne_of_gt hWpos
   have hsR : (s : ℝ) ≤ WEXP_RANGE_OFFSET := by exact_mod_cast hs
-  have hoff : (WEXP_RANGE_OFFSET : ℝ) < WAD_NAT := by norm_num [WEXP_RANGE_OFFSET, WAD_NAT]
+  have hoff : (WEXP_RANGE_OFFSET : ℝ) < WAD_NAT := by
+    exact_mod_cast (by decide : WEXP_RANGE_OFFSET < WAD_NAT)
   have hs_lt_W : (s : ℝ) < WAD_NAT := lt_of_le_of_lt hsR hoff
   have hs_over_lt_one : (s : ℝ) / (3 * (WAD_NAT : ℝ)) < 1 := by
     have h3Wreal : (0 : ℝ) < 3 * (WAD_NAT : ℝ) := by positivity
     rw [div_lt_iff₀ h3Wreal]
-    nlinarith [hs_lt_W, hWpos]
+    linarith
   have hA := neg_second_floor_slack_bounds s
   have hCeq : (s : ℝ)^3 / (6 * (WAD_NAT : ℝ)^2) -
         (secondNat : ℝ) * (s : ℝ) / (3 * (WAD_NAT : ℝ)) =
@@ -777,13 +779,15 @@ private theorem neg_third_exact_bridge_bounds {s : Nat} (hs : s ≤ WEXP_RANGE_O
         ((s : ℝ) / (3 * (WAD_NAT : ℝ))) := by
     field_simp [hWne]
     ring
+  have hs_over_nonneg : (0 : ℝ) ≤ (s : ℝ) / (3 * (WAD_NAT : ℝ)) := by positivity
   constructor
   · rw [hCeq]
-    have hs_nonneg : (0 : ℝ) ≤ s := by positivity
-    exact mul_nonneg hA.1 (div_nonneg hs_nonneg (by positivity))
+    exact mul_nonneg hA.1 hs_over_nonneg
   · rw [hCeq]
-    have hs_nonneg : (0 : ℝ) ≤ s := by positivity
-    nlinarith [hA.1, hA.2, hs_over_lt_one, hs_nonneg, hWpos]
+    calc ((s : ℝ)^2 / (2 * (WAD_NAT : ℝ)) - (secondNat : ℝ)) * ((s : ℝ) / (3 * (WAD_NAT : ℝ)))
+        ≤ ((s : ℝ)^2 / (2 * (WAD_NAT : ℝ)) - (secondNat : ℝ)) * 1 :=
+          mul_le_mul_of_nonneg_left (le_of_lt hs_over_lt_one) hA.1
+      _ < 1 := by linarith [hA.2]
 
 private theorem neg_kernel_inner_floor_slack {s : Nat} (hs : s ≤ WEXP_RANGE_OFFSET) :
     let secondNat := (s * s) / (2 * WAD_NAT)
@@ -795,7 +799,7 @@ private theorem neg_kernel_inner_floor_slack {s : Nat} (hs : s ≤ WEXP_RANGE_OF
   have hB := neg_third_floor_slack_bounds s
   have hC := neg_third_exact_bridge_bounds hs
   rw [abs_le]
-  constructor <;> nlinarith [hA.1, hA.2, hB.1, hB.2, hC.1, hC.2]
+  constructor <;> linarith [hA.1, hA.2, hB.1, hB.2, hC.1, hC.2]
 
 private theorem neg_kernel_floor_slack {s : Nat} (hs : s ≤ WEXP_RANGE_OFFSET) :
     let secondNat := (s * s) / (2 * WAD_NAT)
