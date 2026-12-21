@@ -61,7 +61,7 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
+    "pinned_commit": "d4d2eeec56dc82fe48cdc03ab6a98f968a99b22f",
     # The standalone bridge needs the external-call snapshot API. A toolchain
     # match does not imply that this fork is interchangeable with the root.
     "solidcore": {
@@ -84,10 +84,10 @@ FORK_AUDIT = {
         ],
     },
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 34,
+    "fork_ahead_by": 35,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 34 audited commits beyond the recorded upstream base, "
+        "The fork has 35 audited commits beyond the recorded upstream base, "
         "covering Lean 4.22/4.24/4.31/4.36/4.37.1 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
@@ -538,6 +538,16 @@ FORK_AUDIT = {
             "diff_summary": "28 files changed, 74 insertions(+), 44 deletions(-).",
             "trust_impact": "None: toolchain and import-boundary refactoring only; no EVM/Yul semantics or interpreter logic changes.",
         },
+        {
+            "sha": "d4d2eeec56dc82fe48cdc03ab6a98f968a99b22f",
+            "title": "fix(lakefile): avoid semicolon in cloneWithCache for turbo-lean static Lake config gate",
+            "file": "lakefile.lean",
+            "category": "toolchain",
+            "semantic_change": False,
+            "rationale": "Split the single-line `dbg_trace ...; GitRepo.clone ...` statement in `cloneWithCache` into standard indented `do`-block lines so `turbo-lean`'s fail-closed static Lake config parser accepts `lakefile.lean` without rejecting the semicolon on line 14.",
+            "diff_summary": "1 file changed, 3 insertions(+), 1 deletion(-).",
+            "trust_impact": "None: Lake build-script formatting only; zero semantic or compiled-output change.",
+        },
     ],
     "audit_methodology": [
         "1. Clone lfglabs-dev/EVMYulLean at pinned commit into a local worktree.",
@@ -561,7 +571,7 @@ FORK_AUDIT = {
     "trust_boundary": (
         "Verity's effective trust boundary for Yul/EVM semantics is "
         "(upstream NethermindEth/EVMYulLean at commit "
-        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 34 fork commits "
+        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 35 fork commits "
         "enumerated above. The semantic ones are EVM-conformance fixes (each "
         "cites its EIP and tests); the others do not touch EVM/Yul execution "
         "semantics, so upstream Ethereum conformance test coverage applies "
