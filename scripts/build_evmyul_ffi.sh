@@ -2,8 +2,9 @@
 # Zero-Lake builder for EVMYulLean's FFI static library.
 #
 # Compiles `.lake/packages/evmyul/.lake/build/lib/libleanffi.a` directly with the
-# Lean toolchain's clang and llvm-ar (falling back to the system `clang`/`cc` and
-# `llvm-ar`/`ar`), without invoking `lake build evmyul/libleanffi`. Lake's build
+# system C compiler (preferring `cc`/`clang`, matching `evmyul/lakefile.lean`'s
+# `abbrev compiler := "cc"`; the Lean toolchain's clang is only a fallback) and
+# llvm-ar/ar, without invoking `lake build evmyul/libleanffi`. Lake's build
 # front-end resolves the whole EVMYulLean target graph before touching a single C
 # file, which costs minutes on cold runners and deadlocks behind `lake update`
 # on hydrated-from-manifest checkouts; the FFI target itself only needs three C
@@ -61,15 +62,18 @@ fi
 
 lean_prefix="$(lean --print-prefix 2>/dev/null || true)"
 
+# Prefer the system compiler (matching evmyul/lakefile.lean's
+# `abbrev compiler := "cc"`): its default header search is intact, unlike the
+# Lean toolchain's bundled clang on partially-provisioned CI runners.
 cc_bin=""
-for candidate in "${lean_prefix}/bin/clang" clang cc; do
+for candidate in cc clang "${lean_prefix}/bin/clang"; do
   if [ -n "${candidate}" ] && command -v "${candidate}" >/dev/null 2>&1; then
     cc_bin="$(command -v "${candidate}")"
     break
   fi
 done
 if [ -z "${cc_bin}" ]; then
-  echo "::error::No C compiler found (tried ${lean_prefix}/bin/clang, clang, cc)" >&2
+  echo "::error::No C compiler found (tried cc, clang, ${lean_prefix}/bin/clang)" >&2
   exit 1
 fi
 
@@ -91,6 +95,17 @@ lib_dir="${build_dir}/lib"
 mkdir -p "${build_dir}" "${lib_dir}"
 
 cc_flags=(-c -O3 -fPIC)
+# Mirror `leanc` (and scripts/lean_cc_ccache_clang.sh): whenever the Lean
+# toolchain's bundled clang is used, put the toolchain's own clang headers on
+# the include path, because its default resource-dir lookup can be broken in
+# CI (`#include <stddef.h>` not found). The toolchain's top-level include/ is
+# appended only when it carries the standard C headers itself.
+if [ "${cc_bin}" = "${lean_prefix}/bin/clang" ] && [ -d "${lean_prefix}/include/clang" ]; then
+  cc_flags+=(-isystem "${lean_prefix}/include/clang")
+  if [ -f "${lean_prefix}/include/stddef.h" ] || [ -f "${lean_prefix}/include/stdint.h" ]; then
+    cc_flags+=(-isystem "${lean_prefix}/include")
+  fi
+fi
 objects=()
 
 "${cc_bin}" "${cc_flags[@]}" -I sha2 sha2/sha-256.c -o "${build_dir}/sha-256.o"
