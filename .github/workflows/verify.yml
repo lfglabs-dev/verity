@@ -508,7 +508,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@d68fee751aff08438323be7498631322ba85541e
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -844,7 +844,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@d68fee751aff08438323be7498631322ba85541e
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1015,7 +1015,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@d68fee751aff08438323be7498631322ba85541e
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1281,7 +1281,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@d68fee751aff08438323be7498631322ba85541e
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1948,7 +1948,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@d68fee751aff08438323be7498631322ba85541e
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
