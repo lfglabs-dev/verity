@@ -145,8 +145,10 @@ def restore(root: Path, turbo_bin: str) -> int:
         stderr=subprocess.DEVNULL,
     )
     if pull.returncode != 0 or not archive.is_file():
+        # A normal cache miss is not an error: the caller (CI) simply builds
+        # the smoke targets, so exit 0 keeps GitHub Actions annotation-free.
         print(f"SolidityImportSmoke cache miss for {digest[:12]} ({key}); building it")
-        return 1
+        return 0
     # The archive only ever contains the CACHE_MEMBERS paths (save packs those
     # exact paths), so extract everything it holds and verify the outputs.
     extract = subprocess.run(

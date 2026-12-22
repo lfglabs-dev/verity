@@ -488,7 +488,10 @@ jobs:
       # turbo-lean's `cache pull --dep-cones` (next steps) hydrates all 9
       # external package cones from cas.lean.ci; materialize the pinned
       # checkouts from the manifest instead of `lake exe cache get` +
-      # `lake update` so this job never needs the `lake` front-end.
+      # `lake update`. The only exception is the cold-toolchain bootstrap in
+      # that step: before the first main build on a new Lean toolchain,
+      # cas.lean.ci has no cones yet and the job falls back to
+      # `lake exe cache get` once.
       - name: Setup Lean
         id: setup-lean
         uses: ./.github/actions/setup-lean
@@ -547,6 +550,26 @@ jobs:
           echo "cache pull exit $?"
           jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${report}" \
             | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # Cold-toolchain bootstrap: cas.lean.ci publishes a toolchain's TLCP
+          # v1 dependency cones only after the first main build on that
+          # toolchain, so on the first run after a Lean bump (e.g. v4.37.1) the
+          # pull above installs no cones and leaves
+          # .lake/packages/{proofwidgets,mathlib}/.lake/build empty. Run
+          # Mathlib's `lake exe cache get` exactly once in that case so the
+          # first main build succeeds and publishes the new toolchain's cones;
+          # every later run sees the cones (or a materialized ProofWidgets
+          # build) and never invokes it.
+          if ! jq -e '(.dep_cones // 0) > 0' "${report}" >/dev/null 2>&1 \
+            && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
+            echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
+            if ! lake exe cache get; then
+              echo "::warning::lake exe cache get failed; retrying once"
+              sleep 5
+              lake exe cache get || echo "::warning::lake exe cache get failed after retry; continuing with source builds"
+            fi
+          else
+            echo "cas.lean.ci dependency cones present; skipping lake exe cache get"
+          fi
 
       # The hermetic SolidityImportSmoke cache: on main, a digest hit skips the
       # 18-minute 366-module `solc` rebuild entirely.

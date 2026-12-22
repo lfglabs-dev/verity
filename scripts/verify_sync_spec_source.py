@@ -1162,7 +1162,10 @@ _setup_lean['with']['use-build-sticky-disk'] = 'false'
 _setup_lean['with'].pop('build-sticky-disk-key', None)
 # turbo-lean's `cache pull --dep-cones` hydrates the external package cones, so
 # the build job materializes pinned checkouts from the manifest instead of
-# running `lake exe cache get` + `lake update`.
+# running `lake exe cache get` + `lake update`. The pull step keeps one
+# exception, its cold-toolchain bootstrap (pinned below): before the first main
+# build on a new Lean toolchain, cas.lean.ci has no cones yet and the step
+# falls back to `lake exe cache get` (1 retry) exactly once.
 _setup_lean['with']['skip-lake-hydration'] = 'true'
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
 _prebuild['run'] = """set +e
@@ -1220,6 +1223,54 @@ _smoke_restore = {
     'if': "github.event_name == 'push' && github.ref == 'refs/heads/main'",
     'run': 'python3 scripts/solidity_import_smoke_cache.py restore',
 }
+# The cas.lean.ci pull step owns the cold-toolchain bootstrap: cas.lean.ci
+# publishes a toolchain's TLCP v1 dependency cones only after the first main
+# build on that toolchain, so the first run after a Lean bump (no dep_cones in
+# the pull report, .lake/packages/{proofwidgets,mathlib}/.lake/build still
+# empty) falls back to Mathlib's `lake exe cache get` with 1 retry. Every later
+# run sees the cones (or a materialized ProofWidgets build) and never invokes
+# `lake exe cache get`.
+_build_steps.append({
+    'name': 'Restore modules and dependency cones from cas.lean.ci',
+    'env': {'TURBO_LEAN': '${{ steps.turbo-lean.outputs.binary }}'},
+    'run': """set -uo pipefail
+if [ "${VERIFY_CLEAN_BUILD}" = "true" ] || [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+  rm -rf .lake/build
+fi
+TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
+echo "TURBO_LEAN_HOME=${TURBO_LEAN_HOME}" >> "$GITHUB_ENV"
+export TURBO_LEAN_HOME
+# Setup Lean restores .lake, but the dependency cones live in the
+# fresh TURBO_LEAN_HOME above. Pull them even on warm PRs so the
+# builder can reuse ProofWidgets without running its widgetJsAll target.
+git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
+report="${RUNNER_TEMP}/cas-pull.json"
+"${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \\
+  --branch main --project-dir . --trust-domain trusted --dep-cones > "${report}"
+echo "cache pull exit $?"
+jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${report}" \\
+  | tee -a "$GITHUB_STEP_SUMMARY" || true
+# Cold-toolchain bootstrap: cas.lean.ci publishes a toolchain's TLCP
+# v1 dependency cones only after the first main build on that
+# toolchain, so on the first run after a Lean bump (e.g. v4.37.1) the
+# pull above installs no cones and leaves
+# .lake/packages/{proofwidgets,mathlib}/.lake/build empty. Run
+# Mathlib's `lake exe cache get` exactly once in that case so the
+# first main build succeeds and publishes the new toolchain's cones;
+# every later run sees the cones (or a materialized ProofWidgets
+# build) and never invokes it.
+if ! jq -e '(.dep_cones // 0) > 0' "${report}" >/dev/null 2>&1 \\
+  && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
+  echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
+  if ! lake exe cache get; then
+    echo "::warning::lake exe cache get failed; retrying once"
+    sleep 5
+    lake exe cache get || echo "::warning::lake exe cache get failed after retry; continuing with source builds"
+  fi
+else
+  echo "cas.lean.ci dependency cones present; skipping lake exe cache get"
+fi""",
+})
 _cas_pull_step = next(
     (i for i, st in enumerate(_build_steps) if st.get('name', '').startswith('Restore modules and dependency cones')),
     len(_build_steps) - 1,
