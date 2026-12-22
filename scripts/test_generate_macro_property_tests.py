@@ -1695,6 +1695,28 @@ class RenderTests(unittest.TestCase):
             rendered,
         )
 
+    def test_render_mapping_n_bytes_n_key_is_left_aligned(self) -> None:
+        contract = gen.ContractDecl(
+            name="FixedBytesKeySmoke",
+            constructor=None,
+            source=gen.ROOT / "Contracts/Smoke.lean",
+            functions=(
+                gen.FunctionDecl(
+                    "getValue",
+                    (gen.ParamDecl("key", "Bytes4"),),
+                    "Uint256",
+                    body=("let value ← getMappingN valueOf [key]", "return value"),
+                ),
+            ),
+            storage_slots={"valueOf": 3},
+        )
+        rendered = gen.render_contract_test(contract)
+        # `bytes32(bytes4 x)` right-pads: the key word is `x` left-aligned, as Solidity hashes it.
+        self.assertIn(
+            "vm.store(target, _mappingSlot(bytes32(bytes4(uint32(0x01))), 3), bytes32(uint256(expected)));",
+            rendered,
+        )
+
     def test_render_struct_member_getter_infers_assertion(self) -> None:
         contract = gen.ContractDecl(
             name="StructMappingSmoke",
