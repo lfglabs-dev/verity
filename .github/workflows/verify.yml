@@ -1283,6 +1283,28 @@ jobs:
         id: turbo-lean
         uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@f2296d58428459ca066bdfa408d472eede63bf1d
 
+      # Configured BEFORE restoring `lean-workspace-build.tar.zst`: the step
+      # hydrates the cas.lean.ci dependency cones into the fresh
+      # `TURBO_LEAN_HOME` first, so the archive's exact `.lake/build` always
+      # overlays this run's state. `difftest-interpreter` needs the
+      # `proofwidgets` cone: its `--native-link` build with
+      # `TURBO_LEAN_NO_DEP_CONES=1` fails the static Lake config gate on
+      # `ProofWidgets.Component.OfRpcMethod` (run 51004730046).
+      - name: Configure turbo-lean compiler environment
+        run: |
+          BIN="${{ steps.turbo-lean.outputs.binary }}"
+          echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"
+          echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"
+          TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-compiler-XXXXXX")"
+          echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"
+          export TURBO_LEAN_HOME="${TURBO_HOME}"
+          # Best-effort (matching `build`): cones may be missing on a cold
+          # toolchain; the restores below still overlay `.lake/build`.
+          "${BIN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null || true
+          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
+          echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
@@ -1306,16 +1328,6 @@ jobs:
 
       - name: Reset ccache statistics
         run: ccache -z
-
-      - name: Configure turbo-lean compiler environment
-        run: |
-          BIN="${{ steps.turbo-lean.outputs.binary }}"
-          echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"
-          echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"
-          TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-compiler-XXXXXX")"
-          echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"
-          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
-          echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build verity-compiler
         uses: ./.github/actions/build-compiler-target

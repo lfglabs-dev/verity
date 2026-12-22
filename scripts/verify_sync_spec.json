@@ -614,6 +614,10 @@
         }
       },
       {
+        "name": "Configure turbo-lean compiler environment",
+        "run": "BIN=\"${{ steps.turbo-lean.outputs.binary }}\"\necho \"$(dirname \"${BIN}\")\" >> \"$GITHUB_PATH\"\necho \"TURBO_LEAN=${BIN}\" >> \"$GITHUB_ENV\"\nTURBO_HOME=\"$(mktemp -d \"${RUNNER_TEMP}/turbo-lean-compiler-XXXXXX\")\"\necho \"TURBO_LEAN_HOME=${TURBO_HOME}\" >> \"$GITHUB_ENV\"\nexport TURBO_LEAN_HOME=\"${TURBO_HOME}\"\n# Best-effort (matching `build`): cones may be missing on a cold\n# toolchain; the restores below still overlay `.lake/build`.\n\"${BIN}\" --json cache pull --url https://cas.lean.ci --repo \"${GITHUB_REPOSITORY}\" \\\n  --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null || true\nmem_mib=$(( $(awk '$1 == \"MemTotal:\" { print $2 }' /proc/meminfo) / 1024 ))\necho \"TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))\" >> \"$GITHUB_ENV\""
+      },
+      {
         "name": "Build verity-compiler",
         "uses": "./.github/actions/build-compiler-target"
       },

@@ -894,6 +894,24 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
               'key': "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"}},
     {'name': 'Restore prepared Lean workspace build (local)', 'env': {'TURBO_LEAN': '${{ steps.turbo-lean.outputs.binary }}'}, 'run': 'scripts/ci_local_persistence.sh fetch \\\n  --run-id "${{ github.run_id }}" \\\n  --name lean-workspace-build \\\n  --timeout 60'},
     {'name': 'Download prepared Lean workspace build', 'if': "steps.local-restore-lean-workspace.outcome != 'success'", 'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131', 'with': {'name': 'lean-workspace-build'}},
+    # Configured BEFORE the `lean-workspace-build.tar.zst` restores so the
+    # archive's exact `.lake/build` overlays this run's state; the best-effort
+    # cas.lean.ci dep-cones pull hydrates `proofwidgets` into the fresh
+    # `TURBO_LEAN_HOME` (`difftest-interpreter` fails the static Lake config
+    # gate on `ProofWidgets.Component.OfRpcMethod` without it).
+    {'name': 'Configure turbo-lean compiler environment',
+     'run': 'BIN="${{ steps.turbo-lean.outputs.binary }}"\n'
+            'echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"\n'
+            'echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"\n'
+            'TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-compiler-XXXXXX")"\n'
+            'echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"\n'
+            'export TURBO_LEAN_HOME="${TURBO_HOME}"\n'
+            '# Best-effort (matching `build`): cones may be missing on a cold\n'
+            '# toolchain; the restores below still overlay `.lake/build`.\n'
+            '"${BIN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \\\n'
+            '  --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null || true\n'
+            'mem_mib=$(( $(awk \'$1 == "MemTotal:" { print $2 }\' /proc/meminfo) / 1024 ))\n'
+            'echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"'},
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build difftest-interpreter', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build gas-report', 'uses': './.github/actions/build-compiler-target'},
