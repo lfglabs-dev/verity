@@ -17,7 +17,12 @@ lean_clang="${lean_prefix}/bin/clang"
 
 if $is_compile; then
   if command -v ccache >/dev/null 2>&1; then
-    exec ccache "$lean_clang" -isystem "$lean_prefix/include/clang" -B "$lean_prefix/bin" "$@"
+    # Drop CCACHE_REMOTE_STORAGE: older ccache builds on Ubuntu 26.04
+    # `lean.ci` runners fail with "unknown remote storage scheme: https"
+    # when it is set, and local-only caching keeps behavior identical
+    # across all runners.
+    exec env -u CCACHE_REMOTE_STORAGE ccache \
+      "$lean_clang" -isystem "$lean_prefix/include/clang" -B "$lean_prefix/bin" "$@"
   else
     exec "$lean_clang" -isystem "$lean_prefix/include/clang" -B "$lean_prefix/bin" "$@"
   fi
