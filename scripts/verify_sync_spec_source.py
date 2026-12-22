@@ -1245,9 +1245,10 @@ export TURBO_LEAN_HOME
 # builder can reuse ProofWidgets without running its widgetJsAll target.
 git fetch --no-tags --quiet --depth=200 origin "${GITHUB_SHA}" || true
 report="${RUNNER_TEMP}/cas-pull.json"
+pull_rc=0
 "${TURBO_LEAN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \\
-  --branch main --project-dir . --trust-domain trusted --dep-cones > "${report}"
-echo "cache pull exit $?"
+  --branch main --project-dir . --trust-domain trusted --dep-cones > "${report}" || pull_rc=$?
+echo "cache pull exit ${pull_rc}"
 jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${report}" \\
   | tee -a "$GITHUB_STEP_SUMMARY" || true
 # Cold-toolchain bootstrap: cas.lean.ci publishes a toolchain's TLCP
