@@ -1203,7 +1203,7 @@ if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && "${TURBO_LEAN}" audit-axioms -
   # UnionAxiomsControls.olean (~1.5s to build): keep it prebuilt.
   # Only VerityUnionAxioms (~5m on root edits) is replaced by
   # `turbo-lean audit-axioms Verity Contracts Compiler`.
-  union_axiom_targets=(UnionAxiomsControls)
+  union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms Compiler)
   axiom_audit_args=(audit-axioms Verity Contracts Compiler)
 fi
 smoke_targets=()
