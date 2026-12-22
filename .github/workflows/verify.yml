@@ -915,8 +915,29 @@ jobs:
           LEAN_PATH="${lean_path}" ./.lake/build/bin/importer-digest-test
 
       - name: Generate axiom dependency report
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           set -o pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] \
+            && "${TURBO_LEAN}" audit-axioms --help >/dev/null 2>&1 \
+            && [ ! -f .lake/build/lib/lean/VerityUnionAxioms.olean ]; then
+            TURBO_LEAN_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-XXXXXX")"
+            export TURBO_LEAN_HOME
+            mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb $(( mem_mib * 3 / 4 )) \
+              audit-axioms Verity Contracts Compiler 2>&1 | tee axiom-report-raw.log
+            {
+              echo "# Axiom Dependency Audit (turbo-lean audit-axioms)"
+              echo ""
+              echo "PR axiom audit ran via \`turbo-lean audit-axioms Verity Contracts Compiler\`."
+              echo ""
+              echo "\`\`\`"
+              cat axiom-report-raw.log
+              echo "\`\`\`"
+            } | tee axiom-report.md >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           lean_path="$PWD/.lake/build/lib/lean"
           for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
             [ -d "$d" ] && lean_path="${lean_path}:$d"
