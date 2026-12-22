@@ -2339,16 +2339,20 @@ def nativeRevertZeroZeroData (state : EvmYul.Yul.State) : ByteArray :=
 theorem exec_revert_zero_zero_error
     (fuel : Nat)
     (state : EvmYul.Yul.State)
-    (codeOverride : Option EvmYul.Yul.Ast.YulContract) :
+    (codeOverride : Option EvmYul.Yul.Ast.YulContract)
+    (hNotCheckpoint : ∀ j, state ≠ .Checkpoint j) :
     EvmYul.Yul.exec (fuel + 6)
       nativeRevertZeroZeroStmt codeOverride state =
       .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) := by
-  cases fuel <;>
-    simp [nativeRevertZeroZeroStmt, nativeRevertZeroZeroData, EvmYul.Yul.exec, EvmYul.Yul.eval,
-      EvmYul.Yul.evalArgs,
-      EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall, EvmYul.Yul.reverse',
-      EvmYul.Yul.cons', EvmYul.Yul.multifill',
-      EvmYul.Yul.binaryMachineStateOp]
+  cases state with
+  | Checkpoint j => exact absurd rfl (hNotCheckpoint j)
+  | Ok _ _ | OutOfFuel =>
+    cases fuel <;>
+      simp [nativeRevertZeroZeroStmt, nativeRevertZeroZeroData, EvmYul.Yul.exec, EvmYul.Yul.eval,
+        EvmYul.Yul.evalArgs,
+        EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall, EvmYul.Yul.reverse',
+        EvmYul.Yul.cons', EvmYul.Yul.multifill',
+        EvmYul.Yul.binaryMachineStateOp]
 
 /-- `exec_revert_zero_zero_error` from a running (`.Ok`) state: no byte is returned. -/
 theorem exec_revert_zero_zero_error_ok
@@ -2356,7 +2360,8 @@ theorem exec_revert_zero_zero_error_ok
     (codeOverride : Option EvmYul.Yul.Ast.YulContract) :
     EvmYul.Yul.exec (fuel + 6) nativeRevertZeroZeroStmt codeOverride (.Ok shared store) =
       .error (EvmYul.Yul.Exception.Revert ByteArray.empty) := by
-  rw [exec_revert_zero_zero_error, nativeRevertZeroZeroData_ok]
+  rw [exec_revert_zero_zero_error fuel (.Ok shared store) codeOverride (by intro j h; cases h),
+    nativeRevertZeroZeroData_ok]
 
 theorem exec_expr_prim_ok
     (fuel : Nat)
@@ -2364,6 +2369,7 @@ theorem exec_expr_prim_ok
     (op : EvmYul.Operation .Yul)
     (args : List EvmYul.Yul.Ast.Expr)
     (values : List EvmYul.Yul.Ast.Literal)
+    (hNotCheckpoint : ∀ j, state ≠ .Checkpoint j)
     (hEval :
       EvmYul.Yul.evalArgs fuel args.reverse none state =
         .ok (state, values.reverse))
@@ -2372,11 +2378,14 @@ theorem exec_expr_prim_ok
     EvmYul.Yul.exec (fuel + 1)
         (.ExprStmtCall (.Call (Sum.inl op) args)) none state =
       .ok next := by
-  simp [EvmYul.Yul.exec]
-  rw [hEval]
-  simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
-    EvmYul.Yul.multifill']
-  cases next <;> rfl
+  cases state with
+  | Checkpoint j => exact absurd rfl (hNotCheckpoint j)
+  | Ok _ _ | OutOfFuel =>
+    simp [EvmYul.Yul.exec]
+    rw [hEval]
+    simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
+      EvmYul.Yul.multifill']
+    cases next <;> rfl
 
 theorem exec_let_prim_one_ok
     (fuel : Nat)
@@ -2386,6 +2395,7 @@ theorem exec_let_prim_one_ok
     (args : List EvmYul.Yul.Ast.Expr)
     (values : List EvmYul.Yul.Ast.Literal)
     (value : EvmYul.Yul.Ast.Literal)
+    (hNotCheckpoint : ∀ j, state ≠ .Checkpoint j)
     (hEval :
       EvmYul.Yul.evalArgs fuel args.reverse none state =
         .ok (state, values.reverse))
@@ -2394,11 +2404,14 @@ theorem exec_let_prim_one_ok
     EvmYul.Yul.exec (fuel + 1)
         (.Let [name] (some (.Call (Sum.inl op) args))) none state =
       .ok (next.insert name value) := by
-  simp [EvmYul.Yul.exec]
-  rw [hEval]
-  simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
-    EvmYul.Yul.multifill']
-  cases next <;> rfl
+  cases state with
+  | Checkpoint j => exact absurd rfl (hNotCheckpoint j)
+  | Ok _ _ | OutOfFuel =>
+    simp [EvmYul.Yul.exec]
+    rw [hEval]
+    simp [EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall, hPrim,
+      EvmYul.Yul.multifill']
+    cases next <;> rfl
 
 
 end Compiler.Proofs.YulGeneration.Backends.Native
