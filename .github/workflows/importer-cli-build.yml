@@ -63,7 +63,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ac021e5566ae85db41f53b682997eb287ac0a309
 
       - name: Embed build Git SHA and build verity-import-check
         shell: bash
