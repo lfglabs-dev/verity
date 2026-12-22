@@ -625,7 +625,7 @@ jobs:
             # UnionAxiomsControls.olean (~1.5s to build): keep it prebuilt.
             # Only VerityUnionAxioms (~5m on root edits) is replaced by
             # `turbo-lean audit-axioms Verity Contracts Compiler`.
-            union_axiom_targets=(UnionAxiomsControls)
+            union_axiom_targets=(UnionAxiomsControls Compiler)
             axiom_audit_args=(audit-axioms Verity Contracts Compiler)
           fi
           smoke_targets=()
