@@ -1950,6 +1950,27 @@ jobs:
         id: turbo-lean
         uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
 
+      # Must run before the workspace tarball restores so this run's exact
+      # .lake/build always overlays the hydrated dependency cones, and only on
+      # shard 0: shards 1-3 only run stateful Solidity checks and never invoke
+      # turbo-lean. The pull hydrates the cas.lean.ci dependency cones into the
+      # fresh TURBO_LEAN_HOME; without them `turbo-lean build
+      # Compiler.MainTestRunner` fails closed on ProofWidgets' unsupported
+      # Lake lakefile (run 51084014034, step 19).
+      - name: Configure turbo-lean regression environment
+        if: matrix.shard == 0
+        run: |
+          BIN="${{ steps.turbo-lean.outputs.binary }}"
+          echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"
+          echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"
+          TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-regressions-XXXXXX")"
+          echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"
+          export TURBO_LEAN_HOME="${TURBO_HOME}"
+          "${BIN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
+            --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null || true
+          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
+          echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
@@ -2057,16 +2078,6 @@ jobs:
             !.lake/import-differential/**/.lake/packages/**
           include-hidden-files: true
           retention-days: 14
-
-      - name: Configure turbo-lean regression environment
-        run: |
-          BIN="${{ steps.turbo-lean.outputs.binary }}"
-          echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"
-          echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"
-          TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-regressions-XXXXXX")"
-          echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"
-          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
-          echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
 
       - name: Build compiler CLI regression executable
         if: matrix.shard == 0
