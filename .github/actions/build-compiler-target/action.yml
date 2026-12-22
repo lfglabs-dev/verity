@@ -74,14 +74,19 @@ runs:
           native_targets=true
         fi
         # New turbo-lean binaries link these executables natively in one pass
-        # (`--native-link`, CAS-backed cone-native archives): no
-        # `TURBO_LEAN_NO_DEP_CONES=1`, and `lake build difftest-interpreter`
-        # disappears entirely. Older pinned binaries fall back to the paths below.
+        # (`--native-link`): no `lake build difftest-interpreter`, and it
+        # disappears entirely. Older pinned binaries fall back to the paths
+        # below. `build-compiler-binaries` already materialized
+        # `.lake/build` + `.lake/packages/*/.lake/build`, so dep cones are
+        # skipped (a fresh empty `TURBO_LEAN_HOME` would otherwise trigger a
+        # ~41-minute cold dep-cone build before linking). CAS cone-native
+        # uploads stay off by default: cas.lean.ci OIDC currently restricts
+        # `branch=` to the workflow's ref and rejects `artifacts/*`.
         if [ "${native_targets}" = "true" ] && [ -n "${turbo_bin}" ] && [ -x "${turbo_bin}" ] \
            && "${turbo_bin}" build --help 2>&1 | grep -q -- '--native-link'; then
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo 2>/dev/null || echo 16777216) / 1024 ))
           max_mem_mb="${TURBO_LEAN_MAX_MEMORY_MB:-$(( mem_mib * 3 / 4 ))}"
-          TURBO_LEAN_NATIVE_LINK=1 TURBO_LEAN_CAS_CONE_NATIVE=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" \
+          TURBO_LEAN_NATIVE_LINK=1 TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" \
             stdbuf -oL -eL "${turbo_bin}" --max-memory-mb "${max_mem_mb}" \
             build --native-link ${TURBO_LEAN_NATIVE_BIN:+--lean-native "${TURBO_LEAN_NATIVE_BIN}"} \
             "${targets[@]}" --trust-domain trusted
