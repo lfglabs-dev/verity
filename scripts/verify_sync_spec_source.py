@@ -1155,7 +1155,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = 'd68fee751aff08438323be7498631322ba85541e'
+TURBO_LEAN_REV = 'f2296d58428459ca066bdfa408d472eede63bf1d'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
