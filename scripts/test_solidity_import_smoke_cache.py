@@ -198,8 +198,14 @@ class SolidityImportSmokeCacheTests(unittest.TestCase):
         # restore is itself transient: no stray .tar.zst in the worktree.
         self.assertFalse(list(consumer_root.glob(".lake/*.tar.zst")))
 
-    def test_restore_exits_nonzero_on_digest_miss(self) -> None:
-        self.assertEqual(self.harness.run("restore").returncode, 1)
+    def test_restore_exits_zero_on_digest_miss(self) -> None:
+        # A normal cache miss is not an error: the CI step that runs restore
+        # just builds the smoke targets, so exit 0 must not raise a red
+        # "Process completed with exit code 1" annotation in GitHub Actions.
+        result = self.harness.run("restore")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SolidityImportSmoke cache miss", result.stdout)
+        self.assertIn("; building it", result.stdout)
 
     def test_graceful_noop_without_artifact_support(self) -> None:
         with patch.object(sisc, "supports", return_value=False):
