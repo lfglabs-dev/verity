@@ -1237,7 +1237,7 @@ theorem exec_singleton_block_eq_exec_block
       have hRight :
           EvmYul.Yul.exec (Nat.succ fuel) (.Block []) codeOverride middle =
             .ok middle := by
-        simp [EvmYul.Yul.exec]
+        simp
       exact
         exec_block_cons_ok (Nat.succ fuel) (.Block body) [] codeOverride
           state middle middle hInner hRight
@@ -4047,9 +4047,9 @@ private theorem exec_nativeSwitchTailStmts_revert_default_postInitFreeMemory_sto
         discrName matchedName (EvmYul.UInt256.ofNat 0) hne
       rw [hLookup]; simpa [nativeSwitchPostInitFreeMemoryState, hSelector] using hDiscr)
     hSelectorRange hTagsRange
+    (by intro j h; simp [prefixState, nativeSwitchPostInitFreeMemoryState, EvmYul.Yul.State.insert] at h)
   simpa [nativeSwitchTailStmts, discrName, matchedName, prefixState,
-    nativeSwitchPostInitFreeMemoryState,
-    Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hCases
+    nativeSwitchPostInitFreeMemoryState, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hCases
 
 /-- Execute `lowerNativeSwitchBlock` to `Revert` on a post-init switch state when
 `cases.find?` misses the selector. -/
@@ -4232,7 +4232,7 @@ private theorem exec_block_singleton_postInitFreeMemory_hasSelector_ok_of_store
         "__has_selector" (EvmYul.UInt256.ofNat 1)) = .ok final := by
   simpa [nativeSwitchHasSelectorStore, nativeSwitchPostInitFreeMemoryState,
     EvmYul.Yul.State.insert] using
-    exec_block_cons_ok (n + 1) stmt [] _ _ final final hEndpoint (by simp [EvmYul.Yul.exec])
+    exec_block_cons_ok (n + 1) stmt [] _ _ final final hEndpoint (by simp)
 
 /-- Bridge-shape selector-hit success projection on the post-generated-init
     `__has_selector := 1` state, with the final matched-flag fact supplied
@@ -4504,7 +4504,7 @@ theorem exec_block_lowerNativeSwitchBlock_selector_find_hit_hasSelectorState_ok_
     omega
   rw [nativeSwitchInitialOkState_insert_hasSelector_eq, hFuelEq]
   exact ⟨exec_block_cons_ok (fuel + cases.length + 12) _ [] _ _ final final
-    hEndpoint (by simp [EvmYul.Yul.exec]), hProject'⟩
+    hEndpoint (by simp), hProject'⟩
 
 /-- Bridge-shape selector-hit success projection on the post-`__has_selector`
     state, with the selected-body matched-flag preservation supplied directly
@@ -4550,7 +4550,7 @@ theorem exec_block_lowerNativeSwitchBlock_selector_find_hit_hasSelectorState_ok_
     omega
   rw [nativeSwitchInitialOkState_insert_hasSelector_eq, hFuelEq]
   exact exec_block_cons_ok (fuel + cases.length + 12) _ [] _ _ final final
-    hEndpoint (by simp [EvmYul.Yul.exec])
+    hEndpoint (by simp)
 
 /-- Bridge-shape selector-hit success projection on the post-`__has_selector`
     state, with the final matched-flag fact supplied directly. This is the
@@ -4601,7 +4601,7 @@ theorem exec_block_lowerNativeSwitchBlock_selector_find_hit_hasSelectorState_ok_
     omega
   rw [nativeSwitchInitialOkState_insert_hasSelector_eq, hFuelEq]
   exact exec_block_cons_ok (fuel + cases.length + 12) _ [] _ _ final final
-    hEndpoint (by simp [EvmYul.Yul.exec])
+    hEndpoint (by simp)
 
 /-- Lift a store-level switch normal result and projected result on
 `nativeSwitchHasSelectorStore` to a singleton `.Block` on `__has_selector := 1`. -/
@@ -4620,7 +4620,7 @@ private theorem exec_block_singleton_hasSelector_ok_projectResult_of_store
       projectResult tx storage initialEvents (.ok (final, [])) = nativeYul := by
   rcases h with ⟨hExec, hProject⟩
   rw [nativeSwitchInitialOkState_insert_hasSelector_eq]
-  exact ⟨exec_block_cons_ok (n + 1) stmt [] _ _ final final hExec (by simp [EvmYul.Yul.exec]),
+  exact ⟨exec_block_cons_ok (n + 1) stmt [] _ _ final final hExec (by simp),
     hProject⟩
 
 /-- Bridge-shape selector-hit success projection for a payable generated case on
@@ -4808,7 +4808,7 @@ theorem contractDispatcherExecResult_block_lowerNativeSwitchBlock_selector_find_
   exact
     ⟨exec_block_cons_ok (fuel + cases.length + 12) dispatcher' []
         (some contract') (nativeSwitchInitialOkState contract' tx storage observableSlots)
-        final final hExec (by simp [EvmYul.Yul.exec]),
+        final final hExec (by simp),
       hProject'⟩
 
 /-- Guarded selector-miss execution for a fully lowered native switch block,

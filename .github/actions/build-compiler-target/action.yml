@@ -68,34 +68,25 @@ runs:
         fi
         target_list=" ${targets[*]} "
         native_targets=false
-        if [[ "${target_list}" == *" difftest-interpreter "* ]] \
-          || [[ "${target_list}" == *" verity-compiler "* ]] \
+        if [[ "${target_list}" == *" verity-compiler "* ]] \
           || [[ "${target_list}" == *" gas-report "* ]]; then
           native_targets=true
         fi
-        # New turbo-lean binaries link these executables natively in one pass
-        # (`--native-link`): no `lake build difftest-interpreter`, and it
-        # disappears entirely. Older pinned binaries fall back to the paths
-        # below. `build-compiler-binaries` already materialized
-        # `.lake/build` + `.lake/packages/*/.lake/build`, so dep cones are
-        # skipped for `verity-compiler` / `gas-report` (a fresh empty
-        # `TURBO_LEAN_HOME` would otherwise trigger a ~41-minute cold dep-cone
-        # build before linking). `difftest-interpreter` keeps dep cones
-        # enabled (hydrated into `TURBO_LEAN_HOME` from cas.lean.ci): with
-        # `TURBO_LEAN_NO_DEP_CONES=1` turbo-lean tries building
-        # `ProofWidgets.Component.OfRpcMethod` of `proofwidgets`, which fails
-        # the static Lake config gate. CAS cone-native uploads stay off by
-        # default: cas.lean.ci OIDC currently restricts `branch=` to the
-        # workflow's ref and rejects `artifacts/*`.
+        # New turbo-lean binaries link pure-Lean executables (`verity-compiler`,
+        # `gas-report`) natively in one pass (`--native-link`).
+        # `difftest-interpreter` transitively imports `EvmYul -> Mathlib ->
+        # ProofWidgets`, which hits a catch-22 under `--native-link` today:
+        # with `TURBO_LEAN_NO_DEP_CONES=1` it fails the static Lake config gate
+        # on `proofwidgets/lakefile.lean:20` (`} (quiet := true)`), and with
+        # dep cones enabled it fails closed because `EvmYul` is in a dep cone
+        # without native code (run 51031515064). Keep `difftest-interpreter` on
+        # the `lake build` path below until turbo-lean supports both.
         if [ "${native_targets}" = "true" ] && [ -n "${turbo_bin}" ] && [ -x "${turbo_bin}" ] \
            && "${turbo_bin}" build --help 2>&1 | grep -q -- '--native-link'; then
           mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo 2>/dev/null || echo 16777216) / 1024 ))
           max_mem_mb="${TURBO_LEAN_MAX_MEMORY_MB:-$(( mem_mib * 3 / 4 ))}"
-          native_envs=(TURBO_LEAN_NATIVE_LINK=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}")
-          if [[ "${target_list}" != *" difftest-interpreter "* ]]; then
-            native_envs+=(TURBO_LEAN_NO_DEP_CONES=1)
-          fi
-          env "${native_envs[@]}" stdbuf -oL -eL "${turbo_bin}" --max-memory-mb "${max_mem_mb}" \
+          TURBO_LEAN_NATIVE_LINK=1 TURBO_LEAN_NO_DEP_CONES=1 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" \
+            stdbuf -oL -eL "${turbo_bin}" --max-memory-mb "${max_mem_mb}" \
             build --native-link ${TURBO_LEAN_NATIVE_BIN:+--lean-native "${TURBO_LEAN_NATIVE_BIN}"} \
             "${targets[@]}" --trust-domain trusted
         elif [[ "${target_list}" == *" difftest-interpreter "* ]]; then

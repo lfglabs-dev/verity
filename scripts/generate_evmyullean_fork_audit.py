@@ -61,7 +61,7 @@ FORK_AUDIT = {
     "schema_version": 1,
     "fork_url": "https://github.com/lfglabs-dev/EVMYulLean",
     "upstream_url": "https://github.com/NethermindEth/EVMYulLean",
-    "pinned_commit": "d4d2eeec56dc82fe48cdc03ab6a98f968a99b22f",
+    "pinned_commit": "5a8e79e6a019cee775ba23ab1a48e10a18d7bb0b",
     # The standalone bridge needs the external-call snapshot API. A toolchain
     # match does not imply that this fork is interchangeable with the root.
     "solidcore": {
@@ -84,10 +84,10 @@ FORK_AUDIT = {
         ],
     },
     "upstream_base": "047f63070309f436b66c61e276ab3b6d1169265a",
-    "fork_ahead_by": 35,
+    "fork_ahead_by": 37,
     "fork_behind_by": 0,
     "divergence_summary": (
-        "The fork has 35 audited commits beyond the recorded upstream base, "
+        "The fork has 37 audited commits beyond the recorded upstream base, "
         "covering Lean 4.22/4.24/4.31/4.36/4.37.1 compatibility, total D_J (#4), EVM "
         "proof-facing step/block/memory/interpreter/observation layers (#5, "
         "#6, #7, #8, #9, #10), and EVMYulLean 2.0 Waves E1-E4 (BitVec 256, "
@@ -95,9 +95,9 @@ FORK_AUDIT = {
         "EIP-214/frame fixes), two CI changes, a module-initialisation fix "
         "(no precompile fixture runs Python at start-up), a build fix (the "
         "FFI library looks for its EthereumTests submodule in its own package), "
-        "Lean 4.37.1 / Mathlib v4.37.1 module-boundary imports, "
-        "and three further "
-        "EVM-conformance fixes: "
+        "pure Lean Keccak-f[1600] sponge + Yul Checkpoint/leave/switch/return-init "
+        "conformance fixes (#20), Lean 4.37.1 / Mathlib v4.37.1 module-boundary "
+        "imports (#21), and three further EVM-conformance fixes: "
         "the Yul RETURNDATACOPY step halts on an out-of-bounds read (EIP-211), "
         "a Yul REVERT carries the bytes it returns (EIP-140), and a reverted "
         "child call exposes them to the caller (EIP-211), with their tests."
@@ -529,24 +529,53 @@ FORK_AUDIT = {
             "trust_impact": "None: no EVM/Yul execution semantics change; the reviewed equivalences (step, precompile dispatch) are definitional or pointwise.",
         },
         {
-            "sha": "0c6d954e64b17f802b5ddc705c1faa75e0dad6bf",
-            "title": "chore: migrate Verity-pinned EVMYulLean base to Lean 4.37.1 and Mathlib v4.37.1",
+            "sha": "1f547b6c00c188135438900286d31ae3122bc183",
+            "title": "feat(keccak,yul): pure Keccak-f[1600] sponge and Yul Checkpoint/leave semantics (#20)",
+            "file": "EvmYul/FFI/{ffi.c,ffi.lean}, EvmYul/MachineStateOps.lean, EvmYul/Specs/PureKeccak256.lean, EvmYul/SpongeHash/Keccak256.lean, EvmYul/Yul/{Interpreter,LeaveRegressionTest,YulNotation,YulSemanticsTests/Main}.lean, README.md, lakefile.lean",
+            "category": "semantic-change",
+            "semantic_change": True,
+            "conformance_fix": {
+                "spec": "Solidity-Yul-Spec",
+                "tests": [
+                    "EvmYul/Yul/LeaveRegressionTest.lean (switch_selected, loop_leave, call_leave)",
+                    "EvmYul/Specs/PureKeccak256.lean (machine_keccak256_eq, machine_keccak256_result)",
+                    "yulSemanticsTests",
+                ],
+                "upstream_pr": "https://github.com/lfglabs-dev/EVMYulLean/pull/20",
+            },
+            "rationale": "Replace external C Keccak FFI with a pure Lean Keccak-f[1600] sponge (with machine correspondence proofs over zero-padded memory slices), zero-initialize Yul function return variables on call, propagate Yul Checkpoint states through blocks and statements, evaluate only the selected switch branch, and parse an omitted switch default as empty rather than break per the Solidity Yul specification.",
+            "diff_summary": "11 files changed, 549 insertions(+), 108 deletions(-).",
+            "trust_impact": "Eliminates external C Keccak FFI in favor of a kernel-visible pure Lean sponge and aligns Yul leave/checkpoint/switch/return-init execution with the Solidity Yul specification; downstream Verity proofs unfolding Yul exec guard on non-Checkpoint states.",
+        },
+        {
+            "sha": "30f68bbe0f1e198132d5fcfd540d6e5341372a71",
+            "title": "Move Mathlib imports behind public module boundaries for Lean 4.37.1",
             "file": "lean-toolchain, lakefile.lean, lake-manifest.json, EvmYul/Imports/*.lean, EvmYul/**/*.lean, Conform/Wheels.lean",
             "category": "toolchain",
             "semantic_change": False,
-            "rationale": "Update Lean toolchain and Mathlib to v4.37.1 (58f6e1ab) and re-export narrowly grouped Mathlib modules under EvmYul/Imports/ for Lean 4.37 module-system compatibility on top of bd2b3b3f (#19), with zero EVM/Yul semantic changes.",
-            "diff_summary": "28 files changed, 74 insertions(+), 44 deletions(-).",
+            "rationale": "Update Lean toolchain and Mathlib to v4.37.1 (58f6e1ab) and re-export narrowly grouped Mathlib modules under EvmYul/Imports/ for Lean 4.37 module-system compatibility on top of #20, with zero EVM/Yul semantic changes.",
+            "diff_summary": "29 files changed, 74 insertions(+), 49 deletions(-).",
             "trust_impact": "None: toolchain and import-boundary refactoring only; no EVM/Yul semantics or interpreter logic changes.",
         },
         {
-            "sha": "d4d2eeec56dc82fe48cdc03ab6a98f968a99b22f",
-            "title": "fix(lakefile): avoid semicolon in cloneWithCache for turbo-lean static Lake config gate",
+            "sha": "f98f1a3c04ebfff56cae2ec03e71c42933912a19",
+            "title": "Merge pull request #21 from lfglabs-dev/codex/lean-4371",
+            "file": "merge commit",
+            "category": "merge",
+            "semantic_change": False,
+            "rationale": "Merge commit landing the audited Lean 4.37.1 and Mathlib v4.37.1 migration (#21) on lfglabs-dev/EVMYulLean main.",
+            "diff_summary": "Merge-only history node; content is enumerated by its parent commits.",
+            "trust_impact": "Zero beyond the individually audited parent commits.",
+        },
+        {
+            "sha": "5a8e79e6a019cee775ba23ab1a48e10a18d7bb0b",
+            "title": "fix(lake): split semicolon-joined statements in cloneWithCache (#22)",
             "file": "lakefile.lean",
             "category": "toolchain",
             "semantic_change": False,
-            "rationale": "Split the single-line `dbg_trace ...; GitRepo.clone ...` statement in `cloneWithCache` into standard indented `do`-block lines so `turbo-lean`'s fail-closed static Lake config parser accepts `lakefile.lean` without rejecting the semicolon on line 14.",
+            "rationale": "Split the single-line `dbg_trace ...; GitRepo.clone ...` in `cloneWithCache` into an equivalent indented `do` block so static Lakefile parsers (turbo-lean) accept `evmyul/lakefile.lean`.",
             "diff_summary": "1 file changed, 3 insertions(+), 1 deletion(-).",
-            "trust_impact": "None: Lake build-script formatting only; zero semantic or compiled-output change.",
+            "trust_impact": "None: pure Lakefile formatting change with identical build behavior and zero EVM/Yul semantics impact.",
         },
     ],
     "audit_methodology": [
@@ -554,7 +583,7 @@ FORK_AUDIT = {
         "2. Add NethermindEth/EVMYulLean as `upstream` remote and fetch.",
         "3. Compute `git merge-base upstream/main origin/main` to find the divergence point.",
         "4. For each commit in `upstream/main..origin/main`, record SHA, title, touched files, and categorize as {visibility, toolchain, lemma-addition, builtin-addition, semantic-change, merge}.",
-        "5. Reject a `semantic-change` commit unless it is an EVM-conformance fix: it must cite the EIP it brings the semantics in line with and the tests that check it (`conformance_fix`). Any other semantic change needs explicit Issue #1722 scope expansion.",
+        "5. Reject a `semantic-change` commit unless it is an EVM/Yul-conformance fix: it must cite the EIP or allowlisted Yul specification it brings the semantics in line with and the tests that check it (`conformance_fix`). Any other semantic change needs explicit Issue #1722 scope expansion.",
         "6. Commit this artifact alongside Verity's lake-manifest.json pin bump.",
     ],
     "reproduction": {
@@ -571,11 +600,11 @@ FORK_AUDIT = {
     "trust_boundary": (
         "Verity's effective trust boundary for Yul/EVM semantics is "
         "(upstream NethermindEth/EVMYulLean at commit "
-        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 35 fork commits "
-        "enumerated above. The semantic ones are EVM-conformance fixes (each "
-        "cites its EIP and tests); the others do not touch EVM/Yul execution "
-        "semantics, so upstream Ethereum conformance test coverage applies "
-        "transitively to them."
+        "047f63070309f436b66c61e276ab3b6d1169265a) plus the 37 fork commits "
+        "enumerated above. The semantic ones are EVM/Yul-conformance fixes "
+        "(each cites its EIP or Solidity Yul spec and tests); the others do "
+        "not touch EVM/Yul execution semantics, so upstream Ethereum "
+        "conformance test coverage applies transitively to them."
     ),
 }
 
@@ -586,6 +615,9 @@ ALLOWED_CATEGORIES = frozenset({
     "builtin-addition",
     "semantic-change",
     "merge",
+})
+ALLOWED_CONFORMANCE_SPECS = frozenset({
+    "Solidity-Yul-Spec",
 })
 
 
@@ -600,14 +632,16 @@ def _read_evmyul_package(manifest_path: Path) -> dict[str, object]:
 
 
 def _is_conformance_fix(commit: dict[str, object]) -> bool:
-    """A semantic change admitted because it aligns the semantics with the EVM:
-    category `semantic-change`, the EIP it follows, and at least one test."""
+    """A semantic change admitted because it aligns the semantics with the EVM
+    or Yul specification: category `semantic-change`, the EIP or allowlisted
+    spec it follows, and at least one test."""
     fix = commit.get("conformance_fix")
     if commit.get("category") != "semantic-change" or not isinstance(fix, dict):
         return False
-    eip, tests = fix.get("eip"), fix.get("tests")
-    return (isinstance(eip, str) and re.fullmatch(r"EIP-\d+", eip) is not None
-            and isinstance(tests, list) and len(tests) > 0)
+    eip, spec, tests = fix.get("eip"), fix.get("spec"), fix.get("tests")
+    has_eip = isinstance(eip, str) and re.fullmatch(r"EIP-\d+", eip) is not None
+    has_spec = isinstance(spec, str) and spec in ALLOWED_CONFORMANCE_SPECS
+    return (has_eip or has_spec) and isinstance(tests, list) and len(tests) > 0
 
 
 def _validate_audit() -> None:

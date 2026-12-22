@@ -47,7 +47,9 @@ private theorem native_call_ok_inv
       fuel = fuel' + 1 ∧
       (codeOverride.getD yulContract.code).functions.lookup functionName = some functionDef ∧
       EvmYul.Yul.exec fuel' (.Block functionDef.body) codeOverride
-        (EvmYul.Yul.State.mkOk (EvmYul.Yul.State.initcall functionDef.params values state)) =
+        (EvmYul.Yul.State.mkOk
+          (EvmYul.Yul.State.initcall (functionDef.rets ++ functionDef.params)
+            (functionDef.rets.map (fun _ => ⟨0⟩) ++ values) state)) =
         .ok calleeState ∧
       final = (calleeState.reviveJump.overwrite? state).setStore state := by
   cases fuel with
@@ -90,7 +92,8 @@ theorem native_call_preserves_lookup_of_revivable_body
         EvmYul.Yul.exec (fuel - 1)
           (.Block functionDef.body) codeOverride
           (EvmYul.Yul.State.mkOk
-            (EvmYul.Yul.State.initcall functionDef.params values
+            (EvmYul.Yul.State.initcall (functionDef.rets ++ functionDef.params)
+              (functionDef.rets.map (fun _ => ⟨0⟩) ++ values)
               (EvmYul.Yul.State.Ok shared store))) =
           .ok calleeState →
         ∃ shared' store',
@@ -191,7 +194,7 @@ theorem native_mappingSlot_call_preserves_lookup
   rw [Finmap.lookup_insert] at hFunction
   cases hFunction
   exact nativeMappingSlotFunctionDefinition_exec_revivable_of_ok_state _ _ _ calleeState
-    (state_mkOk_initcall_ok_exists _ values shared store) hExec
+    (state_mkOk_initcall_ok_exists _ _ shared store) hExec
 
 theorem native_mappingSlot_call_preserves_lookup_state
     (name : EvmYul.Identifier)
@@ -492,7 +495,7 @@ theorem NativeBlockPreservesWord_nil
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
+      simp at hExec
       cases hExec
       exact hLookup
 
@@ -514,15 +517,18 @@ theorem NativeBlockPreservesWord_cons
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hStmt : EvmYul.Yul.exec fuel' stmt codeOverride state with
-      | error err =>
-          simp [hStmt] at hExec
-      | ok next =>
-          simp [hStmt] at hExec
-          have hNext : next[name]! = value :=
-            hHead fuel' state next hLookup hStmt
-          exact hRest fuel' next final hNext hExec
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hStmt : EvmYul.Yul.exec fuel' stmt codeOverride state with
+        | error err => simp [hStmt] at hExec
+        | ok next =>
+          have hNext : next[name]! = value := hHead fuel' state next hLookup hStmt
+          cases next with
+          | Checkpoint _ => simp [hStmt] at hExec; cases hExec; exact hNext
+          | Ok _ _ | OutOfFuel =>
+            simp [hStmt] at hExec
+            exact hRest fuel' _ final hNext hExec
 
 theorem NativeBlockPreservesWord_cons_stmt
     (name : EvmYul.Identifier)
@@ -560,7 +566,7 @@ theorem NativeBlockPreservesWord_revived_nil
   cases fuel with
   | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
+      simp at hExec
       subst hExec
       exact hLookup
 
@@ -580,13 +586,18 @@ theorem NativeBlockPreservesWord_revived_cons
   cases fuel with
   | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hStmt : EvmYul.Yul.exec fuel' stmt codeOverride state with
-      | error err => simp [hStmt] at hExec
-      | ok next =>
-          simp [hStmt] at hExec
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hStmt : EvmYul.Yul.exec fuel' stmt codeOverride state with
+        | error err => simp [hStmt] at hExec
+        | ok next =>
           have hNext := hHead fuel' state next hLookup hStmt
-          exact hRest fuel' next final hNext hExec
+          cases next with
+          | Checkpoint _ => simp [hStmt] at hExec; subst hExec; exact hNext
+          | Ok _ _ | OutOfFuel =>
+            simp [hStmt] at hExec
+            exact hRest fuel' _ final hNext hExec
 
 theorem NativeBlockPreservesWord_revived_singleton
     (name : EvmYul.Identifier)
@@ -1050,16 +1061,18 @@ theorem NativeStmtPreservesWord_if_of_eval_self
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hCond fuel' state hLookup with ⟨condValue, hEval⟩
-      simp [EvmYul.Yul.exec, hEval] at hExec
-      by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
-      · simp [hCondNonzero] at hExec
-        exact hBody fuel' state final hLookup hExec
-      · have hCondZero : condValue = ⟨0#256⟩ := by
-          exact Decidable.not_not.mp hCondNonzero
-        simp [hCondZero] at hExec
-        cases hExec
-        exact hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hCond fuel' _ hLookup with ⟨condValue, hEval⟩
+        simp [EvmYul.Yul.exec, hEval] at hExec
+        by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
+        · simp [hCondNonzero] at hExec
+          exact hBody fuel' _ final hLookup hExec
+        · have hCondZero : condValue = ⟨0#256⟩ := Decidable.not_not.mp hCondNonzero
+          simp [hCondZero] at hExec
+          cases hExec
+          exact hLookup
 
 theorem NativeStmtPreservesWord_if_of_eval_preserves
     (name : EvmYul.Identifier)
@@ -1081,17 +1094,18 @@ theorem NativeStmtPreservesWord_if_of_eval_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hCond fuel' state hLookup with
-        ⟨condState, condValue, hEval, hCondLookup⟩
-      simp [EvmYul.Yul.exec, hEval] at hExec
-      by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
-      · simp [hCondNonzero] at hExec
-        exact hBody fuel' condState final hCondLookup hExec
-      · have hCondZero : condValue = ⟨0#256⟩ := by
-          exact Decidable.not_not.mp hCondNonzero
-        simp [hCondZero] at hExec
-        cases hExec
-        exact hCondLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hCond fuel' _ hLookup with ⟨condState, condValue, hEval, hCondLookup⟩
+        simp [EvmYul.Yul.exec, hEval] at hExec
+        by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
+        · simp [hCondNonzero] at hExec
+          exact hBody fuel' condState final hCondLookup hExec
+        · have hCondZero : condValue = ⟨0#256⟩ := Decidable.not_not.mp hCondNonzero
+          simp [hCondZero] at hExec
+          cases hExec
+          exact hCondLookup
 
 theorem NativeStmtPreservesWord_if_of_eval_preserves_and_nativeStmtsWriteNames_not_mem
     (name : EvmYul.Identifier)
@@ -1131,11 +1145,12 @@ theorem NativeStmtPreservesWord_if_of_cond_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
-      | error err =>
-          simp [hEval] at hExec
-      | ok condResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
+        | error err => simp [hEval] at hExec
+        | ok condResult =>
           rcases condResult with ⟨condState, condValue⟩
           have hCondLookup : condState[name]! = value :=
             hCond fuel' state condState condValue hLookup hEval
@@ -1143,8 +1158,7 @@ theorem NativeStmtPreservesWord_if_of_cond_preserves
           by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
           · simp [hCondNonzero] at hExec
             exact hBody fuel' condState final hCondLookup hExec
-          · have hCondZero : condValue = ⟨0#256⟩ :=
-              Decidable.not_not.mp hCondNonzero
+          · have hCondZero : condValue = ⟨0#256⟩ := Decidable.not_not.mp hCondNonzero
             simp [hCondZero] at hExec
             cases hExec
             exact hCondLookup
@@ -1192,22 +1206,21 @@ theorem NativeStmtPreservesWord_revived_if_of_cond_preserves_reviveJump
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
-      | error err =>
-          simp [hEval] at hExec
-      | ok condResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
+        | error err => simp [hEval] at hExec
+        | ok condResult =>
           rcases condResult with ⟨condState, condValue⟩
-          have hReviveEq : condState.reviveJump = state.reviveJump :=
-            hCondReviveJump fuel' state condState condValue hEval
+          have hReviveEq := hCondReviveJump fuel' state condState condValue hEval
           have hCondLookup : condState.reviveJump[name]! = value := by
             rw [hReviveEq]; exact hLookup
           simp [hEval] at hExec
           by_cases hCondNonzero : condValue ≠ ⟨0#256⟩
           · simp [hCondNonzero] at hExec
             exact hBody fuel' condState final hCondLookup hExec
-          · have hCondZero : condValue = ⟨0#256⟩ :=
-              Decidable.not_not.mp hCondNonzero
+          · have hCondZero : condValue = ⟨0#256⟩ := Decidable.not_not.mp hCondNonzero
             simp [hCondZero] at hExec
             cases hExec
             exact hCondLookup
@@ -1322,32 +1335,22 @@ theorem NativeStmtPreservesWord_switch_of_eval_preserves
       codeOverride := by
   intro fuel state final hLookup hExec
   cases fuel with
-  | zero =>
-      simp [EvmYul.Yul.exec] at hExec
+  | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hCond fuel' state hLookup with
-        ⟨condState, condValue, hEval, hCondLookup⟩
-      simp [EvmYul.Yul.exec, hEval] at hExec
-      cases hSwitch :
-          EvmYul.Yul.execSwitchCases fuel' codeOverride condState cases with
-      | error err =>
-          simp [hSwitch] at hExec
-      | ok branches =>
-          cases hDefaultExec :
-              EvmYul.Yul.exec fuel' (.Block defaultBody) codeOverride
-                condState with
-          | error err =>
-              simp [hSwitch, hDefaultExec] at hExec
-          | ok defaultState =>
-              simp [hSwitch, hDefaultExec] at hExec
-              exact nativeSwitchBranchFold_ok_preserves_word name value
-                condValue branches defaultState final
-                (execSwitchCases_ok_branch_preserves_word name value cases
-                  codeOverride hCases fuel' condState branches hCondLookup
-                  hSwitch)
-                (hDefault fuel' condState defaultState hCondLookup
-                  hDefaultExec)
-                hExec
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hCond fuel' _ hLookup with ⟨condState, condValue, hEval, hCondLookup⟩
+        simp [EvmYul.Yul.exec, hEval] at hExec
+        cases hFind : cases.find? (fun branch => branch.1 == condValue) with
+        | none =>
+          simp [hFind] at hExec
+          exact hDefault fuel' condState final hCondLookup hExec
+        | some branch =>
+          rcases branch with ⟨tag, body⟩
+          simp [hFind] at hExec
+          exact hCases tag body (List.mem_of_find?_eq_some hFind) fuel' condState final
+            hCondLookup hExec
 
 theorem NativeStmtPreservesWord_switch_of_cond_preserves
     (name : EvmYul.Identifier) (value : EvmYul.Literal)
@@ -1364,37 +1367,27 @@ theorem NativeStmtPreservesWord_switch_of_cond_preserves
       codeOverride := by
   intro fuel state final hLookup hExec
   cases fuel with
-  | zero =>
-      simp [EvmYul.Yul.exec] at hExec
+  | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
-      | error err =>
-          simp [hEval] at hExec
-      | ok condResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEval : EvmYul.Yul.eval fuel' cond codeOverride state with
+        | error err => simp [hEval] at hExec
+        | ok condResult =>
           rcases condResult with ⟨condState, condValue⟩
           have hCondLookup : condState[name]! = value :=
             hCond fuel' state condState condValue hLookup hEval
-          cases hSwitch :
-              EvmYul.Yul.execSwitchCases fuel' codeOverride condState cases with
-          | error err =>
-              simp [hEval, hSwitch] at hExec
-          | ok branches =>
-              cases hDefaultExec :
-                  EvmYul.Yul.exec fuel' (.Block defaultBody) codeOverride
-                    condState with
-              | error err =>
-                  simp [hEval, hSwitch, hDefaultExec] at hExec
-              | ok defaultState =>
-                  simp [hEval, hSwitch, hDefaultExec] at hExec
-                  exact nativeSwitchBranchFold_ok_preserves_word name value
-                    condValue branches defaultState final
-                    (execSwitchCases_ok_branch_preserves_word name value cases
-                      codeOverride hCases fuel' condState branches hCondLookup
-                      hSwitch)
-                    (hDefault fuel' condState defaultState hCondLookup
-                      hDefaultExec)
-                    hExec
+          simp [hEval] at hExec
+          cases hFind : cases.find? (fun branch => branch.1 == condValue) with
+          | none =>
+            simp [hFind] at hExec
+            exact hDefault fuel' condState final hCondLookup hExec
+          | some branch =>
+            rcases branch with ⟨tag, body⟩
+            simp [hFind] at hExec
+            exact hCases tag body (List.mem_of_find?_eq_some hFind) fuel' condState final
+              hCondLookup hExec
 
 theorem NativeStmtPreservesWord_switch_of_cond_preserves_and_nativeStmtsWriteNames_not_mem
     (name : EvmYul.Identifier) (value : EvmYul.Literal)
@@ -1503,11 +1496,14 @@ theorem NativeStmtPreservesWord_lowerAssignNative_ident_of_ne
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [Backends.lowerAssignNative, Backends.lowerExprNative,
-        EvmYul.Yul.exec] at hExec
-      cases hExec
-      rw [state_getElem_insert_of_ne state name target _ hne]
-      exact hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        simp [Backends.lowerAssignNative, Backends.lowerExprNative,
+          EvmYul.Yul.exec] at hExec
+        cases hExec
+        rw [state_getElem_insert_of_ne _ name target _ hne]
+        exact hLookup
 
 theorem NativeStmtPreservesWord_lowerAssignNative_str_of_ne
     (name target source : EvmYul.Identifier)
@@ -1521,11 +1517,14 @@ theorem NativeStmtPreservesWord_lowerAssignNative_str_of_ne
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [Backends.lowerAssignNative, Backends.lowerExprNative,
-        EvmYul.Yul.exec] at hExec
-      cases hExec
-      rw [state_getElem_insert_of_ne state name target _ hne]
-      exact hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        simp [Backends.lowerAssignNative, Backends.lowerExprNative,
+          EvmYul.Yul.exec] at hExec
+        cases hExec
+        rw [state_getElem_insert_of_ne _ name target _ hne]
+        exact hLookup
 
 theorem NativeStmtPreservesWord_let_none_of_not_mem
     (name : EvmYul.Identifier)
@@ -1539,9 +1538,12 @@ theorem NativeStmtPreservesWord_let_none_of_not_mem
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hExec
-      simpa using (state_getElem_foldr_insert_zero_of_not_mem state name vars hnot).trans hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        simp [EvmYul.Yul.exec] at hExec
+        cases hExec
+        simpa using (state_getElem_foldr_insert_zero_of_not_mem _ name vars hnot).trans hLookup
 
 theorem NativeStmtPreservesWord_let_var_of_not_mem
     (name : EvmYul.Identifier)
@@ -1561,10 +1563,13 @@ theorem NativeStmtPreservesWord_let_var_of_not_mem
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hExec
-      rw [state_getElem_insert_of_ne state name head _ hneq]
-      exact hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        simp [EvmYul.Yul.exec] at hExec
+        cases hExec
+        rw [state_getElem_insert_of_ne _ name head _ hneq]
+        exact hLookup
 
 theorem NativeStmtPreservesWord_let_lit_of_not_mem
     (name : EvmYul.Identifier)
@@ -1584,10 +1589,13 @@ theorem NativeStmtPreservesWord_let_lit_of_not_mem
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hExec
-      rw [state_getElem_insert_of_ne state name head literal hneq]
-      exact hLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        simp [EvmYul.Yul.exec] at hExec
+        cases hExec
+        rw [state_getElem_insert_of_ne _ name head literal hneq]
+        exact hLookup
 
 theorem NativeStmtPreservesWord_let_lowerExprNative_lit_of_not_mem
     (name : EvmYul.Identifier)
@@ -1669,32 +1677,27 @@ theorem NativeStmtPreservesWord_let_prim_of_evalArgs_primCall_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEvalArgs :
-          EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
-      | error err =>
-          simp [hEvalArgs, EvmYul.Yul.reverse',
-            EvmYul.Yul.execPrimCall] at hExec
-      | ok argResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEvalArgs : EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
+        | error err => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall] at hExec
+        | ok argResult =>
           rcases argResult with ⟨argState, values⟩
           have hArgLookup : argState[name]! = expected :=
             hArgs fuel' state argState values hLookup hEvalArgs
-          simp [hEvalArgs, EvmYul.Yul.reverse',
-            EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-          cases hPrimCall :
-              EvmYul.Yul.primCall fuel' argState prim values.reverse with
-          | error err =>
-              simp [hPrimCall] at hExec
+          simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall,
+            EvmYul.Yul.multifill'] at hExec
+          cases hPrimCall : EvmYul.Yul.primCall fuel' argState prim values.reverse with
+          | error err => simp [hPrimCall] at hExec
           | ok primResult =>
-              rcases primResult with ⟨primState, rets⟩
-              simp [hPrimCall] at hExec
-              cases hExec
-              have hPrimLookup : primState[name]! = expected :=
-                hPrim fuel' argState values.reverse primState rets hArgLookup
-                  hPrimCall
-              rw [state_getElem_multifill_of_not_mem primState name vars rets
-                hnot]
-              exact hPrimLookup
+            rcases primResult with ⟨primState, rets⟩
+            simp [hPrimCall] at hExec
+            cases hExec
+            have hPrimLookup : primState[name]! = expected :=
+              hPrim fuel' argState values.reverse primState rets hArgLookup hPrimCall
+            rw [state_getElem_multifill_of_not_mem primState name vars rets hnot]
+            exact hPrimLookup
 
 theorem NativeStmtPreservesWord_let_user_of_evalArgs_call_preserves
     (name : EvmYul.Identifier) (expected : EvmYul.Literal) (vars : List EvmYul.Identifier)
@@ -1709,39 +1712,35 @@ theorem NativeStmtPreservesWord_let_user_of_evalArgs_call_preserves
       (.Let vars (some (.Call (Sum.inr functionName) args))) codeOverride := by
   intro fuel state final hLookup hExec
   cases fuel with
-  | zero =>
-      simp [EvmYul.Yul.exec] at hExec
+  | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEvalArgs :
-          EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
-      | error err =>
-          simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
-      | ok argResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEvalArgs : EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
+        | error err => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
+        | ok argResult =>
           rcases argResult with ⟨argState, values⟩
           have hArgLookup : argState[name]! = expected :=
             hArgs fuel' state argState values hLookup hEvalArgs
           cases fuel' with
-          | zero =>
-              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall]
-                at hExec
+          | zero => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
           | succ callFuel =>
-              cases hUserCall :
-                  EvmYul.Yul.call callFuel values.reverse (some functionName)
-                    codeOverride argState with
-              | error err =>
-                  simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
-                    EvmYul.Yul.multifill'] at hExec
-              | ok callResult =>
-                  rcases callResult with ⟨callState, rets⟩
-                  simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
-                    EvmYul.Yul.multifill'] at hExec
-                  cases hExec
-                  have hCallLookup : callState[name]! = expected :=
-                    hCall callFuel argState values.reverse callState rets
-                      hArgLookup hUserCall
-                  rw [state_getElem_multifill_of_not_mem callState name vars rets hnot]
-                  exact hCallLookup
+            cases hUserCall :
+                EvmYul.Yul.call callFuel values.reverse (some functionName)
+                  codeOverride argState with
+            | error err =>
+              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
+                EvmYul.Yul.multifill'] at hExec
+            | ok callResult =>
+              rcases callResult with ⟨callState, rets⟩
+              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
+                EvmYul.Yul.multifill'] at hExec
+              cases hExec
+              have hCallLookup : callState[name]! = expected :=
+                hCall callFuel argState values.reverse callState rets hArgLookup hUserCall
+              rw [state_getElem_multifill_of_not_mem callState name vars rets hnot]
+              exact hCallLookup
 
 theorem NativeStmtPreservesWord_let_prim_of_nativeEvalArgs_primCall_preserves
     (name : EvmYul.Identifier) (expected : EvmYul.Literal)
@@ -2294,18 +2293,20 @@ theorem NativeStmtPreservesWord_revived_leave
   cases fuel with
   | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
       cases state with
       | Ok shared store =>
+          simp [EvmYul.Yul.exec] at hExec
           subst final
           simp [EvmYul.Yul.State.setLeave, reviveJump_Leave_eq]
           simpa [reviveJump_Ok_eq] using hLookup
       | OutOfFuel =>
+          simp [EvmYul.Yul.exec] at hExec
           subst final
           simpa [EvmYul.Yul.State.setLeave] using hLookup
       | Checkpoint jump =>
+          simp [EvmYul.Yul.exec] at hExec
           subst final
-          simpa [EvmYul.Yul.State.setLeave] using hLookup
+          exact hLookup
 
 /-- Empty-block preservation in the `_revived` form. `exec _ (.Block []) _ s`
 returns `s` unchanged, so the conclusion is just the hypothesis. -/
@@ -2318,7 +2319,7 @@ theorem NativeStmtPreservesWord_revived_empty_block
   cases fuel with
   | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
+      simp at hExec
       subst hExec
       exact hLookup
 
@@ -2387,66 +2388,74 @@ fuel < 7, `exec fuel (.Block [revert]) state` is structurally not `.ok` — the
 fuel runs out before completing the primitive-call unfolding. -/
 private theorem exec_block_nativeRevertZeroZero_low_fuel_ne_ok
     (codeOverride : Option EvmYul.Yul.Ast.YulContract)
-    (state final : EvmYul.Yul.State) (fuel : Nat) (hLt : fuel < 7) :
+    (state final : EvmYul.Yul.State) (fuel : Nat) (hLt : fuel < 7)
+    (hNotCheckpoint : ∀ j, state ≠ .Checkpoint j) :
     EvmYul.Yul.exec fuel (.Block [nativeRevertZeroZeroStmt]) codeOverride state
       ≠ .ok final := by
   intro hExec
-  match fuel, hLt, hExec with
-  | 0, _, hExec => simp [EvmYul.Yul.exec] at hExec
-  | 1, _, hExec => simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt] at hExec
-  | 2, _, hExec =>
-      simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt,
-        EvmYul.Yul.evalArgs,  EvmYul.Yul.execPrimCall,
-        EvmYul.Yul.reverse'] at hExec
-  | 3, _, hExec =>
-      simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
-        EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
-        EvmYul.Yul.reverse'] at hExec
-  | 4, _, hExec =>
-      simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
-        EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
-        EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
-  | 5, _, hExec =>
-      simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
-        EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
-        EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
-  | 6, _, hExec =>
-      simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
-        EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
-        EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
+  cases state with
+  | Checkpoint j => exact absurd rfl (hNotCheckpoint j)
+  | Ok _ _ | OutOfFuel =>
+    match fuel, hLt, hExec with
+    | 0, _, hExec => simp [EvmYul.Yul.exec] at hExec
+    | 1, _, hExec => simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt] at hExec
+    | 2, _, hExec =>
+        simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt,
+          EvmYul.Yul.evalArgs, EvmYul.Yul.execPrimCall, EvmYul.Yul.reverse'] at hExec
+    | 3, _, hExec =>
+        simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
+          EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
+          EvmYul.Yul.reverse'] at hExec
+    | 4, _, hExec =>
+        simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
+          EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
+          EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
+    | 5, _, hExec =>
+        simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
+          EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
+          EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
+    | 6, _, hExec =>
+        simp [EvmYul.Yul.exec, nativeRevertZeroZeroStmt, EvmYul.Yul.eval,
+          EvmYul.Yul.evalArgs, EvmYul.Yul.evalTail, EvmYul.Yul.execPrimCall,
+          EvmYul.Yul.reverse', EvmYul.Yul.cons'] at hExec
 
 /-- `_revived` block preservation for the singleton revert body
 `[nativeRevertZeroZeroStmt]`. Proved via the vacuity helper: revert always
-errors, so `exec ... = .ok final` is structurally unsatisfiable.
-
-This is the first leaf of the parallel `_revived` upstream chain needed by
-the dispatcher continuation provider — mirror of the OLD-form
-`NativeBlockPreservesWord_nativeRevertZeroZero` (in EndToEnd.lean) without
-going through the (currently missing) `_revived` primitive call chain. -/
+errors on non-checkpoint states, while checkpoints pass through unchanged. -/
 theorem NativeBlockPreservesWord_revived_nativeRevertZeroZero
     (name : EvmYul.Identifier)
     (value : EvmYul.Literal)
     (codeOverride : Option EvmYul.Yul.Ast.YulContract) :
     NativeBlockPreservesWord_revived name value
       [nativeRevertZeroZeroStmt] codeOverride := by
-  apply NativeBlockPreservesWord_revived_of_never_ok
-  intro fuel state final hExec
-  by_cases hLt : fuel < 7
-  · exact exec_block_nativeRevertZeroZero_low_fuel_ne_ok codeOverride state
-      final fuel hLt hExec
-  · obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 7 := ⟨fuel - 7, by omega⟩
-    have hStmt :
-        EvmYul.Yul.exec (n + 6) nativeRevertZeroZeroStmt codeOverride state =
-          .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) :=
-      exec_revert_zero_zero_error n state codeOverride
-    have hBlock :
-        EvmYul.Yul.exec (Nat.succ (n + 6)) (.Block [nativeRevertZeroZeroStmt])
-          codeOverride state =
-            .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) :=
-      exec_block_cons_error (n + 6) nativeRevertZeroZeroStmt [] codeOverride
-        state _ hStmt
-    rw [show n + 7 = Nat.succ (n + 6) from rfl, hBlock] at hExec
-    cases hExec
+  intro fuel state final hLookup hExec
+  cases state with
+  | Checkpoint j =>
+    cases fuel with
+    | zero => simp [EvmYul.Yul.exec] at hExec
+    | succ _ => simp [EvmYul.Yul.exec] at hExec; subst hExec; exact hLookup
+  | Ok shared store =>
+    have hNotCp : ∀ j, EvmYul.Yul.State.Ok shared store ≠ .Checkpoint j := by intro j h; cases h
+    by_cases hLt : fuel < 7
+    · exact absurd hExec (exec_block_nativeRevertZeroZero_low_fuel_ne_ok codeOverride _
+        final fuel hLt hNotCp)
+    · obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 7 := ⟨fuel - 7, by omega⟩
+      have hStmt := exec_revert_zero_zero_error n _ codeOverride hNotCp
+      have hBlock := exec_block_cons_error (n + 6) nativeRevertZeroZeroStmt [] codeOverride
+        _ _ hStmt
+      rw [show n + 7 = Nat.succ (n + 6) from rfl, hBlock] at hExec
+      cases hExec
+  | OutOfFuel =>
+    have hNotCp : ∀ j, EvmYul.Yul.State.OutOfFuel ≠ .Checkpoint j := by intro j h; cases h
+    by_cases hLt : fuel < 7
+    · exact absurd hExec (exec_block_nativeRevertZeroZero_low_fuel_ne_ok codeOverride _
+        final fuel hLt hNotCp)
+    · obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 7 := ⟨fuel - 7, by omega⟩
+      have hStmt := exec_revert_zero_zero_error n _ codeOverride hNotCp
+      have hBlock := exec_block_cons_error (n + 6) nativeRevertZeroZeroStmt [] codeOverride
+        _ _ hStmt
+      rw [show n + 7 = Nat.succ (n + 6) from rfl, hBlock] at hExec
+      cases hExec
 
 /-- `_revived` block preservation for the body shape `[.Block [], .Block [.Leave]]`
 — the lowered form of an IR `[.block [], .block [.leave]]` body (F4's body
@@ -2672,29 +2681,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_prim_of_evalArgs_primCall_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEvalArgs :
-          EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
-      | error err =>
-          simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall] at hExec
-      | ok argResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEvalArgs : EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
+        | error err => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall] at hExec
+        | ok argResult =>
           rcases argResult with ⟨argState, values⟩
           have hArgLookup : argState[name]! = expected :=
             hArgs fuel' state argState values hLookup hEvalArgs
           simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execPrimCall,
             EvmYul.Yul.multifill'] at hExec
-          cases hPrimCall :
-              EvmYul.Yul.primCall fuel' argState prim values.reverse with
-          | error err =>
-              simp [hPrimCall] at hExec
+          cases hPrimCall : EvmYul.Yul.primCall fuel' argState prim values.reverse with
+          | error err => simp [hPrimCall] at hExec
           | ok primResult =>
-              rcases primResult with ⟨primState, rets⟩
-              simp [hPrimCall, EvmYul.Yul.State.multifill] at hExec
-              cases hExec
-              have hPrimLookup : primState[name]! = expected :=
-                hPrim fuel' argState values.reverse primState rets hArgLookup
-                  hPrimCall
-              cases primState <;> simpa using hPrimLookup
+            rcases primResult with ⟨primState, rets⟩
+            simp [hPrimCall, EvmYul.Yul.State.multifill] at hExec
+            cases hExec
+            have hPrimLookup : primState[name]! = expected :=
+              hPrim fuel' argState values.reverse primState rets hArgLookup hPrimCall
+            cases primState <;> simpa using hPrimLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_user_of_evalArgs_call_preserves
     (name : EvmYul.Identifier) (expected : EvmYul.Literal)
@@ -2708,38 +2714,34 @@ theorem NativeStmtPreservesWord_exprStmtCall_user_of_evalArgs_call_preserves
       (.ExprStmtCall (.Call (Sum.inr functionName) args)) codeOverride := by
   intro fuel state final hLookup hExec
   cases fuel with
-  | zero =>
-      simp [EvmYul.Yul.exec] at hExec
+  | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      simp [EvmYul.Yul.exec] at hExec
-      cases hEvalArgs :
-          EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
-      | error err =>
-          simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
-      | ok argResult =>
+      unfold EvmYul.Yul.exec at hExec
+      split at hExec
+      · cases hExec; exact hLookup
+      · cases hEvalArgs : EvmYul.Yul.evalArgs fuel' args.reverse codeOverride state with
+        | error err => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
+        | ok argResult =>
           rcases argResult with ⟨argState, values⟩
           have hArgLookup : argState[name]! = expected :=
             hArgs fuel' state argState values hLookup hEvalArgs
           cases fuel' with
-          | zero =>
-              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall]
-                at hExec
+          | zero => simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall] at hExec
           | succ callFuel =>
-              cases hUserCall :
-                  EvmYul.Yul.call callFuel values.reverse (some functionName)
-                    codeOverride argState with
-              | error err =>
-                  simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
-                    EvmYul.Yul.multifill'] at hExec
-              | ok callResult =>
-                  rcases callResult with ⟨callState, rets⟩
-                  simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
-                    EvmYul.Yul.multifill', EvmYul.Yul.State.multifill] at hExec
-                  cases hExec
-                  have hCallLookup : callState[name]! = expected :=
-                    hCall callFuel argState values.reverse callState rets
-                      hArgLookup hUserCall
-                  cases callState <;> simpa using hCallLookup
+            cases hUserCall :
+                EvmYul.Yul.call callFuel values.reverse (some functionName)
+                  codeOverride argState with
+            | error err =>
+              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
+                EvmYul.Yul.multifill'] at hExec
+            | ok callResult =>
+              rcases callResult with ⟨callState, rets⟩
+              simp [hEvalArgs, EvmYul.Yul.reverse', EvmYul.Yul.execCall, hUserCall,
+                EvmYul.Yul.multifill', EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+              have hCallLookup : callState[name]! = expected :=
+                hCall callFuel argState values.reverse callState rets hArgLookup hUserCall
+              cases callState <;> simpa using hCallLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_prim_of_nativeEvalArgs_primCall_preserves
     (name : EvmYul.Identifier)
@@ -2979,19 +2981,22 @@ theorem NativeStmtPreservesWord_exprStmtCall_mstore_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, value, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          rw [primCall_mstore_ok] at hExec
-          cases hExec
-          rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-          rw [state_getElem_setMachineState]
-          exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, value, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            rw [primCall_mstore_ok] at hExec
+            cases hExec
+            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+            rw [state_getElem_setMachineState]
+            exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_mstore_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3114,19 +3119,22 @@ theorem NativeStmtPreservesWord_exprStmtCall_mstore8_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, value, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          rw [primCall_mstore8_ok] at hExec
-          cases hExec
-          rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-          rw [state_getElem_setMachineState]
-          exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, value, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            rw [primCall_mstore8_ok] at hExec
+            cases hExec
+            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+            rw [state_getElem_setMachineState]
+            exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_mstore8_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3249,23 +3257,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_sstore_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, slot, value, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_sstore_ok primFuel argState slot value hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, slot, value, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_sstore_ok primFuel argState slot value hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_sstore_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3388,23 +3399,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_tstore_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, slot, value, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_tstore_ok primFuel argState slot value hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, slot, value, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_tstore_ok primFuel argState slot value hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_tstore_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3527,19 +3541,22 @@ theorem NativeStmtPreservesWord_exprStmtCall_calldatacopy_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, mstart, datastart, size, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          rw [primCall_calldatacopy_ok] at hExec
-          cases hExec
-          rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-          rw [state_getElem_setSharedState]
-          exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, mstart, datastart, size, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            rw [primCall_calldatacopy_ok] at hExec
+            cases hExec
+            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+            rw [state_getElem_setSharedState]
+            exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_calldatacopy_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3633,24 +3650,27 @@ theorem NativeStmtPreservesWord_exprStmtCall_returndatacopy_of_evalArgs_preserve
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, mstart, rstart, size, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          by_cases hIn : rstart.toNat + size.toNat ≤
-              argState.toSharedState.toMachineState.returnData.size
-          · rw [primCall_returndatacopy_ok _ _ _ _ _ hIn] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setMachineState]
-            exact hArgLookup
-          · -- An out-of-bounds copy halts (EIP-211), contradicting `hExec`.
-            rw [primCall_returndatacopy_out_of_bounds _ _ _ _ _ (by omega)] at hExec
-            cases hExec
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, mstart, rstart, size, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            by_cases hIn : rstart.toNat + size.toNat ≤
+                argState.toSharedState.toMachineState.returnData.size
+            · rw [primCall_returndatacopy_ok _ _ _ _ _ hIn] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setMachineState]
+              exact hArgLookup
+            · -- An out-of-bounds copy halts (EIP-211), contradicting `hExec`.
+              rw [primCall_returndatacopy_out_of_bounds _ _ _ _ _ (by omega)] at hExec
+              cases hExec
 
 theorem NativeStmtPreservesWord_exprStmtCall_returndatacopy_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3802,23 +3822,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_log0_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_log0_ok primFuel argState offset size hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setSharedState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_log0_ok primFuel argState offset size hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setSharedState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_log0_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -3912,23 +3935,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_log1_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, topic0, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_log1_ok primFuel argState offset size topic0 hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setSharedState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, topic0, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_log1_ok primFuel argState offset size topic0 hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setSharedState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_log1_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4022,23 +4048,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_log2_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, topic0, topic1, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_log2_ok primFuel argState offset size topic0 topic1 hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setSharedState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, topic0, topic1, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_log2_ok primFuel argState offset size topic0 topic1 hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setSharedState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_log2_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4132,23 +4161,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_log3_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, topic0, topic1, topic2, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_log3_ok primFuel argState offset size topic0 topic1 topic2 hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setSharedState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, topic0, topic1, topic2, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_log3_ok primFuel argState offset size topic0 topic1 topic2 hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setSharedState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_log3_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4244,23 +4276,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_log4_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, topic0, topic1, topic2, topic3, hEval, hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ primFuel =>
-          cases hPerm : argState.executionEnv.perm
-          · simp [EvmYul.Yul.primCall, hPerm,
-              EvmYul.Yul.State.multifill] at hExec
-            cases hExec
-          · rw [primCall_log4_ok primFuel argState offset size topic0 topic1 topic2 topic3 hPerm] at hExec
-            cases hExec
-            rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
-            rw [state_getElem_setSharedState]
-            exact hArgLookup
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, topic0, topic1, topic2, topic3, hEval, hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ primFuel =>
+            cases hPerm : argState.executionEnv.perm
+            · simp [EvmYul.Yul.primCall, hPerm,
+                EvmYul.Yul.State.multifill] at hExec
+              cases hExec
+            · rw [primCall_log4_ok primFuel argState offset size topic0 topic1 topic2 topic3 hPerm] at hExec
+              cases hExec
+              rw [state_getElem_multifill_of_not_mem _ name [] [] (by simp)]
+              rw [state_getElem_setSharedState]
+              exact hArgLookup
 
 theorem NativeStmtPreservesWord_exprStmtCall_log4_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4501,23 +4536,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_return_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, hEval, _hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ returnFuel =>
-          rw [primCall_return_ok returnFuel argState offset size] at hExec
-          cases hReturn :
-              EvmYul.Yul.binaryMachineStateOp EvmYul.MachineState.evmReturn
-                argState [offset, size] with
-          | error err =>
-              simp [hReturn] at hExec
-          | ok ret =>
-              rcases ret with ⟨returnState, value⟩
-              simp [hReturn] at hExec
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, hEval, _hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ returnFuel =>
+            rw [primCall_return_ok returnFuel argState offset size] at hExec
+            cases hReturn :
+                EvmYul.Yul.binaryMachineStateOp EvmYul.MachineState.evmReturn
+                  argState [offset, size] with
+            | error err =>
+                simp [hReturn] at hExec
+            | ok ret =>
+                rcases ret with ⟨returnState, value⟩
+                simp [hReturn] at hExec
 
 theorem NativeStmtPreservesWord_exprStmtCall_return_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4640,23 +4678,26 @@ theorem NativeStmtPreservesWord_exprStmtCall_revert_of_evalArgs_preserves
   | zero =>
       simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      rcases hArgs fuel' state hLookup with
-        ⟨argState, offset, size, hEval, _hArgLookup⟩
-      simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
-        EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.primCall] at hExec
-      | succ revertFuel =>
-          rw [primCall_revert_ok revertFuel argState offset size] at hExec
-          cases hRevert :
-              EvmYul.Yul.binaryMachineStateOp EvmYul.MachineState.evmRevert
-                argState [offset, size] with
-          | error err =>
-              simp [hRevert] at hExec
-          | ok ret =>
-              rcases ret with ⟨revertState, value⟩
-              simp [hRevert] at hExec
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        rcases hArgs fuel' _ hLookup with
+          ⟨argState, offset, size, hEval, _hArgLookup⟩
+        simp [EvmYul.Yul.exec, hEval, EvmYul.Yul.reverse',
+          EvmYul.Yul.execPrimCall, EvmYul.Yul.multifill'] at hExec
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.primCall] at hExec
+        | succ revertFuel =>
+            rw [primCall_revert_ok revertFuel argState offset size] at hExec
+            cases hRevert :
+                EvmYul.Yul.binaryMachineStateOp EvmYul.MachineState.evmRevert
+                  argState [offset, size] with
+            | error err =>
+                simp [hRevert] at hExec
+            | ok ret =>
+                rcases ret with ⟨revertState, value⟩
+                simp [hRevert] at hExec
 
 theorem NativeStmtPreservesWord_exprStmtCall_revert_of_nativeEvalArgs_and_evalArgs_shape_preserves
     (name : EvmYul.Identifier)
@@ -4768,17 +4809,19 @@ theorem NativeStmtPreservesWord_exprStmtCall_stop
       codeOverride := by
   intro fuel state final hLookup hExec
   cases fuel with
-  | zero =>
-      simp [EvmYul.Yul.exec] at hExec
+  | zero => simp [EvmYul.Yul.exec] at hExec
   | succ fuel' =>
-      cases fuel' with
-      | zero =>
-          simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall,
-            EvmYul.Yul.evalArgs, EvmYul.Yul.reverse'] at hExec
-      | succ stopFuel =>
-          simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall,
-            EvmYul.Yul.evalArgs, EvmYul.Yul.reverse'] at hExec
-          simp [EvmYul.Yul.multifill'] at hExec
+      cases state with
+      | Checkpoint _ => simp [EvmYul.Yul.exec] at hExec; cases hExec; exact hLookup
+      | Ok _ _ | OutOfFuel =>
+        cases fuel' with
+        | zero =>
+            simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall,
+              EvmYul.Yul.evalArgs, EvmYul.Yul.reverse'] at hExec
+        | succ stopFuel =>
+            simp [EvmYul.Yul.exec, EvmYul.Yul.execPrimCall,
+              EvmYul.Yul.evalArgs, EvmYul.Yul.reverse'] at hExec
+            simp [EvmYul.Yul.multifill'] at hExec
 
 theorem NativeStmtPreservesWord_exprStmtCall_lowerExprNative_stop
     (name : EvmYul.Identifier)
@@ -7165,7 +7208,7 @@ theorem exec_nativeSwitchCaseIfs_all_miss_fuel
       codeOverride state = .ok state := by
   induction cases generalizing fuel codeOverride state discrName matchedName with
   | nil =>
-      simp [nativeSwitchCaseIfs, EvmYul.Yul.exec]
+      simp [nativeSwitchCaseIfs]
   | cons entry rest ih =>
       rcases entry with ⟨tag, body⟩
       have hHeadMiss : state[discrName]! ≠ EvmYul.UInt256.ofNat tag := by
@@ -7209,7 +7252,7 @@ theorem exec_nativeSwitchCaseIfs_matched_fuel
       codeOverride state = .ok state := by
   induction cases generalizing fuel codeOverride state discrName matchedName with
   | nil =>
-      simp [nativeSwitchCaseIfs, EvmYul.Yul.exec]
+      simp [nativeSwitchCaseIfs]
   | cons entry rest ih =>
       rcases entry with ⟨tag, body⟩
       have hHead :
@@ -7651,7 +7694,7 @@ theorem exec_nativeSwitchDefaultIf_unmatched_nonempty_fuel
       have hTail :
           EvmYul.Yul.exec (fuel + 7) (.Block [])
             codeOverride final = .ok final := by
-        simp [EvmYul.Yul.exec]
+        simp
       exact exec_block_cons_ok (fuel + 7)
         (.If (nativeSwitchDefaultGuardExpr matchedName) (stmt :: rest))
         [] codeOverride state final final hHead hTail
@@ -7704,7 +7747,7 @@ theorem exec_nativeSwitchDefaultIf_matched_fuel
       codeOverride state = .ok state := by
   cases defaultBody with
   | nil =>
-      simp [nativeSwitchDefaultIf, EvmYul.Yul.exec]
+      simp [nativeSwitchDefaultIf]
   | cons stmt rest =>
       have hHead :
           EvmYul.Yul.exec (fuel + 7)
@@ -7716,7 +7759,7 @@ theorem exec_nativeSwitchDefaultIf_matched_fuel
       have hTail :
           EvmYul.Yul.exec (fuel + 7) (.Block [])
             codeOverride state = .ok state := by
-        simp [EvmYul.Yul.exec]
+        simp
       simpa [nativeSwitchDefaultIf] using
         (exec_block_cons_ok (fuel + 7)
           (.If (nativeSwitchDefaultGuardExpr matchedName) (stmt :: rest))
@@ -7735,7 +7778,7 @@ theorem exec_nativeSwitchDefaultIf_matched_caseTail_fuel
       codeOverride state = .ok state := by
   cases defaultBody with
   | nil =>
-      simp [nativeSwitchDefaultIf, EvmYul.Yul.exec]
+      simp [nativeSwitchDefaultIf]
   | cons stmt rest =>
       simpa [nativeSwitchDefaultIf, Nat.add_assoc, Nat.add_comm,
         Nat.add_left_comm] using
@@ -8082,7 +8125,8 @@ theorem exec_nativeSwitchCaseIfs_find_none_with_revert_default_fuel
     (hDiscrSelector : state[discrName]! = EvmYul.UInt256.ofNat selector)
     (hSelectorRange : selector < EvmYul.UInt256.size)
     (hTagsRange :
-      ∀ tag body, (tag, body) ∈ cases → tag < EvmYul.UInt256.size) :
+      ∀ tag body, (tag, body) ∈ cases → tag < EvmYul.UInt256.size)
+    (hNotCheckpoint : ∀ j, state ≠ .Checkpoint j) :
     EvmYul.Yul.exec (fuel + cases.length + 9)
       (.Block
         (nativeSwitchCaseIfs discrName matchedName cases ++
@@ -8094,7 +8138,7 @@ theorem exec_nativeSwitchCaseIfs_find_none_with_revert_default_fuel
         codeOverride state =
           .error (EvmYul.Yul.Exception.Revert (nativeRevertZeroZeroData state)) := by
     exact exec_block_cons_error (fuel + 6) nativeRevertZeroZeroStmt []
-      codeOverride state _ (exec_revert_zero_zero_error fuel state codeOverride)
+      codeOverride state _ (exec_revert_zero_zero_error fuel state codeOverride hNotCheckpoint)
   exact exec_nativeSwitchCaseIfs_find_none_with_default_nonempty_error_fuel
     fuel selector cases [nativeRevertZeroZeroStmt] codeOverride state
     discrName matchedName _ hFind hMatched
@@ -8131,7 +8175,7 @@ theorem exec_nativeSwitchCaseIfs_find_none_without_default_fuel
       EvmYul.Yul.exec (fuel + 9)
         (.Block (nativeSwitchDefaultIf matchedName []))
         codeOverride state = .ok state := by
-    simp [nativeSwitchDefaultIf, EvmYul.Yul.exec]
+    simp [nativeSwitchDefaultIf]
   simpa [nativeSwitchCaseIfs, nativeSwitchDefaultIf, Nat.add_assoc,
     Nat.add_comm, Nat.add_left_comm] using
       (exec_block_append_ok fuel 9
@@ -8474,6 +8518,10 @@ theorem exec_nativeSwitchTail_find_none_with_revert_default_fuel
           discrName matchedName selector
           (nativeSwitchDiscrTempName_ne_matchedTempName switchId) hSelector))
       hSelectorRange hTagsRange
+      (by
+        intro j h
+        simp [prefixState, nativeSwitchPrefixFinalState, nativeSwitchInitialOkState,
+          EvmYul.Yul.State.insert] at h)
   simpa [nativeSwitchTailStmts, nativeSwitchPrefixStateForId, prefixState,
     discrName, matchedName, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm]
     using hCasesDefault
@@ -9011,7 +9059,9 @@ private theorem exec_if_callvalue_revert_okState_fuel (fuel : Nat)
       .error (EvmYul.Yul.Exception.Revert ByteArray.empty) :=
     exec_block_cons_error (fuel + 6) nativeRevertZeroZeroStmt [] co s
       (EvmYul.Yul.Exception.Revert ByteArray.empty)
-      (by rw [exec_revert_zero_zero_error, hOk, nativeRevertZeroZeroData_ok])
+      (by
+        rw [exec_revert_zero_zero_error fuel s co (by rw [hOk]; intro j h; cases h),
+          hOk, nativeRevertZeroZeroData_ok])
   exact exec_if_eval_nonzero_error (fuel + 7) _ [nativeRevertZeroZeroStmt] co s s _
     (EvmYul.Yul.Exception.Revert ByteArray.empty) hEval hNe hBody
 
@@ -9100,35 +9150,15 @@ theorem exec_if_callvalue_take_markedPrefix_nonzero_revert_fuel
         (nativeSwitchStoreMarkedPrefixStateForId contract tx storage
           observableSlots switchId store) =
       .error (EvmYul.Yul.Exception.Revert ByteArray.empty) := by
-  let state :=
-    nativeSwitchStoreMarkedPrefixStateForId contract tx storage
-      observableSlots switchId store
-  have hEval :
-      EvmYul.Yul.eval (fuel + 7)
-          (Backends.lowerExprNative (Yul.YulExpr.call "callvalue" []))
-          (some contract) state =
-        .ok (state, natToUInt256 tx.msgValue) := by
-    have hFuel : fuel + 7 = (fuel + 2) + 5 := by omega
-    rw [hFuel]
-    exact eval_lowerExprNative_callvalue_ok_fuel (fuel + 2)
-      state.sharedState state.store (some contract)
-  have hBody :
-      EvmYul.Yul.exec (fuel + 7) (.Block [nativeRevertZeroZeroStmt])
-          (some contract) state =
-        .error (EvmYul.Yul.Exception.Revert ByteArray.empty) := by
-    have hFuel : fuel + 7 = Nat.succ (fuel + 6) := by omega
-    rw [hFuel]
-    exact exec_block_cons_error (fuel + 6) nativeRevertZeroZeroStmt []
-      (some contract) state (EvmYul.Yul.Exception.Revert ByteArray.empty)
-      (by rw [exec_revert_zero_zero_error]; simp [state, nativeSwitchStoreMarkedPrefixStateForId,
-        nativeSwitchStorePrefixStateForId, nativeSwitchStoreInitialState])
-  have hFuel : fuel + 8 = Nat.succ (fuel + 7) := by omega
-  rw [hFuel]
-  exact exec_if_eval_nonzero_error (fuel + 7)
-    (Backends.lowerExprNative (Yul.YulExpr.call "callvalue" []))
-    [nativeRevertZeroZeroStmt] (some contract) state state
-    (natToUInt256 tx.msgValue) (EvmYul.Yul.Exception.Revert ByteArray.empty)
-    hEval (natToUInt256_ne_zero_of_mod_ne tx.msgValue hNonzero) hBody
+  let state := nativeSwitchStoreMarkedPrefixStateForId contract tx storage observableSlots switchId store
+  have hOk : state = .Ok state.sharedState state.store := by
+    simp [state, nativeSwitchStoreMarkedPrefixStateForId, nativeSwitchStorePrefixStateForId,
+      nativeSwitchStoreInitialState, EvmYul.Yul.State.insert, EvmYul.Yul.State.sharedState,
+      EvmYul.Yul.State.store]
+  have hNe : state.sharedState.executionEnv.weiValue ≠ (⟨0⟩ : EvmYul.Literal) := by
+    rw [nativeSwitchStoreMarkedPrefixStateForId_weiValue]
+    exact natToUInt256_ne_zero_of_mod_ne tx.msgValue hNonzero
+  exact exec_if_callvalue_revert_okState_fuel fuel (some contract) state hOk hNe
 
 /-- Selected-switch-state form of the calldata-size guard skip: after the lazy
 switch has selected a function case and marked the matched flag, the generated
@@ -10118,6 +10148,7 @@ theorem exec_lowerNativeSwitchBlock_selector_find_none_with_revert_default_store
         (nativeSwitchPrefixStoreState_discr_eq contract tx storage observableSlots
           store discrName matchedName selector hne hSelector)
         hSelectorRange hTagsRange
+        (by intro j h; simp [EvmYul.Yul.State.insert] at h)
   exact exec_lowerNativeSwitchBlock_storePrefix_tail_error_fuel
     (fuel + cases.length) switchId cases [nativeRevertZeroZeroStmt]
     contract tx storage observableSlots store (EvmYul.Yul.Exception.Revert ByteArray.empty)
@@ -10410,7 +10441,7 @@ theorem exec_block_lowerNativeSwitchBlock_selector_find_hit_hasSelectorState_ok_
     omega
   rw [nativeSwitchInitialOkState_insert_hasSelector_eq, hFuelEq]
   exact exec_block_cons_ok (fuel + cases.length + 12) _ [] _ _ final final
-    hEndpoint (by simp [EvmYul.Yul.exec])
+    hEndpoint (by simp)
 
 theorem exec_lowerNativeSwitchBlock_selector_find_none_without_default_fuel
     (fuel selector switchId : Nat)
