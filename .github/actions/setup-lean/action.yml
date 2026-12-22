@@ -113,12 +113,11 @@ runs:
         key: elan-${{ hashFiles('lean-toolchain') }}
 
     - name: Install elan
-      if: steps.persistence.outputs.use_sticky_disks == 'true' || steps.cache-elan.outputs.cache-hit != 'true'
       shell: bash
       env:
         ELAN_VERSION: "v4.1.2"
       run: |
-        if [ -x "$HOME/.elan/bin/elan" ]; then
+        if [ -x "$HOME/.elan/bin/elan" ] || command -v elan >/dev/null 2>&1; then
           exit 0
         fi
         case "$(uname -s)-$(uname -m)" in
@@ -166,6 +165,12 @@ runs:
     - name: Add elan to PATH
       shell: bash
       run: echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+    - name: Ensure pinned Lean toolchain is installed
+      shell: bash
+      run: |
+        export PATH="$HOME/.elan/bin:$PATH"
+        lean --version
 
     - name: Resolve Lake cache keys
       id: resolve-cache-keys
