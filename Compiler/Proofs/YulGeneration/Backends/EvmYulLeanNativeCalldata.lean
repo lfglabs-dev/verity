@@ -23,55 +23,6 @@ private theorem byteArray_get?_append_left
         rw [ByteArray.size_append]
         exact Nat.lt_of_lt_of_le h (Nat.le_add_right a.size b.size)))
 
-/-- Reading the first ABI word from offset zero preserves every source byte
-    already present in the first 32-byte window. This isolates the non-opaque
-    part of EVMYulLean's `ByteArray.readBytes`; padding may still come from
-    `ffi.ByteArray.zeroes`, but the dispatcher selector only depends on bytes
-    0 through 3. -/
-theorem readBytes_zero_get?_of_lt_source
-    (source : ByteArray)
-    (i : Nat)
-    (hi : i < source.size)
-    (hi32 : i < 32) :
-    (ByteArray.readBytes source 0 32).get? i = source.get? i := by
-  unfold ByteArray.readBytes
-  have hsmall : (decide (0 < 2 ^ 64) && decide (32 < 2 ^ 64)) = true := by
-    norm_num
-  simp only [hsmall, ↓reduceIte]
-  have hiData : i < source.data.size := by
-    simpa using hi
-  have hCopySize : i < (source.copySlice 0 ByteArray.empty 0 32).size := by
-    change i < (source.copySlice 0 ByteArray.empty 0 32).data.size
-    rw [ByteArray.data_copySlice]
-    simp only [ByteArray.data_empty, Array.extract_empty, Array.empty_append,
-      Array.append_empty, Array.size_extract]
-    omega
-  calc
-    (source.copySlice 0 ByteArray.empty 0 32 ++
-          ffi.ByteArray.zeroes
-            { toBitVec := ↑32 -
-              ↑(source.copySlice 0 ByteArray.empty 0 32).size }).get? i
-        = (source.copySlice 0 ByteArray.empty 0 32).get? i :=
-          byteArray_get?_append_left hCopySize
-    _ = source.get? i := by
-      unfold ByteArray.get?
-      split <;> rename_i hIn
-      · apply congrArg some
-        have hCopyData : i < (source.copySlice 0 ByteArray.empty 0 32).data.size := by
-          rw [ByteArray.data_copySlice]
-          simp only [ByteArray.data_empty, Array.extract_empty, Array.empty_append,
-            Array.append_empty, Array.size_extract]
-          omega
-        have hGet :
-            getElem (source.copySlice 0 ByteArray.empty 0 32).data i hCopyData =
-              getElem source.data i hiData := by
-          simp only [ByteArray.data_copySlice, ByteArray.data_empty, Array.extract_empty,
-            Array.empty_append, Array.append_empty] at hCopyData ⊢
-          rw [Array.getElem_extract]
-          simp
-        exact hGet
-      · exact False.elim (hIn hCopySize)
-
 /-- Reading a 32-byte window preserves every byte that is already present in the
     source window, for offsets accepted by EVMYulLean's optimized
     `ByteArray.readBytes` branch. -/
@@ -106,20 +57,26 @@ theorem readBytes_get?_of_lt_source
       unfold ByteArray.get?
       split <;> rename_i hIn
       · apply congrArg some
-        have hCopyData :
-            i < (source.copySlice offset ByteArray.empty 0 32).data.size := by
-          rw [ByteArray.data_copySlice]
-          simp only [ByteArray.data_empty, Array.extract_empty, Array.empty_append,
-            Array.append_empty, Array.size_extract]
-          omega
-        have hGet :
-            getElem (source.copySlice offset ByteArray.empty 0 32).data i hCopyData =
-              getElem source.data (offset + i) hiData := by
-          simp only [ByteArray.data_copySlice, ByteArray.data_empty, Array.extract_empty,
-            Array.empty_append, Array.append_empty] at hCopyData ⊢
-          rw [Array.getElem_extract]
-        exact hGet
+        change getElem (source.copySlice offset ByteArray.empty 0 32).data i hIn =
+          getElem source.data (offset + i) hiData
+        simp only [ByteArray.data_copySlice, ByteArray.data_empty, Array.extract_empty,
+          Array.empty_append, Array.append_empty]
+        rw [Array.getElem_extract]
       · exact False.elim (hIn hCopySize)
+
+/-- Reading the first ABI word from offset zero preserves every source byte
+    already present in the first 32-byte window. This isolates the non-opaque
+    part of EVMYulLean's `ByteArray.readBytes`; padding may still come from
+    `ffi.ByteArray.zeroes`, but the dispatcher selector only depends on bytes
+    0 through 3. -/
+theorem readBytes_zero_get?_of_lt_source
+    (source : ByteArray)
+    (i : Nat)
+    (hi : i < source.size)
+    (hi32 : i < 32) :
+    (ByteArray.readBytes source 0 32).get? i = source.get? i := by
+  have hi0 : 0 + i < source.size := by simpa using hi
+  simpa using readBytes_get?_of_lt_source source 0 i (by decide) hi0 hi32
 
 /-- Reading the ABI word at calldata offset four preserves each source byte
     already present in that 32-byte argument window. This is the native
@@ -577,7 +534,19 @@ private theorem fromBytes'_argWordBytes (arg : Nat) :
       ((List.ofFn fun i : Fin 32 =>
         UInt8.ofNat (arg / 2 ^ ((31 - i.1) * 8) % 256)).reverse) =
       arg % EvmYul.UInt256.size := by
-  simpa [List.ofFn_succ, EvmYul.UInt256.size] using fromBytes'_of_le_bytes 32 arg
+  have hrev :
+      (List.ofFn fun i : Fin 32 =>
+        UInt8.ofNat (arg / 2 ^ ((31 - i.1) * 8) % 256)).reverse =
+      List.ofFn fun i : Fin 32 => UInt8.ofNat (arg / 2 ^ (8 * i.1) % 256) := by
+    apply List.ext_getElem
+    · simp only [List.length_reverse, List.length_ofFn]
+    · intro i h1 h2
+      rw [List.getElem_reverse]
+      simp only [List.length_ofFn, List.getElem_ofFn] at h2 ⊢
+      congr 1
+      have hidx : (31 - (32 - 1 - i)) * 8 = 8 * i := by omega
+      rw [hidx]
+  rw [hrev, fromBytes'_of_le_bytes 32 arg]
 
 /-- Once the EVMYulLean calldata word has been reduced to a 32-byte big-endian
     list whose first four bytes are the ABI selector, shifting the corresponding
@@ -836,7 +805,7 @@ theorem initialState_calldataReadWord_arg0Bytes
     have hright :
         (List.ofFn (fun i : Fin 32 =>
           UInt8.ofNat (arg / 2 ^ ((31 - i.1) * 8) % 256)))[i]? = none := by
-      exact List.getElem?_eq_none (by simp; omega)
+      exact List.getElem?_eq_none (by rw [List.length_ofFn]; omega)
     rw [hleft, hright]
 
 /-- Native `readBytes` returns the exact 32-byte big-endian representation of
@@ -884,7 +853,7 @@ theorem initialState_calldataReadWord_argBytes_of_drop_eq_cons
     have hright :
         (List.ofFn (fun i : Fin 32 =>
           UInt8.ofNat (arg / 2 ^ ((31 - i.1) * 8) % 256)))[i]? = none := by
-      exact List.getElem?_eq_none (by simp; omega)
+      exact List.getElem?_eq_none (by rw [List.length_ofFn]; omega)
     rw [hleft, hright]
 
 /-- Native `calldataload(4)` decodes the first aligned ABI argument word from
