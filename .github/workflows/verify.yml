@@ -1950,28 +1950,6 @@ jobs:
         id: turbo-lean
         uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
 
-      # Must run before the workspace tarball restores so this run's exact
-      # .lake/build always overlays the hydrated dependency cones, and only on
-      # shard 0: shards 1-3 only run stateful Solidity checks and never invoke
-      # turbo-lean. Clear stale Lake dependency build outputs (except evmyul,
-      # which is overlaid from lean-workspace-build) before pulling dep cones so
-      # cached Lake `.trace` files cannot conflict with cas.lean.ci dep cones.
-      - name: Configure turbo-lean regression environment
-        if: matrix.shard == 0
-        run: |
-          BIN="${{ steps.turbo-lean.outputs.binary }}"
-          echo "$(dirname "${BIN}")" >> "$GITHUB_PATH"
-          echo "TURBO_LEAN=${BIN}" >> "$GITHUB_ENV"
-          TURBO_HOME="$(mktemp -d "${RUNNER_TEMP}/turbo-lean-regressions-XXXXXX")"
-          echo "TURBO_LEAN_HOME=${TURBO_HOME}" >> "$GITHUB_ENV"
-          export TURBO_LEAN_HOME="${TURBO_HOME}"
-          find .lake/packages -maxdepth 3 -path '.lake/packages/*/.lake/build' \
-            -not -path '.lake/packages/evmyul/.lake/build' -exec rm -rf {} + 2>/dev/null || true
-          "${BIN}" --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
-            --branch main --project-dir . --trust-domain trusted --dep-cones >/dev/null || true
-          mem_mib=$(( $(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024 ))
-          echo "TURBO_LEAN_MAX_MEMORY_MB=$(( mem_mib * 3 / 4 ))" >> "$GITHUB_ENV"
-
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
@@ -2018,16 +1996,16 @@ jobs:
           tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
           rm -f lean-workspace-compiler-build.tar.zst
 
-      # Run the turbo-lean compiler regression builds BEFORE Solidity slice
-      # checks: `scripts/solidity_differential/suite.py` invokes `lake build`,
-      # which rewrites `.lake/packages/aesop/.lake/build/lib/lean/Aesop.trace`
-      # and causes subsequent `turbo-lean build` calls with dep cones to fail
-      # closed (run 51118921481).
+      # Build the four shard-0 Lean regression modules via `lake build <Module>`
+      # (elaborating `.olean`s only — no native C link of `compiler-main-test`).
+      # These modules transitively import `EvmYul -> Mathlib -> ProofWidgets` and
+      # use `unsafe`/`native_decide`, hitting a catch-22 under `turbo-lean build`:
+      # without dep cones `proofwidgets/lakefile.lean:20` fails the static Lake
+      # config gate (run 51084014034), and with dep cones `EvmYul` fails closed
+      # on native-code/differing `.olean` (runs 51179243222, 51203706475).
       - name: Build compiler CLI regression executable
         if: matrix.shard == 0
-        # Zero-Lake: compile the regression runner through turbo-lean instead
-        # of `lake build compiler-main-test` (407s of Lake front-end overhead).
-        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.MainTestRunner --trust-domain trusted
+        run: stdbuf -oL -eL lake build Compiler.MainTestRunner
 
       - name: Run compiler CLI regression module
         if: matrix.shard == 0
@@ -2047,15 +2025,15 @@ jobs:
 
       - name: Build CompilationModel feature regression module
         if: matrix.shard == 0
-        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted
+        run: stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest
 
       - name: Build four-features regression module
         if: matrix.shard == 0
-        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.FourFeaturesTest --trust-domain trusted
+        run: stdbuf -oL -eL lake build Compiler.FourFeaturesTest
 
       - name: Build panic-code regression module
         if: matrix.shard == 0
-        run: TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.PanicCodeRegressionTest --trust-domain trusted
+        run: stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest
 
       - name: Check preinstalled Foundry for Solidity slice comparisons
         id: preinstalled-foundry-slices
