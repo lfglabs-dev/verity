@@ -521,11 +521,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                        'with': {'name': 'lean-workspace-compiler-build'}},
                                                        {'name': 'Build compiler CLI regression executable',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL '
-                                                               '-eL turbo-lean --max-memory-mb '
-                                                               '"${TURBO_LEAN_MAX_MEMORY_MB}" build '
-                                                               'Compiler.MainTestRunner --trust-domain '
-                                                               'trusted'},
+                                                        'run': 'stdbuf -oL -eL lake build Compiler.MainTestRunner'},
                                           {'name': 'Run compiler CLI regression module',
                                            'if': 'matrix.shard == 0',
                                            'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
@@ -541,13 +537,13 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                        {'name': 'Build CompilationModel feature '
                                                                 'regression module',
                                                                 'if': 'matrix.shard == 0',
-                                                                'run': 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.CompilationModelFeatureTest --trust-domain trusted'},
+                                                                'run': 'stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest'},
                                                        {'name': 'Build four-features regression module',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.FourFeaturesTest --trust-domain trusted'},
+                                                        'run': 'stdbuf -oL -eL lake build Compiler.FourFeaturesTest'},
                                                        {'name': 'Build panic-code regression module',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Compiler.PanicCodeRegressionTest --trust-domain trusted'}],
+                                                        'run': 'stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest'}],
                              'lean-profile': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803'},
                                              {'name': 'Setup Lean',
                                               'uses': './.github/actions/setup-lean',
