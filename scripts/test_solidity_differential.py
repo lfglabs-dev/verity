@@ -61,6 +61,9 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "custom-error-dynamic-legacy-solc0838",
     "custom-error-dynamic-negative",
     "custom-error-dynamic-solc0838",
+    "conditional-bytes-tuple-return",
+    "conditional-bytes-tuple-return-legacy",
+    "conditional-bytes-tuple-return-rejections",
     "dispatched-spill",
     "early-return",
     "ecrecover",
@@ -806,6 +809,7 @@ class SolidityDifferentialTests(unittest.TestCase):
         # that many, or it fails as a tool error ("at least N transactions ...") on main only.
         declaring = {
             "check_custom_error_dynamic",
+            "check_conditional_bytes_tuple_return",
             "check_calldata_view_helper_results",
             "check_slice_two_calldata_views",
             "check_general_while_and_helper_continue",
