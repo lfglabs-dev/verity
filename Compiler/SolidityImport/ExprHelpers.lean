@@ -455,6 +455,8 @@ structure Env extends BytesStructEnv where
   shortStringPtrVars : Array String := #[]
   /-- Lowered buffer-to-buffer `mcopy` sites in the current root awaiting `Stmt` range proof. -/
   mcopySites : Array McopySite := #[]
+  yulByteLoadSites : Array ByteLoadSite := #[]
+  newBytesHeaders : Array (String × Nat) := #[]
   /-- AST ids of the typed-interface staticcalls the current statement may
       lower (`admittedInterfaceCallIds` of its whole initializer, right-hand
       side or expression statement). Each id is consumed when lowered. -/

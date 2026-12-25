@@ -288,7 +288,8 @@ def bytesMemoryHead
   , .mstore (.literal 64) (.localVar nextFreeBinding)
   , .forEach copyIndexBinding wordCount
       [.mstore (.add (.add freePointer (.literal 32)) (.mul (.localVar copyIndexBinding) (.literal 32)))
-        (.calldataload (.add (.localVar dataBinding) (.mul (.localVar copyIndexBinding) (.literal 32))))] ]
+        (.calldataload (.add (.localVar dataBinding) (.mul (.localVar copyIndexBinding) (.literal 32))))]
+  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]
 
 /-- Allocate and materialize a calldata scalar array into memory when passed to a
 `T[] memory` helper parameter: validated (via-IR) or cleaned (`legacyClean`). -/
