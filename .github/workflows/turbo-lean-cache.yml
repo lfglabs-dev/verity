@@ -306,6 +306,7 @@ jobs:
             --exclude PrintAxioms.lean \
             --exclude scripts \
             --exclude experiments \
+            --exclude test \
             --exclude packages/verity-solidcore \
             --trust-domain trusted || true
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
@@ -320,6 +321,7 @@ jobs:
             --exclude PrintAxioms.lean \
             --exclude scripts \
             --exclude experiments \
+            --exclude test \
             --exclude packages/verity-solidcore
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
@@ -373,6 +375,7 @@ jobs:
             --exclude PrintAxioms.lean \
             --exclude scripts \
             --exclude experiments \
+            --exclude test \
             --exclude packages/verity-solidcore \
             --receipt /tmp/verity-ci-receipt.json
           turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
