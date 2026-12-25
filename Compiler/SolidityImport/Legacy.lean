@@ -41,9 +41,19 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
           failAt node "Solidity 0.7.6 scalar slice admits only unsigned/address conversions"
         for arg in (← mArr (← mField node "arguments")) do
           let source := (field? arg "typeDescriptions").bind (optStr · "typeString") |>.getD ""
+          -- `address(this)` is the only admitted contract-to-address conversion.
+          let isThis := optStr arg "nodeType" == some "Identifier" &&
+            optStr arg "name" == some "this" &&
+            (field? arg "referencedDeclaration").bind (·.getInt?.toOption) == some (-28)
           unless source.startsWith "uint" || source.startsWith "address" ||
-              source.startsWith "int_const" do
+              source.startsWith "int_const" ||
+              (target.startsWith "address" && source.startsWith "contract " && isThis) do
             failAt node "Solidity 0.7.6 scalar slice admits only unsigned/address conversions"
+      if kind == "MemberAccess" && optStr node "memberName" == some "balance" then
+        let baseTy := (field? node "expression").bind (field? · "typeDescriptions") |>.bind
+          (optStr · "typeString") |>.getD ""
+        if baseTy.startsWith "address" then
+          failAt node "Solidity 0.7.6 scalar slice does not admit account balance reads"
       if kind == "FunctionCall" && optStr node "kind" == some "functionCall" then
         let callee ← mField node "expression"
         let ty := (field? callee "typeDescriptions").bind (optStr · "typeString") |>.getD ""

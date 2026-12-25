@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from . import legacy_sequence
 from .cases import keccak
 from .engine import ROOT, HarnessError, campaign, execute, parse_evm, prepare, write_json
 
@@ -85,6 +86,48 @@ solidity_import surveyed from "Contracts/SolidityImportSmoke" entry "LegacyArith
                           capture_output=True, timeout=180)
     if proc.returncode:
         raise HarnessError(f"legacy survey failed: {proc.stdout}{proc.stderr}")
+
+
+SELF_ADDRESS_REJECTIONS = (
+    ("otherContract(LegacySelfAddressOther)", "admits only unsigned/address conversions"),
+    ("otherInterface(LegacySelfAddressIface)", "admits only unsigned/address conversions"),
+    ("toContract(address)", "admits only unsigned/address conversions"),
+    ("parenthesized()", "admits only unsigned/address conversions"),
+    ("selfBalance()", "does not admit account balance reads"),
+)
+
+
+def self_address_plan(plan, target):
+    """Every root, with `address(this)` itself and other accounts as arguments."""
+    for account in (target, legacy_sequence.routes.SENDER, "0x" + "00" * 20, "0x" + "ff" * 20,
+                    "0x" + target[4:] + "00"):
+        plan.add("isSelf(address)", ["address"], [account])
+    # ABI coder v1 cleans dirty upper bits on `address` instead of reverting.
+    plan.raw("isSelf", legacy_sequence.routes.selector("isSelf(address)")
+             + (2 ** 160 + int(target, 16)).to_bytes(32, "big"))
+    for mask in (0, 1, 2 ** 160 - 1, 2 ** 256 - 1, int(target, 16)):
+        plan.add("selfWord(uint256)", ["uint256"], [mask])
+        plan.add("onlySelf(uint256)", ["uint256"], [mask])
+    plan.add("self()")
+    plan.add("self()", value=1)
+
+
+def check_self_address(rows, calls):
+    """The campaign must return the executing account, compare it both ways, reject an external
+    caller of `onlySelf` and reject a value-carrying call of a view root."""
+    word = lambda value: "0x" + value.to_bytes(32, "big").hex()
+    target = int(calls[0]["target"], 16)
+    reason = (bytes.fromhex("08c379a0") + (32).to_bytes(32, "big") + (4).to_bytes(32, "big")
+              + b"self".ljust(32, b"\0"))
+    expected = {("self", "ok", word(target)), ("isSelf", "ok", word(1)), ("isSelf", "ok", word(0)),
+                ("selfWord", "ok", word(target)), ("selfWord", "ok", word(0)),
+                ("onlySelf", "revert", "0x" + reason.hex()), ("self", "revert", "0x")}
+    seen = {(call["function"], row["status"], row["data"]) for call, row in zip(calls, rows)}
+    if not expected <= seen:
+        raise HarnessError(f"self-address campaign missed {sorted(expected - seen)}")
+    dirty = (calls[5]["args"], rows[5]["status"], rows[5]["data"])
+    if dirty != ([2 ** 160 + target], "ok", word(1)):
+        raise HarnessError(f"dirty ABI-v1 isSelf did not clean and match: {dirty}")
 
 
 def check_constant_expressions(output, config_path):
@@ -270,6 +313,12 @@ def run(output, count=32, fixtures=FIXTURES):
         print(name, result["cases"], "cases", len(result["divergences"]), "divergences", flush=True)
     rejection_controls(output)
     check_survey(output)
+    reports.append(legacy_sequence.check(output, "self-address", "LegacySelfAddress.sol",
+        "LegacySelfAddress", ("isSelf(address)", "onlySelf(uint256)", "self()", "selfWord(uint256)"),
+        self_address_plan, check_self_address, ("return address(this);", "return msg.sender;")))
+    legacy_sequence.check_rejections(output, "self-address", "LegacySelfAddress.sol",
+        "LegacySelfAddressRejected", SELF_ADDRESS_REJECTIONS)
+    write_json(output / "results.json", reports)
     for name in ("abi-v1", "abi-v2-inherits-v1"):
         check_constant_expressions(output, fixture / f"differential-legacy-{name}.json")
     check_immutable_initializers(output)
