@@ -168,7 +168,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                           'changes': 'ubuntu-latest',
                           'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
-                          'build': 'lean-auto-min8c-max16c-max32g-ubuntu-2604',
+                          'build': 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
                           'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'compiler-audits': 'lean-8vcpu-ubuntu-2604',
@@ -1151,7 +1151,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = '363bcd4adf38315ed06f2be1caecf66416f79875'
+TURBO_LEAN_REV = '38ebd59b1b1814287291057536711733249694a4'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
@@ -1340,7 +1340,7 @@ SPEC['expected_job_permissions'] = _insert_before(
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'failure-hints', 'compiler-regressions',
     {'contents': 'read', 'id-token': 'write'})
-SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
-SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
+SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
+SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})

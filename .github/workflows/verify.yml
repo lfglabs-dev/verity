@@ -444,7 +444,7 @@ jobs:
             --branch ${{ github.event.pull_request.base.ref || github.ref_name }}
 
   build:
-    runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
+    runs-on: lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604
     # Proof build + audit prebuilds + smoke imports (~30-45 min). The importer
     # mutation campaigns (~180 isolated snapshots, each recompiling
     # Compiler.SolidityImport.Import) moved to the sharded `import-mutations` job:
@@ -508,7 +508,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -844,7 +844,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1015,7 +1015,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1157,10 +1157,10 @@ jobs:
             .lake/import-differential/**
 
   build-compiler-binaries:
-    # Ephemeral lean.ci runner (auto-sized with 8 vCPU floor / 32 GiB ceiling)
-    # builds compiler targets without serializing behind a single
-    # self-hosted build-heavy host.
-    runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
+    # Ephemeral lean.ci runner (auto-sized with 8 vCPU floor / 16 GiB RAM floor
+    # / 32 GiB ceiling) builds compiler targets without serializing behind a
+    # single self-hosted build-heavy host.
+    runs-on: lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604
     timeout-minutes: 360
     needs: [changes, checks, build]
     if: needs.checks.result == 'success' && needs.build.result == 'success' && needs.changes.outputs.compiler == 'true'
@@ -1281,7 +1281,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1902,7 +1902,7 @@ jobs:
       # Parity-pack identity report upload removed (see above).
 
   compiler-regressions:
-    runs-on: lean-auto-min8c-max16c-max32g-ubuntu-2604
+    runs-on: lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604
     timeout-minutes: 200
     needs: [changes, checks, build, build-compiler-binaries]
     # ~2 runner-hours: main pushes, nightly, dispatch, or PRs labelled ci:full.
@@ -1948,7 +1948,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
