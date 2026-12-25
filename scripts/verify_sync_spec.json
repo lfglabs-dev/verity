@@ -248,13 +248,13 @@
     "changes": "ubuntu-latest",
     "checks": "ubuntu-latest",
     "timeout-watchdog": "ubuntu-latest",
-    "build": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "build": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
-    "build-compiler-binaries": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "build-compiler-binaries": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "route-compiler": "ubuntu-latest",
     "compiler-audits": "${{ fromJSON(needs.route-compiler.outputs.compiler_audits_runs_on) }}",
-    "compiler-regressions": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "compiler-regressions": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "lean-profile": "lean-auto-max8c-max16g-ubuntu-2604",
     "foundry-gas-calibration": "${{ fromJSON(needs.route-compiler.outputs.foundry_gas_calibration_runs_on) }}",
     "foundry": "${{ fromJSON(needs.route-compiler.outputs.foundry_runs_on) }}",
@@ -478,7 +478,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@363bcd4adf38315ed06f2be1caecf66416f79875"
+        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4"
       },
       {
         "name": "Prebuild shared audit Lean targets",
