@@ -16,13 +16,10 @@ private def emptyDigestNat : Nat :=
 private def abcDigestNat : Nat :=
   0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 
-example : (sha256 ByteArray.empty).size = 32 := by
-  native_decide
+#guard ((sha256 ByteArray.empty).size = 32)
 
-example : sha256_nat ByteArray.empty = emptyDigestNat := by
-  native_decide
+#guard (sha256_nat ByteArray.empty = emptyDigestNat)
 
-example : sha256_nat "abc".toUTF8 = abcDigestNat := by
-  native_decide
+#guard (sha256_nat "abc".toUTF8 = abcDigestNat)
 
 end Sha256Engine.Test

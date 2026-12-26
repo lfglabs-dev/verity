@@ -46,17 +46,11 @@ These checks guarantee that the sugar matches the official Keccak-256
 test vectors and that the result fits inside `Uint256` without
 modular reduction (the hash is always 256 bits). -/
 
-set_option maxRecDepth 100000 in
-theorem keccak256_nat_empty :
-    keccak256_nat "" =
-      0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470 := by
-  native_decide
+#guard (keccak256_nat "" =
+  0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470)
 
-set_option maxRecDepth 100000 in
-theorem keccak256_lit_empty_val :
-    (keccak256_lit "").val =
-      0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470 := by
-  native_decide
+#guard ((keccak256_lit "").val =
+  0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470)
 
 end Verity
 

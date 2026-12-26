@@ -76,7 +76,7 @@ instance : LawfulBEq Uint16 where
     ofUint256 value.toUint256 = value := by
   apply ext
   have hUint256 : value.val < Uint256.modulus := by
-    exact Nat.lt_trans value.isLt (by native_decide)
+    exact Nat.lt_trans value.isLt (by decide)
   simp [ofUint256, toUint256, ofNat, modulus, Uint256.val_ofNat,
     Nat.mod_eq_of_lt hUint256, Nat.mod_eq_of_lt value.isLt]
 

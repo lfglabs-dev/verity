@@ -60,8 +60,9 @@ Enforced by CI; changing a rule means changing its script.
    on demand and never committed: `make status` prints them.
 4. Proofs stay under 30 lines; over 50 needs an allowlist entry with a reason
    (`scripts/check_proof_length.py`).
-5. No `native_decide` outside smoke tests, and no `#eval`/`#check`/`#print`
-   in proof files.
+5. No `native_decide` in `Verity/`, `Compiler/` or `Contracts/`, tests included
+   (use `#guard` for executable checks), and no `#eval`/`#check`/`#print` in
+   proof files.
 
 ## Adding an axiom
 

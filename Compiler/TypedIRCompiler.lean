@@ -684,62 +684,61 @@ private def typedIRPackedStorageRejectionSmokeSpec : CompilationModel := {
   ]
 }
 
-/-- Packed scalar fields must not lower to whole-word typed-IR storage operations.
+/- Packed scalar fields must not lower to whole-word typed-IR storage operations.
 The typed path rejects them until it has the same masked read-modify-write lowering
 as the production Yul path, so writing `epoch` cannot erase neighboring `flags`. -/
-example :
-    (match compileFunctionNamed typedIRPackedStorageRejectionSmokeSpec "setEpoch" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "uses packedBits") = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed typedIRPackedStorageRejectionSmokeSpec "setEpoch" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "uses packedBits") = true)
 
-example :
-    (match compileFunctionNamed typedIROverloadSmokeSpec "echo" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "function 'echo' is overloaded") = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed typedIROverloadSmokeSpec "echo" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "function 'echo' is overloaded") = true)
 
-example :
-    (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(uint256)" with
-    | Except.ok block => decide (block.params.map TVar.ty = [Ty.uint256])
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(uint256)" with
+  | Except.ok block => decide (block.params.map TVar.ty = [Ty.uint256])
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(address)" with
-    | Except.ok block => decide (block.params.map TVar.ty = [Ty.address])
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(address)" with
+  | Except.ok block => decide (block.params.map TVar.ty = [Ty.address])
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionWithSignature typedIRAmbiguousSignatureSmokeSpec "echo(uint256)" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "signature 'echo(uint256)' is ambiguous") = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIRAmbiguousSignatureSmokeSpec "echo(uint256)" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "signature 'echo(uint256)' is ambiguous") = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block => decide (block.params.map TVar.ty = abiHeadExpectedParamTys)
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block => decide (block.params.map TVar.ty = abiHeadExpectedParamTys)
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block => decide (block.locals = ([] : List TVar))
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block => decide (block.locals = ([] : List TVar))
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block =>
-      match block.body with
-      | [TStmt.stop] => true
-      | _ => false
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block =>
+    match block.body with
+    | [TStmt.stop] => true
+    | _ => false
+  | Except.error _ => false) = true)
 
 -- The compilation-shape theorems below unfold the compiler pipeline with targeted
 -- `simp only` rewrites so every proof elaborates within the default heartbeat limit.
+
+/-- A lone `stop` lowers to one typed `stop` from any compiler state. -/
+theorem compileStmts_single_stop_run (fields : List Field) (st : CompileState) :
+    (compileStmts fields [Stmt.stop]).run st =
+      Except.ok ((), { st with body := st.body.push TStmt.stop }) := by
+  simp only [compileStmts, compileStmt, emit]
+  rfl
 
 /-- Single-statement compilation shape for the supported subset:
 `setStorage fieldName (literal n)` lowers to one typed `setStorage` when the

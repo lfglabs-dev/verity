@@ -1151,7 +1151,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = '38ebd59b1b1814287291057536711733249694a4'
+TURBO_LEAN_REV = 'e518cdbff65e2873439ef3a29890911857fb86c5'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
@@ -1164,6 +1164,7 @@ _setup_lean['with'].pop('build-sticky-disk-key', None)
 # falls back to `lake exe cache get` (1 retry) exactly once.
 _setup_lean['with']['skip-lake-hydration'] = 'true'
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
+_prebuild.setdefault('env', {})['SMOKE_CACHE_HIT'] = '${{ steps.restore-smoke.outputs.cache-hit }}'
 _prebuild['run'] = """set +e
 audit_args=()
 if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
@@ -1184,12 +1185,19 @@ if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && "${TURBO_LEAN}" audit-axioms -
   union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms Compiler)
   axiom_audit_args=(audit-axioms Verity Contracts Compiler)
 fi
+# On a smoke cache hit the restored `Contracts.SolidityImportSmoke` oleans
+# match the current inputs; only the library's two `Compiler` roots, which
+# the archive does not hold, are left to build.
+smoke_lib=(SolidityImportSmoke)
+if [ "${SMOKE_CACHE_HIT}" = "true" ]; then
+  smoke_lib=(Compiler.SolidityImport.AbiByteLanes Compiler.SolidityImport.AbiMemory)
+fi
 smoke_targets=()
 if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
-  smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+  smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
 elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then
   if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then
-    smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+    smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
   fi
 fi
 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\
@@ -1215,8 +1223,9 @@ _build_steps.insert(_build_steps.index(_prebuild) + 1, {
     'run': 'python3 scripts/solidity_import_smoke_cache.py save',
 })
 _smoke_restore = {
+    'id': 'restore-smoke',
     'name': 'Restore SolidityImportSmoke build from cas.lean.ci',
-    'if': "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    'if': "env.VERIFY_CLEAN_BUILD != 'true'",
     'run': 'python3 scripts/solidity_import_smoke_cache.py restore',
 }
 # The cas.lean.ci pull step owns the cold-toolchain bootstrap: cas.lean.ci
@@ -1256,7 +1265,7 @@ jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_mat
 # first main build succeeds and publishes the new toolchain's cones;
 # every later run sees the cones (or a materialized ProofWidgets
 # build) and never invokes it.
-if ! jq -e '(.dep_cones // 0) > 0' "${report}" >/dev/null 2>&1 \\
+if ! jq -e '(.dep_cones.cones // 0) > 0' "${report}" >/dev/null 2>&1 \\
   && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
   echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
   if ! lake exe cache get; then
@@ -1277,6 +1286,13 @@ _build_steps.insert(_build_steps.index(_prebuild), {
     'name': 'Install turbo-lean',
     'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
 })
+# Every other pinned install in verify.yml must track the same revision.
+for _job in ('build-audits', 'build-compiler-binaries', 'compiler-regressions'):
+    SPEC['expected_step_contracts'].setdefault(_job, []).append({
+        'id': 'turbo-lean',
+        'name': 'Install turbo-lean',
+        'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
+    })
 # ci_local_persistence.sh publish falls back to cas.lean.ci artifact-push,
 # which needs the turbo-lean binary: the step exports TURBO_LEAN and the
 # job installs turbo-lean (`id: turbo-lean`) before it.

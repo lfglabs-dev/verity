@@ -667,12 +667,14 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
 
 ### 8. Lean Kernel
 - **Role**: Proof checker soundness. Foundational assumption for all Lean-based verification.
-- **Native decision proofs**: `native_decide` relies on native code generation.
-  Lean 4.31 may expose that boundary in `#print axioms` as a generated per-proof
-  constant named `…._native.native_decide.ax_<digits>` instead of
-  `Lean.ofReduceBool`. The audit accepts only that narrowly shaped family and
-  records both forms under the native compiler (`Lean.trustCompiler`) boundary,
-  not as Verity project axioms.
+- **Native decision proofs**: none. The `native_decide` count across `Verity/`,
+  `Compiler/` and `Contracts/` is 0, tests and smoke modules included, and
+  `scripts/check_lean_hygiene.py` rejects new occurrences. The in-kernel axiom
+  audit (`scripts/VerityUnionAxioms.lean`) allows only `propext`,
+  `Classical.choice` and `Quot.sound` with an empty `native_decide` origin list,
+  so it accepts neither `Lean.ofReduceBool` nor a generated
+  `…._native.native_decide.ax_<digits>` constant in the verified population. Executable checks use `#guard`: they are tests evaluated
+  by the Lean interpreter at elaboration time, not kernel-checked theorems.
 - **Lean 4.31 kernel string facts**: The closed scratch-name facts
   `Compiler.CompilationModel.compatScratch_startsWith_reserved` and
   `Compiler.CompilationModel.compatScratch_not_internalImmutable` are proved

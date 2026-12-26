@@ -135,15 +135,15 @@ private def fixedArgumentAdversary :
   result := fun site _ => .success [site.calldata.getLast?.getD 0]
   gasUsed := fun _ _ => 0
 
-example :
+#guard (
     ((TypedInterfaceNestedFixedReturnSmoke.fetchNested nestedFixedResultAdversary 1).run
-      defaultState).getValue? = some (#[7, 9], 11) := by
-  native_decide
+      defaultState).getValue? = some (#[7, 9], 11)
+)
 
-example :
+#guard (
     ((TypedInterfaceNestedFixedReturnSmoke.submitFixed fixedArgumentAdversary 1 #[7, 9]).run
-      defaultState).getValue? = some 9 := by
-  native_decide
+      defaultState).getValue? = some 9
+)
 
 verity_contract OracleSummarySmoke where
   storage

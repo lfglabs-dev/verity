@@ -728,17 +728,14 @@ private def arrayElementWordRuntimeIndexSmoke : Expr :=
 private def arrayElementWordExternalIndexSmoke : Expr :=
   Expr.arrayElementWord "cuts" (Expr.externalCall "oracle" []) 3 1
 
-example : collectLowLevelExprMechanics arrayElementWordLowLevelIndexSmoke = ["call"] := by
-  native_decide
+#guard (collectLowLevelExprMechanics arrayElementWordLowLevelIndexSmoke = ["call"])
 
-example : collectAxiomatizedExprPrimitives arrayElementWordAxiomatizedIndexSmoke = ["keccak256"] := by
-  native_decide
+#guard (collectAxiomatizedExprPrimitives arrayElementWordAxiomatizedIndexSmoke = ["keccak256"])
 
-example : collectRuntimeIntrospectionExprMechanics arrayElementWordRuntimeIndexSmoke = ["blockNumber"] := by
-  native_decide
+#guard (collectRuntimeIntrospectionExprMechanics arrayElementWordRuntimeIndexSmoke =
+  ["blockNumber"])
 
-example : collectExternalExprNames arrayElementWordExternalIndexSmoke = ["oracle"] := by
-  native_decide
+#guard (collectExternalExprNames arrayElementWordExternalIndexSmoke = ["oracle"])
 
 private def stmtAxiomatizedArgSmoke : Stmt :=
   Stmt.mstore (Expr.keccak256 (Expr.literal 0) (Expr.literal 64)) (Expr.literal 32)
@@ -749,11 +746,9 @@ private def stmtRuntimeArgSmoke : Stmt :=
 private def stmtExternalArgSmoke : Stmt :=
   Stmt.mstore (Expr.externalCall "oracle" []) (Expr.literal 32)
 
-example : collectAxiomatizedPrimitivesFromStmts [stmtAxiomatizedArgSmoke] = ["keccak256"] := by
-  native_decide
+#guard (collectAxiomatizedPrimitivesFromStmts [stmtAxiomatizedArgSmoke] = ["keccak256"])
 
-example : collectRuntimeIntrospectionMechanicsFromStmts [stmtRuntimeArgSmoke] = ["blockNumber"] := by
-  native_decide
+#guard (collectRuntimeIntrospectionMechanicsFromStmts [stmtRuntimeArgSmoke] = ["blockNumber"])
 
 private def collectUsedExternalNamesFromStmts (stmts : List Stmt) : List String :=
   dedupPreserve <|
@@ -798,8 +793,7 @@ private def collectUsedExternalNamesByStatus
     (fun acc ext => if ext.proofStatus == status then acc ++ [ext.name] else acc)
     []
 
-example : collectUsedExternalNamesFromStmts [stmtExternalArgSmoke] = ["oracle"] := by
-  native_decide
+#guard (collectUsedExternalNamesFromStmts [stmtExternalArgSmoke] = ["oracle"])
 
 /-- Collect ECM modules that are actually referenced by the spec, including
     constructor bodies. This shared view keeps machine-readable reports and

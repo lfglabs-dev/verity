@@ -48,77 +48,73 @@ private def nativeEvalWithContext (func : String) (args : List Nat) : Option Nat
     func
     args
 
-example : nativeEval "add" [3, 5] = evalPureBuiltinViaEvmYulLean "add" [3, 5] := by
-  native_decide
+#guard (nativeEval "add" [3, 5] = evalPureBuiltinViaEvmYulLean "add" [3, 5])
 
-example :
+#guard (
     nativeEval "sub" [0, 1] =
-      evalPureBuiltinViaEvmYulLean "sub" [0, 1] := by
-  native_decide
+      evalPureBuiltinViaEvmYulLean "sub" [0, 1]
+)
 
-example :
+#guard (
     nativeEval "mul" [Compiler.Constants.evmModulus - 1, 2] =
-      evalPureBuiltinViaEvmYulLean "mul" [Compiler.Constants.evmModulus - 1, 2] := by
-  native_decide
+      evalPureBuiltinViaEvmYulLean "mul" [Compiler.Constants.evmModulus - 1, 2]
+)
 
-example : nativeEval "div" [42, 0] = evalPureBuiltinViaEvmYulLean "div" [42, 0] := by
-  native_decide
+#guard (nativeEval "div" [42, 0] = evalPureBuiltinViaEvmYulLean "div" [42, 0])
 
-example :
+#guard (
     nativeEval "and" [0xF0, 0x0F] =
-      evalPureBuiltinViaEvmYulLean "and" [0xF0, 0x0F] := by
-  native_decide
+      evalPureBuiltinViaEvmYulLean "and" [0xF0, 0x0F]
+)
 
-example :
+#guard (
     nativeEval "shl" [8, 1] =
-      evalPureBuiltinViaEvmYulLean "shl" [8, 1] := by
-  native_decide
+      evalPureBuiltinViaEvmYulLean "shl" [8, 1]
+)
 
-example :
+#guard (
     nativeEval "sar" [1, Compiler.Constants.evmModulus - 2] =
-      evalPureBuiltinViaEvmYulLean "sar" [1, Compiler.Constants.evmModulus - 2] := by
-  native_decide
+      evalPureBuiltinViaEvmYulLean "sar" [1, Compiler.Constants.evmModulus - 2]
+)
 
-example : nativeEvalWithContext "caller" [] = some testSender := by
-  native_decide
+#guard (nativeEvalWithContext "caller" [] = some testSender)
 
-example :
+#guard (
     nativeEvalWithContext "callvalue" [] =
-      some (testMsgValue % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testMsgValue % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "address" [] =
-      some (testThisAddress % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testThisAddress % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "timestamp" [] =
-      some (testBlockTimestamp % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testBlockTimestamp % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "number" [] =
-      some (testBlockNumber % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testBlockNumber % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "chainid" [] =
-      some (testChainId % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testChainId % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "blobbasefee" [] =
-      some (testBlobBaseFee % Compiler.Constants.evmModulus) := by
-  native_decide
+      some (testBlobBaseFee % Compiler.Constants.evmModulus)
+)
 
-example :
+#guard (
     nativeEvalWithContext "calldatasize" [] =
-      some ((4 + testCalldata.length * 32) % Compiler.Constants.evmModulus) := by
-  native_decide
+      some ((4 + testCalldata.length * 32) % Compiler.Constants.evmModulus)
+)
 
-example : nativeEval "sload" [7] = some 0xABCD := by
-  native_decide
+#guard (nativeEval "sload" [7] = some 0xABCD)
 
 example :
     nativeEval "mappingSlot" [5, 11] =

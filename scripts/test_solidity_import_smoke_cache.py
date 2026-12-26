@@ -71,6 +71,7 @@ class SmokeCacheHarness:
             "Compiler/SolidityImport/Abis.lean": "def x := 1\n",
             "Contracts/SolidityImportSmoke/AbiCoverageChecks.lean": "def y := 2\n",
             "Contracts/SolidityImportSmoke/remapping-fixtures/link.sol": "contract C {}\n",
+            "Verity/Core.lean": "import Verity.Core.Uint256\n",
             "Verity/Core/Uint256.lean": "theorem t : True := trivial\n",
             "Compiler/MainTest.lean": "def z := 3\n",
         }
@@ -79,10 +80,11 @@ class SmokeCacheHarness:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, github_output: Path | None = None) -> subprocess.CompletedProcess:
         env = dict(os.environ, TURBO_LEAN=str(self.shim))
-        env.pop("TURBO_LEAN", None)
-        env["TURBO_LEAN"] = str(self.shim)
+        env.pop("GITHUB_OUTPUT", None)
+        if github_output is not None:
+            env["GITHUB_OUTPUT"] = str(github_output)
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "solidity_import_smoke_cache.py"), *args,
              "--root", str(self.root)],
@@ -98,6 +100,7 @@ class SolidityImportSmokeCacheTests(unittest.TestCase):
         ("scripts/setup_solc_import.py", "print('solc2')\n"),
         ("Compiler/SolidityImport/Import.lean", "-- changed\n"),
         ("Contracts/SolidityImportSmoke/AbiCoverageChecks.lean", "def y := 3\n"),
+        ("Verity/Core.lean", "-- changed core root\n"),
         ("Verity/Core/Uint256.lean", "-- changed core\n"),
         ("Compiler/MainTest.lean", "-- changed compiler\n"),
     ]
@@ -191,7 +194,9 @@ class SolidityImportSmokeCacheTests(unittest.TestCase):
         # A cold consumer: same inputs, no build outputs.
         consumer_root = self.harness.root
         shutil.rmtree(consumer_root / ".lake")
-        self.assertEqual(self.harness.run("restore").returncode, 0)
+        output = Path(self._tmp.name) / "github-output"
+        self.assertEqual(self.harness.run("restore", github_output=output).returncode, 0)
+        self.assertEqual(output.read_text(encoding="utf-8"), "cache-hit=true\n")
         self.assertTrue((consumer_root / ".lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean").is_file())
         log = self.harness.log.read_text()
         self.assertIn(f"artifact-pull --key {sisc.cache_key(digest)}", log)
@@ -202,8 +207,10 @@ class SolidityImportSmokeCacheTests(unittest.TestCase):
         # A normal cache miss is not an error: the CI step that runs restore
         # just builds the smoke targets, so exit 0 must not raise a red
         # "Process completed with exit code 1" annotation in GitHub Actions.
-        result = self.harness.run("restore")
+        output = Path(self._tmp.name) / "github-output"
+        result = self.harness.run("restore", github_output=output)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(output.exists(), "a miss must not report cache-hit")
         self.assertIn("SolidityImportSmoke cache miss", result.stdout)
         self.assertIn("; building it", result.stdout)
 

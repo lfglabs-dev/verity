@@ -8,29 +8,20 @@ open Compiler.Proofs.IRGeneration
 
 /-- Computed native lowering witness for the generated `simpleStorage` runtime.
 
-This file is deliberately outside `Compiler/Proofs`: the executable computation
-packages a concrete artifact, while theorem modules consume only the resulting
-equality. -/
+Lowering success is proved structurally from the generic native-lowering
+totality theorem, so the witness depends only on the standard Lean axioms.
+Theorem modules consume only the resulting equality. -/
 theorem lowerRuntimeContractNative_ok :
     ∃ nativeContract,
       Compiler.Proofs.YulGeneration.Backends.lowerRuntimeContractNative
         (Compiler.emitYul simpleStorageIRContract).runtimeCode = .ok nativeContract := by
-  have hOk :
-      (match
-          Compiler.Proofs.YulGeneration.Backends.lowerRuntimeContractNative
-            (Compiler.emitYul simpleStorageIRContract).runtimeCode with
-        | .ok _ => true
-        | .error _ => false) = true := by
-    native_decide
-  cases hLower :
-      Compiler.Proofs.YulGeneration.Backends.lowerRuntimeContractNative
-        (Compiler.emitYul simpleStorageIRContract).runtimeCode with
-  | ok nativeContract =>
-      exact ⟨nativeContract, rfl⟩
-  | error _ =>
-      have := hOk
-      rw [hLower] at this
-      cases this
+  rw [Compiler.Proofs.YulGeneration.Backends.Native.lowerRuntimeContractNative_emitYul_noMapping_noInternals_noFallback_noReceive
+    simpleStorageIRContract rfl rfl rfl rfl]
+  rcases Compiler.Proofs.YulGeneration.Backends.Native.lowerStmtsNative_ok_of_yulStmtsContainFuncDef_false
+      [Compiler.CodegenCommon.initFreeMemoryPointer,
+        Compiler.CodegenCommon.buildSwitch simpleStorageIRContract.functions none none] rfl
+    with ⟨dispatcher, hLower⟩
+  exact ⟨_, by rw [hLower]⟩
 
 /-- The concrete lowered native contract for `simpleStorage`.
 
@@ -50,21 +41,8 @@ def nativeContract : EvmYul.Yul.Ast.YulContract :=
       (Compiler.emitYul simpleStorageIRContract).runtimeCode =
         .ok nativeContract :=
   by
-    have hOk :
-        (match
-            Compiler.Proofs.YulGeneration.Backends.lowerRuntimeContractNative
-              (Compiler.emitYul simpleStorageIRContract).runtimeCode with
-          | .ok _ => true
-          | .error _ => false) = true := by
-      native_decide
-    cases hLower :
-        Compiler.Proofs.YulGeneration.Backends.lowerRuntimeContractNative
-          (Compiler.emitYul simpleStorageIRContract).runtimeCode with
-    | ok lowered =>
-        unfold nativeContract
-        rw [hLower]
-    | error err =>
-        rw [hLower] at hOk
-        cases hOk
+    rcases lowerRuntimeContractNative_ok with ⟨lowered, hLower⟩
+    unfold nativeContract
+    rw [hLower]
 
 end Compiler.SimpleStorageNativeWitness

@@ -53,7 +53,7 @@ def identityUsesUint8Abi : Bool :=
    | _ => false) &&
     MacroEnumUsage.identity_model.returns == [ParamType.uint8]
 
-example : identityUsesUint8Abi = true := by native_decide
+#guard (identityUsesUint8Abi = true)
 
 def eventAndErrorUseUint8Abi : Bool :=
   MacroEnumUsage.spec.events.any (fun ev =>
@@ -67,14 +67,14 @@ def eventAndErrorUseUint8Abi : Bool :=
     | { name := "InvalidStatus", params := [ParamType.uint8] } => true
     | _ => false)
 
-example : eventAndErrorUseUint8Abi = true := by native_decide
+#guard (eventAndErrorUseUint8Abi = true)
 
 def memberConstantsFollowDeclarationOrder : Bool :=
   MacroEnumUsage.Status.Pending == 0 &&
     MacroEnumUsage.Status.Active == 1 &&
     MacroEnumUsage.Status.Closed == 2
 
-example : memberConstantsFollowDeclarationOrder = true := by native_decide
+#guard (memberConstantsFollowDeclarationOrder = true)
 
 /- Member names chosen so alphabetical, name-length, and hash orderings all
 disagree with declaration order: any producer-shared ordering other than the
@@ -93,28 +93,28 @@ def reorderedMembersFollowDeclarationOrder : Bool :=
     MacroEnumReordered.Priority.Alpha == 1 &&
     MacroEnumReordered.Priority.Mid == 2
 
-example : reorderedMembersFollowDeclarationOrder = true := by native_decide
+#guard (reorderedMembersFollowDeclarationOrder = true)
 
 def castAcceptsLastMember : Bool :=
   match MacroEnumUsage.castStatus 2 defaultState with
   | .success value _ => value == 2
   | .revert _ _ => false
 
-example : castAcceptsLastMember = true := by native_decide
+#guard (castAcceptsLastMember = true)
 
 def castRejectsOutOfRange : Bool :=
   match MacroEnumUsage.castStatus 3 defaultState with
   | .success _ _ => false
   | .revert _ _ => true
 
-example : castRejectsOutOfRange = true := by native_decide
+#guard (castRejectsOutOfRange = true)
 
 def enumParamRejectsOutOfRange : Bool :=
   match MacroEnumUsage.identity 3 defaultState with
   | .success _ _ => false
   | .revert _ _ => true
 
-example : enumParamRejectsOutOfRange = true := by native_decide
+#guard (enumParamRejectsOutOfRange = true)
 
 /-- ABI enum validation keeps its historical raw panic code (`0x21`), rather
 than being classified as a checked-arithmetic panic.  Assert the generated
@@ -125,7 +125,7 @@ def enumParamGuardPreservesRawPanicCode : Bool :=
   | Stmt.ite _ _ [Stmt.panicCode (Expr.literal code)] :: _ => code == 0x21
   | _ => false
 
-example : enumParamGuardPreservesRawPanicCode = true := by native_decide
+#guard (enumParamGuardPreservesRawPanicCode = true)
 
 /--
 error: ite requires matching branch types, got Verity.Macro.ValueType.enum "Status" 3 and Verity.Macro.ValueType.uint256
