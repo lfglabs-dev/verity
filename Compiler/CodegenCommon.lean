@@ -567,29 +567,28 @@ mutual
   termination_by stmts => sizeOf stmts
 end
 
-/-- Regression guard: solidity parity profile keeps dispatch inlined in switch cases. -/
-example :
-    let contract : IRContract :=
-      { name := "DispatchOutlineRegression"
-        deploy := []
-        constructorPayable := true
-        functions :=
-          [{ name := "ping"
-             selector := 1
-             params := []
-             ret := .unit
-             payable := false
-             body := [.leave] }]
-        usesMapping := false
-        internalFunctions := [] }
-    let runtime := runtimeCodeWithEmitOptions contract { backendProfile := .solidityParity }
-    let hasFunHelper :=
-      runtime.any (fun stmt =>
-        match stmt with
-        | .funcDef "fun_ping" [] [] _ => true
-        | _ => false)
-    let switchCallsHelper := runtime.any (stmtContainsSwitchCaseCall "fun_ping")
-    (!hasFunHelper) && (!switchCallsHelper) := by
-  native_decide
+/- Regression guard: solidity parity profile keeps dispatch inlined in switch cases. -/
+#guard (
+  let contract : IRContract :=
+    { name := "DispatchOutlineRegression"
+      deploy := []
+      constructorPayable := true
+      functions :=
+        [{ name := "ping"
+           selector := 1
+           params := []
+           ret := .unit
+           payable := false
+           body := [.leave] }]
+      usesMapping := false
+      internalFunctions := [] }
+  let runtime := runtimeCodeWithEmitOptions contract { backendProfile := .solidityParity }
+  let hasFunHelper :=
+    runtime.any (fun stmt =>
+      match stmt with
+      | .funcDef "fun_ping" [] [] _ => true
+      | _ => false)
+  let switchCallsHelper := runtime.any (stmtContainsSwitchCaseCall "fun_ping")
+  (!hasFunHelper) && (!switchCallsHelper))
 
 end Compiler.CodegenCommon

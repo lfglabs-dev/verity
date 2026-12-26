@@ -23,15 +23,14 @@ example : (Stmt.panic .arithmeticOverflow).directMetadata.subexpressions = [] :=
 
 example : (Stmt.panic .arithmeticOverflow).directMetadata.termination = .alwaysTerminates := by rfl
 
-example : (Stmt.controlFlow (Stmt.panic .divisionByZero)).mayRevert = true := by
-  native_decide
+#guard ((Stmt.controlFlow (Stmt.panic .divisionByZero)).mayRevert = true)
 
 def typedDivisionByZeroEvalRevertsWithCode : Bool :=
   match evalTStmt Inhabited.default (.panic .divisionByZero) with
   | .revert reason => reason == "Panic(18)"
   | _ => false
 
-example : typedDivisionByZeroEvalRevertsWithCode = true := by native_decide
+#guard (typedDivisionByZeroEvalRevertsWithCode = true)
 
 def typedOverflowPanicLowersDirectly : Bool :=
   match compileStmt [] [] [] .calldata [] false [] []
@@ -46,7 +45,7 @@ def typedOverflowPanicLowersDirectly : Bool :=
     ] => true
   | _ => false
 
-example : typedOverflowPanicLowersDirectly = true := by native_decide
+#guard (typedOverflowPanicLowersDirectly = true)
 
 def typedDivisionByZeroPanicLowersDirectly : Bool :=
   match lowerTStmts [TStmt.panic .divisionByZero] with
@@ -60,7 +59,7 @@ def typedDivisionByZeroPanicLowersDirectly : Bool :=
     ] => true
   | _ => false
 
-example : typedDivisionByZeroPanicLowersDirectly = true := by native_decide
+#guard (typedDivisionByZeroPanicLowersDirectly = true)
 
 private def typedPanicSourceCompilerSpec : CompilationModel := {
   name := "TypedPanicSourceCompiler"
@@ -82,7 +81,7 @@ def typedPanicSourceCompilerSupportsTypedPanic : Bool :=
       | _ => false
   | .error _ => false
 
-example : typedPanicSourceCompilerSupportsTypedPanic = true := by native_decide
+#guard (typedPanicSourceCompilerSupportsTypedPanic = true)
 
 private def rawPanicSourceCompilerSpec : CompilationModel := {
   name := "RawPanicSourceCompiler"
@@ -104,7 +103,7 @@ def rawPanicSourceCompilerPreservesCode : Bool :=
       | _ => false
   | .error _ => false
 
-example : rawPanicSourceCompilerPreservesCode = true := by native_decide
+#guard (rawPanicSourceCompilerPreservesCode = true)
 
 private def panicPayloadWithRevertRange (code offset size : Nat) : List YulStmt :=
   (solidityPanicPayload code).take 2 ++
@@ -248,7 +247,7 @@ def panicMloadCachesCodeBeforePayloadStores : Bool :=
       codeName == "__panic_code" && payloadCodeName == codeName
   | _ => false
 
-example : panicMloadCachesCodeBeforePayloadStores = true := by native_decide
+#guard (panicMloadCachesCodeBeforePayloadStores = true)
 
 def rawTypedIRPanicMappingReadCachesCodeBeforePayloadStores : Bool :=
   match lowerTStmts [TStmt.panicCode (TExpr.getMapping 0 TExpr.sender)] with
@@ -267,7 +266,7 @@ def rawTypedIRPanicMappingReadCachesCodeBeforePayloadStores : Bool :=
       codeName == "__panic_code" && payloadCodeName == codeName
   | _ => false
 
-example : rawTypedIRPanicMappingReadCachesCodeBeforePayloadStores = true := by native_decide
+#guard (rawTypedIRPanicMappingReadCachesCodeBeforePayloadStores = true)
 
 private def checkedArithmeticHelpersContract : Compiler.IRContract :=
   { name := "PanicRewriteRegression"
@@ -316,7 +315,7 @@ def mixedTypedAndRawPanicRewritesOnlyTyped : Bool :=
         rawGuardActual == rawGuard && rawLhs == lhs && rawRhs == rhs
   | _ => false
 
-example : mixedTypedAndRawPanicRewritesOnlyTyped = true := by native_decide
+#guard (mixedTypedAndRawPanicRewritesOnlyTyped = true)
 
 -- The CLI's --module boundary accepts a module's `spec : CompilationModel`.
 -- Start at that source-model boundary, not at a hand-built Yul object. The
@@ -375,11 +374,9 @@ def compiledSideEffectfulArithmeticCallCounts : Except String (Nat × Nat) := do
 
 -- Establish successful validation/lowering and the independently expected
 -- three calls before testing that production emission preserves them.
-example : compiledSideEffectfulArithmeticCallCounts.map Prod.fst = .ok 3 := by
-  native_decide
+#guard (compiledSideEffectfulArithmeticCallCounts.map Prod.fst = .ok 3)
 
-example : compiledSideEffectfulArithmeticCallCounts.map Prod.snd = .ok 3 := by
-  native_decide
+#guard (compiledSideEffectfulArithmeticCallCounts.map Prod.snd = .ok 3)
 
 -- Independent input patterns for each checked-arithmetic rewrite. Exercise
 -- both operand positions: even division must not move a call past its guard.
@@ -407,7 +404,7 @@ def checkedArithmeticSimpleOperandsStillRewrite : Bool :=
     (arithmeticRewriteCases a b).all fun (input, expected) =>
       optimizeCheckedArithmeticRuntime input == [expected]
 
-example : checkedArithmeticSimpleOperandsStillRewrite = true := by native_decide
+#guard (checkedArithmeticSimpleOperandsStillRewrite = true)
 
 def checkedArithmeticCallOperandsRemainUnchanged : Bool :=
   let operands := [
@@ -419,7 +416,7 @@ def checkedArithmeticCallOperandsRemainUnchanged : Bool :=
       (arithmeticRewriteCases a b).all fun (input, _) =>
         optimizeCheckedArithmeticRuntime input == input
 
-example : checkedArithmeticCallOperandsRemainUnchanged = true := by native_decide
+#guard (checkedArithmeticCallOperandsRemainUnchanged = true)
 
 def yulOptimizerStandaloneTypedPanicDoesNotRewrite : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -428,7 +425,7 @@ def yulOptimizerStandaloneTypedPanicDoesNotRewrite : Bool :=
   let stmts := [YulStmt.if_ failCond (solidityPanicPayload 0x11)]
   optimizeCheckedArithmeticRuntime stmts == stmts
 
-example : yulOptimizerStandaloneTypedPanicDoesNotRewrite = true := by native_decide
+#guard (yulOptimizerStandaloneTypedPanicDoesNotRewrite = true)
 
 def yulOptimizerReversedSubtractionGuardDoesNotRewrite : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -438,7 +435,7 @@ def yulOptimizerReversedSubtractionGuardDoesNotRewrite : Bool :=
     YulStmt.let_ "result" (YulExpr.call "sub" [lhs, rhs])]
   optimizeCheckedArithmeticRuntime stmts == stmts
 
-example : yulOptimizerReversedSubtractionGuardDoesNotRewrite = true := by native_decide
+#guard (yulOptimizerReversedSubtractionGuardDoesNotRewrite = true)
 
 def yulOptimizerWrongSubtractionPanicCodeDoesNotRewrite : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -448,7 +445,7 @@ def yulOptimizerWrongSubtractionPanicCodeDoesNotRewrite : Bool :=
     YulStmt.let_ "result" (YulExpr.call "sub" [lhs, rhs])]
   optimizeCheckedArithmeticRuntime stmts == stmts
 
-example : yulOptimizerWrongSubtractionPanicCodeDoesNotRewrite = true := by native_decide
+#guard (yulOptimizerWrongSubtractionPanicCodeDoesNotRewrite = true)
 
 def yulOptimizerMismatchedSubtractionOperandsDoNotRewrite : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -459,7 +456,7 @@ def yulOptimizerMismatchedSubtractionOperandsDoNotRewrite : Bool :=
     YulStmt.let_ "result" (YulExpr.call "sub" [lhs, other])]
   optimizeCheckedArithmeticRuntime stmts == stmts
 
-example : yulOptimizerMismatchedSubtractionOperandsDoNotRewrite = true := by native_decide
+#guard (yulOptimizerMismatchedSubtractionOperandsDoNotRewrite = true)
 
 def yulOptimizerRawArithmeticLookalikeDoesNotRewrite : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -473,7 +470,7 @@ def yulOptimizerRawArithmeticLookalikeDoesNotRewrite : Bool :=
     YulStmt.let_ "result" (YulExpr.call "add" [lhs, rhs])]
   optimizeCheckedArithmeticRuntime stmts == stmts
 
-example : yulOptimizerRawArithmeticLookalikeDoesNotRewrite = true := by native_decide
+#guard (yulOptimizerRawArithmeticLookalikeDoesNotRewrite = true)
 
 def unsafeYulArithmeticPairRemainsOpaque : Bool :=
   let lhs := YulExpr.ident "lhs"
@@ -490,7 +487,7 @@ def unsafeYulArithmeticPairRemainsOpaque : Bool :=
   | .ok lowered => optimizeCheckedArithmeticRuntime lowered == lowered
   | .error _ => false
 
-example : unsafeYulArithmeticPairRemainsOpaque = true := by native_decide
+#guard (unsafeYulArithmeticPairRemainsOpaque = true)
 
 private def sideEffectingEcmLookalike : Compiler.ECM.ExternalCallModule where
   name := "sideEffectingEcmLookalike"
@@ -513,7 +510,7 @@ def ecmCallOperandsRemainUnchanged : Bool :=
   | .ok lowered => optimizeCheckedArithmeticRuntime lowered == lowered
   | .error _ => false
 
-example : ecmCallOperandsRemainUnchanged = true := by native_decide
+#guard (ecmCallOperandsRemainUnchanged = true)
 
 private def arithmeticEcm (stmts : List YulStmt) : Compiler.ECM.ExternalCallModule where
   name := "arithmeticEcm"
@@ -533,7 +530,7 @@ def ecmSimpleArithmeticRewritesAutomatically : Bool :=
       | _ => false
     | .error _ => false
 
-example : ecmSimpleArithmeticRewritesAutomatically = true := by native_decide
+#guard (ecmSimpleArithmeticRewritesAutomatically = true)
 
 private def optimizeObjectSections (deploy runtime : List YulStmt) : YulObject :=
   Compiler.CodegenCommon.optimizeCheckedArithmeticObjectIfAvailable
@@ -551,7 +548,7 @@ def checkedArithmeticRequiresActualCanonicalHelpers : Bool :=
       let optimized := optimizeObjectSections code code
       optimized.runtimeCode == code && optimized.deployCode == code
 
-example : checkedArithmeticRequiresActualCanonicalHelpers = true := by native_decide
+#guard (checkedArithmeticRequiresActualCanonicalHelpers = true)
 
 def checkedArithmeticRejectsHelperShadowing : Bool :=
   let helpers := checkedArithmeticHelpersContract.internalFunctions
@@ -566,7 +563,7 @@ def checkedArithmeticRejectsHelperShadowing : Bool :=
       let code := helpers ++ [conflict] ++ input
       (optimizeObjectSections [] code).runtimeCode == code
 
-example : checkedArithmeticRejectsHelperShadowing = true := by native_decide
+#guard (checkedArithmeticRejectsHelperShadowing = true)
 
 def checkedArithmeticValidatesSectionsIndependently : Bool :=
   (arithmeticRewriteCases (.ident "lhs") (.ident "rhs")).all fun (input, expected) =>
@@ -576,7 +573,7 @@ def checkedArithmeticValidatesSectionsIndependently : Bool :=
     first.deployCode == input && first.runtimeCode == helpers ++ [expected] &&
       second.deployCode == helpers ++ [expected] && second.runtimeCode == input
 
-example : checkedArithmeticValidatesSectionsIndependently = true := by native_decide
+#guard (checkedArithmeticValidatesSectionsIndependently = true)
 
 def checkedArithmeticMalformedRegionsFailClosed : Bool :=
   let beginEcm := YulStmt.comment StatementRegions.ecmBeginMarker
@@ -590,7 +587,7 @@ def checkedArithmeticMalformedRegionsFailClosed : Bool :=
       input ++ [beginUnsafe]].all fun code =>
         optimizeCheckedArithmeticRuntime code == code
 
-example : checkedArithmeticMalformedRegionsFailClosed = true := by native_decide
+#guard (checkedArithmeticMalformedRegionsFailClosed = true)
 
 def ecmReservedMarkersRemainOpaque : Bool :=
   (arithmeticRewriteCases (.ident "lhs") (.ident "rhs")).all fun (input, _) =>
@@ -601,7 +598,7 @@ def ecmReservedMarkersRemainOpaque : Bool :=
       | .ok lowered => optimizeCheckedArithmeticRuntime lowered == lowered
       | .error _ => false
 
-example : ecmReservedMarkersRemainOpaque = true := by native_decide
+#guard (ecmReservedMarkersRemainOpaque = true)
 
 def checkedArithmeticRespectsRegionBoundaries : Bool :=
   let beginEcm := YulStmt.comment StatementRegions.ecmBeginMarker
@@ -621,7 +618,7 @@ def checkedArithmeticRespectsRegionBoundaries : Bool :=
           [beginEcm, beginUnsafe] ++ input ++ [endUnsafe, expected, endEcm]
     | _ => false
 
-example : checkedArithmeticRespectsRegionBoundaries = true := by native_decide
+#guard (checkedArithmeticRespectsRegionBoundaries = true)
 
 def ecmArithmeticRewritesNestedBodies : Bool :=
   (arithmeticRewriteCases (.ident "lhs") (.ident "rhs")).all fun (input, expected) =>
@@ -638,7 +635,7 @@ def ecmArithmeticRewritesNestedBodies : Bool :=
         | _ => false
       | .error _ => false
 
-example : ecmArithmeticRewritesNestedBodies = true := by native_decide
+#guard (ecmArithmeticRewritesNestedBodies = true)
 
 private def compiledEcmArithmeticSpec (withTypedPair : Bool) : CompilationModel :=
   let lhs := Expr.localVar "lhs"
@@ -671,7 +668,7 @@ def compiledEcmArithmeticOptimizesWhenHelpersExist : Except String Bool := do
     (fun body => !body.contains expected) code
   pure (absent before.runtimeCode && !absent after.runtimeCode)
 
-example : compiledEcmArithmeticOptimizesWhenHelpersExist = .ok true := by native_decide
+#guard (compiledEcmArithmeticOptimizesWhenHelpersExist = .ok true)
 
 def compiledEcmAloneDoesNotInsertHelpers : Except String Bool := do
   let contract ← compile (compiledEcmArithmeticSpec false)
@@ -681,6 +678,6 @@ def compiledEcmAloneDoesNotInsertHelpers : Except String Bool := do
   pure (before.runtimeCode == after.runtimeCode &&
     !contract.internalFunctions.contains checkedAddUint256Helper)
 
-example : compiledEcmAloneDoesNotInsertHelpers = .ok true := by native_decide
+#guard (compiledEcmAloneDoesNotInsertHelpers = .ok true)
 
 end Compiler.PanicCodeRegressionTest

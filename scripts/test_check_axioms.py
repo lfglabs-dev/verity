@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -167,14 +168,19 @@ class CheckAxiomsReportTests(unittest.TestCase):
         self.assertIn("Lean.trustCompiler", report)
         self.assertIn("## Result: PASS", report)
 
-    def test_classifies_lean431_per_proof_native_decide_axiom_as_builtin(self) -> None:
+    def test_classifies_lean431_per_proof_native_decide_axiom_when_origin_allowed(self) -> None:
         generated = (
             "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_eq"
             "._native.native_decide.ax_1_1"
         )
         axiom_map = {"Compiler.Proofs.EndToEnd.simpleStorage_endToEnd": [generated]}
 
-        builtin, documented, forbidden, unexpected = check_axioms.classify_axioms(axiom_map)
+        with patch.object(
+            check_axioms,
+            "NATIVE_DECIDE_AXIOM_ORIGINS",
+            frozenset(["Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_eq"]),
+        ):
+            builtin, documented, forbidden, unexpected = check_axioms.classify_axioms(axiom_map)
         report = check_axioms.generate_report(
             axiom_map, builtin, documented, forbidden, unexpected
         )
@@ -185,6 +191,15 @@ class CheckAxiomsReportTests(unittest.TestCase):
         self.assertEqual(unexpected, {})
         self.assertIn("generated per-proof native_decide axioms", report)
         self.assertIn("## Result: PASS", report)
+
+    def test_rejects_native_decide_axiom_because_allowlist_is_empty(self) -> None:
+        self.assertEqual(check_axioms.NATIVE_DECIDE_AXIOM_ORIGINS, frozenset())
+        generated = (
+            "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_eq"
+            "._native.native_decide.ax_1_1"
+        )
+        _, _, _, unexpected = check_axioms.classify_axioms({"Foo.bar": [generated]})
+        self.assertEqual(unexpected, {generated: ["Foo.bar"]})
 
     def test_similar_project_axiom_is_not_treated_as_native_decide_builtin(self) -> None:
         fake = "Project.native_decide.ax_1_1"
@@ -235,7 +250,10 @@ class CheckAxiomsReportTests(unittest.TestCase):
             origin: [real_aux],
             "Compiler.SpoofConsumer.bad": [spoof_aux],
         }
-        builtin, _, _, unexpected = check_axioms.classify_axioms(axiom_map)
+        with patch.object(
+            check_axioms, "NATIVE_DECIDE_AXIOM_ORIGINS", frozenset([origin])
+        ):
+            builtin, _, _, unexpected = check_axioms.classify_axioms(axiom_map)
         self.assertEqual(builtin, {real_aux})
         self.assertEqual(unexpected, {spoof_aux: ["Compiler.SpoofConsumer.bad"]})
 

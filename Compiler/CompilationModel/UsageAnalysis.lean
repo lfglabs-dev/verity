@@ -899,17 +899,13 @@ private def nestedPlainWithWordIndex : Expr :=
 private def nestedWordWithPlainIndex : Expr :=
   Expr.arrayElementWord "word" (Expr.arrayElement "plain" (Expr.literal 0)) 1 0
 
-example : exprUsesPlainArrayElement nestedPlainWithWordIndex = true := by
-  native_decide
+#guard (exprUsesPlainArrayElement nestedPlainWithWordIndex = true)
 
-example : exprUsesArrayElementWord nestedPlainWithWordIndex = true := by
-  native_decide
+#guard (exprUsesArrayElementWord nestedPlainWithWordIndex = true)
 
-example : exprUsesPlainArrayElement nestedWordWithPlainIndex = true := by
-  native_decide
+#guard (exprUsesPlainArrayElement nestedWordWithPlainIndex = true)
 
-example : exprUsesArrayElementWord nestedWordWithPlainIndex = true := by
-  native_decide
+#guard (exprUsesArrayElementWord nestedWordWithPlainIndex = true)
 
 mutual
 def exprUsesStorageArrayElement : Expr → Bool

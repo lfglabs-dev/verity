@@ -502,9 +502,7 @@ verity_contract GenericECMWriteSmoke where
   function runEffect (lhs : Uint256, rhs : Uint256) : Unit := do
     ecmDo genericECMEffectDemoModule [lhs, rhs]
 
-example :
-    ((GenericECMWriteSmoke.runEffect .stub 1 2).run defaultState).getState.calls.length = 1 := by
-  native_decide
+#guard (((GenericECMWriteSmoke.runEffect .stub 1 2).run defaultState).getState.calls.length = 1)
 
 verity_contract BubblingValueCallECMSmoke where
   storage

@@ -426,43 +426,43 @@ theorem isNeg_eq (value : Int256) :
 section Examples
 
 example : (((Int256.ofUint256 (Uint256.ofNat (modulus - 1)) : Int256) : Int)) = -1 := by
-  native_decide
+  decide
 
 example : (((Int256.ofUint256 (Uint256.ofNat signBit) : Int256) : Int)) = minValue := by
-  native_decide
+  decide
 
 example : (Int256.ofInt (-1)).toUint256 = Uint256.ofNat (modulus - 1) := by
-  native_decide
+  decide
 
 example : (Int256.ofInt minValue).toUint256 = Uint256.ofNat signBit := by
-  native_decide
+  decide
 
 example : (-(Int256.ofInt minValue) : Int256) = Int256.ofInt minValue := by
-  native_decide
+  decide
 
 example : (Int256.ofInt (-7) / Int256.ofInt 3 : Int256) = Int256.ofInt (-2) := by
-  native_decide
+  decide
 
 example : (Int256.ofInt 7 / Int256.ofInt (-3) : Int256) = Int256.ofInt (-2) := by
-  native_decide
+  decide
 
 example : (Int256.ofInt (-7) % Int256.ofInt 3 : Int256) = Int256.ofInt (-1) := by
-  native_decide
+  decide
 
 example : (Int256.ofInt 7 % Int256.ofInt (-3) : Int256) = Int256.ofInt 1 := by
-  native_decide
+  decide
 
 example : (Int256.ofInt (-7) / (0 : Int256) : Int256) = 0 := by
-  native_decide
+  decide
 
 example : (Int256.ofInt (-7) % (0 : Int256) : Int256) = 0 := by
-  native_decide
+  decide
 
 example : (Int256.ofInt minValue / Int256.ofInt (-1) : Int256) = Int256.ofInt minValue := by
-  native_decide
+  decide
 
 example : (Int256.ofInt maxValue + 1 : Int256) = Int256.ofInt minValue := by
-  native_decide
+  decide
 
 end Examples
 

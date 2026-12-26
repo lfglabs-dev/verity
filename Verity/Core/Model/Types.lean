@@ -1685,10 +1685,12 @@ decreasing_by all_goals simp_wf; all_goals omega
 end
 
 example : (controlFlowList [Stmt.return (Expr.literal 1), Stmt.stop]).mayStop = false := by
-  native_decide
+  simp [controlFlowList, controlFlow, ControlFlowSummary.seq, ControlFlowSummary.returns,
+    ControlFlowSummary.stops, ControlFlowSummary.fallsThrough, ControlFlowSummary.mayReverting]
 
 example : (controlFlow (Stmt.require (Expr.literal 1) "ok")).mayRevert = true := by
-  native_decide
+  simp [controlFlowList, controlFlow, ControlFlowSummary.seq, ControlFlowSummary.returns,
+    ControlFlowSummary.stops, ControlFlowSummary.fallsThrough, ControlFlowSummary.mayReverting]
 
 def metadataDeep (stmt : Stmt) : StmtMetadata :=
   stmt.fold

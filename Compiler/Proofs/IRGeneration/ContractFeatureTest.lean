@@ -146,7 +146,7 @@ private def literalMappingWrite_supported_spec :
 
 private theorem literalMappingWrite_noConflict :
     firstFieldWriteSlotConflict literalMappingWriteSpec.fields = none := by
-  native_decide
+  rfl
 
 private def literalMappingWriteTx : IRTransaction :=
   { sender := 9
@@ -278,17 +278,17 @@ private def constructorCalldataTx : IRTransaction :=
     functionSelector := 0
     args := [21] }
 
-example :
+#guard (
     (SourceSemantics.withConstructorTransactionContext
       Verity.defaultState
-      constructorCalldataTx).calldataSize.val = 32 := by
-  native_decide
+      constructorCalldataTx).calldataSize.val = 32
+)
 
-example :
+#guard (
     (SourceSemantics.withTransactionContext
       Verity.defaultState
-      constructorCalldataTx).calldataSize.val = 36 := by
-  native_decide
+      constructorCalldataTx).calldataSize.val = 36
+)
 
 private def constructorRightCalldataCtor : ConstructorSpec :=
   { params := [{ name := "initialValue", ty := .uint256 }]
@@ -524,7 +524,7 @@ private theorem stopOnly_calldataFits :
 
 private theorem constructorOnly_noConflict :
     firstFieldWriteSlotConflict constructorOnlySpec.fields = none := by
-  native_decide
+  rfl
 
 private theorem constructorOnly_compileBody_head :
     ∃ headIR,
@@ -697,182 +697,180 @@ example :
     [] [] [] identityInternalHelper returns retNames bodyStmts
     hvalidate hreturns hretNames hbody
 
-example :
+#guard (
     (SourceSemantics.interpretInternalFunctionFuel
       helperFuelAlignSpec
       0
       constSevenInternalHelper
       Verity.defaultState
-      []).returnValue = some 7 := by
-  native_decide
+      []).returnValue = some 7
+)
 
-example :
+#guard (
     (SourceSemantics.interpretFunctionWithHelpers
       helperCallSpec
       1
       helperCallerFunction
       helperCallerTx
-      Verity.defaultState).returnValue = some 7 := by
-  native_decide
+      Verity.defaultState).returnValue = some 7
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorArgSpec
       constructorArgCtor
       constructorArgTx
-      Verity.defaultState).success = true := by
-  native_decide
+      Verity.defaultState).success = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorArgSpec
       constructorArgCtor
       constructorArgTx
-      Verity.defaultState).finalStorage 0 = 13 := by
-  native_decide
+      Verity.defaultState).finalStorage 0 = 13
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorArgSpec
       0
       constructorArgCtor
       constructorArgTx
-      Verity.defaultState).success = true := by
-  native_decide
+      Verity.defaultState).success = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorArgSpec
       0
       constructorArgCtor
       constructorArgTx
-      Verity.defaultState).finalStorage 0 = 13 := by
-  native_decide
+      Verity.defaultState).finalStorage 0 = 13
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorArgSpec
       constructorArgCtor
       constructorArgTrailingTx
-      Verity.defaultState).success = true := by
-  native_decide
+      Verity.defaultState).success = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorArgSpec
       constructorArgCtor
       constructorArgTrailingTx
-      Verity.defaultState).finalStorage 0 = 13 := by
-  native_decide
+      Verity.defaultState).finalStorage 0 = 13
+)
 
-example :
+#guard (
     SourceSemantics.constructorExecutionBindings
       constructorHelperArgCtor
       constructorHelperArgTx.args =
-      some [("arg0", 17), ("initialValue", 17)] := by
-  native_decide
+      some [("arg0", 17), ("initialValue", 17)]
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorHelperArgSpec
       1
       constructorHelperArgCtor
       constructorHelperArgTx
-      Verity.defaultState).success = true := by
-  native_decide
+      Verity.defaultState).success = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorHelperArgSpec
       1
       constructorHelperArgCtor
       constructorHelperArgTx
-      Verity.defaultState).finalStorage 0 = 17 := by
-  native_decide
+      Verity.defaultState).finalStorage 0 = 17
+)
 
-example :
+#guard (
     SourceSemantics.directHelperTouchesUnsupportedConstructorRawCalldataSurface
       constructorHelperRawCalldataSpec
-      (constructorAsFunctionSpec constructorHelperRawCalldataCtor) = true := by
-  native_decide
+      (constructorAsFunctionSpec constructorHelperRawCalldataCtor) = true
+)
 
-example :
+#guard (
     SourceSemantics.helperClosureTouchesUnsupportedConstructorRawCalldataSurface
       constructorNestedHelperRawCalldataSpec
       (constructorNestedHelperRawCalldataSpec.functions.length + 1)
-      (constructorAsFunctionSpec constructorNestedHelperRawCalldataCtor) = true := by
-  native_decide
+      (constructorAsFunctionSpec constructorNestedHelperRawCalldataCtor) = true
+)
 
-example :
+#guard (
     SourceSemantics.helperClosureTouchesUnsupportedConstructorRawCalldataSurface
       constructorRecursiveNoRawSpec
       (constructorRecursiveNoRawSpec.functions.length + 1)
-      (constructorAsFunctionSpec constructorRecursiveNoRawCtor) = false := by
-  native_decide
+      (constructorAsFunctionSpec constructorRecursiveNoRawCtor) = false
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorHelperRawCalldataSpec
       1
       constructorHelperRawCalldataCtor
       constructorHelperArgTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorNestedHelperRawCalldataSpec
       2
       constructorNestedHelperRawCalldataCtor
       constructorHelperArgTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
-example :
-    stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorCalldataCtor.body = true := by
-  native_decide
+#guard (stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorCalldataCtor.body = true)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorCalldataSpec
       constructorCalldataCtor
       constructorCalldataTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorCalldataSpec
       0
       constructorCalldataCtor
       constructorCalldataTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
-example :
-    stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorRightCalldataCtor.body = true := by
-  native_decide
+#guard (
+    stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorRightCalldataCtor.body = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructor
       constructorRightCalldataSpec
       constructorRightCalldataCtor
       constructorCalldataTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
-example :
-    stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorRightCalldataloadCtor.body = true := by
-  native_decide
+#guard (
+    stmtListTouchesUnsupportedConstructorRawCalldataSurface constructorRightCalldataloadCtor.body = true
+)
 
-example :
+#guard (
     (SourceSemantics.interpretConstructorWithHelpers
       constructorRightCalldataloadSpec
       0
       constructorRightCalldataloadCtor
       constructorCalldataTx
-      Verity.defaultState).success = false := by
-  native_decide
+      Verity.defaultState).success = false
+)
 
 example
     (ir : IRContract)
@@ -959,14 +957,14 @@ example :
         [{ name := "initialOwner", ty := .address }]
         constructorOnlyTx.args =
       some [("initialOwner", Compiler.Constants.addressMask &&& 11)] := by
-    native_decide
+    decide
   have hconstructorBindings :
       SourceSemantics.constructorExecutionBindings
         constructorOnlyCtor
         constructorOnlyTx.args =
       some [("arg0", Compiler.Constants.addressMask &&& 11),
         ("initialOwner", Compiler.Constants.addressMask &&& 11)] := by
-    native_decide
+    decide +kernel
   simpa [constructorOnlySpec, constructorOnlyCtor, constructorOnlyTx,
     constructorOnlySupported, Function.execResultToIRResult] using
     Function.supported_constructor_body_correct_with_body_interface
@@ -1027,7 +1025,7 @@ example :
   let bindings := [("arg0", Compiler.Constants.addressMask &&& 11),
     ("initialOwner", Compiler.Constants.addressMask &&& 11)]
   refine ⟨bodyStmts, bindings, ?_, ?_⟩
-  · native_decide
+  · decide +kernel
   · have hbodyCompile :
         compileStmtList constructorOnlySpec.fields constructorOnlySpec.events constructorOnlySpec.errors
           .memory [] false (constructorBodyScope constructorOnlyCtor.params) [] constructorOnlyCtor.body [] =
@@ -1041,11 +1039,11 @@ example :
         SourceSemantics.bindSupportedParams constructorOnlyCtor.params
             (constructorOnlyTrailingTx.args.take constructorOnlyCtor.params.length) =
           some [("initialOwner", Compiler.Constants.addressMask &&& 11)] := by
-      native_decide
+      decide
     have hconstructorBindings :
         SourceSemantics.constructorExecutionBindings constructorOnlyCtor constructorOnlyTrailingTx.args =
           some bindings := by
-      native_decide
+      decide +kernel
     simpa [constructorOnlySpec, constructorOnlyTrailingTx, constructorOnlyTx, constructorOnlySupported,
       Function.execResultToIRResult] using
       Function.supported_constructor_body_correct_with_body_interface
@@ -1189,10 +1187,10 @@ example :
     | none => .revert .empty := by
   have hunindexed :
       (EventParamKind.unindexed == EventParamKind.indexed) = false := by
-    native_decide
+    decide
   have hindexed :
       (EventParamKind.indexed == EventParamKind.indexed) = true := by
-    native_decide
+    decide
   generalize hscratch :
       SourceSemantics.eventScratchWorldAfterEmit?
         [{ name := "Evt"
@@ -1246,10 +1244,10 @@ example :
           Verity.Core.Uint256.ofNat 1] } := by
   have hunindexed :
       (EventParamKind.unindexed == EventParamKind.indexed) = false := by
-    native_decide
+    decide
   have hindexed :
       (EventParamKind.indexed == EventParamKind.indexed) = true := by
-    native_decide
+    decide
   simp [eventNormalizationSpec, SourceSemantics.eventFromResolvedArgs?,
     SourceSemantics.splitEventArgsByParams, SourceSemantics.normalizeEventValue,
     SourceSemantics.wordNormalize, SourceSemantics.uint8Modulus,

@@ -5,7 +5,7 @@ name: EVMYulLean fork conformance
 # report artifacts are in sync, all universal bridge lemmas still build, the
 # native transition harness still builds, emitted dispatcher native coverage still passes, the
 # public EndToEnd EVMYulLean target still builds, and all 0 concrete
-# `native_decide` bridge-equivalence tests still pass.
+# bridge-equivalence tests still pass.
 #
 # On scheduled or manual failure the probe job exits red and the
 # follow-up job opens or updates a tracking issue.

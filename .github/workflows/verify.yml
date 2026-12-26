@@ -508,7 +508,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -560,7 +560,7 @@ jobs:
           # first main build succeeds and publishes the new toolchain's cones;
           # every later run sees the cones (or a materialized ProofWidgets
           # build) and never invokes it.
-          if ! jq -e '(.dep_cones // 0) > 0' "${report}" >/dev/null 2>&1 \
+          if ! jq -e '(.dep_cones.cones // 0) > 0' "${report}" >/dev/null 2>&1 \
             && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
             echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
             if ! lake exe cache get; then
@@ -572,10 +572,11 @@ jobs:
             echo "cas.lean.ci dependency cones present; skipping lake exe cache get"
           fi
 
-      # The hermetic SolidityImportSmoke cache: on main, a digest hit skips the
-      # 18-minute 366-module `solc` rebuild entirely.
+      # The hermetic SolidityImportSmoke cache: a digest hit skips the 18-minute
+      # 366-module `solc` rebuild entirely, on PRs as well as on main.
       - name: Restore SolidityImportSmoke build from cas.lean.ci
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: restore-smoke
+        if: env.VERIFY_CLEAN_BUILD != 'true'
         continue-on-error: true
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
@@ -607,6 +608,7 @@ jobs:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
           IMPORTER_CHANGED: ${{ needs.changes.outputs.importer }}
           FULL_OR_MUTATIONS_PR: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:mutations') }}
+          SMOKE_CACHE_HIT: ${{ steps.restore-smoke.outputs.cache-hit }}
         run: |
           set +e
           audit_args=()
@@ -628,12 +630,19 @@ jobs:
             union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms Compiler)
             axiom_audit_args=(audit-axioms Verity Contracts Compiler)
           fi
+          # On a smoke cache hit the restored `Contracts.SolidityImportSmoke` oleans
+          # match the current inputs; only the library's two `Compiler` roots, which
+          # the archive does not hold, are left to build.
+          smoke_lib=(SolidityImportSmoke)
+          if [ "${SMOKE_CACHE_HIT}" = "true" ]; then
+            smoke_lib=(Compiler.SolidityImport.AbiByteLanes Compiler.SolidityImport.AbiMemory)
+          fi
           smoke_targets=()
           if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
-            smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+            smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
           elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then
             if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then
-              smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+              smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
             fi
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \
@@ -844,7 +853,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -986,9 +995,17 @@ jobs:
           disable-lake-cache-restore: ${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}
           cache-primary-key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
+      # Installed before the local restore so ci_local_persistence.sh can fall
+      # back to cas.lean.ci artifact-pull across runner hosts.
+      - name: Install turbo-lean
+        id: turbo-lean
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
+
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
         continue-on-error: true
+        env:
+          TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
           scripts/ci_local_persistence.sh fetch \
             --run-id "${{ github.run_id }}" \
@@ -1012,10 +1029,6 @@ jobs:
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
-
-      - name: Install turbo-lean
-        id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
 
       - name: Configure turbo-lean for mutation workers
         run: |
@@ -1281,7 +1294,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1948,7 +1961,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@38ebd59b1b1814287291057536711733249694a4
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1999,7 +2012,7 @@ jobs:
       # Build the four shard-0 Lean regression modules via `lake build <Module>`
       # (elaborating `.olean`s only — no native C link of `compiler-main-test`).
       # These modules transitively import `EvmYul -> Mathlib -> ProofWidgets` and
-      # use `unsafe`/`native_decide`, hitting a catch-22 under `turbo-lean build`:
+      # use `unsafe`, hitting a catch-22 under `turbo-lean build`:
       # without dep cones `proofwidgets/lakefile.lean:20` fails the static Lake
       # config gate (run 51084014034), and with dep cones `EvmYul` fails closed
       # on native-code/differing `.olean` (runs 51179243222, 51203706475).

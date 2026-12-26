@@ -5,7 +5,8 @@ Validates:
 1. No debug commands (#eval, #check, #print, #reduce) in proof files
 2. Exactly 0 allowUnsafeReducibility (legacy trust assumption removed)
 3. Zero sorry in Lean code after scrubbing comments/strings
-4. No native_decide in proof files outside smoke tests (kernel bypass)
+4. No native_decide anywhere in Verity/, Compiler/ or Contracts/, tests included
+   (kernel bypass)
 
 Usage:
     python3 scripts/check_lean_hygiene.py
@@ -21,6 +22,8 @@ import re
 from property_utils import ROOT, report_errors, scrub_lean_code
 
 SORRY_RE = re.compile(r"\bsorry\b")
+NATIVE_DECIDE_RE = re.compile(r"\bnative_decide\b")
+NATIVE_DECIDE_FREE_DIRS = ("Verity", "Compiler", "Contracts")
 ASSURANCE_FIXTURE_PREFIX = "scripts/.assurance_fixtures/UnionAxiomsFixture/"
 # Optional declaration modifiers that may precede ``theorem``/``lemma`` or
 # declaration-boundary keywords (``def``, ``instance``, ...).  Any combination
@@ -188,26 +191,19 @@ def main(argv: Sequence[str] | None = None) -> None:
                 f"(allowed: {sorted(allowed_thm_counts.items())})"
             )
 
-    # Check 4: No native_decide in proof files (except tests/profiles)
-    # native_decide bypasses the kernel and is acceptable in:
-    #   - Smoke tests (string comparisons against generated code)
-    #   - Feature/bridge tests (decidable equality checks across systems)
-    #   - Arithmetic profiles (cross-system constant agreement)
-    # It is NOT acceptable in mathematical preservation/correctness proofs.
-    native_decide_count = 0
-    for proof_dir in proof_dirs:
-        for lean_file in proof_dir.rglob("*.lean"):
+    # Check 4: No native_decide in any library, proof, test or smoke module.
+    # native_decide trusts the native compiler and adds a generated axiom per
+    # proof. Executable checks use `#guard`; proofs use kernel `decide`/`rfl`.
+    for source_dir in NATIVE_DECIDE_FREE_DIRS:
+        for lean_file in sorted((ROOT / source_dir).rglob("*.lean")):
             rel = lean_file.relative_to(ROOT)
-            stem = lean_file.stem
-            if "Test" in stem or "Profile" in stem or "Smoke" in stem or "Smoke" in rel.parts:
-                continue
             scrubbed_lines = scrub_lean_code(lean_file.read_text(encoding="utf-8")).splitlines()
             for i, line in enumerate(scrubbed_lines, 1):
-                if "native_decide" in line:
-                    native_decide_count += 1
+                if NATIVE_DECIDE_RE.search(line):
                     errors.append(
-                        f"{rel}:{i}: found native_decide in proof file "
-                        f"(bypasses kernel — use decide or other tactics)"
+                        f"{rel}:{i}: found native_decide "
+                        f"(bypasses kernel: use #guard for executable checks, "
+                        f"decide or other tactics for proofs)"
                     )
 
     # Check 5: No new *Compat wrapper definitions in Contracts/*/Proofs/*.lean
@@ -224,7 +220,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"Lean hygiene check passed "
         f"(0 debug commands in proofs, {unsafe_count} allowUnsafeReducibility, "
         f"{sorry_count} sorry ({sorry_count - len(unexpected_sorry_locations)} allowed, {len(unexpected_sorry_locations)} unexpected), "
-        f"0 native_decide in proofs)."
+        f"0 native_decide in {'/, '.join(NATIVE_DECIDE_FREE_DIRS)}/)."
     )
 
 

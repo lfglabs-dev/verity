@@ -198,9 +198,9 @@ example :
       some 0xd7df6c02d48ad87762ead6689b0b308617a10b99ac21276cc6fd199681dcb000 := by decide
 -- The auto-default would have used the keccak of "DefaultNamespaceInStorageOverrideSmoke.storage.v0";
 -- check the in-storage root replaced it instead of co-existing.
-example :
+#guard (
     DefaultNamespaceInStorageOverrideSmoke.spec.storageNamespace ≠
-      some (Verity.keccak256_nat "DefaultNamespaceInStorageOverrideSmoke.storage.v0") := by
-  native_decide
+      some (Verity.keccak256_nat "DefaultNamespaceInStorageOverrideSmoke.storage.v0")
+)
 
 end Contracts.Smoke

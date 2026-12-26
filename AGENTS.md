@@ -7,7 +7,7 @@ Both `AGENTS.md` and `CLAUDE.md` are authoritative for all coding agents (`claud
 ## 1. Non-Negotiables & Hard Rules
 
 1. **Zero ProofShortcuts**:
-   - **No `sorry`**, **no new project `axiom`s**, and **no `native_decide`** in compiler, importer, or proof modules (enforced by `scripts/check_lean_hygiene.py` and `scripts/check_axioms.py`).
+   - **No `sorry`**, **no new project `axiom`s**, and **no `native_decide`** anywhere in `Verity/`, `Compiler/` or `Contracts/`, tests and smoke modules included; use `#guard` for executable checks (enforced by `scripts/check_lean_hygiene.py` and `scripts/check_axioms.py`).
    - No `#eval`, `#check`, or `#print` left in proof files.
    - Proofs must stay **under 30 lines** (over 50 fails `scripts/check_proof_length.py`). Decompose long proofs into small helper lemmas.
 2. **Never Weaken Checks or Goldens**:

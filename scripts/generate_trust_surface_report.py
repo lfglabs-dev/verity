@@ -50,8 +50,8 @@ def build_report() -> dict:
             "kernel_only": not lean431_errors,
         },
         "notes": (
-            "native_decide trusts Lean.ofReduceBool or Lean 4.31 generated "
-            "per-proof native_decide axioms + Lean.trustCompiler. Prose "
+            "native_decide is forbidden in Verity, Compiler and Contracts "
+            "(expected count 0). Prose "
             "registry: docs/AXIOMS.md, docs/TRUST_ASSUMPTIONS.md (enforced by "
             "scripts/check_trust_surface_registry.py)."
         ),

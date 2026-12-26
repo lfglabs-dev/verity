@@ -50,7 +50,7 @@ def constructorCarriesUncheckedObligation : Bool :=
   | none => false
   | _ => false
 
-example : constructorCarriesUncheckedObligation = true := by native_decide
+#guard (constructorCarriesUncheckedObligation = true)
 
 def unsafeEdgeCarriesAssumedObligation : Bool :=
   match LocalObligationMacroSmoke.unsafeEdge_model with
@@ -60,7 +60,7 @@ def unsafeEdgeCarriesAssumedObligation : Bool :=
       body := [Stmt.stop], .. } => true
   | _ => false
 
-example : unsafeEdgeCarriesAssumedObligation = true := by native_decide
+#guard (unsafeEdgeCarriesAssumedObligation = true)
 
 def dischargedEdgeCarriesProvedObligation : Bool :=
   match LocalObligationMacroSmoke.dischargedEdge_model with
@@ -70,14 +70,14 @@ def dischargedEdgeCarriesProvedObligation : Bool :=
       body := [Stmt.setStorage "lastValue" (Expr.param "value"), Stmt.return (Expr.param "value")], .. } => true
   | _ => false
 
-example : dischargedEdgeCarriesProvedObligation = true := by native_decide
+#guard (dischargedEdgeCarriesProvedObligation = true)
 
 def dischargedEdgeExecutableStillRuns : Bool :=
   match LocalObligationMacroSmoke.dischargedEdge 77 Verity.defaultState with
   | .success value state => value == 77 && state.storage 1 == 77
   | .revert _ _ => false
 
-example : dischargedEdgeExecutableStillRuns = true := by native_decide
+#guard (dischargedEdgeExecutableStillRuns = true)
 
 end MacroLocalObligationSmoke
 
@@ -123,7 +123,7 @@ def importedAssemblyCarriesDerivedMetadata : Bool :=
       fragment.controlFlow == .reverts
   | _ => false
 
-example : importedAssemblyCarriesDerivedMetadata = true := by native_decide
+#guard (importedAssemblyCarriesDerivedMetadata = true)
 
 def importedAssemblyPassesUnsafeYulValidation : Bool :=
   let spec : FunctionSpec := {
@@ -136,7 +136,7 @@ def importedAssemblyPassesUnsafeYulValidation : Bool :=
   | .ok _ => true
   | .error _ => false
 
-example : importedAssemblyPassesUnsafeYulValidation = true := by native_decide
+#guard (importedAssemblyPassesUnsafeYulValidation = true)
 
 end YulImporterSmoke
 
@@ -156,7 +156,7 @@ def initProxyCarriesInitializerObligation : Bool :=
                Stmt.stop], .. } => true
   | _ => false
 
-example : initProxyCarriesInitializerObligation = true := by native_decide
+#guard (initProxyCarriesInitializerObligation = true)
 
 def upgradeToCarriesUpgradeObligations : Bool :=
   match ProxyUpgradeabilityMacroSmoke.upgradeTo_model with
@@ -172,7 +172,7 @@ def upgradeToCarriesUpgradeObligations : Bool :=
                Stmt.stop], .. } => true
   | _ => false
 
-example : upgradeToCarriesUpgradeObligations = true := by native_decide
+#guard (upgradeToCarriesUpgradeObligations = true)
 
 def forwardCarriesProxyBoundary : Bool :=
   match ProxyUpgradeabilityMacroSmoke.forward_model with
@@ -183,7 +183,7 @@ def forwardCarriesProxyBoundary : Bool :=
       body.length == 3
   | _ => false
 
-example : forwardCarriesProxyBoundary = true := by native_decide
+#guard (forwardCarriesProxyBoundary = true)
 
 def forwardExecutableReadsImplementation : Bool :=
   let adversary : DenoteExternalCalls.AdversaryModel := {
@@ -204,7 +204,7 @@ def forwardExecutableReadsImplementation : Bool :=
       | .revert _ _ => false
   | .revert _ _ => false
 
-example : forwardExecutableReadsImplementation = true := by native_decide
+#guard (forwardExecutableReadsImplementation = true)
 
 end MacroProxyUpgradeabilitySmoke
 
@@ -220,7 +220,7 @@ def previewEnvOpsCarriesBoundaryObligation : Bool :=
       body := _, .. } => true
   | _ => false
 
-example : previewEnvOpsCarriesBoundaryObligation = true := by native_decide
+#guard (previewEnvOpsCarriesBoundaryObligation = true)
 
 def previewLowLevelCarriesBoundaryObligation : Bool :=
   match Counter.previewLowLevel_model with
@@ -230,7 +230,7 @@ def previewLowLevelCarriesBoundaryObligation : Bool :=
       body := _, .. } => true
   | _ => false
 
-example : previewLowLevelCarriesBoundaryObligation = true := by native_decide
+#guard (previewLowLevelCarriesBoundaryObligation = true)
 
 end CounterUnsafeBoundarySmoke
 
@@ -257,7 +257,7 @@ def recoverSignerModelUsesEcrecoverEcm : Bool :=
       mod.axioms == ["evm_ecrecover_precompile"]
   | _ => false
 
-example : recoverSignerModelUsesEcrecoverEcm = true := by native_decide
+#guard (recoverSignerModelUsesEcrecoverEcm = true)
 
 def recoverSignerExecutableNeedsNoAdversary : Bool :=
   match MacroEcrecover.recoverSigner 10 27 30 40 Verity.defaultState with
@@ -265,7 +265,7 @@ def recoverSignerExecutableNeedsNoAdversary : Bool :=
       state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : recoverSignerExecutableNeedsNoAdversary = true := by native_decide
+#guard (recoverSignerExecutableNeedsNoAdversary = true)
 
 end MacroEcrecoverSmoke
 
@@ -290,7 +290,7 @@ def hashSliceModelUsesKeccak : Bool :=
       true
   | _ => false
 
-example : hashSliceModelUsesKeccak = true := by native_decide
+#guard (hashSliceModelUsesKeccak = true)
 
 /-- The executable `keccak256` hashes the memory slice: 64 bytes of untouched (zero)
 memory hash to keccak256(0^64), as on the EVM. -/
@@ -301,7 +301,7 @@ def hashSliceExecutableHashesMemory : Bool :=
         state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : hashSliceExecutableHashesMemory = true := by native_decide
+#guard (hashSliceExecutableHashesMemory = true)
 
 end MacroKeccakSmoke
 
@@ -358,7 +358,7 @@ def storeEchoModelUsesDeclaredExternal : Bool :=
         Stmt.stop] => true
     | _ => false
 
-example : storeEchoModelUsesDeclaredExternal = true := by native_decide
+#guard (storeEchoModelUsesDeclaredExternal = true)
 
 def storeEchoExecutableUsesStub : Bool :=
   match MacroExternal.storeEcho .stub 33 Verity.defaultState with
@@ -366,7 +366,7 @@ def storeEchoExecutableUsesStub : Bool :=
       state.storage 0 == 33
   | .revert _ _ => false
 
-example : storeEchoExecutableUsesStub = true := by native_decide
+#guard (storeEchoExecutableUsesStub = true)
 
 end MacroExternalSmoke
 
@@ -393,7 +393,7 @@ def parsedExternalLinkModes : Bool :=
     , ("abiRuntime", "compilerRuntime")
     ]
 
-example : parsedExternalLinkModes = true := by native_decide
+#guard (parsedExternalLinkModes = true)
 
 def linkModeTrustSurfaceSpec : CompilationModel := {
   name := "LinkModeTrustSurface"
@@ -473,7 +473,7 @@ def rawLogDynamicBytesEqIsDetected : Bool :=
       (Expr.literal 0)
       (Expr.literal 32))
 
-example : rawLogDynamicBytesEqIsDetected = true := by native_decide
+#guard (rawLogDynamicBytesEqIsDetected = true)
 
 end DynamicBytesEqUsageAnalysisSmoke
 
@@ -521,7 +521,7 @@ def pushTokensModelUsesSafeTransfer : Bool :=
       mod.axioms == ["erc20_transfer_interface"]
   | _ => false
 
-example : pushTokensModelUsesSafeTransfer = true := by native_decide
+#guard (pushTokensModelUsesSafeTransfer = true)
 
 def pullTokensModelUsesSafeTransferFrom : Bool :=
   match MacroERC20.pullTokens_modelBody with
@@ -531,7 +531,7 @@ def pullTokensModelUsesSafeTransferFrom : Bool :=
       mod.axioms == ["erc20_transferFrom_interface"]
   | _ => false
 
-example : pullTokensModelUsesSafeTransferFrom = true := by native_decide
+#guard (pullTokensModelUsesSafeTransferFrom = true)
 
 def approveTokensModelUsesSafeApprove : Bool :=
   match MacroERC20.approveTokens_modelBody with
@@ -541,7 +541,7 @@ def approveTokensModelUsesSafeApprove : Bool :=
       mod.axioms == ["erc20_approve_interface"]
   | _ => false
 
-example : approveTokensModelUsesSafeApprove = true := by native_decide
+#guard (approveTokensModelUsesSafeApprove = true)
 
 def snapshotBalanceModelUsesBalanceOfModule : Bool :=
   match MacroERC20.snapshotBalance_modelBody with
@@ -553,7 +553,7 @@ def snapshotBalanceModelUsesBalanceOfModule : Bool :=
       mod.axioms == ["erc20_balanceOf_interface"]
   | _ => false
 
-example : snapshotBalanceModelUsesBalanceOfModule = true := by native_decide
+#guard (snapshotBalanceModelUsesBalanceOfModule = true)
 
 def snapshotAllowanceModelUsesAllowanceModule : Bool :=
   match MacroERC20.snapshotAllowance_modelBody with
@@ -565,7 +565,7 @@ def snapshotAllowanceModelUsesAllowanceModule : Bool :=
       mod.axioms == ["erc20_allowance_interface"]
   | _ => false
 
-example : snapshotAllowanceModelUsesAllowanceModule = true := by native_decide
+#guard (snapshotAllowanceModelUsesAllowanceModule = true)
 
 def snapshotSupplyModelUsesTotalSupplyModule : Bool :=
   match MacroERC20.snapshotSupply_modelBody with
@@ -577,7 +577,7 @@ def snapshotSupplyModelUsesTotalSupplyModule : Bool :=
       mod.axioms == ["erc20_totalSupply_interface"]
   | _ => false
 
-example : snapshotSupplyModelUsesTotalSupplyModule = true := by native_decide
+#guard (snapshotSupplyModelUsesTotalSupplyModule = true)
 
 def snapshotBalanceExecutableReadsAdversary : Bool :=
   let token := Verity.wordToAddress 7
@@ -591,7 +591,7 @@ def snapshotBalanceExecutableReadsAdversary : Bool :=
   | .revert _ _, _ => false
   | _, .revert _ _ => false
 
-example : snapshotBalanceExecutableReadsAdversary = true := by native_decide
+#guard (snapshotBalanceExecutableReadsAdversary = true)
 
 def snapshotAllowanceExecutableReadsAdversary : Bool :=
   let token := Verity.wordToAddress 7
@@ -606,7 +606,7 @@ def snapshotAllowanceExecutableReadsAdversary : Bool :=
   | .revert _ _, _ => false
   | _, .revert _ _ => false
 
-example : snapshotAllowanceExecutableReadsAdversary = true := by native_decide
+#guard (snapshotAllowanceExecutableReadsAdversary = true)
 
 def snapshotSupplyExecutableReadsAdversary : Bool :=
   let token := Verity.wordToAddress 7
@@ -618,7 +618,7 @@ def snapshotSupplyExecutableReadsAdversary : Bool :=
   | .revert _ _, _ => false
   | _, .revert _ _ => false
 
-example : snapshotSupplyExecutableReadsAdversary = true := by native_decide
+#guard (snapshotSupplyExecutableReadsAdversary = true)
 
 end MacroERC20Smoke
 
@@ -652,7 +652,7 @@ def warmModelUsesTransientStorage : Bool :=
       true
   | _ => false
 
-example : warmModelUsesTransientStorage = true := by native_decide
+#guard (warmModelUsesTransientStorage = true)
 
 def warmCarriesTransientStorageObligation : Bool :=
   match MacroTransientStorage.warm_model with
@@ -662,7 +662,7 @@ def warmCarriesTransientStorageObligation : Bool :=
       body := _, .. } => true
   | _ => false
 
-example : warmCarriesTransientStorageObligation = true := by native_decide
+#guard (warmCarriesTransientStorageObligation = true)
 
 def peekModelUsesTransientStorage : Bool :=
   match MacroTransientStorage.peek_modelBody with
@@ -671,7 +671,7 @@ def peekModelUsesTransientStorage : Bool :=
       true
   | _ => false
 
-example : peekModelUsesTransientStorage = true := by native_decide
+#guard (peekModelUsesTransientStorage = true)
 
 def peekCarriesTransientStorageObligation : Bool :=
   match MacroTransientStorage.peek_model with
@@ -681,7 +681,7 @@ def peekCarriesTransientStorageObligation : Bool :=
       body := _, .. } => true
   | _ => false
 
-example : peekCarriesTransientStorageObligation = true := by native_decide
+#guard (peekCarriesTransientStorageObligation = true)
 
 def warmExecutableWritesTransientStorage : Bool :=
   match MacroTransientStorage.warm 7 99 Verity.defaultState with
@@ -691,7 +691,7 @@ def warmExecutableWritesTransientStorage : Bool :=
       state.storage 7 == 0
   | .revert _ _ => false
 
-example : warmExecutableWritesTransientStorage = true := by native_decide
+#guard (warmExecutableWritesTransientStorage = true)
 
 def transientStoragePersistsAcrossExecutableCalls : Bool :=
   match MacroTransientStorage.warm 7 99 Verity.defaultState with
@@ -703,7 +703,7 @@ def transientStoragePersistsAcrossExecutableCalls : Bool :=
       | .revert _ _ => false
   | .revert _ _ => false
 
-example : transientStoragePersistsAcrossExecutableCalls = true := by native_decide
+#guard (transientStoragePersistsAcrossExecutableCalls = true)
 
 end MacroTransientStorageSmoke
 
@@ -729,14 +729,14 @@ def modelReturnsBlobbasefeeBuiltin : Bool :=
   | [Stmt.letVar "fee" Expr.blobbasefee, Stmt.return (Expr.localVar "fee")] => true
   | _ => false
 
-example : modelReturnsBlobbasefeeBuiltin = true := by native_decide
+#guard (modelReturnsBlobbasefeeBuiltin = true)
 
 def qualifiedModelReturnsBlobbasefeeBuiltin : Bool :=
   match MacroBlobbasefee.qualifiedCurrentBlobBaseFee_modelBody with
   | [Stmt.letVar "fee" Expr.blobbasefee, Stmt.return (Expr.localVar "fee")] => true
   | _ => false
 
-example : qualifiedModelReturnsBlobbasefeeBuiltin = true := by native_decide
+#guard (qualifiedModelReturnsBlobbasefeeBuiltin = true)
 
 def executableUsesContractState : Bool :=
   match MacroBlobbasefee.currentBlobBaseFee { Verity.defaultState with blobBaseFee := 19 } with
@@ -744,7 +744,7 @@ def executableUsesContractState : Bool :=
       fee == 19 && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : executableUsesContractState = true := by native_decide
+#guard (executableUsesContractState = true)
 
 end MacroBlobbasefeeSmoke
 
@@ -788,7 +788,7 @@ def feeOnModelInlinesContractConstants : Bool :=
       true
   | _ => false
 
-example : feeOnModelInlinesContractConstants = true := by native_decide
+#guard (feeOnModelInlinesContractConstants = true)
 
 def uint256PowSmokeLowersToBuiltinExp : Bool :=
   match Contracts.Smoke.Uint256PowSmoke.scale_modelBody with
@@ -797,7 +797,7 @@ def uint256PowSmokeLowersToBuiltinExp : Bool :=
       name == builtinExpName
   | _ => false
 
-example : uint256PowSmokeLowersToBuiltinExp = true := by native_decide
+#guard (uint256PowSmokeLowersToBuiltinExp = true)
 
 def uint256PowInfixLowersToBuiltinExp : Bool :=
   match Contracts.Smoke.Uint256PowSmoke.scaleInfix_modelBody with
@@ -806,7 +806,7 @@ def uint256PowInfixLowersToBuiltinExp : Bool :=
       name == builtinExpName
   | _ => false
 
-example : uint256PowInfixLowersToBuiltinExp = true := by native_decide
+#guard (uint256PowInfixLowersToBuiltinExp = true)
 
 def uint256PowBuiltinCompilesToYulExp : Bool :=
   match compileExpr [] .calldata
@@ -815,7 +815,7 @@ def uint256PowBuiltinCompilesToYulExp : Bool :=
       [Compiler.Yul.YulExpr.ident "base", Compiler.Yul.YulExpr.ident "exponent"]) => true
   | _ => false
 
-example : uint256PowBuiltinCompilesToYulExp = true := by native_decide
+#guard (uint256PowBuiltinCompilesToYulExp = true)
 
 def uint256PowBuiltinIsNotAnExternalInteraction : Bool :=
   let expr := Expr.externalCall builtinExpName [Expr.literal 10, Expr.param "exponent"]
@@ -825,7 +825,7 @@ def uint256PowBuiltinIsNotAnExternalInteraction : Bool :=
     !exprContainsExternalCall expr &&
     !exprMayContainExternalCall expr
 
-example : uint256PowBuiltinIsNotAnExternalInteraction = true := by native_decide
+#guard (uint256PowBuiltinIsNotAnExternalInteraction = true)
 
 def treasuryAddrModelInlinesAddressConstant : Bool :=
   match MacroConstant.treasuryAddr_modelBody with
@@ -833,7 +833,7 @@ def treasuryAddrModelInlinesAddressConstant : Bool :=
       true
   | _ => false
 
-example : treasuryAddrModelInlinesAddressConstant = true := by native_decide
+#guard (treasuryAddrModelInlinesAddressConstant = true)
 
 def treasuryAsWordModelInlinesNestedConstants : Bool :=
   match MacroConstant.treasuryAsWord_modelBody with
@@ -841,7 +841,7 @@ def treasuryAsWordModelInlinesNestedConstants : Bool :=
       true
   | _ => false
 
-example : treasuryAsWordModelInlinesNestedConstants = true := by native_decide
+#guard (treasuryAsWordModelInlinesNestedConstants = true)
 
 def shadowedConstantModelPrefersLocalAndParamBindings : Bool :=
   match MacroConstant.shadowedConstant_modelBody with
@@ -850,7 +850,7 @@ def shadowedConstantModelPrefersLocalAndParamBindings : Bool :=
       true
   | _ => false
 
-example : shadowedConstantModelPrefersLocalAndParamBindings = true := by native_decide
+#guard (shadowedConstantModelPrefersLocalAndParamBindings = true)
 
 def treasuryExecutableUsesGeneratedConstantDef : Bool :=
   match MacroConstant.treasuryAddr Verity.defaultState with
@@ -859,7 +859,7 @@ def treasuryExecutableUsesGeneratedConstantDef : Bool :=
       state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : treasuryExecutableUsesGeneratedConstantDef = true := by native_decide
+#guard (treasuryExecutableUsesGeneratedConstantDef = true)
 
 end MacroConstantSmoke
 
@@ -924,7 +924,7 @@ def storePairModelDestructuresTupleParam : Bool :=
       true
   | _ => false
 
-example : storePairModelDestructuresTupleParam = true := by native_decide
+#guard (storePairModelDestructuresTupleParam = true)
 
 def storePairTailModelSkipsDiscardedBinder : Bool :=
   match MacroTupleDestructuring.storePairTail_modelBody with
@@ -934,7 +934,7 @@ def storePairTailModelSkipsDiscardedBinder : Bool :=
       true
   | _ => false
 
-example : storePairTailModelSkipsDiscardedBinder = true := by native_decide
+#guard (storePairTailModelSkipsDiscardedBinder = true)
 
 def helperPairModelReturnsMultipleWords : Bool :=
   match MacroTupleDestructuring.helperPair_modelBody with
@@ -942,7 +942,7 @@ def helperPairModelReturnsMultipleWords : Bool :=
       true
   | _ => false
 
-example : helperPairModelReturnsMultipleWords = true := by native_decide
+#guard (helperPairModelReturnsMultipleWords = true)
 
 def storeLiteralPairModelDestructuresTupleExpr : Bool :=
   match MacroTupleDestructuring.storeLiteralPair_modelBody with
@@ -954,7 +954,7 @@ def storeLiteralPairModelDestructuresTupleExpr : Bool :=
       true
   | _ => false
 
-example : storeLiteralPairModelDestructuresTupleExpr = true := by native_decide
+#guard (storeLiteralPairModelDestructuresTupleExpr = true)
 
 def echoPairModelReturnsMultipleWords : Bool :=
   match MacroTupleDestructuring.echoPair_modelBody with
@@ -964,7 +964,7 @@ def echoPairModelReturnsMultipleWords : Bool :=
       true
   | _ => false
 
-example : echoPairModelReturnsMultipleWords = true := by native_decide
+#guard (echoPairModelReturnsMultipleWords = true)
 
 private def helperPairInternalModelName : String := "internal_helperPair"
 
@@ -977,7 +977,7 @@ def storeHelperPairModelUsesInternalCallAssign : Bool :=
       helperName == helperPairInternalModelName
   | _ => false
 
-example : storeHelperPairModelUsesInternalCallAssign = true := by native_decide
+#guard (storeHelperPairModelUsesInternalCallAssign = true)
 
 def storeHelperPairEqModelUsesInternalCallAssign : Bool :=
   match MacroTupleDestructuring.storeHelperPairEq_modelBody with
@@ -988,7 +988,7 @@ def storeHelperPairEqModelUsesInternalCallAssign : Bool :=
       helperName == helperPairInternalModelName
   | _ => false
 
-example : storeHelperPairEqModelUsesInternalCallAssign = true := by native_decide
+#guard (storeHelperPairEqModelUsesInternalCallAssign = true)
 
 def storeHelperPairTailModelUsesHiddenDiscardTarget : Bool :=
   match MacroTupleDestructuring.storeHelperPairTail_modelBody with
@@ -998,7 +998,7 @@ def storeHelperPairTailModelUsesHiddenDiscardTarget : Bool :=
       helperName == helperPairInternalModelName
   | _ => false
 
-example : storeHelperPairTailModelUsesHiddenDiscardTarget = true := by native_decide
+#guard (storeHelperPairTailModelUsesHiddenDiscardTarget = true)
 
 def storeHelperPairTailNameCollisionModelUsesFreshDiscardTarget : Bool :=
   match MacroTupleDestructuring.storeHelperPairTailNameCollision_modelBody with
@@ -1009,7 +1009,7 @@ def storeHelperPairTailNameCollisionModelUsesFreshDiscardTarget : Bool :=
       helperName == helperPairInternalModelName
   | _ => false
 
-example : storeHelperPairTailNameCollisionModelUsesFreshDiscardTarget = true := by native_decide
+#guard (storeHelperPairTailNameCollisionModelUsesFreshDiscardTarget = true)
 
 def echoPairExecutableKeepsTupleShape : Bool :=
   match MacroTupleDestructuring.echoPair (11, 17) Verity.defaultState with
@@ -1017,7 +1017,7 @@ def echoPairExecutableKeepsTupleShape : Bool :=
       first == 11 && second == 17 && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : echoPairExecutableKeepsTupleShape = true := by native_decide
+#guard (echoPairExecutableKeepsTupleShape = true)
 
 def storeHelperPairExecutableStoresHelperResults : Bool :=
   match MacroTupleDestructuring.storeHelperPair 11 Verity.defaultState with
@@ -1025,7 +1025,7 @@ def storeHelperPairExecutableStoresHelperResults : Bool :=
       state.storage 0 == 11 && state.storage 1 == 12
   | .revert _ _ => false
 
-example : storeHelperPairExecutableStoresHelperResults = true := by native_decide
+#guard (storeHelperPairExecutableStoresHelperResults = true)
 
 def storeHelperPairEqExecutableStoresHelperResults : Bool :=
   match MacroTupleDestructuring.storeHelperPairEq 11 Verity.defaultState with
@@ -1033,7 +1033,7 @@ def storeHelperPairEqExecutableStoresHelperResults : Bool :=
       state.storage 0 == 11 && state.storage 1 == 12
   | .revert _ _ => false
 
-example : storeHelperPairEqExecutableStoresHelperResults = true := by native_decide
+#guard (storeHelperPairEqExecutableStoresHelperResults = true)
 
 def storePairTailExecutableStoresOnlyRequestedValue : Bool :=
   match MacroTupleDestructuring.storePairTail (11, 17) Verity.defaultState with
@@ -1041,7 +1041,7 @@ def storePairTailExecutableStoresOnlyRequestedValue : Bool :=
       state.storage 0 == 0 && state.storage 1 == 17
   | .revert _ _ => false
 
-example : storePairTailExecutableStoresOnlyRequestedValue = true := by native_decide
+#guard (storePairTailExecutableStoresOnlyRequestedValue = true)
 
 def storeHelperPairTailExecutableStoresOnlyRequestedValue : Bool :=
   match MacroTupleDestructuring.storeHelperPairTail 11 Verity.defaultState with
@@ -1049,7 +1049,7 @@ def storeHelperPairTailExecutableStoresOnlyRequestedValue : Bool :=
       state.storage 0 == 0 && state.storage 1 == 12
   | .revert _ _ => false
 
-example : storeHelperPairTailExecutableStoresOnlyRequestedValue = true := by native_decide
+#guard (storeHelperPairTailExecutableStoresOnlyRequestedValue = true)
 
 def storeHelperPairTailNameCollisionExecutablePreservesParam : Bool :=
   match MacroTupleDestructuring.storeHelperPairTailNameCollision 33 11 Verity.defaultState with
@@ -1057,7 +1057,7 @@ def storeHelperPairTailNameCollisionExecutablePreservesParam : Bool :=
       state.storage 0 == 33 && state.storage 1 == 12
   | .revert _ _ => false
 
-example : storeHelperPairTailNameCollisionExecutablePreservesParam = true := by native_decide
+#guard (storeHelperPairTailNameCollisionExecutablePreservesParam = true)
 
 -- Minimal contract whose only non-trivial feature is a tuple binding with a
 -- `_` element (pure and monadic); used to check that the synthetic discard
@@ -1130,7 +1130,7 @@ def runDoubleModelMonomorphizesHigherOrderCall : Bool :=
       helperName == "internal_applyTwice_mono_double"
   | _ => false
 
-example : runDoubleModelMonomorphizesHigherOrderCall = true := by native_decide
+#guard (runDoubleModelMonomorphizesHigherOrderCall = true)
 
 -- The synthesized clone is an ordinary first-order helper whose body calls the
 -- concrete helper `double` directly (the function pointer `op` is gone).
@@ -1142,7 +1142,7 @@ def applyTwiceCloneModelCallsConcreteHelper : Bool :=
       op1 == "internal_double" && op2 == "internal_double"
   | _ => false
 
-example : applyTwiceCloneModelCallsConcreteHelper = true := by native_decide
+#guard (applyTwiceCloneModelCallsConcreteHelper = true)
 
 -- End-to-end: the monomorphized contract still computes double (double seed).
 def runDoubleExecutableComputesDoubleApplication : Bool :=
@@ -1150,7 +1150,7 @@ def runDoubleExecutableComputesDoubleApplication : Bool :=
   | .success out _ => out == 20
   | .revert _ _ => false
 
-example : runDoubleExecutableComputesDoubleApplication = true := by native_decide
+#guard (runDoubleExecutableComputesDoubleApplication = true)
 
 end MacroHigherOrderInternalCallSmoke
 
@@ -1209,13 +1209,13 @@ def buyXtStepModelUsesQualifiedInternalCall : Bool :=
       helperName == qualifiedBuyXtInternalName
   | _ => false
 
-example : buyXtStepModelUsesQualifiedInternalCall = true := by native_decide
+#guard (buyXtStepModelUsesQualifiedInternalCall = true)
 
 def callerSpecIncludesQualifiedLibraryModel : Bool :=
   TermMaxOrderV2.spec.functions.any fun fn =>
     fn.name == qualifiedBuyXtInternalName && fn.isInternal
 
-example : callerSpecIncludesQualifiedLibraryModel = true := by native_decide
+#guard (callerSpecIncludesQualifiedLibraryModel = true)
 
 def qualifiedHelperAvoidsLocalUnderscoreCollision : Bool :=
   qualifiedBuyXtInternalName != localUnderscoreInternalName &&
@@ -1224,7 +1224,7 @@ def qualifiedHelperAvoidsLocalUnderscoreCollision : Bool :=
     TermMaxOrderV2.spec.functions.any (fun fn =>
       fn.name == localUnderscoreInternalName && fn.isInternal)
 
-example : qualifiedHelperAvoidsLocalUnderscoreCollision = true := by native_decide
+#guard (qualifiedHelperAvoidsLocalUnderscoreCollision = true)
 
 def qualifiedLibraryExecutableCallRuns : Bool :=
   match TermMaxOrderV2.buyXtStep 10 3 20 7 Verity.defaultState with
@@ -1232,7 +1232,7 @@ def qualifiedLibraryExecutableCallRuns : Bool :=
       tokenAmtOut == 13 && deltaFt == 27 && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : qualifiedLibraryExecutableCallRuns = true := by native_decide
+#guard (qualifiedLibraryExecutableCallRuns = true)
 
 def qualifiedLibraryBoolBindRuns : Bool :=
   match QualifiedPrimitiveCaller.callBoolHelper 7 Verity.defaultState with
@@ -1240,7 +1240,7 @@ def qualifiedLibraryBoolBindRuns : Bool :=
       result == true && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : qualifiedLibraryBoolBindRuns = true := by native_decide
+#guard (qualifiedLibraryBoolBindRuns = true)
 
 /--
 error: qualified library helper call 'TermMaxCurve.buyXt' is only supported as a monadic bind source; use `let x ← TermMaxCurve.buyXt ...` or tuple destructuring bind syntax
@@ -1301,14 +1301,14 @@ verity_contract MacroStateless where
 def specHasNoFields : Bool :=
   MacroStateless.spec.fields.isEmpty
 
-example : specHasNoFields = true := by native_decide
+#guard (specHasNoFields = true)
 
 def echoWordModelUsesOnlyParams : Bool :=
   match MacroStateless.echoWord_modelBody with
   | [Stmt.return (Expr.param "value")] => true
   | _ => false
 
-example : echoWordModelUsesOnlyParams = true := by native_decide
+#guard (echoWordModelUsesOnlyParams = true)
 
 def callerEchoExecutableReadsSender : Bool :=
   let state := { Verity.defaultState with sender := Verity.wordToAddress 77 }
@@ -1317,7 +1317,7 @@ def callerEchoExecutableReadsSender : Bool :=
       sender == Verity.wordToAddress 77 && nextState.sender == state.sender
   | .revert _ _ => false
 
-example : callerEchoExecutableReadsSender = true := by native_decide
+#guard (callerEchoExecutableReadsSender = true)
 
 end MacroStatelessSmoke
 
@@ -1351,7 +1351,7 @@ def specKeepsEmptyFieldsWithErrorsAndConstructor : Bool :=
       | _ => false
   | none => false
 
-example : specKeepsEmptyFieldsWithErrorsAndConstructor = true := by native_decide
+#guard (specKeepsEmptyFieldsWithErrorsAndConstructor = true)
 
 def failWithModelUsesDeclaredCustomError : Bool :=
   match MacroStatelessSections.failWith_modelBody with
@@ -1360,7 +1360,7 @@ def failWithModelUsesDeclaredCustomError : Bool :=
       Stmt.stop] => true
   | _ => false
 
-example : failWithModelUsesDeclaredCustomError = true := by native_decide
+#guard (failWithModelUsesDeclaredCustomError = true)
 
 end MacroStatelessSectionsSmoke
 
@@ -1398,7 +1398,7 @@ def dynamicNarrowProjectionIsCanonicalized : Bool :=
         (Expr.literal mask))] => mask == 2 ^ 24 - 1
   | _ => false
 
-example : dynamicNarrowProjectionIsCanonicalized = true := by native_decide
+#guard (dynamicNarrowProjectionIsCanonicalized = true)
 
 def mutableNarrowAssignmentIsCanonicalized : Bool :=
   MacroNarrowNormalization.overwriteTag_modelBody.any fun stmt =>
@@ -1408,7 +1408,7 @@ def mutableNarrowAssignmentIsCanonicalized : Bool :=
         mask == 2 ^ 24 - 1
     | _ => false
 
-example : mutableNarrowAssignmentIsCanonicalized = true := by native_decide
+#guard (mutableNarrowAssignmentIsCanonicalized = true)
 
 def customErrorBytesLiteralIsCanonicalized : Bool :=
   MacroNarrowNormalization.failWithTag_modelBody.any fun stmt =>
@@ -1417,7 +1417,7 @@ def customErrorBytesLiteralIsCanonicalized : Bool :=
         value == 0xdeadbeef * 2 ^ 224
     | _ => false
 
-example : customErrorBytesLiteralIsCanonicalized = true := by native_decide
+#guard (customErrorBytesLiteralIsCanonicalized = true)
 
 end MacroNarrowNormalizationSmoke
 
@@ -1436,7 +1436,7 @@ def safeAddRequireLowersToOverflowGuard : Bool :=
       Stmt.stop ] => true
   | _ => false
 
-example : safeAddRequireLowersToOverflowGuard = true := by native_decide
+#guard (safeAddRequireLowersToOverflowGuard = true)
 
 def safeSubRequireLowersToUnderflowGuard : Bool :=
   match Contracts.SafeCounter.decrement_modelBody with
@@ -1449,7 +1449,7 @@ def safeSubRequireLowersToUnderflowGuard : Bool :=
       Stmt.stop ] => true
   | _ => false
 
-example : safeSubRequireLowersToUnderflowGuard = true := by native_decide
+#guard (safeSubRequireLowersToUnderflowGuard = true)
 
 def safeMulRequireLowersToOverflowGuard : Bool :=
   match Contracts.Smoke.SafeMulRequireSmoke.multiplyStored_modelBody with
@@ -1468,7 +1468,7 @@ def safeMulRequireLowersToOverflowGuard : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : safeMulRequireLowersToOverflowGuard = true := by native_decide
+#guard (safeMulRequireLowersToOverflowGuard = true)
 
 def safeDivRequireLowersToZeroGuard : Bool :=
   match Contracts.Smoke.SafeMulRequireSmoke.divideStored_modelBody with
@@ -1481,7 +1481,7 @@ def safeDivRequireLowersToZeroGuard : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : safeDivRequireLowersToZeroGuard = true := by native_decide
+#guard (safeDivRequireLowersToZeroGuard = true)
 
 def addPanicLowersToSolidity08Panic : Bool :=
   match Contracts.Smoke.ArithmeticPanicSmoke.deposit_modelBody with
@@ -1496,7 +1496,7 @@ def addPanicLowersToSolidity08Panic : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : addPanicLowersToSolidity08Panic = true := by native_decide
+#guard (addPanicLowersToSolidity08Panic = true)
 
 def subPanicLowersToSolidity08Panic : Bool :=
   match Contracts.Smoke.ArithmeticPanicSmoke.withdraw_modelBody with
@@ -1509,7 +1509,7 @@ def subPanicLowersToSolidity08Panic : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : subPanicLowersToSolidity08Panic = true := by native_decide
+#guard (subPanicLowersToSolidity08Panic = true)
 
 def mulPanicLowersToSolidity08Panic : Bool :=
   match Contracts.Smoke.ArithmeticPanicSmoke.scaleStored_modelBody with
@@ -1529,7 +1529,7 @@ def mulPanicLowersToSolidity08Panic : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : mulPanicLowersToSolidity08Panic = true := by native_decide
+#guard (mulPanicLowersToSolidity08Panic = true)
 
 def divPanicLowersToSolidity08Panic : Bool :=
   match Contracts.Smoke.ArithmeticPanicSmoke.shareStored_modelBody with
@@ -1542,7 +1542,7 @@ def divPanicLowersToSolidity08Panic : Bool :=
       Stmt.return (Expr.localVar "next") ] => true
   | _ => false
 
-example : divPanicLowersToSolidity08Panic = true := by native_decide
+#guard (divPanicLowersToSolidity08Panic = true)
 
 def checkedArithmeticPanicPairEnablesHelpers : Bool :=
   stmtListMayUseCheckedArithmetic [
@@ -1554,12 +1554,12 @@ def checkedArithmeticPanicPairEnablesHelpers : Bool :=
     Stmt.letVar "result" (Expr.add (Expr.localVar "lhs") (Expr.localVar "rhs"))
   ]
 
-example : checkedArithmeticPanicPairEnablesHelpers = true := by native_decide
+#guard (checkedArithmeticPanicPairEnablesHelpers = true)
 
 def standalonePanicDoesNotEnableHelpers : Bool :=
   !stmtListMayUseCheckedArithmetic [Stmt.panic .arithmeticOverflow]
 
-example : standalonePanicDoesNotEnableHelpers = true := by native_decide
+#guard (standalonePanicDoesNotEnableHelpers = true)
 
 def reversedSubtractionGuardDoesNotEnableHelpers : Bool :=
   !stmtListMayUseCheckedArithmetic [
@@ -1569,7 +1569,7 @@ def reversedSubtractionGuardDoesNotEnableHelpers : Bool :=
     Stmt.letVar "result" (Expr.sub (Expr.localVar "lhs") (Expr.localVar "rhs"))
   ]
 
-example : reversedSubtractionGuardDoesNotEnableHelpers = true := by native_decide
+#guard (reversedSubtractionGuardDoesNotEnableHelpers = true)
 
 def wrongSubtractionPanicCodeDoesNotEnableHelpers : Bool :=
   !stmtListMayUseCheckedArithmetic [
@@ -1579,7 +1579,7 @@ def wrongSubtractionPanicCodeDoesNotEnableHelpers : Bool :=
     Stmt.letVar "result" (Expr.sub (Expr.localVar "lhs") (Expr.localVar "rhs"))
   ]
 
-example : wrongSubtractionPanicCodeDoesNotEnableHelpers = true := by native_decide
+#guard (wrongSubtractionPanicCodeDoesNotEnableHelpers = true)
 
 def mismatchedSubtractionOperandsDoNotEnableHelpers : Bool :=
   !stmtListMayUseCheckedArithmetic [
@@ -1589,7 +1589,7 @@ def mismatchedSubtractionOperandsDoNotEnableHelpers : Bool :=
     Stmt.letVar "result" (Expr.sub (Expr.localVar "lhs") (Expr.localVar "other"))
   ]
 
-example : mismatchedSubtractionOperandsDoNotEnableHelpers = true := by native_decide
+#guard (mismatchedSubtractionOperandsDoNotEnableHelpers = true)
 
 def rawArithmeticLookalikeDoesNotEnableHelpers : Bool :=
   !stmtListMayUseCheckedArithmetic [
@@ -1601,7 +1601,7 @@ def rawArithmeticLookalikeDoesNotEnableHelpers : Bool :=
     Stmt.letVar "result" (Expr.add (Expr.localVar "lhs") (Expr.localVar "rhs"))
   ]
 
-example : rawArithmeticLookalikeDoesNotEnableHelpers = true := by native_decide
+#guard (rawArithmeticLookalikeDoesNotEnableHelpers = true)
 
 end MacroSafeMulRequireSmoke
 
@@ -1617,7 +1617,7 @@ def divViaLocalUsesSignedDivision : Bool :=
       Stmt.return (Expr.sdiv (Expr.localVar "signedRaw") (Expr.param "denom"))] => true
   | _ => false
 
-example : divViaLocalUsesSignedDivision = true := by native_decide
+#guard (divViaLocalUsesSignedDivision = true)
 
 def bitAndComparisonUsesUnsignedLowering : Bool :=
   match Contracts.Smoke.SignedBuiltinSmoke.bitAndSignBit_modelBody with
@@ -1627,7 +1627,7 @@ def bitAndComparisonUsesUnsignedLowering : Bool :=
         (Expr.literal 0))] => true
   | _ => false
 
-example : bitAndComparisonUsesUnsignedLowering = true := by native_decide
+#guard (bitAndComparisonUsesUnsignedLowering = true)
 
 def minComparisonUsesUnsignedLowering : Bool :=
   match Contracts.Smoke.SignedBuiltinSmoke.minSignBit_modelBody with
@@ -1637,7 +1637,7 @@ def minComparisonUsesUnsignedLowering : Bool :=
         (Expr.literal 0))] => true
   | _ => false
 
-example : minComparisonUsesUnsignedLowering = true := by native_decide
+#guard (minComparisonUsesUnsignedLowering = true)
 
 verity_contract MacroInt256Comparison where
   storage
@@ -1689,7 +1689,7 @@ def signedLiteralUsesInt256Overload : Bool :=
       helperName == "internal_choose"
   | _ => false
 
-example : signedLiteralUsesInt256Overload = true := by native_decide
+#guard (signedLiteralUsesInt256Overload = true)
 
 end MacroNumericLiteralHelperSmoke
 
@@ -1706,7 +1706,7 @@ def leanDefHelperLowersToPureExpr : Bool :=
         (Expr.add (Expr.param "x") (Expr.param "y")))] => true
   | _ => false
 
-example : leanDefHelperLowersToPureExpr = true := by native_decide
+#guard (leanDefHelperLowersToPureExpr = true)
 
 def leanDefHelperEqualityLowersToPureExpr : Bool :=
   match LeanDefHelperSmoke.sameWord_modelBody with
@@ -1717,7 +1717,7 @@ def leanDefHelperEqualityLowersToPureExpr : Bool :=
         (Expr.literal 0))] => true
   | _ => false
 
-example : leanDefHelperEqualityLowersToPureExpr = true := by native_decide
+#guard (leanDefHelperEqualityLowersToPureExpr = true)
 
 end MacroLeanDefHelperSmoke
 
@@ -1758,7 +1758,7 @@ def specMarksConstructorPayable : Bool :=
       | _ => false
   | none => false
 
-example : specMarksConstructorPayable = true := by native_decide
+#guard (specMarksConstructorPayable = true)
 
 end MacroPayableConstructorSmoke
 
@@ -1797,7 +1797,7 @@ def initializeModelPrependsSingleRunGuard : Bool :=
       true
   | _ => false
 
-example : initializeModelPrependsSingleRunGuard = true := by native_decide
+#guard (initializeModelPrependsSingleRunGuard = true)
 
 def initializeV2ModelPrependsVersionGuard : Bool :=
   match MacroInitializer.upgradeToV2_modelBody with
@@ -1808,7 +1808,7 @@ def initializeV2ModelPrependsVersionGuard : Bool :=
       true
   | _ => false
 
-example : initializeV2ModelPrependsVersionGuard = true := by native_decide
+#guard (initializeV2ModelPrependsVersionGuard = true)
 
 def initializeExecutableRunsOnce : Bool :=
   let seedOwner := wordToAddress 77
@@ -1818,7 +1818,7 @@ def initializeExecutableRunsOnce : Bool :=
       state.storageAddr MacroInitializer.owner.slot == seedOwner
   | .revert _ _ => false
 
-example : initializeExecutableRunsOnce = true := by native_decide
+#guard (initializeExecutableRunsOnce = true)
 
 def compileSetStorageAddrMasksAddressWrites : Bool :=
   let fields : List Compiler.CompilationModel.Field :=
@@ -1833,7 +1833,7 @@ def compileSetStorageAddrMasksAddressWrites : Bool :=
       mask == Compiler.Constants.addressMask
   | _ => false
 
-example : compileSetStorageAddrMasksAddressWrites = true := by native_decide
+#guard (compileSetStorageAddrMasksAddressWrites = true)
 
 def compileSetStorageWordMirrorsAliasSlots : Bool :=
   let fields : List Compiler.CompilationModel.Field :=
@@ -1855,7 +1855,7 @@ def compileSetStorageWordMirrorsAliasSlots : Bool :=
       ]] => true
   | _ => false
 
-example : compileSetStorageWordMirrorsAliasSlots = true := by native_decide
+#guard (compileSetStorageWordMirrorsAliasSlots = true)
 
 def initializeExecutableSecondCallReverts : Bool :=
   let seedOwner := wordToAddress 77
@@ -1870,7 +1870,7 @@ def initializeExecutableSecondCallReverts : Bool :=
       | _ => false
   | .revert _ _ => false
 
-example : initializeExecutableSecondCallReverts = true := by native_decide
+#guard (initializeExecutableSecondCallReverts = true)
 
 def initializeExecutableBodyRevertRollsBackVersionSlot : Bool :=
   match (MacroInitializer.initOwnerChecked zeroAddress).run Verity.defaultState with
@@ -1879,7 +1879,7 @@ def initializeExecutableBodyRevertRollsBackVersionSlot : Bool :=
       revertedState.storageAddr MacroInitializer.owner.slot == zeroAddress
   | _ => false
 
-example : initializeExecutableBodyRevertRollsBackVersionSlot = true := by native_decide
+#guard (initializeExecutableBodyRevertRollsBackVersionSlot = true)
 
 def reinitializerExecutableAdvancesVersion : Bool :=
   let seedOwner := wordToAddress 77
@@ -1892,7 +1892,7 @@ def reinitializerExecutableAdvancesVersion : Bool :=
       | .revert _ _ => false
   | .revert _ _ => false
 
-example : reinitializerExecutableAdvancesVersion = true := by native_decide
+#guard (reinitializerExecutableAdvancesVersion = true)
 
 end MacroInitializerSmoke
 
@@ -1978,7 +1978,7 @@ def functionParamsStillShadowImmutableNames : Bool :=
   | .success value _ => value == 91
   | _ => false
 
-example : functionParamsStillShadowImmutableNames = true := by native_decide
+#guard (functionParamsStillShadowImmutableNames = true)
 
 def implicitConstructorCreatedForImmutableInitializers : Bool :=
   match MacroImplicitImmutable.spec.constructor with
@@ -2055,7 +2055,7 @@ def loadPositionModelDestructuresStructMembers : Bool :=
       true
   | _ => false
 
-example : loadPositionModelDestructuresStructMembers = true := by native_decide
+#guard (loadPositionModelDestructuresStructMembers = true)
 
 def loadApprovalModelReturnsStructMembers2 : Bool :=
   match MacroStructDestructuring.loadApproval_modelBody with
@@ -2065,7 +2065,7 @@ def loadApprovalModelReturnsStructMembers2 : Bool :=
       true
   | _ => false
 
-example : loadApprovalModelReturnsStructMembers2 = true := by native_decide
+#guard (loadApprovalModelReturnsStructMembers2 = true)
 
 /-- The executable plane keeps the tuple shape and only reads: it succeeds with
 the destructured members in the unchanged state. Stated over a symbolic state
@@ -2153,7 +2153,7 @@ def countRecipientsModelUsesArrayLength : Bool :=
       true
   | _ => false
 
-example : countRecipientsModelUsesArrayLength = true := by native_decide
+#guard (countRecipientsModelUsesArrayLength = true)
 
 def firstRecipientModelUsesArrayElement : Bool :=
   match MacroDynamicArray.firstRecipient_modelBody with
@@ -2162,7 +2162,7 @@ def firstRecipientModelUsesArrayElement : Bool :=
       true
   | _ => false
 
-example : firstRecipientModelUsesArrayElement = true := by native_decide
+#guard (firstRecipientModelUsesArrayElement = true)
 
 def echoAmountsModelUsesReturnArray : Bool :=
   match MacroDynamicArray.echoAmounts_modelBody with
@@ -2170,7 +2170,7 @@ def echoAmountsModelUsesReturnArray : Bool :=
       true
   | _ => false
 
-example : echoAmountsModelUsesReturnArray = true := by native_decide
+#guard (echoAmountsModelUsesReturnArray = true)
 
 def echoedAmountCountUsesMemoryArrayLength : Bool :=
   match MacroDynamicArray.echoedAmountCount_modelBody with
@@ -2180,7 +2180,7 @@ def echoedAmountCountUsesMemoryArrayLength : Bool :=
       true
   | _ => false
 
-example : echoedAmountCountUsesMemoryArrayLength = true := by native_decide
+#guard (echoedAmountCountUsesMemoryArrayLength = true)
 
 def firstEchoedAmountUsesMemoryArrayElement : Bool :=
   match MacroDynamicArray.firstEchoedAmount_modelBody with
@@ -2190,7 +2190,7 @@ def firstEchoedAmountUsesMemoryArrayElement : Bool :=
       true
   | _ => false
 
-example : firstEchoedAmountUsesMemoryArrayElement = true := by native_decide
+#guard (firstEchoedAmountUsesMemoryArrayElement = true)
 
 def forwardedEchoedAmountPassesMemoryArray : Bool :=
   match MacroDynamicArray.forwardedEchoedAmount_modelBody with
@@ -2202,7 +2202,7 @@ def forwardedEchoedAmountPassesMemoryArray : Bool :=
       true
   | _ => false
 
-example : forwardedEchoedAmountPassesMemoryArray = true := by native_decide
+#guard (forwardedEchoedAmountPassesMemoryArray = true)
 
 namespace InternalHelperDynamicArgs
 
@@ -2390,7 +2390,7 @@ def compactAmountsAllocatesMemoryArray : Bool :=
     | Stmt.returnArray "compacted" => true
     | _ => false)
 
-example : compactAmountsAllocatesMemoryArray = true := by native_decide
+#guard (compactAmountsAllocatesMemoryArray = true)
 
 def compactAmountsWritesMemoryArray : Bool :=
   let body := MacroDynamicArray.compactAmounts_modelBody
@@ -2414,7 +2414,7 @@ def compactAmountsWritesMemoryArray : Bool :=
           | _ => false)
     | _ => false)
 
-example : compactAmountsWritesMemoryArray = true := by native_decide
+#guard (compactAmountsWritesMemoryArray = true)
 
 def echoRecipientsModelUsesReturnArray : Bool :=
   match MacroDynamicArray.echoRecipients_modelBody with
@@ -2422,7 +2422,7 @@ def echoRecipientsModelUsesReturnArray : Bool :=
       true
   | _ => false
 
-example : echoRecipientsModelUsesReturnArray = true := by native_decide
+#guard (echoRecipientsModelUsesReturnArray = true)
 
 def echoFlagsModelUsesReturnArray : Bool :=
   match MacroDynamicArray.echoFlags_modelBody with
@@ -2430,7 +2430,7 @@ def echoFlagsModelUsesReturnArray : Bool :=
       true
   | _ => false
 
-example : echoFlagsModelUsesReturnArray = true := by native_decide
+#guard (echoFlagsModelUsesReturnArray = true)
 
 def countRecipientsExecutableUsesRuntimeHelper : Bool :=
   match MacroDynamicArray.countRecipients #[(11 : Address), (17 : Address)] Verity.defaultState with
@@ -2438,7 +2438,7 @@ def countRecipientsExecutableUsesRuntimeHelper : Bool :=
       count == 2 && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : countRecipientsExecutableUsesRuntimeHelper = true := by native_decide
+#guard (countRecipientsExecutableUsesRuntimeHelper = true)
 
 def firstRecipientExecutableUsesRuntimeHelper : Bool :=
   match MacroDynamicArray.firstRecipient #[(11 : Address), (17 : Address)] Verity.defaultState with
@@ -2446,7 +2446,7 @@ def firstRecipientExecutableUsesRuntimeHelper : Bool :=
       first == (11 : Address) && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : firstRecipientExecutableUsesRuntimeHelper = true := by native_decide
+#guard (firstRecipientExecutableUsesRuntimeHelper = true)
 
 def firstRecipientExecutableRevertsOutOfRange : Bool :=
   match MacroDynamicArray.firstRecipient #[] Verity.defaultState with
@@ -2454,7 +2454,7 @@ def firstRecipientExecutableRevertsOutOfRange : Bool :=
   | .revert msg state =>
       msg == "Array index out of bounds" && state.sender == Verity.defaultState.sender
 
-example : firstRecipientExecutableRevertsOutOfRange = true := by native_decide
+#guard (firstRecipientExecutableRevertsOutOfRange = true)
 
 def echoAmountsExecutableRoundTrips : Bool :=
   match MacroDynamicArray.echoAmounts #[3, 5, 8] Verity.defaultState with
@@ -2462,7 +2462,7 @@ def echoAmountsExecutableRoundTrips : Bool :=
       amounts == #[3, 5, 8] && state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : echoAmountsExecutableRoundTrips = true := by native_decide
+#guard (echoAmountsExecutableRoundTrips = true)
 
 def echoRecipientsExecutableRoundTrips : Bool :=
   match MacroDynamicArray.echoRecipients #[(11 : Address), (17 : Address)] Verity.defaultState with
@@ -2471,7 +2471,7 @@ def echoRecipientsExecutableRoundTrips : Bool :=
         state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : echoRecipientsExecutableRoundTrips = true := by native_decide
+#guard (echoRecipientsExecutableRoundTrips = true)
 
 verity_contract MacroStorageDynamicArray where
   storage
@@ -2501,7 +2501,7 @@ def storageDynamicArrayLengthUsesStorageExpr : Bool :=
       true
   | _ => false
 
-example : storageDynamicArrayLengthUsesStorageExpr = true := by native_decide
+#guard (storageDynamicArrayLengthUsesStorageExpr = true)
 
 def storageDynamicArrayElementUsesStorageExpr : Bool :=
   match MacroStorageDynamicArray.firstValue_modelBody with
@@ -2510,7 +2510,7 @@ def storageDynamicArrayElementUsesStorageExpr : Bool :=
       true
   | _ => false
 
-example : storageDynamicArrayElementUsesStorageExpr = true := by native_decide
+#guard (storageDynamicArrayElementUsesStorageExpr = true)
 
 def storageDynamicArrayPushUsesStorageStmt : Bool :=
   match MacroStorageDynamicArray.pushValue_modelBody with
@@ -2518,7 +2518,7 @@ def storageDynamicArrayPushUsesStorageStmt : Bool :=
       true
   | _ => false
 
-example : storageDynamicArrayPushUsesStorageStmt = true := by native_decide
+#guard (storageDynamicArrayPushUsesStorageStmt = true)
 
 def storageDynamicArraySetUsesStorageStmt : Bool :=
   match MacroStorageDynamicArray.setValue0_modelBody with
@@ -2526,7 +2526,7 @@ def storageDynamicArraySetUsesStorageStmt : Bool :=
       true
   | _ => false
 
-example : storageDynamicArraySetUsesStorageStmt = true := by native_decide
+#guard (storageDynamicArraySetUsesStorageStmt = true)
 
 def storageDynamicArrayPopUsesStorageStmt : Bool :=
   match MacroStorageDynamicArray.popValue_modelBody with
@@ -2534,7 +2534,7 @@ def storageDynamicArrayPopUsesStorageStmt : Bool :=
       true
   | _ => false
 
-example : storageDynamicArrayPopUsesStorageStmt = true := by native_decide
+#guard (storageDynamicArrayPopUsesStorageStmt = true)
 
 def storageDynamicArrayExecutableReadsHead : Bool :=
   let seededState : Verity.ContractState :=
@@ -2544,7 +2544,7 @@ def storageDynamicArrayExecutableReadsHead : Bool :=
       value == 11 && state.storageArray (MacroStorageDynamicArray.queue).slot == [11, 17]
   | .revert _ _ => false
 
-example : storageDynamicArrayExecutableReadsHead = true := by native_decide
+#guard (storageDynamicArrayExecutableReadsHead = true)
 
 def storageDynamicArrayExecutableReadRevertsOutOfBounds : Bool :=
   match MacroStorageDynamicArray.firstValue Verity.defaultState with
@@ -2553,7 +2553,7 @@ def storageDynamicArrayExecutableReadRevertsOutOfBounds : Bool :=
       msg == "Storage array index out of bounds" &&
         state.storageArray (MacroStorageDynamicArray.queue).slot == []
 
-example : storageDynamicArrayExecutableReadRevertsOutOfBounds = true := by native_decide
+#guard (storageDynamicArrayExecutableReadRevertsOutOfBounds = true)
 
 def storageDynamicArrayExecutableSetUpdatesHead : Bool :=
   let seededState : Verity.ContractState :=
@@ -2563,7 +2563,7 @@ def storageDynamicArrayExecutableSetUpdatesHead : Bool :=
       state.storageArray (MacroStorageDynamicArray.queue).slot == [29, 17]
   | .revert _ _ => false
 
-example : storageDynamicArrayExecutableSetUpdatesHead = true := by native_decide
+#guard (storageDynamicArrayExecutableSetUpdatesHead = true)
 
 def storageDynamicArrayExecutableSetRevertsOutOfBounds : Bool :=
   match MacroStorageDynamicArray.setValue0 29 Verity.defaultState with
@@ -2572,7 +2572,7 @@ def storageDynamicArrayExecutableSetRevertsOutOfBounds : Bool :=
       msg == "Storage array index out of bounds" &&
         state.storageArray (MacroStorageDynamicArray.queue).slot == []
 
-example : storageDynamicArrayExecutableSetRevertsOutOfBounds = true := by native_decide
+#guard (storageDynamicArrayExecutableSetRevertsOutOfBounds = true)
 
 def storageDynamicArrayExecutablePopShrinksLength : Bool :=
   let seededState : Verity.ContractState :=
@@ -2582,7 +2582,7 @@ def storageDynamicArrayExecutablePopShrinksLength : Bool :=
       state.storageArray (MacroStorageDynamicArray.queue).slot == [11]
   | .revert _ _ => false
 
-example : storageDynamicArrayExecutablePopShrinksLength = true := by native_decide
+#guard (storageDynamicArrayExecutablePopShrinksLength = true)
 
 def storageDynamicArrayExecutablePopRevertsWhenEmpty : Bool :=
   match MacroStorageDynamicArray.popValue Verity.defaultState with
@@ -2591,7 +2591,7 @@ def storageDynamicArrayExecutablePopRevertsWhenEmpty : Bool :=
       msg == "Storage array pop on empty array" &&
         state.storageArray (MacroStorageDynamicArray.queue).slot == []
 
-example : storageDynamicArrayExecutablePopRevertsWhenEmpty = true := by native_decide
+#guard (storageDynamicArrayExecutablePopRevertsWhenEmpty = true)
 
 end MacroDynamicArraySmoke
 
@@ -2643,7 +2643,7 @@ def emitNamedModelUsesStmtEmit : Bool :=
       true
   | _ => false
 
-example : emitNamedModelUsesStmtEmit = true := by native_decide
+#guard (emitNamedModelUsesStmtEmit = true)
 
 def emitArrayModelUsesDynamicArrayParam : Bool :=
   match MacroEventTrace.emitArray_modelBody with
@@ -2652,7 +2652,7 @@ def emitArrayModelUsesDynamicArrayParam : Bool :=
       true
   | _ => false
 
-example : emitArrayModelUsesDynamicArrayParam = true := by native_decide
+#guard (emitArrayModelUsesDynamicArrayParam = true)
 
 def emitMemoryArrayModelUsesMemoryArrayLength : Bool :=
   let body := MacroEventTrace.emitMemoryArray_modelBody
@@ -2670,7 +2670,7 @@ def emitMemoryArrayModelUsesMemoryArrayLength : Bool :=
     | Stmt.emit "MemoryAmounts" [Expr.memoryArrayLength "values"] => true
     | _ => false)
 
-example : emitMemoryArrayModelUsesMemoryArrayLength = true := by native_decide
+#guard (emitMemoryArrayModelUsesMemoryArrayLength = true)
 
 def emitNoteModelUsesProjectedStaticComposite : Bool :=
   match MacroEventTrace.emitNote_modelBody with
@@ -2679,7 +2679,7 @@ def emitNoteModelUsesProjectedStaticComposite : Bool :=
       true
   | _ => false
 
-example : emitNoteModelUsesProjectedStaticComposite = true := by native_decide
+#guard (emitNoteModelUsesProjectedStaticComposite = true)
 
 def emitDynamicLogModelUsesStmtRawLog : Bool :=
   match MacroEventTrace.emitDynamicLog_modelBody with
@@ -2691,7 +2691,7 @@ def emitDynamicLogModelUsesStmtRawLog : Bool :=
       true
   | _ => false
 
-example : emitDynamicLogModelUsesStmtRawLog = true := by native_decide
+#guard (emitDynamicLogModelUsesStmtRawLog = true)
 
 def eventTraceSpecCarriesEventMetadata : Bool :=
   MacroEventTrace.spec.events.any (fun ev =>
@@ -2718,7 +2718,7 @@ def eventTraceSpecCarriesEventMetadata : Bool :=
         ] } => true
     | _ => false)
 
-example : eventTraceSpecCarriesEventMetadata = true := by native_decide
+#guard (eventTraceSpecCarriesEventMetadata = true)
 
 def emitNamedExecutableAppendsNamedEvent : Bool :=
   match MacroEventTrace.emitNamed 7 5 Verity.defaultState with
@@ -2729,7 +2729,7 @@ def emitNamedExecutableAppendsNamedEvent : Bool :=
       | _ => false
   | .revert _ _ => false
 
-example : emitNamedExecutableAppendsNamedEvent = true := by native_decide
+#guard (emitNamedExecutableAppendsNamedEvent = true)
 
 def emitArrayExecutableAppendsArrayLengthPlaceholder : Bool :=
   match MacroEventTrace.emitArray 7 #[11, 13] Verity.defaultState with
@@ -2740,7 +2740,7 @@ def emitArrayExecutableAppendsArrayLengthPlaceholder : Bool :=
       | _ => false
   | .revert _ _ => false
 
-example : emitArrayExecutableAppendsArrayLengthPlaceholder = true := by native_decide
+#guard (emitArrayExecutableAppendsArrayLengthPlaceholder = true)
 
 def emitMemoryArrayExecutableAppendsArrayLengthPlaceholder : Bool :=
   match MacroEventTrace.emitMemoryArray 3 Verity.defaultState with
@@ -2751,7 +2751,7 @@ def emitMemoryArrayExecutableAppendsArrayLengthPlaceholder : Bool :=
       | _ => false
   | .revert _ _ => false
 
-example : emitMemoryArrayExecutableAppendsArrayLengthPlaceholder = true := by native_decide
+#guard (emitMemoryArrayExecutableAppendsArrayLengthPlaceholder = true)
 
 def emitDynamicLogExecutableAppendsLowLevelTrace : Bool :=
   match MacroEventTrace.emitDynamicLog 3 4 64 96 Verity.defaultState with
@@ -2762,7 +2762,7 @@ def emitDynamicLogExecutableAppendsLowLevelTrace : Bool :=
       | _ => false
   | .revert _ _ => false
 
-example : emitDynamicLogExecutableAppendsLowLevelTrace = true := by native_decide
+#guard (emitDynamicLogExecutableAppendsLowLevelTrace = true)
 
 def rawLogExecutableRejectsTooManyTopics : Bool :=
   match rawLog [1, 2, 3, 4, 5] 0 32 Verity.defaultState with
@@ -2773,7 +2773,7 @@ def rawLogExecutableRejectsTooManyTopics : Bool :=
         | _ => false
   | .success _ _ => false
 
-example : rawLogExecutableRejectsTooManyTopics = true := by native_decide
+#guard (rawLogExecutableRejectsTooManyTopics = true)
 
 end MacroEventTraceSmoke
 
@@ -3341,7 +3341,7 @@ def unsafeYulRawCallPropagatesCEI : Bool :=
   | some msg => contains msg "state write after external call"
   | none => false
 
-example : unsafeYulRawCallPropagatesCEI = true := by native_decide
+#guard (unsafeYulRawCallPropagatesCEI = true)
 
 private def unsafeYulUnderDeclaredBindSpec : CompilationModel := {
   name := "UnsafeYulUnderDeclaredBind"
@@ -5725,9 +5725,9 @@ def routerStructMembersDestructuringKeepsMemberTypes : Bool :=
     fn.name == "getRouteFlag" &&
       fn.returns == [ParamType.bool, ParamType.uint16])
 
-example : routerSpecUsesBytes32MappingKey = true := by native_decide
-example : routerSpecUsesTypedEventsAndReturns = true := by native_decide
-example : routerStructMembersDestructuringKeepsMemberTypes = true := by native_decide
+#guard (routerSpecUsesBytes32MappingKey = true)
+#guard (routerSpecUsesTypedEventsAndReturns = true)
+#guard (routerStructMembersDestructuringKeepsMemberTypes = true)
 
 end MacroSolidityTypeFidelitySmoke
 
@@ -7545,7 +7545,7 @@ def nonreentrantAcceptedOnCancun : Bool :=
   | .ok _ => true
   | .error _ => false
 
-example : nonreentrantAcceptedOnCancun = true := by native_decide
+#guard (nonreentrantAcceptedOnCancun = true)
 
 /-- Cancun (or any fork that ranks ≥ Cancun) is the in-tree minimum;
 the pre-check accepts the spec because the synthesised tload/tstore
@@ -7558,7 +7558,7 @@ def nonreentrantValidateForkCompatCancun : Bool :=
   | .ok _ => true
   | .error _ => false
 
-example : nonreentrantValidateForkCompatCancun = true := by native_decide
+#guard (nonreentrantValidateForkCompatCancun = true)
 
 /-- Specs without `nonreentrant(<lock>)` are unaffected by the
 pre-check: the gate is independent of fork rank. -/
@@ -7568,7 +7568,7 @@ def nonreentrantValidateForkCompatPrague : Bool :=
   | .ok _ => true
   | .error _ => false
 
-example : nonreentrantValidateForkCompatPrague = true := by native_decide
+#guard (nonreentrantValidateForkCompatPrague = true)
 
 /-- Driver path: `compile` is invoked with the actual `targetFork`,
 and the spec still succeeds under Cancun (the synthesised tload/tstore

@@ -5,10 +5,10 @@ Building `SolidityImportSmoke` elaborates 366 modules (and compiles every
 pinned `solc` fixture through the importer), ~18 minutes on a cold runner. The
 build's inputs are exactly the importer sources, the smoke contracts, and the
 `Verity`/`Compiler` Lean modules they import, so a SHA-256 digest over those
-inputs names a reusable build: on `main`, `restore` rehydrates
+inputs names a reusable build: `restore` rehydrates
 `.lake/build/lib/lean/Contracts/SolidityImportSmoke*` and
 `.lake/build/ir/Contracts/SolidityImportSmoke*` from cas.lean.ci
-(`turbo-lean cache artifact-pull`) and skips the rebuild entirely, while `save`
+(`turbo-lean cache artifact-pull`) and reports `cache-hit=true` through `$GITHUB_OUTPUT` so CI skips the rebuild, while `save`
 packs those exact paths and pushes them (`--keep 5`) after a build.
 
 The digest is deterministic: every input file is hashed in sorted relative-path
@@ -31,7 +31,10 @@ import sys
 from pathlib import Path
 
 # Digest inputs: everything the SolidityImportSmoke build can observe.
-FIXED_INPUTS = ("lean-toolchain", "lake-manifest.json", "lakefile.lean", "scripts/setup_solc_import.py")
+FIXED_INPUTS = (
+    "lean-toolchain", "lake-manifest.json", "lakefile.lean", "scripts/setup_solc_import.py",
+    "Verity/Core.lean",
+)
 TREE_INPUTS = ("Compiler/SolidityImport", "Contracts/SolidityImportSmoke")
 LEAN_TREE_INPUTS = ("Verity/Core", "Compiler")
 # Never hashed: Lake/turbo-lean outputs inside the input trees.
@@ -167,6 +170,10 @@ def restore(root: Path, turbo_bin: str) -> int:
         print("restored SolidityImportSmoke archive was empty; building it", file=sys.stderr)
         return 1
     print(f"restored SolidityImportSmoke build {key} from cas.lean.ci")
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as handle:
+            handle.write("cache-hit=true\n")
     return 0
 
 

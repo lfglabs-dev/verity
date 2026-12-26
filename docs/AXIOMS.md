@@ -132,8 +132,7 @@ finite accessed footprint:
 Concrete certificates may be discharged by kernel computation; symbolic theorems
 carry them as explicit hypotheses. No theorem asserts collision freedom for
 every finite footprint, and only `propext`, `Classical.choice`, and `Quot.sound`
-(plus the explicitly allowlisted `native_decide` reduction origins documented
-below under `Trusted Reduction and Codegen Surface (Non-Axiom)`) are permitted
+are permitted (the `native_decide` origin allowlist is empty)
 by the population axiom gate (`scripts/VerityUnionAxioms.lean`,
 `scripts/check_axioms.py`).
 
@@ -196,14 +195,15 @@ Verity currently has zero project-level Lean axioms, but some proofs and tests
 intentionally rely on Lean mechanisms that sit outside ordinary kernel
 elaboration:
 
-- `native_decide` proofs depend on Lean's native code generation. Depending on
-  the generated proof shape, `#print axioms` reports either the builtin
-  `Lean.ofReduceBool` or a Lean 4.31 generated per-proof constant whose name has
-  the form `…._native.native_decide.ax_<digits>`. Both forms rely on the native
-  compiler trust boundary (`Lean.trustCompiler`); the generated constants are
-  not Verity project axioms. They are acceptable for executable smoke tests,
-  concrete bridge checks, and explicitly documented reduction witnesses, and
-  are tracked as trusted reduction surface.
+- `native_decide` is not used: the count across `Verity/`, `Compiler/` and
+  `Contracts/` is 0, tests and smoke modules included. It would trust Lean's
+  native code generation (`Lean.trustCompiler`), reported by `#print axioms` as
+  `Lean.ofReduceBool` or a generated per-proof constant named
+  `…._native.native_decide.ax_<digits>`. Executable checks use `#guard`, which
+  evaluates at elaboration time and adds no theorem or axiom; proofs use kernel
+  `decide`, `rfl` or `simp`. `scripts/check_lean_hygiene.py` and
+  `scripts/check_trust_surface_registry.py` reject any new occurrence, and
+  `NATIVE_DECIDE_AXIOM_ORIGINS` in `scripts/check_axioms.py` is empty.
   Lean 4.31 exposes `String.startsWith_string_iff` and
   `String.startsWith_string_eq_false_iff`. The closed compatibility scratch-name
   facts in `Compiler/CompilationModel/ReservedScratchNames.lean` now use those
@@ -312,7 +312,7 @@ the EVM.
 - `make check` validates the fork-audit artifact against `lake-manifest.json`.
 - `make test-evmyullean-fork` rechecks the fork audit, checks the adapter
   report, rebuilds the native transition harness, the public EndToEnd
-  EVMYulLean target, and the concrete `native_decide` bridge-equivalence
+  EVMYulLean target, and the concrete `#guard` bridge-equivalence
   tests.
 - `.github/workflows/evmyullean-fork-conformance.yml` runs the conformance probe
   weekly; scheduled or manual failures fail the workflow and
@@ -462,9 +462,8 @@ additional project axiom is introduced.
 The `compiler-regressions` CI job explicitly builds `Compiler.PanicCodeRegressionTest`;
 its required workflow step is enforced by the synchronized specification. This
 adds regression enforcement, not a new axiom or semantic-preservation proof.
-The macro-shape and post-codegen rewrite regression tests use `native_decide`;
-that mechanism is reported in `artifacts/trust_surface_report.json` under the
-documented native-code trust boundary above and does not change the active
+The macro-shape and post-codegen rewrite regression tests are `#guard` checks:
+they run at elaboration time, prove no theorem and do not change the active
 axiom set. Unsafe-Yul fragments are marked as optimizer-opaque at the lowering
 boundary, so this provenance guard also introduces no axiom. There are no
 active custom Lean axioms.
