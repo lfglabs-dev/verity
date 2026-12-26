@@ -53,7 +53,7 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: e518cdbff65e2873439ef3a29890911857fb86c5 # main (#952)
+  TURBO_LEAN_COMMIT: ee4c29c8626d4b606ce36d6024d4e2220559d229 # main (#955)
 
 jobs:
   turbo-lean-verify:
@@ -145,7 +145,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@e518cdbff65e2873439ef3a29890911857fb86c5
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Expose turbo-lean on PATH
         shell: bash
