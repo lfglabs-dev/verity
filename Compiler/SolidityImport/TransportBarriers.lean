@@ -119,6 +119,14 @@ private def isClosedPaddedInput (mod : Compiler.ECM.ExternalCallModule) : Bool :
   | some (.paddedCalldataInput sizeVar) => mod == Compiler.ECM.PaddedCalldataInput.module sizeVar
   | _ => false
 
+/-- Copying frame-local calldata and writing trailing metadata words neither transfers
+control nor changes accounts. -/
+def isClosedRawCalldataAppend (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.rawCalldataAppend metaCount) =>
+      mod == Compiler.ECM.RawCalldataAppend.module metaCount
+  | _ => false
+
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -178,7 +186,8 @@ partial def eraseClosedTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
           isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod || isClosedRawCalldataAppend mod then
+        .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else if isClosedRevertMemory mod then .revertEmpty
       else .ecm mod args
@@ -204,7 +213,8 @@ partial def eraseAccountPreservingTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
           isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod || isClosedRawCalldataAppend mod then
+        .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else .ecm mod args
   | .ite cond yes no =>
@@ -314,7 +324,8 @@ partial def stmtAfterTrailingCall : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
       ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod ||
+        isClosedRawCalldataAppend mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -341,7 +352,8 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
       (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod ||
+        isClosedRawCalldataAppend mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -381,7 +393,8 @@ partial def onlyTrailingLowLevelCallWindows : List Stmt → Bool
         onlyTrailingLowLevelCallWindows rest
       else match statement with
         | .ecm mod _ =>
-            if isClosedRawCalldataCopy mod || isClosedPaddedInput mod then onlyTrailingLowLevelCallWindows rest
+            if isClosedRawCalldataCopy mod || isClosedPaddedInput mod || isClosedRawCalldataAppend mod then
+              onlyTrailingLowLevelCallWindows rest
             else !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
         | .ite _ yes no =>
             onlyTrailingLowLevelCallWindows yes && onlyTrailingLowLevelCallWindows no &&
@@ -552,6 +565,21 @@ def onlySelfDelegatePostCheckWindows (body : List Stmt)
     noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&
     (Compiler.CompilationModel.stmtListCEIViolation erasedSelf false).isNone &&
     !erasedSelf.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
+/-- A body whose external interactions are all closed: closed `CALL`/`STATICCALL`/log/
+`CREATE2`/memory transports, closed self-dispatch `address(this).delegatecall(...)`
+targeting `.contractAddress`, and memory-only copies. Persistent storage writes, logs,
+later closed calls and rollback run against the committed world Denote models exactly
+(a self-delegate child commits or rolls back its whole world; an arbitrary-target
+`delegatecall` is left unerased and rejects). Inherited caller, value and storage are
+preserved across the self-delegate; an explicit `value == 0` call argument does not make
+the outer `msg.value` zero. -/
+def onlyClosedSelfDelegateStateWindows (body : List Stmt) : Bool :=
+  let erased := body.map eraseClosedSelfDelegateAndInteractions
+  body.any stmtContainsClosedSelfDelegateStmt &&
+    (Compiler.CompilationModel.stmtListCEIViolation erased false).isNone &&
+    !erased.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
 
 /-- True when an external call module uses a closed byte-transport descriptor
 that may read or advance the Solidity free-memory pointer at address `0x40`. -/

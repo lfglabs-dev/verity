@@ -5430,6 +5430,39 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
                yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return scStmts
+  if let some (prefixLen, dst, metaNodes, lenNode, targetNode, _) := metadataForwardBlock? stmts then
+    let prefixSlice := stmts.extract 0 prefixLen
+    let prefixOut ← if prefixSlice.isEmpty then pure #[]
+      else lowerYulStmtSlice j prefixSlice refs retName atRootAbiExit
+    let mut metaExprs : Array Expr := #[]
+    for node in metaNodes do
+      let v ← lowerYul node
+      unless v.pre.isEmpty do failAt node "metadata store operand must be effect-free"
+      metaExprs := metaExprs.push v.expr
+    let target ← lowerYul targetNode
+    unless target.pre.isEmpty do failAt targetNode "delegatecall target must be effect-free"
+    let lenVal ← lowerYul lenNode
+    unless lenVal.pre.isEmpty do failAt lenNode "delegatecall length must be effect-free"
+    let lenVar ← fresh
+    let result ← fresh
+    let cap := 32 * metaNodes.size
+    modify fun e =>
+      { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
+               yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
+               yulBufCursors := savedCursors, yulDeclaredNames := savedDeclared,
+               yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
+               arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
+    return prefixOut ++ #[
+      .letVar lenVar lenVal.expr,
+      .ite (.lt (.literal cap) (.localVar lenVar)) [.revertEmpty] [],
+      .ecm (Compiler.ECM.RawCalldataAppend.module metaNodes.size)
+        ([Expr.literal dst] ++ metaExprs.toList),
+      .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
+        [target.expr, .literal dst, .add (.localVar lenVar) .calldatasize, .literal 0, .literal 0],
+      .returndataCopy (.literal 0) (.literal 0) .returndataSize,
+      .ite (.localVar result)
+        [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 0, .returndataSize]]
+        [.revertReturndata]]
   let out ← lowerYulStmtSlice j stmts refs retName atRootAbiExit
   modify fun e =>
     { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
@@ -12228,10 +12261,15 @@ private partial def lowerRef (j : Json) : M Ref := do
             failAt indexExpression "effectful inner mapping key requires outer key capture"
       | _ => pure ()
       let rawKey ← lowerExpr indexExpression
-      let convKey ← if baseTy.startsWith "mapping(bytes4 =>" then
-        convert "bytes4" (← mType indexExpression) rawKey indexExpression
-      else
-        pure rawKey
+      let mappingByteKey? : Option String :=
+        if baseTy.startsWith "mapping(bytes" then
+          let keyPart := ((baseTy.drop 8).toString.splitOn " =>").head!
+          let keyTy := (keyPart.splitOn " ").head!
+          if (fixedBytesWidth? keyTy).isSome then some keyTy else none
+        else none
+      let convKey ← match mappingByteKey? with
+        | some keyTy => convert keyTy (← mType indexExpression) rawKey indexExpression
+        | none => pure rawKey
       -- Mapping hashes consume a canonical key regardless of the value type.
       -- Clean a narrow source even when it implicitly widens to the key type.
       let convKey ← if baseTy.startsWith "mapping(" then do
@@ -12250,7 +12288,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           | _ => false
         if canonical then pure convKey else pure { convKey with expr := cleanHelperResultExpr src convKey }
       else pure { convKey with expr := cleanHelperResultExpr (← mType indexExpression) convKey }
-      let key ← atom convKey
+      let key ← if convKey.pre.isEmpty && isPureKeyPreludeExpr convKey.expr then pure convKey
+        else atom convKey
       let captureOuterSPath (p : SPath) : M (Array Stmt × SPath) := do
         if !(memoryWriteIn indexExpression (← get) || assignmentIn indexExpression ||
             statefulCallIn indexExpression (← get)) then
@@ -12335,7 +12374,7 @@ private partial def lowerRef (j : Json) : M Ref := do
             | .zero name | .one name _ | .two name _ _ => pure name
             | .rawSlot _ _ => pure ""
             | .outer _ _ => failAt j "fixed array element requires both mapping keys"
-            | .bytesSlot _ _ => failAt j "fixed array element on raw storage slot struct is outside this slice"
+            | .bytesSlot _ _ => failAt j "fixed array element on a bytes slot is outside this slice"
           if rawName != "" then
             let (name, _) := splitSPathField rawName
             let _ ← resolveField name j
@@ -12345,8 +12384,31 @@ private partial def lowerRef (j : Json) : M Ref := do
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
           let captured ← fresh
-          pure (.structFixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
-            path arrInfo (.localVar captured))
+          match arrInfo.elemStructId with
+          | some elemSid =>
+              -- A fixed array of structs is laid out in place; each element is a raw-slot
+              -- struct at `base + index * elemWords`, bounds-checked like any fixed array.
+              let (baseStmts, baseSlot) ← match path with
+                | .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot arrInfo.wordOffset)
+                | .zero rawField | .one rawField _ | .two rawField _ _ => do
+                    let (name, _) := splitSPathField rawField
+                    let info ← resolveField name j
+                    markField name
+                    markStructFixedArray name arrInfo.member
+                    computeSPathBaseSlot path info arrInfo.wordOffset j
+                | .outer _ _ => failAt j "fixed array element requires both mapping keys"
+                | .bytesSlot _ _ => failAt j "fixed array element on a bytes slot is outside this slice"
+              let elemSlot ← fresh
+              let wordOff := if arrInfo.elemWords == 1 then Expr.localVar captured
+                else Expr.mul (.localVar captured) (.literal arrInfo.elemWords)
+              let mut elemPre : Array Stmt := (pre ++ key.pre).push (.letVar captured key.expr)
+              elemPre := elemPre.push (rawFixedArrayBound arrInfo (.localVar captured))
+              elemPre := elemPre ++ baseStmts
+              elemPre := elemPre.push (.letVar elemSlot (.add baseSlot wordOff))
+              pure (.path elemPre (.rawSlot elemSid (.localVar elemSlot)))
+          | none =>
+              pure (.structFixedElement ((pre ++ key.pre).push (.letVar captured key.expr))
+                path arrInfo (.localVar captured))
       | .structMapping pre path mapInfo =>
           let (outerCapture, path) ← captureOuterSPath path
           let pre := pre ++ outerCapture
@@ -30281,8 +30343,18 @@ private partial def lowerDiscardedValue (expression : Json) : M (Array Stmt) := 
   | "TupleExpression" =>
       if kind == "Conditional" then
         if (← mType expression) == "tuple()" then
-          failAt expression
-            "a conditional expression statement between calls without return values is unsupported"
+          -- A void `cond ? f() : g()` evaluates the condition once and runs only the selected
+          -- branch's statements (calls, reverses, inlined helpers).
+          let condAtom ← atom (← lowerExpr (← mField expression "condition"))
+          let branchStmts (node : Json) : M (Array Stmt) := do
+            let stmt := Json.mkObj [
+              ("nodeType", Json.str "ExpressionStatement"),
+              ("expression", node),
+              ("src", (field? node "src").getD (Json.str ""))]
+            lowerEffect stmt
+          let yes ← branchStmts (← mField expression "trueExpression")
+          let no ← branchStmts (← mField expression "falseExpression")
+          return condAtom.pre.push (.ite condAtom.expr yes.toList no.toList)
       if kind == "TupleExpression" then
         if (← mBool (← mField expression "isInlineArray")) ||
             (← mArr (← mField expression "components")).size != 1 then
@@ -30420,15 +30492,17 @@ private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
     let parameter := parameters[index]!
     let ty ← mType parameter
     discard (validateEnumTypeIfNeeded parameter ty)
-    let some modelType := paramType ty | failAt parameter s!"unsupported event parameter type {ty}"
+    let some modelType := localParamType ty | failAt parameter s!"unsupported event parameter type {ty}"
     -- Signed parameters keep their type: it names them in the event signature (topic 0),
     -- and the ABI word is the sign-extended value.
     let signedScalar := match modelType with
       | .int256 => true
       | .intN bits => 0 < bits && bits < 256 && bits % 8 == 0
       | _ => false
-    unless (Denote.errorScalarType modelType).isSome || modelType == .bytesN 4 ||
-        modelType == .bytesN 1 || signedScalar do
+    let bytesScalar := match modelType with
+      | .bytesN n => 0 < n && n < 32
+      | _ => false
+    unless (Denote.errorScalarType modelType).isSome || bytesScalar || signedScalar do
       failAt parameter s!"unsupported event parameter type {ty}"
     let indexed ← mBool (← mField parameter "indexed")
     let parameterName ← mStr (← mField parameter "name")
@@ -30579,9 +30653,12 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
     if ← mBool (← mField parameter "indexed") then
       if ty.startsWith "struct " then
         failAt parameter "indexed struct event parameters are unsupported"
-      let some modelType := paramType ty
+      let some modelType := localParamType ty
         | failAt parameter s!"unsupported event parameter type {ty}"
-      unless (Denote.errorScalarType modelType).isSome && !ty.startsWith "enum " do
+      let bytesScalar := match modelType with
+        | .bytesN n => 0 < n && n < 32
+        | _ => false
+      unless ((Denote.errorScalarType modelType).isSome || bytesScalar) && !ty.startsWith "enum " do
         failAt parameter s!"unsupported indexed struct-event parameter type {ty}"
       let value ← convert ty (← mType argument) (← lowerExpr argument) argument
       unless value.pre.all (fun
@@ -30619,7 +30696,7 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
           pure .string
         else if let some (_, elemPty, _) := scalarArrayElement? ty then
           pure (.array elemPty)
-        else match paramType ty with
+        else match localParamType ty with
           | some modelType => pure modelType
           | none => failAt parameter s!"unsupported event parameter type {ty}"
       -- The data is encoded by the arguments' own types (`lowerAbiEncodeArgs` without the
@@ -35776,7 +35853,9 @@ def importSlice
       -- not model (every sub-call would see the same payment), so reject `payable` self-delegatecall
       -- callers.
       if optStr fn "stateMutability" == some "payable" &&
-          body.toList.any stmtContainsClosedSelfDelegateCall then
+          body.toList.any stmtContainsClosedSelfDelegateCall &&
+          !(onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList ||
+            onlyClosedSelfDelegateStateWindows body.toList) then
         (failAt fn "payable self-delegatecall is outside this slice").run' env
       for (bad, kind) in
           unprovedMcopySites body.toList env.mcopySites env.shortStringPtrVars do
@@ -35813,6 +35892,7 @@ def importSlice
         !(ceiClean && reentrancyClosed))
       if postCallState &&
           !(onlyClosedCallStateWindows body.toList ||
+            onlyClosedSelfDelegateStateWindows body.toList ||
             onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList) then
         (failAt fn ("storage reads, storage writes and logs after an external CALL are " ++
           "supported only when every external interaction of the function is a closed " ++
@@ -35863,6 +35943,7 @@ def importSlice
           allowPostInteractionWrites := onlyStaticCallCEIBarriers body.toList ||
             onlyClosedTransportCEIBarriers body.toList ||
             onlySelfDelegateLoopCEIClean body.toList ||
+            onlyClosedSelfDelegateStateWindows body.toList ||
             (postCallState &&
               (Compiler.CompilationModel.stmtListCEIViolation body.toList false).isSome),
           reentrancyTrusted := onlyCreate2ReentrancyWindows body.toList ||
@@ -35905,6 +35986,18 @@ def importSlice
                 "nothing, so a re-entrant entrypoint observes only the completed state " ++
                 "updates. Denote lets the callee's committed world change any account, " ++
                 "including this one. The trailing position is checked by the importer, not proved."
+              proofStatus := .unchecked }] else []) ++
+            (if onlyClosedSelfDelegateStateWindows body.toList then [{
+              name := "solidity_closed_self_delegate_state_access"
+              obligation := "Every external interaction is a closed transport, and the only " ++
+                "delegation is a closed self-dispatch `address(this).delegatecall(...)`. " ++
+                "Denote preserves the caller, inherited `msg.value`, storage, balance and " ++
+                "logs across the self-delegate and runs the child against the model's own " ++
+                "functions when a handler is supplied (or an arbitrary delegatecall " ++
+                "adversary otherwise), so persistent writes, logs, later closed calls and " ++
+                "rollback after it are exact for the committed world. A `value == 0` " ++
+                "argument to the self-call does not make the inherited `msg.value` zero. " ++
+                "That every interaction is closed is checked by the importer, not proved."
               proofStatus := .unchecked }] else []) ++
             (if postCallState then [{
               name := "solidity_post_call_state_access"
@@ -35978,7 +36071,7 @@ def importSlice
     let some info := env.fieldsByName.find? name | throwError "missing field {name}"
     let mut expandedMembers : List StructMember := []
     for arrInfo in info.structFixedArrays do
-      if env.usedStructFixedArrays.contains (name, arrInfo.member) then
+      if env.usedStructFixedArrays.contains (name, arrInfo.member) && arrInfo.elemStructId.isNone then
         let perWord := 256 / arrInfo.elementWidth
         for index in [:arrInfo.length] do
           let offset := (index % perWord) * arrInfo.elementWidth

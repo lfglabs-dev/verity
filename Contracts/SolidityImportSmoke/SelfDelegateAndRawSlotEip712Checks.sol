@@ -114,8 +114,11 @@ contract SelfDelegateAndRawSlotEip712Fixture {
         return success;
     }
 
-    // Fail-closed control: storage write after self-delegatecall violates CEI.
-    function multicallPostWriteRejected(bytes[] calldata data) external returns (uint256 executed) {
+    event Done(uint256 count);
+
+    // Closed self-delegatecall loop followed by persistent storage write and log: Denote runs
+    // the delegated children against the same world, commits in place and rolls back on failure.
+    function multicallPostWrite(bytes[] calldata data) external returns (uint256 executed) {
         for (uint256 i = 0; i < data.length; i++) {
             (bool success, bytes memory result) = address(this).delegatecall(data[i]);
             if (!success) {
@@ -126,11 +129,12 @@ contract SelfDelegateAndRawSlotEip712Fixture {
             executed += 1;
         }
         counter += executed;
+        emit Done(executed);
     }
 
-    // Fail-closed control: payable self-delegatecall reuses msg.value across sub-calls, which
-    // the lowering does not model (every sub-call would see the same payment).
-    function payableMulticallRejected(bytes[] calldata data) external payable returns (uint256 executed) {
+    // Payable self-delegatecall preserves inherited caller, msg.value and storage across every
+    // sub-call and credits the frame's value once (a delegatecall transfers no value).
+    function payableMulticall(bytes[] calldata data) external payable returns (uint256 executed) {
         for (uint256 i = 0; i < data.length; i++) {
             (bool success, bytes memory result) = address(this).delegatecall(data[i]);
             if (!success) {

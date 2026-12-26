@@ -151,6 +151,9 @@ inductive ByteTransport where
   /-- Copy the complete physical calldata of this frame (never a reconstructed ABI head). -/
   | rawCalldataCopy
   | paddedCalldataInput (sizeVar : String)
+  /-- Whole-frame calldata copy to a destination followed by `metaCount` trailing word
+  stores at `destination + calldatasize() + 32*k`, paired with a terminal delegatecall. -/
+  | rawCalldataAppend (metaCount : Nat)
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
@@ -1214,6 +1217,54 @@ def module (sizeVar : String) : ExternalCallModule where
 
 end PaddedCalldataInput
 
+namespace RawCalldataAppend
+
+/-- Total initialized physical footprint of the whole-frame copy and appended words. -/
+structure Window where
+  metaCount : Nat
+  writtenEnd : Nat
+  deriving DecidableEq, Repr
+
+def rangeLimit : Nat := 2 ^ 32
+
+/-- Require the complete copy-plus-append footprint to fit the physical frame abstraction
+without wrapping; `frameSize` is the unmodified calldata size. -/
+def window? (dst frameSize metaCount : Nat) : Option Window := do
+  guard (dst + frameSize + 32 * metaCount ≤ rangeLimit)
+  return ⟨metaCount, dst + frameSize + 32 * metaCount⟩
+
+/-- Copy the unmodified calldata frame to `dst`, then store each metadata word at
+`dst + calldatasize() + 32*k`. The terminal delegatecall that consumes the prefix is
+emitted separately by the recognizer. -/
+def compile (metaCount : Nat) : List YulExpr → Except String (List YulStmt)
+  | dst :: metas => do
+      unless metas.length == metaCount do
+        throw "whole calldata append expects one destination and one word per metadata word"
+      let cds := YulExpr.call "calldatasize" []
+      let base := YulExpr.call "add" [dst, cds]
+      let rec stores : Nat → List YulExpr → List YulStmt
+        | _, [] => []
+        | k, m :: rest =>
+            let addr := if k == 0 then base else YulExpr.call "add" [base, .lit (32 * k)]
+            YulStmt.exprStmt (.call "mstore" [addr, m]) :: stores (k + 1) rest
+      return YulStmt.exprStmt (.call "calldatacopy" [dst, .lit 0, cds]) :: stores 0 metas
+  | _ => throw "whole calldata append expects a destination"
+
+def module (metaCount : Nat) : ExternalCallModule where
+  name := "rawCalldataAppend"
+  numArgs := 1 + metaCount
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile metaCount args
+  byteTransport := some (.rawCalldataAppend metaCount)
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "raw_calldata_append"
+  summaryMutability := .staticcall
+
+end RawCalldataAppend
+
 namespace SolidityRevertMemory
 
 /-- `revert(offset, size)` of an ABI-encoded buffer in memory, such as
@@ -1320,6 +1371,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == PaddedCalldataInput.module sizeVar do
         throw "closed padded calldata input metadata differs"
       PaddedCalldataInput.compile sizeVar args
+  | some (.rawCalldataAppend metaCount) =>
+      unless module == RawCalldataAppend.module metaCount do
+        throw "closed whole calldata append metadata differs"
+      RawCalldataAppend.compile metaCount args
   | some .revertMemory =>
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"

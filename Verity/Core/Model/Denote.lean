@@ -2107,6 +2107,34 @@ def executeRawCalldataCopy (oracle : DenoteOracle) (fields : List Field)
   return .continue { state with
     world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length }
 
+/-- Whole-calldata copy to `dst` followed by trailing metadata word stores at
+`dst + calldatasize() + 32*k`. The terminal delegate call forwards `calldatasize() + length`
+bytes over that footprint. A footprint past `rangeLimit` is an exceptional halt with empty
+return data, and a frame whose physical calldata size disagrees with `rawCalldata` is an
+instrumentation error rather than stale memory. -/
+def executeRawCalldataAppend (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (metaCount : Nat)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.RawCalldataAppend.module metaCount do
+    throw "whole calldata append metadata differs"
+  let some bytes := state.rawCalldata | throw "whole calldata append requires a raw frame"
+  let some (dst :: metas) := evalExprList oracle fields state args
+    | throw "invalid whole calldata append"
+  unless metas.length == metaCount do
+    throw "whole calldata append argument count differs"
+  let some _ := Compiler.ECM.RawCalldataAppend.window? dst bytes.length metaCount
+    | return .revertWithData []
+  unless state.world.calldataSize.val == bytes.length do
+    throw "whole calldata append requires a matching raw frame size"
+  let world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length
+  let world := Id.run do
+    let mut w := world
+    for k in [:metaCount] do
+      w := w.writePhysicalMemoryValue (dst + bytes.length + 32 * k)
+        (Verity.Core.Uint256.ofNat metas[k]!)
+    return w
+  return .continue { state with world }
+
 /-- The closed `revert(offset, size)` transport of an ABI-encoded memory buffer:
 the frame reverts with exactly the buffer's bytes, read from physical memory. -/
 def executeByteRevertMemory (oracle : DenoteOracle) (fields : List Field)
@@ -2639,6 +2667,10 @@ mutual
             | .error _ => .revert
         | some (.paddedCalldataInput sizeVar) =>
             match executePaddedCalldataInput oracle fields state mod sizeVar args with
+            | .ok outcome => outcome
+            | .error _ => .revert
+        | some (.rawCalldataAppend metaCount) =>
+            match executeRawCalldataAppend oracle fields state mod metaCount args with
             | .ok outcome => outcome
             | .error _ => .revert
         | some .revertMemory =>

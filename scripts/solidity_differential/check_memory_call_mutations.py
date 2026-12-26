@@ -406,8 +406,8 @@ MUTANTS = {
     # 2. Dropping the CEI-after-erasure conjunct in `onlyClosedCallStateWindows` causes the
     #    classifier `#guard` on `[closedCall, .internalCall "helper" [], write]` to fail.
     'transport-only-closed-call-state-windows': (TRANSPORT,
-        '(Compiler.CompilationModel.stmtListCEIViolation erased false).isNone &&',
-        'true &&',
+        '  let erased := body.map eraseClosedInteractions\n  body.any stmtContainsClosedLowLevelCall &&\n    (Compiler.CompilationModel.stmtListCEIViolation erased false).isNone &&',
+        '  let erased := body.map eraseClosedInteractions\n  body.any stmtContainsClosedLowLevelCall &&\n    true &&',
         guard_check_case('Contracts/SolidityImportSmoke/PostCallStateAccessChecks.lean',
                          '!onlyClosedCallStateWindows')),
     # 3. Dropping the no-persistent-write-or-log guard in `onlySelfDelegatePostCheckWindows`
