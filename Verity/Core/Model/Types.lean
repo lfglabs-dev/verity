@@ -1686,11 +1686,10 @@ end
 
 example : (controlFlowList [Stmt.return (Expr.literal 1), Stmt.stop]).mayStop = false := by
   simp [controlFlowList, controlFlow, ControlFlowSummary.seq, ControlFlowSummary.returns,
-    ControlFlowSummary.stops, ControlFlowSummary.fallsThrough, ControlFlowSummary.mayReverting]
+    ControlFlowSummary.stops, ControlFlowSummary.fallsThrough]
 
 example : (controlFlow (Stmt.require (Expr.literal 1) "ok")).mayRevert = true := by
-  simp [controlFlowList, controlFlow, ControlFlowSummary.seq, ControlFlowSummary.returns,
-    ControlFlowSummary.stops, ControlFlowSummary.fallsThrough, ControlFlowSummary.mayReverting]
+  simp [controlFlow, ControlFlowSummary.mayReverting]
 
 def metadataDeep (stmt : Stmt) : StmtMetadata :=
   stmt.fold
