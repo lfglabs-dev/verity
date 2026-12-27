@@ -61,8 +61,8 @@ MUTANTS = {
         'unless ← yulBytesLength? args[2]! declId do',
         'unless true do', 'admission', 'short-size'),
     'import-struct-emit-indexed-guard': (IMPORT,
-        'unless (Denote.errorScalarType modelType).isSome && !ty.startsWith "enum " do',
-        'unless true do', 'admission', 'indexed-bytes4'),
+        'unless ((Denote.errorScalarType modelType).isSome || bytesScalar) && !ty.startsWith "enum " do',
+        'unless true do', 'admission', 'indexed-int256'),
 }
 
 

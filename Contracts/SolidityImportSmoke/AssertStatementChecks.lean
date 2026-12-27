@@ -32,18 +32,23 @@ solidity_import legacyForm from "Contracts/SolidityImportSmoke"
   function fail()
   function read()
 
--- 1. A conditional between two calls without return values.
-/--
-error: AssertStatementRejections.sol:13:9: Conditional: [solidity-import:unsupported] a conditional expression statement between calls without return values is unsupported
-closure: VoidConditionalC.run
-x > 0 ? left() : right()
--/
-#guard_msgs in
+-- 1. A conditional between two calls without return values runs only the selected call.
 solidity_import voidConditionalForm from "Contracts/SolidityImportSmoke"
   entry "AssertStatementRejections.sol"
   using assertStatements
   contract VoidConditionalC
   function run(uint256)
+
+/-- Success and the words of slots 0 (`left`) and 1 (`right`) after `run(x)`. -/
+def voidConditionalAt (x : Nat) : Option (Bool × Nat × Nat) := do
+  let fn ← voidConditionalForm.model.functions.find? (·.name == "run")
+  let result := Compiler.CompilationModel.Denote.denoteFunction
+    Compiler.CompilationModel.SolidityImport.Differential.oracle voidConditionalForm.model fn
+    { sender := 0, functionSelector := 0, args := [x] } Verity.defaultState
+  return (result.success, result.finalStorage 0, result.finalStorage 1)
+
+#guard voidConditionalAt 3 == some (true, 1, 0)
+#guard voidConditionalAt 0 == some (true, 0, 1)
 
 -- 2. A discarded struct constructor (a memory allocation).
 /--
