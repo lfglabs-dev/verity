@@ -28,7 +28,8 @@ def rejection_controls(output):
                          ("modulo", "legacy exceptional halt is not modeled"),
                          ("assertion", "assert/INVALID is not modeled"),
                          ("payableMutation", "does not admit payable functions"),
-                         ("modifiedMutation", "does not support ModifierInvocation"),
+                         ("modifierAssertion", "assert/INVALID is not modeled"),
+                         ("modifierDivision", "legacy exceptional halt is not modeled"),
                          ("fixedBytesConversion", "admits only unsigned/address conversions")):
         path = output / f"reject-{name}.lean"
         path.write_text('import Compiler.SolidityImport.Import\n'
@@ -75,13 +76,17 @@ solidity_import surveyed from "Contracts/SolidityImportSmoke" entry "LegacyArith
   contract LegacyArithmetic
   function division(uint256, uint256)
   function helperDivision(uint256, uint256)
+  function modifierDivision(uint256, uint256)
+  function modifiedMutation(uint256, uint256)
   function arithmetic(uint256, uint256)
 #guard surveyed.report.functions.map (fun f => (f.function, f.denoteCovered)) ==
-  [("division", false), ("helperDivision", false), ("arithmetic", true)]
+  [("division", false), ("helperDivision", false), ("modifierDivision", false),
+   ("modifiedMutation", true), ("arithmetic", true)]
 #guard (surveyed.report.functions.flatMap (·.unsupported)).filterMap (fun u =>
   if u.followOn.isEmpty then some (u.kind, u.closure) else none) ==
   [("BinaryOperation", ["LegacyArithmetic.division"]),
-   ("BinaryOperation", ["LegacyArithmetic.helperDivision", "LegacyArithmeticHelpers.divide"])]
+   ("BinaryOperation", ["LegacyArithmetic.helperDivision", "LegacyArithmeticHelpers.divide"]),
+   ("BinaryOperation", ["LegacyArithmetic.modifierDivision", "LegacyArithmetic.divideBy"])]
 ''')
     proc = subprocess.run(["lake", "env", "lean", str(driver)], cwd=ROOT, text=True,
                           capture_output=True, timeout=180)
@@ -359,6 +364,103 @@ def check_state_writes(rows, calls):
         raise HarnessError(f"state-write campaign did not preserve unused packed high bits: {slot3_val}")
 
 
+MODIFIER_ROOTS = ("baseAdd(uint256)", "branched(bool,uint8)", "callBaseDirect(uint256)",
+                  "callGuardedView(uint8)", "callPairAndRollback(uint8,bool)",
+                  "guardedView(uint8)", "insert(address,uint256)", "postNamed(uint8)",
+                  "postReturn(uint8,bool)", "postRevert(uint8,uint8)", "repeated(uint8)",
+                  "selfOnlyRead()", "selfOnlyWrite(uint256)", "setLimit(uint256)",
+                  "stacked(uint8,uint8)", "state()", "stepPair(uint8)")
+
+MODIFIER_REJECTIONS = (
+    ("postAssert(uint256)", "assert/INVALID is not modeled"),
+    ("postDiv(uint256)", "legacy exceptional halt is not modeled"),
+    ("helperAssert()", "assert/INVALID is not modeled"),
+    ("badConstant()", "legacy exceptional halt is not modeled"),
+    ("badImmutable()", "admits only unsigned/address conversions"),
+    ("emitNarrow()", "does not support type bytes4"),
+    ("signedParam()", "does not support type int8"),
+    ("bytes4Param()", "does not support type bytes4"),
+    ("balanceGuard()", "does not admit account balance reads"),
+    ("returnInMod()", "return inside a modifier is outside this slice"),
+    ("loopInMod()", "does not support ForStatement"),
+    ("callPayable()", "does not admit payable functions"),
+    ("callPubDiv(uint256)", "legacy exceptional halt is not modeled"),
+    ("callPubTwice()", "only a single top-level _; placeholder is supported in modifiers"),
+    ("externalSelfCall()", "external calls are outside the scalar slice"),
+)
+
+
+def modifiers_plan(plan, target):
+    """Modifiers (pre-guards, trailing code, stacked/parameterized, branched/repeated `_;`,
+    view roots) and internal calls to public mutating/view functions (`super.` and qualified)."""
+    outsider = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8"
+    first, second = "0x" + "aa" * 20, "0x" + "bb" * 20
+    plan.add("selfOnlyWrite(uint256)", ["uint256"], [7])
+    plan.add("selfOnlyRead()")
+    plan.add("setLimit(uint256)", ["uint256"], [1], sender=outsider)
+    plan.add("insert(address,uint256)", ["address", "uint256"], [first, 1], sender=outsider)
+    plan.add("insert(address,uint256)", ["address", "uint256"], [target, 1])
+    plan.add("insert(address,uint256)", ["address", "uint256"], [first, 2])
+    plan.add("insert(address,uint256)", ["address", "uint256"], [first, 1])
+    plan.add("insert(address,uint256)", ["address", "uint256"], [second, 0])
+    plan.add("insert(address,uint256)", ["address", "uint256"], [second, 1])
+    plan.add("insert(address,uint256)", ["address", "uint256"], [second, 2])
+    # ABI coder v1 cleans dirty narrow words before wrapping `a + b` into `wrapArg`.
+    plan.raw("stacked", legacy_sequence.routes.selector("stacked(uint8,uint8)")
+             + (2 ** 8 + 250).to_bytes(32, "big") + (10).to_bytes(32, "big"))
+    plan.add("postReturn(uint8,bool)", ["uint8", "bool"], [255, True])
+    plan.add("postReturn(uint8,bool)", ["uint8", "bool"], [254, False])
+    plan.add("postNamed(uint8)", ["uint8"], [10])
+    plan.add("postRevert(uint8,uint8)", ["uint8", "uint8"], [5, 15])
+    plan.add("postRevert(uint8,uint8)", ["uint8", "uint8"], [4, 15])
+    plan.add("baseAdd(uint256)", ["uint256"], [9])
+    plan.add("callBaseDirect(uint256)", ["uint256"], [5])
+    plan.add("callPairAndRollback(uint8,bool)", ["uint8", "bool"], [3, True])
+    plan.add("callPairAndRollback(uint8,bool)", ["uint8", "bool"], [3, False])
+    plan.add("callGuardedView(uint8)", ["uint8"], [0])
+    plan.add("callGuardedView(uint8)", ["uint8"], [240])
+    plan.add("branched(bool,uint8)", ["bool", "uint8"], [False, 7])
+    plan.add("branched(bool,uint8)", ["bool", "uint8"], [True, 1])
+    plan.add("repeated(uint8)", ["uint8"], [5])
+    plan.add("baseAdd(uint256)", ["uint256"], [1], value=1)
+    plan.add("state()")
+
+
+def check_modifiers(rows, calls):
+    """Verify modifier pre/post ordering, wrapping, rollback, and internal public calls."""
+    word = lambda *values: "0x" + "".join(v.to_bytes(32, "big").hex() for v in values)
+    reason = lambda text: "0x" + (bytes.fromhex("08c379a0") + (32).to_bytes(32, "big")
+                                  + len(text).to_bytes(32, "big") + text.ljust(32, b"\0")).hex()
+    expected = {
+        ("selfOnlyWrite", "revert", reason(b"self")), ("selfOnlyRead", "revert", reason(b"self")),
+        ("setLimit", "revert", reason(b"actor")), ("insert", "revert", reason(b"actor")),
+        ("insert", "revert", reason(b"key")), ("insert", "revert", reason(b"bound")),
+        ("insert", "revert", reason(b"zero")), ("insert", "revert", reason(b"duplicate")),
+        ("stacked", "ok", word(5)), ("postReturn", "ok", word(255)),
+        ("postNamed", "ok", word(10)), ("postRevert", "revert", reason(b"cap")),
+        ("baseAdd", "ok", word(10)), ("callBaseDirect", "ok", word(15)),
+        ("callPairAndRollback", "revert", reason(b"late")),
+        ("callPairAndRollback", "ok", word(18, 18)),
+        ("callGuardedView", "revert", reason(b"zero")), ("callGuardedView", "ok", word(3)),
+        ("branched", "ok", word(0)), ("branched", "ok", word(20)),
+        ("repeated", "ok", word(67)), ("baseAdd", "revert", "0x"),
+        ("state", "ok", word(22, 41, 0, 1, 2, 12589)),
+    }
+    seen = {(call["function"], row["status"], row["data"]) for call, row in zip(calls, rows)}
+    if not expected <= seen:
+        raise HarnessError(f"modifiers campaign missed {sorted(expected - seen)}")
+    for fn, want in (("postRevert", [("revert", 0), ("ok", 1)]),
+                     ("callPairAndRollback", [("revert", 0), ("ok", 2)])):
+        got = [(r["status"], len(r["events"])) for c, r in zip(calls, rows) if c["function"] == fn]
+        if got != want:
+            raise HarnessError(f"unexpected {fn} log outcomes: {got}")
+    slot2 = "0x" + (2).to_bytes(32, "big").hex()
+    state_row = next(r for c, r in zip(calls, rows) if c["function"] == "state")
+    slot2_val = {s: v for _, s, v in state_row["storage"]}.get(slot2)
+    if slot2_val is None or int(slot2_val, 16) >> 248 != 0xcd:
+        raise HarnessError(f"modifiers campaign did not preserve unused packed high bits: {slot2_val}")
+
+
 def run(output, count=32, fixtures=FIXTURES):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -418,6 +520,20 @@ def run(output, count=32, fixtures=FIXTURES):
         ("uint8 next = ++small;", "small += 2; uint8 next = small;"), setup=packed_setup))
     legacy_sequence.check_rejections(output, "state-writes", "LegacyStateWrites.sol",
         "LegacyStateWritesRejected", STATE_WRITE_REJECTIONS)
+    mod_setup = legacy_sequence.routes.Setup(storage=(
+        (legacy_sequence.address(0), "0x" + (0).to_bytes(32, "big").hex(),
+         "0x" + int(legacy_sequence.routes.SENDER, 16).to_bytes(32, "big").hex()),
+        (legacy_sequence.address(0), "0x" + (2).to_bytes(32, "big").hex(),
+         "0x" + (0xcd << 248).to_bytes(32, "big").hex()),
+    ))
+    reports.append(legacy_sequence.check(output, "modifiers", "LegacyModifiers.sol",
+        "LegacyModifiers", MODIFIER_ROOTS, modifiers_plan, check_modifiers,
+        ("_; ++small;", "++small; _;"), setup=mod_setup))
+    legacy_sequence.check_rejections(output, "modifiers", "LegacyModifiers.sol",
+        "LegacyModifiersRejected", MODIFIER_REJECTIONS)
+    legacy_sequence.check_rejections(output, "modifiers-override", "LegacyModifiers.sol",
+        "LegacyModifiersOverrideRejected",
+        (("overrideMod()", "virtual modifiers are outside this slice"),))
     write_json(output / "results.json", reports)
     return reports
 

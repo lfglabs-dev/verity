@@ -98,6 +98,26 @@ contract LegacyArithmetic {
         return stored;
     }
 
+    modifier assertNonzero(uint256 x) {
+        assert(x != 0);
+        _;
+    }
+
+    function modifierAssertion(uint256 x, uint256) external assertNonzero(x) returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
+    modifier divideBy(uint256 x) {
+        stored = 12 / x;
+        _;
+    }
+
+    function modifierDivision(uint256 x, uint256) external divideBy(x) returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
     function fixedBytesConversion(uint256 x, uint256) external pure returns (bytes32) {
         return bytes32(x);
     }

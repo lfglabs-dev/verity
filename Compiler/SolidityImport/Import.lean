@@ -5651,7 +5651,8 @@ private def argumentAt (call : Json) (i : Nat) : M Json := do
     | "MemberAccess" =>
         let base ← mField callee "expression"
         let baseTy ← mType base
-        pure !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract ")
+        pure !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract " ||
+          isSuperContractType baseTy)
     | _ => pure false
   if hasReceiver then
     if i == 0 then mField callee "expression" else pure args[i - 1]!
@@ -5840,7 +5841,7 @@ private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool :
           let baseTy ← mType base
           if baseTy.startsWith "type(library " then
             pure (some refId.toNat)
-          else if baseTy.startsWith "type(contract super " then
+          else if isSuperContractType baseTy then
             pure (effectCallTarget? env visited callee refId.toNat)
           else if baseTy.startsWith "type(contract " then
             pure (some refId.toNat)
@@ -6211,7 +6212,8 @@ private def isInterfaceExternalCall (j : Json) : M Bool := do
   let base := unparenJson baseRaw
   if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this" then
     return false
-  unless (← mType base).startsWith "contract " do return false
+  let baseTy ← mType base
+  if isSuperContractType baseTy || !baseTy.startsWith "contract " then return false
   let id ← refInt callee
   unless id ≥ 0 do return false
   let env ← get
@@ -18262,7 +18264,7 @@ private partial def resolveFnPtrTarget (j : Json) : M Nat := do
         unless vis == "internal" || vis == "private" do
           failAt j "external library function pointers are outside this slice"
         pure id.toNat
-      else if baseTy.startsWith "type(contract super " then
+      else if isSuperContractType baseTy then
         let isSuper ← if (← mKind base) == "Identifier" && optStr base "name" == some "super" then
           pure ((← refInt base) == -25)
         else
@@ -18346,7 +18348,7 @@ private partial def resolveCallTargetAndArgs (j : Json) : M (Nat × Array CallAr
         if id < 0 then failAt callee "builtin call is outside this slice"
         if baseTy.startsWith "type(library " then
           pure (id.toNat, none)
-        else if baseTy.startsWith "type(contract super " then
+        else if isSuperContractType baseTy then
           let isSuper ← if (← mKind base) == "Identifier" && optStr base "name" == some "super" then
             pure ((← refInt base) == -25)
           else
@@ -18706,7 +18708,8 @@ private partial def boolBytesReturnCall? (j : Json) : M (Option (Json × Option 
   let base := unparenJson baseRaw
   if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this" then
     return none
-  unless (← mType base).startsWith "contract " do return none
+  let baseTy ← mType base
+  if isSuperContractType baseTy || !baseTy.startsWith "contract " then return none
   let id ← refInt member
   unless id ≥ 0 do return none
   let env ← get
@@ -23179,7 +23182,7 @@ private partial def multiReturnCalleeFnIds? (j : Json) : M (Option (Array Nat)) 
       let id := raw.toNat
       let base ← mField callee "expression"
       let baseTy ← mType base
-      if baseTy.startsWith "type(contract super " then
+      if isSuperContractType baseTy then
         let env ← get
         let some callerFnId := env.stack.head? | return none
         let some callerCid := env.funContractId.find? callerFnId | return none
@@ -23856,7 +23859,7 @@ private partial def callTargetAndArity? (call : Json) : M (Option (Nat × Nat)) 
       if id < 0 then return none
       let base ← mField callee "expression"
       let baseTy ← mType base
-      if baseTy.startsWith "type(contract super " then
+      if isSuperContractType baseTy then
         let env ← get
         let resolvedId := match env.stack.head?.bind (env.funContractId.find? ·) with
           | some callerCid =>
