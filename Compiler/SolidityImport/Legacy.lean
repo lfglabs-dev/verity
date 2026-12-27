@@ -19,7 +19,8 @@ private partial def validateLegacySyntax (node : Json) : M Unit := do
           "ElementaryTypeName", "ElementaryTypeNameExpression", "FunctionCall",
           "MemberAccess", "IndexAccess", "Mapping", "TupleExpression",
           "UserDefinedTypeName", "OverrideSpecifier", "StructuredDocumentation",
-          "EmitStatement", "EventDefinition"].contains kind do
+          "EmitStatement", "EventDefinition", "ModifierDefinition",
+          "ModifierInvocation", "PlaceholderStatement"].contains kind do
         failAt node s!"Solidity 0.7.6 scalar slice does not support {kind}"
       if kind == "FunctionDefinition" then
         -- Nonpayable functions may write storage and emit; value transfer is not admitted.

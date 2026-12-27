@@ -229,7 +229,12 @@ fork/deployed-bytecode equivalence. See `SOLIDITY_IMPORT.md` for the subset and
 reproduction commands. No proof axiom is added by this importer extension.
 Nonpayable 0.7.6 roots reuse the existing storage-write, scalar-event, and
 revert-rollback semantics; value-bearing calls are rejected by the nonpayable
-check, and `payable` functions remain rejected.
+check, and `payable` functions remain rejected. Modifiers on 0.7.6 roots and
+internal calls to `public` functions (including `super.` and qualified base
+calls) reuse the existing modifier and helper inlining semantics with 0.7.6
+wrapping restored at declaration boundaries, while each reached modifier and
+callee remains gated by the 0.7.6 declaration boundary (rejecting `payable`,
+division/modulo, `assert`, non-scalar types, and virtual/overridden modifiers).
 
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and
