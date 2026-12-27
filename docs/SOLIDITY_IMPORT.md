@@ -249,12 +249,14 @@ for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
 its explicit guard. Explicit integer-literal casts to unsigned types use the
 destination width, so widening `uint8(-1)` to `uint256` yields 255. The declaration
-gate checks roots, reached helpers, and the initializers of referenced constants,
-including references through other constants. A rejected initializer is reported
-at its source location. Functions may be declared `pure`, `view`, or `nonpayable`
-(scalar and mapping writes, packed narrow fields, wrapping `++`/`--` and compound
-updates, `delete`, and `emit` of scalar events with state and log rollback on
-revert); `payable` functions remain rejected.
+gate checks roots, reached helpers, reached modifiers, and the initializers of referenced
+constants, immutables, and events, including references through other constants. A rejected
+initializer is reported at its source location. Functions may be declared `pure`, `view`, or
+`nonpayable` (scalar and mapping writes, packed narrow fields, wrapping `++`/`--` and compound
+updates, `delete`, `emit` of scalar events with state and log rollback on revert, modifiers
+including pre-body guards, trailing post-body code, stacked/parameterized invocations, and
+branched/repeated `_;` placeholders, and internal calls to `public` mutating or view functions
+including `super.` and qualified base calls); `payable` functions remain rejected.
 
 ABI coder v1 is the 0.7.6 default. Scalar calldata words are cleaned to their
 type rather than rejected for noncanonical upper bits; boolean words normalize
@@ -262,7 +264,7 @@ to zero or one. `pragma experimental ABIEncoderV2` and `pragma abicoder v2`
 select validation in the target contract's source unit. Inherited functions
 use the target contract's decoder, even when their defining file selects the
 other coder. Dynamic and aggregate ABI, signed arithmetic, enum conversions,
-fixed bytes narrower than bytes32, loops, modifiers, assembly, external calls,
+fixed bytes narrower than bytes32, loops, assembly, external calls,
 and builtins other than `require`/`revert` are outside this first slice.
 Division and modulo are rejected even with a nonzero-looking denominator:
 0.7.6 can execute `INVALID`, whereas 0.8 emits a panic payload. Legacy assertions
