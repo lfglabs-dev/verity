@@ -3272,6 +3272,33 @@ private def storageArrayDropLast? : List Uint256 → Option (List Uint256)
       let updatedRest ← storageArrayDropLast? rest
       some (head :: updatedRest)
 
+/-- The storage-array write helper is `List.set` within bounds and fails out of bounds. Public, so
+code outside this file can discharge the hypotheses of `setStorageArrayElement_run_some` and
+`setStorageArrayElement_run_none`. -/
+theorem storageArraySetAt_eq (ws : List Uint256) (i : Nat) (v : Uint256) :
+    storageArraySetAt ws i v = if i < ws.length then some (ws.set i v) else none := by
+  induction ws generalizing i with
+  | nil => simp [storageArraySetAt]
+  | cons h t ih =>
+    cases i with
+    | zero => simp [storageArraySetAt]
+    | succ i =>
+      simp only [storageArraySetAt, ih, List.length_cons]
+      by_cases hi : i < t.length <;> simp [hi, Bind.bind, Option.bind]
+
+/-- The storage-array pop helper is `List.dropLast` on a non-empty array and fails on an empty
+one. Public, for the hypotheses of `popStorageArray_run_some` and `popStorageArray_run_none`. -/
+theorem storageArrayDropLast?_eq (ws : List Uint256) :
+    storageArrayDropLast? ws = if ws = [] then none else some ws.dropLast := by
+  induction ws with
+  | nil => simp [storageArrayDropLast?]
+  | cons h t ih =>
+    cases t with
+    | nil => simp [storageArrayDropLast?]
+    | cons h2 t2 =>
+      simp only [storageArrayDropLast?] at ih ⊢
+      simp [ih, Bind.bind, Option.bind]
+
 class StorageArrayElem (α : Type) where
   toWord : α → Uint256
   fromWord : Uint256 → α
