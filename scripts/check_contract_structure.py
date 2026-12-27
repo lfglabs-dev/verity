@@ -26,7 +26,6 @@ EXCLUDED_CONTRACTS = {
 # Contracts excluded from property test check
 EXCLUDED_FROM_PROPERTY_TESTS = {
     "CryptoHash",               # External-library contract, no property tests
-    "Vault",                    # Minimal scaffolding landed before proof/property suite completion
     "ReentrancyRelyGuarantee",  # Abstract state-transformer proofs, no compiled contract to property-test
     "Ownable",                  # Mixin proofs are reused by hosts; no compiled property harness
     "OwnedCounterComposed",     # Proof-composition host; OwnedCounter remains the Foundry target

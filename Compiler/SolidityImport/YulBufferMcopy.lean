@@ -46,6 +46,17 @@ structure McopySite where
   file : String
   stack : List Nat
 
+/-- Metadata for a lowered dynamic/unaligned byte-buffer `mload` awaiting `Stmt` range proof. -/
+structure ByteLoadSite where
+  ptrVar : String
+  offVars : List String
+  litOff : Nat
+  readEnd : Nat
+  sizeVar : String
+  node : Json
+  file : String
+  stack : List Nat
+
 /-- Classification of why a lowered buffer `mcopy` site was rejected after whole-root analysis. -/
 inductive McopyFailureKind where
   | unprovedBounds
@@ -331,14 +342,17 @@ private def proveLeq (st : AbsState) (lhs0 rhs0 : AffineNat) : Bool := Id.run do
         else acc.add (.ofVarScaled v c))
       (AffineNat.ofConst lhs.const)
     if ((rhs.add p).sub? (lhsCapped.add q)).isSome then return true
+  let scales := (lhs.terms.filterMap fun (_, c) => if c > 1 then some c else none).eraseDups
+  let fits (p q : AffineNat) := ((rhs.add p).sub? (lhs.add q)).isSome
   if normLeqs.size ≤ 64 then
     for i in [:normLeqs.size] do
       let (p1, q1) := normLeqs[i]!
       for j in [i:normLeqs.size] do
         let (p2, q2) := normLeqs[j]!
-        let p := p1.add p2
-        let q := q1.add q2
-        if ((rhs.add p).sub? (lhs.add q)).isSome then return true
+        if fits (p1.add p2) (q1.add q2) then return true
+        if scales.any fun c =>
+            fits (p1.add (p2.scale c)) (q1.add (q2.scale c)) ||
+            fits ((p1.scale c).add p2) ((q1.scale c).add q2) then return true
   return false
 
 /-- Exact `Nat` affine representation of `e`, returning `none` whenever evaluation could wrap
@@ -407,17 +421,17 @@ private def applyLeqFact (st : AbsState) (lhs0 rhs0 : AffineNat) : AbsState :=
   if st.unreachable then st else
   let lhs := expandAff st lhs0
   let rhs := expandAff st rhs0
-  if rhs.terms.isEmpty then
-    if rhs.const < lhs.const then
-      { st with unreachable := true }
-    else
-      let rem := rhs.const - lhs.const
-      let nextUpper := lhs.terms.foldl
-        (fun acc (k, c) =>
-          if c == 0 then acc
-          else acc.insert k (min (acc.find? k |>.getD maxWordVal) (rem / c)))
-        st.upper
-      { st with upper := nextUpper, leqs := st.leqs.push (lhs, rhs) }
+  let rhsU := affineUpper st rhs
+  if rhsU < lhs.const then
+    { st with unreachable := true }
+  else if rhsU ≤ maxWordVal then
+    let rem := rhsU - lhs.const
+    let nextUpper := lhs.terms.foldl
+      (fun acc (k, c) =>
+        if c == 0 then acc
+        else acc.insert k (min (acc.find? k |>.getD maxWordVal) (rem / c)))
+      st.upper
+    { st with upper := nextUpper, leqs := st.leqs.push (lhs, rhs) }
   else
     { st with leqs := st.leqs.push (lhs, rhs) }
 
@@ -573,6 +587,22 @@ private def siteProvenAt (st : AbsState) (site : McopySite) : Bool :=
         proveLeq stPos (dstOffAff.add lenAff) dstSizeAff &&
         proveLeq stPos (srcOffAff.add lenAff) srcSizeAff
 
+/-- Verify `32 ≤ rawOff` and `rawOff + readEnd ≤ size + 32` in exact `Nat` with `size < 2^128`. -/
+private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
+  if st.unreachable then true
+  else if site.readEnd == 0 || site.readEnd > 32 then false
+  else
+    let rawOff := site.offVars.foldl
+      (fun acc v => acc.add (expandAff st (.ofVar (.prog v)))) (.ofConst site.litOff)
+    evalUpper st (.localVar site.sizeVar) < 2 ^ 128 &&
+      proveLeq st (.ofConst 32) rawOff &&
+      proveLeq st (rawOff.add (.ofConst site.readEnd))
+        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))
+
+private inductive BufferSite where
+  | mcopy (s : McopySite)
+  | load (s : ByteLoadSite)
+
 /-- Structural equality on scalar `Expr` trees used in `checkedAdd`, `checkedSub`, `checkedMul`,
 and lowered short-circuit `&&` / `||` pattern matching. -/
 private partial def exprStructEq : Expr → Expr → Bool
@@ -611,8 +641,8 @@ private def checkedMulDest? : List Stmt → Option (String × Expr)
   | _ => none
 
 mutual
-  private partial def stepStmt (st : AbsState) (s : Stmt) (sites : Array McopySite) :
-      AbsState × Array McopySite :=
+  private partial def stepStmt (st : AbsState) (s : Stmt) (sites : Array BufferSite) :
+      AbsState × Array BufferSite :=
     if st.unreachable then (st, #[]) else
     match s with
     | .letVar name val =>
@@ -637,7 +667,9 @@ mutual
                     if baseVar != name then st1.reserveEnds.insert name (baseVar, sz)
                     else st1.reserveEnds
                 | _ => st1.reserveEnds }
-        let failed := sites.filter fun site => site.srcSizeVar == name && !siteProvenAt st2 site
+        let failed := sites.filter fun
+          | .mcopy site => site.srcSizeVar == name && !siteProvenAt st2 site
+          | .load site => site.sizeVar == name && !byteLoadProvenAt st2 site
         (st2, failed)
     | .assignVar name val =>
         let u := evalUpper st val
@@ -695,10 +727,15 @@ mutual
           if countUpper > 0 && countUpper ≤ maxWordVal then
             { stHavoced with upper := stHavoced.upper.insert (.prog varName) (countUpper - 1) }
           else stHavoced
-        let stBody := match countAffRenamed? with
+        let stBody1 := match countAffRenamed? with
           | some cAff =>
               applyFact stBody0 (.leq ((AffineNat.ofVar (.prog varName)).add (.ofConst 1)) cAff)
           | none => stBody0
+        let stBody := match s with
+          | .forEachWhile _ _ cond _ =>
+              if exprMentionsAny [varName] cond then stBody1
+              else applyFacts stBody1 (extractCond stBody1 true cond)
+          | _ => stBody1
         let (_, failedBody) := stepList stBody body sites
         (stHavoced, failedBody)
     | .forEachSetBit varName _ body =>
@@ -807,21 +844,31 @@ mutual
         else
           let assigned := (thenB.flatMap stmtAssignedNames ++
             elseB.flatMap stmtAssignedNames).eraseDups
-          let stJoined := havocMany assigned st
-          let joinedUpper := assigned.foldl
-            (fun acc v =>
-              let u := max (evalUpper stThen (.localVar v)) (evalUpper stElse (.localVar v))
-              if u < maxWordVal then acc.insert (.prog v) u else acc)
-            stJoined.upper
-          ({ stJoined with upper := joinedUpper }, failed)
+          let preOnly (a : AffineNat) := a.terms.all fun (k, _) => match k with
+            | .prog u => !assigned.contains u | .ghost g => g < st.nextGhost
+          let eqAt (x : AbsState) (a b : AffineNat) := proveLeq x a b && proveLeq x b a
+          let stJoined := assigned.foldl (init := havocMany assigned st) fun acc v =>
+            let u := max (evalUpper stThen (.localVar v)) (evalUpper stElse (.localVar v))
+            let acc1 := if u < maxWordVal then
+              { acc with upper := acc.upper.insert (.prog v) u } else acc
+            let dT := expandAff stThen (.ofVar (.prog v))
+            let dE := expandAff stElse (.ofVar (.prog v))
+            match (if preOnly dE && eqAt stThen dE dT then some dE
+                   else if preOnly dT && eqAt stElse dT dE then some dT else none) with
+            | some d =>
+                let d0 := expandAff st d
+                if preOnly d0 then applyFact { acc1 with defs := acc1.defs.insert (.prog v) d0 }
+                  (.leq d0 (.ofConst (min u maxWordVal))) else acc1
+            | none => acc1
+          (stJoined, failed)
     | _ => (st, #[])
 
   /-- Match the exact two-statement short-circuit `&&` / `||` pair emitted by `Import.lean`:
   `.letVar dest lhsExpr :: .ite cond thenB elseB`, where `lhsExpr` and `cond` are structurally
   identical (`dest` is initialized to `cond` immediately before the branch). -/
   private partial def stepShortCircuit? (st : AbsState) (dest : String) (lhsExpr cond : Expr)
-      (thenB elseB : List Stmt) (sites : Array McopySite) :
-      Option (AbsState × Array McopySite) := Id.run do
+      (thenB elseB : List Stmt) (sites : Array BufferSite) :
+      Option (AbsState × Array BufferSite) := Id.run do
     if st.unreachable || !exprStructEq lhsExpr cond then return none
     -- Short-circuit `&&`: `let dest := cond; if (cond) { pre; dest := rhsExpr } else {}`.
     if elseB.isEmpty && !thenB.isEmpty then
@@ -877,8 +924,8 @@ mutual
                 allFailed )
     return none
 
-  private partial def stepList (st : AbsState) (stmts : List Stmt) (sites : Array McopySite) :
-      AbsState × Array McopySite :=
+  private partial def stepList (st : AbsState) (stmts : List Stmt) (sites : Array BufferSite) :
+      AbsState × Array BufferSite :=
     match stmts with
     | [] => (st, #[])
     | .letVar dest lhsExpr :: .ite cond thenB elseB :: rest =>
@@ -897,18 +944,29 @@ mutual
         (stEnd, f1 ++ fRest)
 end
 
-/-- Return all `mcopy` sites in `sites` that either touch a `ShortStrings` 32-byte inline-assembly
-allocation (`shortStringPtrVars`) or whose positive-length source or destination range is not
-proved in-bounds of its modelled buffer over `stmts`. -/
-def unprovedMcopySites (stmts : List Stmt) (sites : Array McopySite)
-    (shortStringPtrVars : Array String := #[]) : Array (McopySite × McopyFailureKind) :=
+/-- Shared runner for `unprovedMcopySites` and `unprovedByteLoadSites`. -/
+private def checkBufferSites {α : Type} (stmts : List Stmt) (sites : Array α)
+    (shortStringPtrVars : Array String) (isTainted : List String → α → Bool)
+    (wrap : α → BufferSite) (unwrap : BufferSite → Option α) : Array (α × McopyFailureKind) :=
   if sites.isEmpty then #[] else
   let taintedPtrs := computePtrTaint stmts shortStringPtrVars
-  let (taintedSites, cleanSites) := sites.partition fun site =>
-    taintedPtrs.contains site.dstPtrVar || taintedPtrs.contains site.srcPtrVar
-  let unprovedClean :=
-    if cleanSites.isEmpty then #[] else (stepList {} stmts cleanSites).2
-  taintedSites.map (·, .shortStringBuffer) ++ unprovedClean.map (·, .unprovedBounds)
+  let (tainted, clean) := sites.partition (isTainted taintedPtrs)
+  let unproved := if clean.isEmpty then #[]
+    else (stepList {} stmts (clean.map wrap)).2.filterMap unwrap
+  tainted.map (·, .shortStringBuffer) ++ unproved.map (·, .unprovedBounds)
+
+/-- Return all `mcopy` sites touching a `ShortStrings` allocation or lacking a payload-bounds proof. -/
+def unprovedMcopySites (stmts : List Stmt) (sites : Array McopySite)
+    (shortStringPtrVars : Array String := #[]) : Array (McopySite × McopyFailureKind) :=
+  checkBufferSites stmts sites shortStringPtrVars
+    (fun ts s => ts.contains s.dstPtrVar || ts.contains s.srcPtrVar)
+    .mcopy (fun | .mcopy s => some s | .load _ => none)
+
+/-- Return all `ByteLoadSite`s touching `ShortStrings` or lacking a payload-bounds proof. -/
+def unprovedByteLoadSites (stmts : List Stmt) (sites : Array ByteLoadSite)
+    (shortStringPtrVars : Array String := #[]) : Array (ByteLoadSite × McopyFailureKind) :=
+  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)
+    .load (fun | .load s => some s | .mcopy _ => none)
 
 /-- Direct pointer-copy or constant-offset SSA origins of `Expr`, stopping before `mload`,
 `keccak256`, or non-constant arithmetic. Fuel-bounded (`fuel := 64`) so no `partial`

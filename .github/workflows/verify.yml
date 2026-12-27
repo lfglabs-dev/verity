@@ -1382,8 +1382,19 @@ jobs:
             exit 1
           fi
 
-          TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean \
-            --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build "${manifest_targets[@]}" --trust-domain trusted
+          missing_targets=()
+          for mod in "${manifest_targets[@]}"; do
+            olean=".lake/build/lib/lean/${mod//./\/}.olean"
+            if [ ! -f "${olean}" ]; then
+              missing_targets+=("${mod}")
+            fi
+          done
+          if [ "${#missing_targets[@]}" -eq 0 ]; then
+            echo "All ${#manifest_targets[@]} example contract .olean files already materialized from lean-workspace-build; skipping rebuild."
+          else
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" stdbuf -oL -eL turbo-lean \
+              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build "${missing_targets[@]}" --trust-domain trusted
+          fi
           touch "${marker}"
 
       - name: Show compiler ccache statistics
@@ -1419,8 +1430,10 @@ jobs:
           if [ -f "${artifact}" ]; then
             exit 0
           fi
-          TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" turbo-lean \
-            --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Contracts.LocalObligationMacroSmoke.LocalObligationMacroSmoke --trust-domain trusted >/dev/null
+          if [ ! -f ".lake/build/lib/lean/Contracts/LocalObligationMacroSmoke/LocalObligationMacroSmoke.olean" ]; then
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" turbo-lean \
+              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build Contracts.LocalObligationMacroSmoke.LocalObligationMacroSmoke --trust-domain trusted >/dev/null
+          fi
           ./compiler/bin/verity-compiler \
             --module Contracts.LocalObligationMacroSmoke.LocalObligationMacroSmoke \
             --output compiler/yul >/dev/null

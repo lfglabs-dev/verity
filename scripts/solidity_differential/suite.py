@@ -339,6 +339,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('byte-exact-return-rejections', ['-m',
         'solidity_differential.check_byte_exact_return_rejections',
         '--output', str(output / 'byte-exact-return-rejections')]))
+    checks.append(('yul-byte-buffer-load', ['-m',
+        'solidity_differential.check_yul_byte_buffer_load',
+        '--output', str(output / 'yul-byte-buffer-load')]))
     checks.append(('fallback-root-rejections', ['-m',
         'solidity_differential.check_fallback_root_rejections',
         '--output', str(output / 'fallback-root-rejections')]))
@@ -421,6 +424,16 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))
+    # Typed non-static interface calls discarding a `bytes memory` result: scalar
+    # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'discarded-bytes-call{suffix}', ['-m',
+            'solidity_differential.check_discarded_bytes_call', *flags,
+            '--transactions', str(capped('check_discarded_bytes_call', transactions, 104)),
+            '--seed', str(seed), '--output', str(output / f'discarded-bytes-call{suffix}')]))
+    checks.append(('discarded-bytes-call-rejections', ['-m',
+        'solidity_differential.check_discarded_bytes_call_rejections',
+        '--output', str(output / 'discarded-bytes-call-rejections')]))
     checks.append(('reentrant-callback-rejections', ['-m',
         'solidity_differential.check_reentrant_callback_rejections',
         '--output', str(output / 'reentrant-callback-rejections')]))
@@ -784,6 +797,19 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--negative-control', '--output', str(output / 'forwarded-bytes-tuple-call-negative')]))
     checks.append(('forwarded-bytes-tuple-call-rejections', ['-m', 'solidity_differential.check_forwarded_bytes_tuple_call_rejections',
         '--output', str(output / 'forwarded-bytes-tuple-call-rejections')]))
+    # Conditional multi-result tuples with `bytes` / `string` components (the
+    # `SafeERC20Lib.safeTransferFrom` shape): the empty true branch, the non-empty
+    # revert-bytes and successful-call false branches, and the `E_Failed(bool, bytes)`
+    # re-revert, on both pipelines.
+    for suffix, flags in (('', []), ('-legacy', ['--no-via-ir'])):
+        checks.append((f'conditional-bytes-tuple-return{suffix}', ['-m',
+            'solidity_differential.check_conditional_bytes_tuple_return',
+            '--transactions', str(capped('check_conditional_bytes_tuple_return', transactions, 48)),
+            '--seed', str(seed), *flags, '--output',
+            str(output / f'conditional-bytes-tuple-return{suffix}')]))
+    checks.append(('conditional-bytes-tuple-return-rejections', ['-m',
+        'solidity_differential.check_conditional_bytes_tuple_return_rejections',
+        '--output', str(output / 'conditional-bytes-tuple-return-rejections')]))
     checks.append(('checked-arguments', ['-m', 'solidity_differential.check_checked_arguments',
         '--output', str(output / 'checked-arguments')]))
     checks.append(('loops-storage-guards-enum-decode', ['-m', 'solidity_differential.check_loops_storage_guards_and_enum_decode',

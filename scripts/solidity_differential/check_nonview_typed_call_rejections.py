@@ -13,12 +13,13 @@ The `bytes32` word and the `(uint256, uint256)` tuple of a `nonpayable` callee a
 positive controls only (the same transports, with no word validation for `bytes32`).
 
 The shapes left out fail with an exact `Fixture.sol:line:column` diagnostic: a dynamic (`bytes`)
-return, used (`external contract calls are outside this slice`) or discarded (solc validates
-the ABI head and tail and allocates the copy, `Panic(0x41)` included, even when the result is
-unused); a call with `{value: ...}` (no typed call-options lowering); under ABI coder v1 a
-word that needs a check, alone or in a tuple (legacy's v1 decoder cleans it instead; via-IR still
-checks it, and is rejected too for simplicity); and, as for every stateful call, a
-state-variable operand beside the call (the existing evaluation-order guard).
+return, used (`external contract calls are outside this slice`) or discarded when the call is
+not the admitted scalar-arguments-plus-`abi.encodeCall`-payload statement shape (`check_discarded_bytes_call.py`
+covers that route; the scalar-only `run(uint256)` case here stays rejected); a call with
+`{value: ...}` (no typed call-options lowering); under ABI coder v1 a word that needs a check,
+alone or in a tuple (legacy's v1 decoder cleans it instead; via-IR still checks it, and is
+rejected too for simplicity); and, as for every stateful call, a state-variable operand beside
+the call (the existing evaluation-order guard).
 """
 import argparse
 import hashlib
