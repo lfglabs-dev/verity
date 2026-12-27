@@ -227,6 +227,9 @@ than interpreting them with 0.8 semantics. Its differential comparisons observe
 execution checks; they establish neither frontend equivalence nor historical
 fork/deployed-bytecode equivalence. See `SOLIDITY_IMPORT.md` for the subset and
 reproduction commands. No proof axiom is added by this importer extension.
+Nonpayable 0.7.6 roots reuse the existing storage-write, scalar-event, and
+revert-rollback semantics; value-bearing calls are rejected by the nonpayable
+check, and `payable` functions remain rejected.
 
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and
