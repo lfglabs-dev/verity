@@ -16,11 +16,17 @@ private def contains (haystack needle : String) : Bool :=
         else go cs
     go h
 
-private def assertContains (label rendered : String) (needles : List String) : IO Unit := do
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
+
+private def assertContains (label rendered : String) (needles : List String) :
+    Except String Unit := do
   for needle in needles do
     if !contains rendered needle then
-      throw (IO.userError s!"✗ {label}: missing '{needle}' in:\n{rendered}")
-  IO.println s!"✓ {label}"
+      throw s!"✗ {label}: missing '{needle}' in:\n{rendered}"
 
 private def abiSpec : CompilationModel := {
   name := "ABIEmitterFixture"
@@ -168,7 +174,7 @@ private def packedStorageLayoutSpec : CompilationModel := {
   functions := []
 }
 
-#eval! do
+private def abiChecks : Except String Unit := do
   let rendered := Compiler.ABI.emitContractABIJson abiSpec
   assertContains "constructor entry" rendered ["\"type\": \"constructor\"", "\"stateMutability\": \"payable\""]
   assertContains "function entry" rendered ["\"type\": \"function\"", "\"name\": \"setTuple\""]
@@ -179,8 +185,7 @@ private def packedStorageLayoutSpec : CompilationModel := {
   assertContains "error entry" rendered ["\"type\": \"error\"", "\"name\": \"BadThing\""]
   assertContains "special entrypoints" rendered ["\"type\": \"fallback\"", "\"type\": \"receive\""]
   if contains rendered "internalHelper" then
-    throw (IO.userError s!"✗ internal functions must not appear in ABI: {rendered}")
-  IO.println "✓ internal function filtering"
+    throw s!"✗ internal functions must not appear in ABI: {rendered}"
 
   let stringRendered := Compiler.ABI.emitContractABIJson stringAbiSpec
   assertContains
@@ -229,5 +234,7 @@ private def packedStorageLayoutSpec : CompilationModel := {
     , "\"name\": \"high\", \"slot\": \"0\", \"type\": \"uint256\", \"offset\": \"16\", \"width\": \"128\""
     , "\"name\": \"full\", \"slot\": \"1\", \"type\": \"uint256\""
     ]
+
+#guard passes abiChecks
 
 end Compiler.ABITest

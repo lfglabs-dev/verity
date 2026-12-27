@@ -93,7 +93,7 @@ The CLI (`verity-compiler`, `writeContract`) and the Solidity import model drive
   `for` initialiser never reuses its own variables, which are live after the initialiser.
 - **Not proven**: slot selection, liveness (`findDeadStackVar`, `findFreeSpillSlot`), the
   nested-block rule, function and loop handling, and the gate itself are covered by
-  `Compiler/MainTest.lean` cases, the Foundry tests `test/SpillStaticMemorySmoke.t.sol` (a
+  `Compiler/TempReuseAndLinkerTest.lean` cases, the Foundry tests `test/SpillStaticMemorySmoke.t.sol` (a
   section that spills on the CLI path), `test/SpillReturnArraySmoke.t.sol` and
   `test/SpillFreeMemorySmoke.t.sol` (sections that must not spill), and differential tests only.
   `reuseDeadLetStep_eval_eq` and `spillLetStep_eval_eq` are single-step lemmas over a toy

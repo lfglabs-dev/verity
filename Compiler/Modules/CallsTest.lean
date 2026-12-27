@@ -21,31 +21,35 @@ private def contains (haystack needle : String) : Bool :=
           else go cs
     go h
 
-private def expectTrue (label : String) (ok : Bool) : IO Unit := do
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
+
+private def expectTrue (label : String) (ok : Bool) : Except String Unit := do
   if !ok then
-    throw (IO.userError s!"✗ {label}")
-  IO.println s!"✓ {label}"
+    throw s!"✗ {label}"
 
 private def selectorsFor (spec : CompilationModel) : List Nat :=
   List.range (spec.functions.filter (fun fn =>
     !fn.isInternal && fn.name != "fallback" && fn.name != "receive")).length
 
 private def expectCompileErrorContains (label : String)
-    (spec : CompilationModel) (needle : String) : IO Unit := do
+    (spec : CompilationModel) (needle : String) : Except String Unit := do
   match Compiler.CompilationModel.compile spec (selectorsFor spec) with
-  | .ok _ => throw (IO.userError s!"✗ {label}: expected compile error containing '{needle}'")
+  | .ok _ => throw s!"✗ {label}: expected compile error containing '{needle}'"
   | .error err =>
       if !contains err needle then
-        throw (IO.userError s!"✗ {label}: expected error containing '{needle}', got '{err}'")
-      IO.println s!"✓ {label}"
+        throw s!"✗ {label}: expected error containing '{needle}', got '{err}'"
 
-private def expectCompileToYul (label : String) (spec : CompilationModel) : IO String := do
+private def expectCompileToYul (label : String) (spec : CompilationModel) :
+    Except String String := do
   match Compiler.CompilationModel.compile spec (selectorsFor spec) with
   | .ok ir =>
-      IO.println s!"✓ {label}"
       pure (Compiler.Yul.render (Compiler.emitYul ir))
   | .error err =>
-      throw (IO.userError s!"✗ {label}: compile failed: {err}")
+      throw s!"✗ {label}: compile failed: {err}"
 
 private def selfDelegateMulticallBytesSmokeSpec : CompilationModel := {
   name := "SelfDelegateMulticallBytesSmoke"
@@ -269,7 +273,7 @@ private def voidCallCodeCheckSmokeSpec : CompilationModel := {
   ]
 }
 
-unsafe def runTests : IO Unit := do
+private def callsChecks : Except String Unit := do
   let yul ←
     expectCompileToYul "self-delegate multicall bytes smoke spec" selfDelegateMulticallBytesSmokeSpec
   expectTrue "self-delegate multicall walks bytes[] calldata offsets"
@@ -364,7 +368,7 @@ unsafe def runTests : IO Unit := do
        Compiler.Yul.YulExpr.call "keccak256" [Compiler.Yul.YulExpr.lit 0, Compiler.Yul.YulExpr.lit 32],
        Compiler.Yul.YulExpr.call "gas" []] with
     | .ok stmts => pure ("\n".intercalate (Compiler.Yul.ppStmts 0 stmts))
-    | .error err => throw (IO.userError s!"noReturnModule mem/gas compile failed: {err}")
+    | .error err => throw s!"noReturnModule mem/gas compile failed: {err}"
   expectTrue "noReturnModule hoists mload, keccak256, and gas before extcodesize (#3015)"
     (appearsInOrder memGasYul [
       "let __ecnr_target := target",
@@ -386,10 +390,11 @@ unsafe def runTests : IO Unit := do
     (contains voidYul "if lt(returndatasize(), 32) {" &&
       !(contains voidYul "if iszero(staticcall(gas(), __abi_target, __abi_ptr, add(4, __abi_tail), 0, 0)) {\n                returndatacopy(0, 0, returndatasize())\n                revert(0, returndatasize())\n            }\n        }\n        let ret := 0"))
   -- #3016: ReturnWordCheck compilation across withReturnModule, withReturnsModule, abiCallModule
-  let renderModule (label : String) (m : Compiler.ECM.ExternalCallModule) (args : List Compiler.Yul.YulExpr) : IO String :=
+  let renderModule (label : String) (m : Compiler.ECM.ExternalCallModule)
+      (args : List Compiler.Yul.YulExpr) : Except String String :=
     match m.compile {} args with
     | .ok stmts => pure ("\n".intercalate (Compiler.Yul.ppStmts 0 stmts))
-    | .error err => throw (IO.userError s!"{label} compile failed: {err}")
+    | .error err => throw s!"{label} compile failed: {err}"
   let boolRetYul ← renderModule "withReturnModule bool"
     (Compiler.Modules.Calls.withReturnModule "ok" 0x11111111 0 false .bool)
     [Compiler.Yul.YulExpr.ident "target"]
@@ -469,11 +474,11 @@ unsafe def runTests : IO Unit := do
     ])
   match (Compiler.Modules.Calls.withReturnsModule ["a", "b"] 0x77777777 0 false [.bool]).compile
       {} [Compiler.Yul.YulExpr.ident "target"] with
-  | .ok _ => throw (IO.userError "withReturnsModule should reject mismatched returnChecks length")
+  | .ok _ => throw "withReturnsModule should reject mismatched returnChecks length"
   | .error err =>
       expectTrue "withReturnsModule rejects mismatched returnChecks length"
         (contains err "expected 2 return checks, got 1")
 
-#eval! runTests
+#guard passes callsChecks
 
 end Compiler.Modules.CallsTest

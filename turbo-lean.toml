@@ -76,7 +76,6 @@ allow = [
   "Compiler.ModuleInput.loadSpecsFromRawModules",
   "Compiler.ModuleInputTest.runTests",
   "Compiler.Gas.main",
-  "Compiler.Modules.CallsTest.runTests",
   "Compiler.SolidityImport.elabEmitVerityContractCmd",
   "Compiler.CompilationModel.SolidityImport.evalProfileUnsafe",
   "Compiler.CompilationModel.SolidityImport.evalModelUnsafe",

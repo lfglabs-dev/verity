@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   triage:
-    uses: Th0rgal/turbo-lean/.github/workflows/pr-triage.yml@main
+    uses: lfglabs-dev/turbo-lean/.github/workflows/pr-triage.yml@ee4c29c8626d4b606ce36d6024d4e2220559d229
     with:
       enable-auto-merge: true
+      use-leanci: true

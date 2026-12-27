@@ -807,7 +807,7 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
   word (about 4.1 KB, or higher when heap allocations start from `highWater`) and executes extra
   `mstore`/`mload`s, so `gas()` and out-of-gas behaviour can differ from the emitted Yul (see
   "EVM/Yul Semantics and Gas": gas is not modeled).
-- **Mitigation**: `Compiler/MainTest.lean` spill cases (static and dispatched gates, positive
+- **Mitigation**: `Compiler/TempReuseAndLinkerTest.lean` spill cases (static and dispatched gates, positive
   per-case heap spill next to an unspilled dynamic return, `loadimmutable`/`clz`, negative
   reproducers for in-case `mstore(64, 128)`, 256-bit wraparound, observable `mem[64]`, inner
   switches / non-terminating cases, static-`128` vs heap aliasing, near-`2^64` checked-allocation
