@@ -18502,26 +18502,30 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   let dataSize ← fresh
   let words := Expr.div (.add payloadSize (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
-  if temporaryRequest && !args.isEmpty then
-    -- solc writes the calldata at the free pointer after argument evaluation
-    -- without advancing it. The encoded payload starts at that free pointer, so
-    -- shift its words up by one (backward, to preserve them) and restore the free
-    -- pointer to the base; a caller that decodes return data then finalizes
-    -- allocations from the same base solc uses.
-    let reverse ← fresh
-    let word ← fresh
-    pre := pre ++ #[
-      .letVar callBase payloadPtr,
-      .forEach index words [
-        .letVar reverse (.sub (.sub words (.literal 1)) (.localVar index)),
-        .letVar word
-          (.mload (.add (.localVar callBase) (.mul (.localVar reverse) (.literal 32)))),
-        .mstore
-          (.add (.add (.localVar callBase) (.literal 32))
-            (.mul (.localVar reverse) (.literal 32)))
-          (.localVar word)],
-      .mstore (.literal 64) (.localVar callBase)]
-    payloadPtr := .add (.localVar callBase) (.literal 32)
+  if temporaryRequest then
+    if args.isEmpty then
+      -- Zero-argument call: write the 4-byte selector at the free pointer without advancing it.
+      pre := pre.push (.letVar callBase (.mload (.literal 64)))
+    else
+      -- solc writes the calldata at the free pointer after argument evaluation
+      -- without advancing it. The encoded payload starts at that free pointer, so
+      -- shift its words up by one (backward, to preserve them) and restore the free
+      -- pointer to the base; a caller that decodes return data then finalizes
+      -- allocations from the same base solc uses.
+      let reverse ← fresh
+      let word ← fresh
+      pre := pre ++ #[
+        .letVar callBase payloadPtr,
+        .forEach index words [
+          .letVar reverse (.sub (.sub words (.literal 1)) (.localVar index)),
+          .letVar word
+            (.mload (.add (.localVar callBase) (.mul (.localVar reverse) (.literal 32)))),
+          .mstore
+            (.add (.add (.localVar callBase) (.literal 32))
+              (.mul (.localVar reverse) (.literal 32)))
+            (.localVar word)],
+        .mstore (.literal 64) (.localVar callBase)]
+      payloadPtr := .add (.localVar callBase) (.literal 32)
   else
     pre := pre ++ (AbiEncoding.reserve callBase callEnd
       (.add (.literal 32) (.mul words (.literal 32)))).toArray
@@ -18549,6 +18553,7 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
 private partial def lowerInterfaceVoidCallStatus (j decl : Json) (valueNode? : Option Json := none) :
     M (Array Stmt × String) := do
   let (pre, success, _) ← lowerInterfaceCallStatus j decl true false valueNode?
+    (temporaryRequest := true)
   return (pre, success)
 
 /-- `I(a).f(args...)` as a whole expression statement (see `lowerInterfaceVoidCallStatus`):

@@ -49,6 +49,7 @@ FUNCTIONS = [
     'runPayable(address,address,address,uint256)',
     'runNonpayable(address,address,address,uint256)',
     'runShortPayload(address,address)',
+    'runAfterVoidCall(address,address,address)',
 ]
 FIXTURE = Path('Contracts/SolidityImportSmoke/DiscardedBytesCallSequence.sol')
 RESPONDER = Path('Contracts/SolidityImportSmoke/DiscardedBytesResponder.sol')
@@ -160,6 +161,16 @@ def plan(count: int, seed: int, caller: str, accounts: list[str]) -> list[dict]:
     add('runNonpayable(address,address,address,uint256)',
         ['address', 'address', 'address', 'uint256'],
         [accounts[INDICES['empty']], SENDER, TO, 100])
+    # Same-frame composition: a preceding zero-argument void call must not advance
+    # the free-memory pointer before the discarded-bytes decoder's 2^64-d boundary.
+    void_target = accounts[INDICES['short_0']]
+    add('runAfterVoidCall(address,address,address)',
+        ['address', 'address', 'address'],
+        [void_target, accounts[INDICES['odd_5_dirty']], TO])
+    for d in range(256, 449, 32):
+        add('runAfterVoidCall(address,address,address)',
+            ['address', 'address', 'address'],
+            [void_target, accounts[INDICES[f'boundary_{d}']], TO])
     while len(calls) < count:
         target = rng.choice(targets)
         amount = rng.choice([0, 1, 7, rng.getrandbits(64)])
@@ -297,7 +308,7 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--solc', type=Path, default=None)
     parser.add_argument('--legacy', action='store_true')
-    parser.add_argument('--transactions', type=int, default=96)
+    parser.add_argument('--transactions', type=int, default=104)
     parser.add_argument('--seed', type=int, default=5217)
     args = parser.parse_args()
     if args.transactions < MINIMUM_TRANSACTIONS:

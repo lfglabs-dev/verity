@@ -429,7 +429,7 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
         checks.append((f'discarded-bytes-call{suffix}', ['-m',
             'solidity_differential.check_discarded_bytes_call', *flags,
-            '--transactions', str(capped('check_discarded_bytes_call', transactions, 96)),
+            '--transactions', str(capped('check_discarded_bytes_call', transactions, 104)),
             '--seed', str(seed), '--output', str(output / f'discarded-bytes-call{suffix}')]))
     checks.append(('discarded-bytes-call-rejections', ['-m',
         'solidity_differential.check_discarded_bytes_call_rejections',

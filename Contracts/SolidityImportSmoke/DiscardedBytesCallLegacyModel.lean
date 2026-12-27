@@ -22,6 +22,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "DiscardedBy
   function runPayable(address,address,address,uint256)
   function runNonpayable(address,address,address,uint256)
   function runShortPayload(address,address)
+  function runAfterVoidCall(address,address,address)
 
 def model : CompilationModel := imported.model
 def oracle : DenoteOracle := SolidityImport.Differential.oracle

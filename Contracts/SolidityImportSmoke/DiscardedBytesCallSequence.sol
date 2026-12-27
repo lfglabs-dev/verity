@@ -12,6 +12,7 @@ interface ILeafAction {
 }
 
 interface IDiscardedBytesTarget {
+    function touch() external;
     function notify(address to, address from, uint256 amount, bytes calldata payload)
         external payable returns (bytes memory);
     function notifyNonpayable(address to, address from, uint256 amount, bytes calldata payload)
@@ -41,6 +42,13 @@ contract DiscardedBytesCallFixture {
 
     function runShortPayload(address target, address to) external {
         count += 1;
+        IDiscardedBytesTarget(target).notify(
+            to, to, 0, abi.encodeCall(ILeafAction.ping, ()));
+    }
+
+    function runAfterVoidCall(address voidTarget, address target, address to) external {
+        count += 1;
+        IDiscardedBytesTarget(voidTarget).touch();
         IDiscardedBytesTarget(target).notify(
             to, to, 0, abi.encodeCall(ILeafAction.ping, ()));
     }
