@@ -763,13 +763,18 @@ def resolveSuperFn? (env : Env) (caller? : Option Nat) (id : Nat) : Option Nat :
   let idx ← env.linearizedBases.findIdx? (· == cid)
   resolveInContracts env (env.linearizedBases.extract (idx + 1) env.linearizedBases.size).toList id
 
+/-- Solidity 0.8 spells `super`'s type `"type(contract super C)"`; 0.7.6 spells it
+    `"contract super C"`. -/
+def isSuperContractType (ty : String) : Bool :=
+  ty.startsWith "type(contract super " || ty.startsWith "contract super "
+
 /-- Follow the same dispatch as lowering when inspecting a call for effects. The caller
     is the body currently being inspected, not necessarily the top inlining frame. -/
 def effectCallTarget? (env : Env) (seen : List Nat) (callee : Json) (id : Nat) : Option Nat :=
   if optStr callee "nodeType" == some "MemberAccess" then
     let base := (field? callee "expression").getD Json.null
     let ty := (field? base "typeDescriptions").bind (optStr · "typeString")
-    if ty.any (·.startsWith "type(contract super ") then
+    if ty.any isSuperContractType then
       if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "super" &&
           (field? base "referencedDeclaration").bind (·.getInt?.toOption) == some (-25) then
         resolveSuperFn? env (seen.head? <|> env.stack.head?) id
