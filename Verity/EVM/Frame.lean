@@ -1,6 +1,10 @@
+module
+
 import Verity.EVM.Uint256
 import Verity.EVM.MemoryModel
-import Verity.Core.Uint256
+public import Verity.Core.Uint256
+
+public section
 
 namespace Verity.EVM.Frame
 
@@ -56,7 +60,7 @@ structure ReturnData where
 namespace ReturnData
 
 /-- Bounds-checked word lookup for a finite returndata payload. -/
-def lookup (data : ReturnData) (idx : Fin data.size) : Uint256 :=
+@[expose] def lookup (data : ReturnData) (idx : Fin data.size) : Uint256 :=
   data.wordAt idx
 
 theorem lookup_eq_wordAt (data : ReturnData) (idx : Fin data.size) :
@@ -108,7 +112,7 @@ buffer to the caller's `returnDataBuf`.
 
 Frame-level groundwork only: this is a pure observable API, not a full
 external-call correctness theorem. -/
-def applyCallToCaller
+@[expose] def applyCallToCaller
     (caller : CallerFrame) (outOff outSize : Nat) (callee : CalleeResult)
     : CallerFrame :=
   { caller with
@@ -133,18 +137,18 @@ structure CallTransition where
 /-- Apply an abstract external-call result to the caller frame while keeping
     the callee success bit as a separate observable. This is frame-level
     groundwork only, not an EvmYul/ABI external-call support theorem. -/
-def applyCallResultToCaller
+@[expose] def applyCallResultToCaller
     (caller : CallerFrame) (outOff outSize : Nat) (callee : CalleeResult)
     : CallTransition :=
   { success := callee.success
     frame := applyCallToCaller caller outOff outSize callee }
 
 /-- Size of the current finite returndata payload in abstract words. -/
-def returndataSize (caller : CallerFrame) : Nat :=
+@[expose] def returndataSize (caller : CallerFrame) : Nat :=
   caller.returnDataBuf.size
 
 /-- Bounds-checked word lookup in the current finite returndata payload. -/
-def returndataWord (caller : CallerFrame) (idx : Fin (returndataSize caller)) : Uint256 :=
+@[expose] def returndataWord (caller : CallerFrame) (idx : Fin (returndataSize caller)) : Uint256 :=
   caller.returnDataBuf.lookup idx
 
 /-- Bounded `RETURNDATACOPY` at the caller-frame level.
@@ -152,7 +156,7 @@ def returndataWord (caller : CallerFrame) (idx : Fin (returndataSize caller)) : 
 The proof argument records the EVM bounds check (`src + len` is within
 the current finite returndata payload). The transition only mutates the
 destination memory range `[dst, dst + len)`. -/
-def boundedReturndataCopy
+@[expose] def boundedReturndataCopy
     (caller : CallerFrame) (dst src len : Nat)
     (_hBound : src + len ≤ returndataSize caller) : CallerFrame :=
   { caller with
@@ -176,7 +180,7 @@ structure RevertReturndataResult where
 
 /-- Revert with the current returndata payload without mutating the caller
     frame. This is a caller-frame observable helper only. -/
-def revertReturndata (caller : CallerFrame) : RevertReturndataResult :=
+@[expose] def revertReturndata (caller : CallerFrame) : RevertReturndataResult :=
   { payload := caller.returnDataBuf
     frame := caller }
 
@@ -403,3 +407,5 @@ theorem external_calls_preserve_caller_memory_in_disjoint_region
     simp [List.foldl]; rw [hIH, hStep]
 
 end Verity.EVM.Frame
+
+end

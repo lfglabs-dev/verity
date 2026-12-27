@@ -535,7 +535,8 @@ def extract_import_header(path: Path, until_line: int | None) -> str:
         if (
             not stripped
             or stripped.startswith("--")
-            or stripped.startswith("import ")
+            or stripped == "module"
+            or stripped.startswith(("import ", "public import ", "meta import ", "public meta import "))
             or stripped.startswith("open ")
             or stripped.startswith("set_option ")
             or stripped.startswith("universe ")

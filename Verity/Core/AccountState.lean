@@ -1,9 +1,13 @@
-import Verity.Core.Address
-import Verity.Core.Uint256
-import Std.Data.TreeMap.Lemmas
+module
+
+public import Verity.Core.Address
+public import Verity.Core.Uint256
+public import Std.Data.TreeMap.Lemmas
 
 /-! Exact account metadata for deployment observations. Storage is finite and
 zero entries may be absent; nonce is bounded by EIP-2681's 64-bit limit. -/
+public section
+
 namespace Verity.Core
 
 structure AccountState where
@@ -102,3 +106,5 @@ theorem write_other (world : AccountWorld) (address query : Address) (account : 
 
 end AccountWorld
 end Verity.Core
+
+end

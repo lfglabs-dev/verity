@@ -1,3 +1,5 @@
+module
+
 /-
   Compiler.CompilationModel: Declarative Compilation Model DSL
 
@@ -23,12 +25,14 @@
 
 import Verity.Core.Model.Constants
 import Verity.Core.Model.CodeData
-import Verity.Core.Model.ECM
+public import Verity.Core.Model.ECM
 import Verity.Core.Model.ProofStatus
 import Verity.Core.Model.Yul.Ast
 import Verity.Core.Model.Identifier
-import Verity.Core.Intrinsics
+public import Verity.Core.Intrinsics
 import Verity.Core.Panic
+
+public section
 
 namespace Compiler.CompilationModel
 
@@ -1923,7 +1927,7 @@ Automatically compile a CompilationModel to IRContract.
 
 -- Helper: Look up a field by name, resolving its canonical slot, and apply
 -- a caller-supplied projection to the matched field and resolved slot.
-private def findFieldByName (fields : List Field) (name : String)
+@[expose] def findFieldByName (fields : List Field) (name : String)
     (extract : Field → Nat → α) : Option α :=
   let rec go (remaining : List Field) (idx : Nat) : Option α :=
     match remaining with
@@ -1936,7 +1940,7 @@ private def findFieldByName (fields : List Field) (name : String)
 def findFieldSlot (fields : List Field) (name : String) : Option Nat :=
   findFieldByName fields name fun _ slot => slot
 
-def findFieldWithResolvedSlot (fields : List Field) (name : String) : Option (Field × Nat) :=
+@[expose] def findFieldWithResolvedSlot (fields : List Field) (name : String) : Option (Field × Nat) :=
   findFieldByName fields name fun f slot => (f, slot)
 
 theorem field_mem_of_findFieldWithResolvedSlot_eq_some
@@ -2005,7 +2009,7 @@ private theorem find_eq_of_findFieldByName_go
     · simp [hname] at hgo ⊢
       exact ih hgo
 
-def findFieldWriteSlots (fields : List Field) (name : String) : Option (List Nat) :=
+@[expose] def findFieldWriteSlots (fields : List Field) (name : String) : Option (List Nat) :=
   findFieldByName fields name fun f slot => slot :: f.aliasSlots
 
 /-- `findFieldWithResolvedSlot` iterates from `idx` onward; this exposes the recursive step. -/
@@ -2202,3 +2206,5 @@ def mappingFixedArrayIndexInBounds (fields : List Field) (name : String)
 
 
 end Compiler.CompilationModel
+
+end

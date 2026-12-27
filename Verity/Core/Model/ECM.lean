@@ -1,3 +1,5 @@
+module
+
 /-
   Compiler.ECM: External Call Module Framework
 
@@ -12,9 +14,11 @@
 -/
 
 import Verity.Core.Model.Constants
-import Verity.Core.Model.ProofStatus
-import Verity.Core.Model.Yul.Ast
-import Verity.Core.RevertPayload
+public import Verity.Core.Model.ProofStatus
+public import Verity.Core.Model.Yul.Ast
+public import Verity.Core.RevertPayload
+
+public section
 
 namespace Compiler.ECM
 
@@ -60,7 +64,7 @@ def returndata : Outcome → List Nat
   | .success _ data => data
   | .revert data => data
 
-def committedWorld? : Outcome → Option ExternalWorld
+@[expose] def committedWorld? : Outcome → Option ExternalWorld
   | .success world _ => some world
   | .revert _ => none
 
@@ -1406,15 +1410,15 @@ namespace ExternalCallModule
 
 /-- Promote an `ExternalCallModule` to `.proved` proof-accounting status when
 backed by a verified compiler runtime shim (`VerifiedCompilerShim`). -/
-def withProvedStatus (mod : ExternalCallModule) : ExternalCallModule :=
+@[expose] def withProvedStatus (mod : ExternalCallModule) : ExternalCallModule :=
   { mod with proofStatus := .proved }
 
 /-- Alias for `withProvedStatus` marking an `ExternalCallModule` as `.proved`. -/
-def provedModule (mod : ExternalCallModule) : ExternalCallModule :=
+@[expose] def provedModule (mod : ExternalCallModule) : ExternalCallModule :=
   mod.withProvedStatus
 
 /-- Boolean predicate checking whether an `ExternalCallModule` has `.proved` status. -/
-def isProved (mod : ExternalCallModule) : Bool :=
+@[expose] def isProved (mod : ExternalCallModule) : Bool :=
   mod.proofStatus == .proved
 
 /-- `withProvedStatus` sets `proofStatus` to `.proved`. -/
@@ -1503,7 +1507,7 @@ def compileEip712Ecrecover (resultVar : String) (args : List YulExpr) :
 
 /-- Typed ECM module for EIP-712 scratch-space digest computation + `ecrecover`
 precompile (`address(1)`) preserving `memory[0x40]` (`#2002`). -/
-def eip712EcrecoverModule (resultVar : String) : ExternalCallModule :=
+@[expose] def eip712EcrecoverModule (resultVar : String) : ExternalCallModule :=
   provedModule {
     name := "eip712Ecrecover"
     numArgs := 5
@@ -1541,7 +1545,7 @@ def compileSstore2CodeData (resultVar : String) (args : List YulExpr) :
 
 /-- Typed ECM module for `CREATE2` + `SSTORE2` runtime data-contract
 `extcodesize`/`extcodecopy` `CodeData` read/write preserving `0x40` (`#2023`). -/
-def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
+@[expose] def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
   provedModule {
     name := "sstore2CodeData"
     numArgs := 4
@@ -1557,7 +1561,7 @@ def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
 
 /-- Typed ECM module for ABI-encoded dynamic/struct event emission (`LOG1`..`LOG4`)
 backed by `dynamicAndStructEventVerifiedShim` (`#2000`). -/
-def dynamicStructEventModule (eventName : String) (topicCount : Nat) : ExternalCallModule :=
+@[expose] def dynamicStructEventModule (eventName : String) (topicCount : Nat) : ExternalCallModule :=
   provedModule {
     name := "dynamicStructEvent"
     numArgs := topicCount + 2
@@ -1585,7 +1589,7 @@ def compileSolcOutlinedHelper (helperName resultVar : String) (numArgs : Nat)
 
 /-- Typed ECM module for outlined `solc`-shaped Yul helper functions used by
 Yul-identity targets (`#2058`, `#2059`, `#2071`, `#1982`). -/
-def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
+@[expose] def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
     ExternalCallModule :=
   provedModule {
     name := "solcOutlinedHelper"
@@ -1618,3 +1622,5 @@ def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
     (solcOutlinedHelperModule helperName resultVar numArgs).proofStatus = .proved := rfl
 
 end Compiler.ECM
+
+end

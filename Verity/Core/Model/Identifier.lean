@@ -1,3 +1,7 @@
+module
+
+public section
+
 namespace Compiler
 
 /-- ASCII letter check used for Solidity-style identifiers. -/
@@ -28,3 +32,5 @@ def ensureValidIdentifier (kind name : String) : Except String Unit := do
     throw s!"{kind} name must be a valid identifier: {name}"
 
 end Compiler
+
+end

@@ -1,4 +1,8 @@
+module
+
 import Verity.EVM.Frame
+
+public section
 
 namespace Verity.EVM.FrameTest
 
@@ -14,3 +18,5 @@ example (caller : CallerFrame) (idx : Nat) (hIdx : idx < returndataSize caller) 
     returndataWord caller ⟨idx, hIdx⟩ = caller.returnDataBuf.wordAt ⟨idx, hIdx⟩ := rfl
 
 end Verity.EVM.FrameTest
+
+end

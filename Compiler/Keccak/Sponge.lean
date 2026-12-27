@@ -1,6 +1,8 @@
+module
+
 import Init.Data.BitVec
 import Compiler.Keccak.Circuit
-import Compiler.Keccak.CircuitData
+public import Compiler.Keccak.CircuitData
 
 /-!
 # SHA-3 Sponge Construction (Unrolled Engine)
@@ -10,6 +12,8 @@ unrolled static circuit (`CircuitData.lean`) to perform the Keccak-f[1600] permu
 This architectural choice bypasses Lean's elaborator memory limits, allowing for fully
 computable Keccak hashes (and EVM selectors) at compile-time without axioms.
 -/
+
+public section
 
 namespace KeccakEngine
 
@@ -210,3 +214,5 @@ def keccak256_str_nat (s : String) : Nat :=
   byteArrayToNatBE (keccak256_str s)
 
 end KeccakEngine
+
+end

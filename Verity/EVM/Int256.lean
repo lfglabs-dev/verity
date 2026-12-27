@@ -1,3 +1,5 @@
+module
+
 /-
   EVM-Compatible Int256 Operations
 
@@ -5,7 +7,9 @@
   to keep existing imports stable.
 -/
 
-import Verity.Core.Int256
+public import Verity.Core.Int256
+
+public section
 
 namespace Verity.EVM
 
@@ -65,3 +69,5 @@ theorem toInt_in_range (value : Verity.Core.Int256) :
 end Int256
 
 end Verity.EVM
+
+end

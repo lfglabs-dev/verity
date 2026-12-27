@@ -1,5 +1,9 @@
-import Compiler.Yul.Ast
-import Compiler.Hex
+module
+
+public import Compiler.Yul.Ast
+import all Compiler.Hex
+
+public section
 
 namespace Compiler.Yul
 
@@ -129,3 +133,5 @@ example : ppCases 0 [(1, [])] = ["case 0x00000001 {", "}"] := by
   decide +kernel
 
 end Compiler.Yul
+
+end

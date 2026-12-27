@@ -1,4 +1,8 @@
+module
+
 import Std
+
+public section
 
 namespace Compiler.Hex
 
@@ -58,3 +62,5 @@ def natToHexUnpadded (n : Nat) : String :=
   else String.ofList (natToHexCore n [])
 
 end Compiler.Hex
+
+end

@@ -1,4 +1,8 @@
-import Verity.Core.Uint256
+module
+
+public import Verity.Core.Uint256
+
+public section
 
 namespace Verity.Core
 
@@ -16,9 +20,9 @@ def minValue : Int := -Int.ofNat signBit
 
 def maxValue : Int := Int.ofNat signBit - 1
 
-def ofUint256 (value : Uint256) : Int256 := ⟨value⟩
+@[expose] def ofUint256 (value : Uint256) : Int256 := ⟨value⟩
 
-def toUint256 (value : Int256) : Uint256 := value.word
+@[expose] def toUint256 (value : Int256) : Uint256 := value.word
 
 def toInt (value : Int256) : Int :=
   let raw : Nat := value.word
@@ -117,13 +121,13 @@ theorem toInt_in_range (value : Int256) : minValue ≤ (value : Int) ∧ (value 
   rw [hw]
   simp [Uint256.val_one, hlt]
 
-def add (a b : Int256) : Int256 := ofUint256 (a.word + b.word)
+@[expose] def add (a b : Int256) : Int256 := ofUint256 (a.word + b.word)
 
-def sub (a b : Int256) : Int256 := ofUint256 (a.word - b.word)
+@[expose] def sub (a b : Int256) : Int256 := ofUint256 (a.word - b.word)
 
-def mul (a b : Int256) : Int256 := ofUint256 (a.word * b.word)
+@[expose] def mul (a b : Int256) : Int256 := ofUint256 (a.word * b.word)
 
-def neg (value : Int256) : Int256 := ofUint256 <| Uint256.ofNat (modulus - value.word.val)
+@[expose] def neg (value : Int256) : Int256 := ofUint256 <| Uint256.ofNat (modulus - value.word.val)
 
 /-- Absolute value as `Nat`. Exposed for downstream bridge proofs. -/
 def signedAbsNat (value : Int) : Nat := Int.natAbs value
@@ -161,7 +165,7 @@ def sar (shift value : Int256) : Int256 :=
   else
     ofInt (Int.fdiv v (Int.ofNat (2 ^ s)))
 
-def isNeg (value : Int256) : Bool :=
+@[expose] def isNeg (value : Int256) : Bool :=
   signBit ≤ value.word.val
 
 def isZero (value : Int256) : Bool :=
@@ -472,7 +476,7 @@ namespace Uint256
 
 /-- Bit-reinterpretation as `Int256`. The high bit is the sign; there is no
     range check. This matches Solidity's `int256(uint256(x))` cast. -/
-def toInt256 (value : Uint256) : Int256 := Int256.ofUint256 value
+@[expose] def toInt256 (value : Uint256) : Int256 := Int256.ofUint256 value
 
 @[simp] theorem toInt256_ofUint256 (value : Uint256) :
     toInt256 value = Int256.ofUint256 value := rfl
@@ -495,3 +499,5 @@ theorem toUint256_bit_reinterpret (value : Int256) :
 end Int256
 
 end Verity.Core
+
+end

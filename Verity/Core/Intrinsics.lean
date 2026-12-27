@@ -1,4 +1,6 @@
-import Verity.Core.Model.Yul.Ast
+module
+
+public import Verity.Core.Model.Yul.Ast
 
 /-!
 Verity.Core.Intrinsics
@@ -8,6 +10,8 @@ Enables consumer-owned opcode-level intrinsics without forking Verity per opcode
 
 See docs/INTRINSICS.md and plan.md for usage and trust model.
 -/
+
+public section
 
 namespace Verity.Core.Intrinsics
 
@@ -26,14 +30,14 @@ inductive HardFork where
   | osaka
   deriving Repr, BEq, DecidableEq, Inhabited
 
-def HardFork.rank : HardFork → Nat
+@[expose] def HardFork.rank : HardFork → Nat
   | .cancun => 0
   | .prague => 1
   | .osaka => 2
 
 /-- `allows target required` is the fail-closed fork guard used by intrinsic
     callers: the target fork must be at least the intrinsic's minimum fork. -/
-def HardFork.allows (target required : HardFork) : Bool :=
+@[expose] def HardFork.allows (target required : HardFork) : Bool :=
   decide (required.rank ≤ target.rank)
 
 def HardFork.toString : HardFork → String
@@ -111,12 +115,12 @@ def YulLowering.outputArity : YulLowering → Option Nat
   | .builtin _ => none
   | .template _ _ _ _ => some 1
 
-def YulLowering.callName : YulLowering → String
+@[expose] def YulLowering.callName : YulLowering → String
   | .verbatim inArity outArity _ => s!"verbatim_{inArity}i_{outArity}o"
   | .builtin name => name
   | .template .. => "__verity_intrinsic_template"
 
-def YulLowering.hexLiteral? : YulLowering → Option String
+@[expose] def YulLowering.hexLiteral? : YulLowering → Option String
   | .verbatim _ _ opcodeHex => some s!"hex\"{opcodeHex}\""
   | .builtin _ => none
   | .template .. => none
@@ -198,3 +202,5 @@ structure IntrinsicDecl where
   deriving Repr, BEq
 
 end Verity.Core.Intrinsics
+
+end

@@ -1,6 +1,8 @@
-import Compiler.Keccak.Sponge
-import Verity.Core.Address
-import Verity.Core.Uint256
+module
+
+public import Compiler.Keccak.Sponge
+public import Verity.Core.Address
+public import Verity.Core.Uint256
 
 /-!
 # Code-as-data byte layouts
@@ -12,6 +14,8 @@ preimage shape used to address contracts deployed from such initcode.
 The payload remains an uninterpreted `ByteArray`; typed ABI decoding is left to
 the dynamic ABI codec work.
 -/
+
+public section
 
 namespace Verity.Core.Model
 
@@ -33,22 +37,22 @@ structure Layout where
   payload : ByteArray
 
 /-- The SSTORE2 runtime prefix: `STOP`, followed by opaque payload bytes. -/
-def sstore2Prefix : ByteArray := ⟨#[0x00]⟩
+@[expose] def sstore2Prefix : ByteArray := ⟨#[0x00]⟩
 
 /-- Build an SSTORE2-style layout from opaque payload bytes. -/
-def sstore2 (payload : ByteArray) : Layout :=
+@[expose] def sstore2 (payload : ByteArray) : Layout :=
   { codePrefix := sstore2Prefix, payload }
 
 /-- Runtime code materialized by a code-data layout. -/
-def Layout.runtimeCode (layout : Layout) : ByteArray :=
+@[expose] def Layout.runtimeCode (layout : Layout) : ByteArray :=
   layout.codePrefix +++ layout.payload
 
 /-- Byte offset at which the payload begins in the runtime code. -/
-def Layout.payloadOffset (layout : Layout) : Nat :=
+@[expose] def Layout.payloadOffset (layout : Layout) : Nat :=
   layout.codePrefix.size
 
 /-- Payload length in bytes. -/
-def Layout.payloadLength (layout : Layout) : Nat :=
+@[expose] def Layout.payloadLength (layout : Layout) : Nat :=
   layout.payload.size
 
 @[simp] theorem runtimeCode_eq_prefix_append_payload (layout : Layout) :
@@ -85,18 +89,18 @@ structure InitCode where
   runtimeCode : ByteArray
 
 /-- Observable runtime code produced by an initcode certificate. -/
-def InitCode.deployRuntime (init : InitCode) : ByteArray :=
+@[expose] def InitCode.deployRuntime (init : InitCode) : ByteArray :=
   init.runtimeCode
 
 /--
 Generic verified initcode builder. The concrete creation-code bytes are kept
 explicit, while the deployed runtime is pinned to the requested runtime bytes.
 -/
-def buildInitCode (code runtimeCode : ByteArray) : InitCode :=
+@[expose] def buildInitCode (code runtimeCode : ByteArray) : InitCode :=
   { code, runtimeCode }
 
 /-- Build initcode whose deployed runtime is a code-data layout. -/
-def buildLayoutInitCode (code : ByteArray) (layout : Layout) : InitCode :=
+@[expose] def buildLayoutInitCode (code : ByteArray) (layout : Layout) : InitCode :=
   buildInitCode code layout.runtimeCode
 
 @[simp] theorem buildInitCode_deployRuntime (code runtimeCode : ByteArray) :
@@ -138,7 +142,7 @@ def wordBytes (word : Uint256) : ByteArray :=
   natBytesBE 32 word.val
 
 /-- The fixed CREATE2 preimage marker byte, `0xff`. -/
-def marker : ByteArray := ⟨#[0xff]⟩
+@[expose] def marker : ByteArray := ⟨#[0xff]⟩
 
 /-- Typed CREATE2 preimage fields. -/
 structure Preimage where
@@ -147,7 +151,7 @@ structure Preimage where
   initcodeHash : Uint256
 
 /-- Byte encoding of the EIP-1014 CREATE2 preimage. -/
-def Preimage.bytes (preimage : Preimage) : ByteArray :=
+@[expose] def Preimage.bytes (preimage : Preimage) : ByteArray :=
   CodeData.byteAppend
     (CodeData.byteAppend
       (CodeData.byteAppend marker (addressBytes preimage.deployer))
@@ -155,7 +159,7 @@ def Preimage.bytes (preimage : Preimage) : ByteArray :=
     (wordBytes preimage.initcodeHash)
 
 /-- Keccak-256 digest of a typed CREATE2 preimage. -/
-def Preimage.hash (preimage : Preimage) : ByteArray :=
+@[expose] def Preimage.hash (preimage : Preimage) : ByteArray :=
   KeccakEngine.keccak256 preimage.bytes
 
 /-- CREATE2 address derived from the low 160 bits of the preimage hash. -/
@@ -163,7 +167,7 @@ def Preimage.address (preimage : Preimage) : Address :=
   Address.ofNat (KeccakEngine.byteArrayToNatBE preimage.hash)
 
 /-- Model-level CREATE2 address derivation from typed fields. -/
-def create2Address (salt initcodeHash : Uint256) (deployer : Address) : Address :=
+@[expose] def create2Address (salt initcodeHash : Uint256) (deployer : Address) : Address :=
   ({ deployer, salt, initcodeHash } : Preimage).address
 
 /-- Exact CREATE2 address derivation for an initcode slice already represented
@@ -212,3 +216,5 @@ def create2AddressFromMemory (memory : Nat → Uint256)
 end Create2
 
 end Verity.Core.Model
+
+end
