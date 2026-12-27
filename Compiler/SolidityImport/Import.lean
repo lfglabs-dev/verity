@@ -1969,6 +1969,86 @@ private def parseYulScratchBaseAddr (yulNames : RBMap String Expr compare) (sb :
         .invalid node s!"Yul scratch address from {sb.yulName} must be {sb.yulName} or add({sb.yulName}, const)"
     go 0 0 0
 
+/-- Lower `mload(add(buf, ...))` on a modelled `bytes`/`string memory` buffer observing bytes
+`[0, readEnd)`, deferring the exact-`Nat` payload proof to `unprovedByteLoadSites`. -/
+private def yulDynamicByteBufferLoad? (mloadNode addrNode : Json) (readEnd : Nat)
+    (lowerYulFn : Json → M Val) : M (Option Val) := do
+  unless optStr addrNode "nodeType" == some "YulFunctionCall" &&
+      (field? addrNode "functionName").bind (optStr · "name") == some "add" do return none
+  let mut base? : Option EncodedBytes := none
+  let mut litSum : Nat := 0
+  let mut others : Array Json := #[]
+  for t in flattenYulAddTerms 64 addrNode do
+    if let some n := yulScratchConstNat? RBMap.empty "" t then
+      unless n < 2 ^ 64 && litSum + n < 2 ^ 64 do return none
+      litSum := litSum + n
+    else if optStr t "nodeType" == some "YulIdentifier" then
+      let name ← mStr (← mField t "name")
+      let env ← get
+      let id? :=
+        if env.yulCursorOnlyNames.contains name || env.yulDeclaredNames.contains name then none
+        else match env.yulNames.find? name with
+          | none => env.yulMemoryStructs.find? name
+          | some (.localVar hdr) => (env.newBytesHeaders.find? (·.1 == hdr)).map (·.2)
+          | some _ => none
+      let buf? := id?.bind fun id =>
+        if env.shortStringBuffers.contains id then none
+        else (env.byteBuffers.find? id <|> env.stringBuffers.find? id).filter
+          fun b => !b.shortStringAlloc && b.pre.isEmpty
+      match buf? with
+      | some hit => if base?.isSome then return none else base? := some hit
+      | none => others := others.push t
+    else others := others.push t
+  let some buf := base? | return none
+  if others.isEmpty && litSum < 32 then return none
+  let savedEnv ← get
+  unless others.all (yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256) do
+    return none
+  let otherVals ← others.mapM lowerYulFn
+  checkYulOperandOrder addrNode otherVals
+  let mut pre : Array Stmt := #[]
+  let mut offVars : List String := []
+  for ov in otherVals do
+    let v ← fresh
+    pre := pre ++ ov.pre |>.push (.letVar v ov.expr)
+    offVars := offVars ++ [v]
+  let ptrVar ← fresh
+  let sizeVar ← fresh
+  let resVar ← fresh
+  let addrExpr :=
+    if litSum ≥ 32 then Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr (litSum - 32) offVars)
+    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))
+  let envNow ← get
+  let site : ByteLoadSite :=
+    { ptrVar, offVars, litOff := litSum, readEnd, sizeVar,
+      node := mloadNode, file := envNow.currentFile, stack := envNow.stack }
+  modify fun e =>
+    { e with encodingMemory := true,
+             yulByteWordLoadSites :=
+               e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack),
+             yulByteLoadSites := e.yulByteLoadSites.push site }
+  let tail : Array Stmt :=
+    #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size, .letVar resVar (.mload addrExpr)]
+  return some { pre := pre ++ tail, expr := .localVar resVar }
+
+/-- Narrow `readEnd` for literal-indexed `byte(k, mload(a))` / `shr(s, mload(a))`. -/
+private def yulNarrowedByteBufferLoad? (fname : String) (kNode innerNode : Json)
+    (lowerYulFn : Json → M Val) : M (Option Val) := do
+  let some k := yulScratchConstNat? RBMap.empty "" kNode | return none
+  let readEnd ← if fname == "byte" && k < 32 then pure (k + 1)
+    else if fname == "shr" && k < 256 then pure ((256 - k + 7) / 8) else return none
+  unless optStr innerNode "nodeType" == some "YulFunctionCall" &&
+      (field? innerNode "functionName").bind (optStr · "name") == some "mload" do return none
+  let some (.arr #[addrNode]) := field? innerNode "arguments" | return none
+  let wrap (e : Expr) : Expr :=
+    if fname == "byte" then .byte (.literal k) e else .shr (.literal k) e
+  if let some v ← yulMemoryArrayElementLoad? addrNode lowerYulFn then
+    return some { v with expr := wrap v.expr }
+  if let some v ← yulByteBufferLoad? innerNode addrNode lowerYulFn then
+    return some { v with expr := wrap v.expr }
+  return (← yulDynamicByteBufferLoad? innerNode addrNode readEnd lowerYulFn).map
+    fun v => { v with expr := wrap v.expr }
+
 /-- Hook that inlines a call to a user-defined Yul function: the call node, the number of results
 the call site consumes (`0` in statement position, `1` as an expression), and the inlined statements
 with the expression holding the result. `none` means the name is not a user-defined Yul function, so
@@ -2035,6 +2115,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           if let some v ← yulMemoryArrayElementLoad? args[0]! (lowerYul · lowerUser?) then
             return v
           if let some v ← yulByteBufferLoad? j args[0]! (lowerYul · lowerUser?) then
+            return v
+          if let some v ← yulDynamicByteBufferLoad? j args[0]! 32 (lowerYul · lowerUser?) then
             return v
           -- A scratch word this block wrote, the zero slot, `0x40` free-memory pointer, or a
           -- verified arena pointer (`checkYulArenaSites`). Anything else below 0x80 holds what
@@ -2263,6 +2345,9 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
               let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
               return { pre := #[], expr := .keccak256 addrExpr (.literal size) }
           | .notBase => pure ()
+      if (fname == "byte" || fname == "shr") && args.size == 2 then
+        if let some v ← yulNarrowedByteBufferLoad? fname args[0]! args[1]! (lowerYul · lowerUser?) then
+          return v
       let mut pre : Array Stmt := #[]
       let mut xs : Array Expr := #[]
       let mut vals : Array Val := #[]
@@ -31343,6 +31428,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           { e with stringBuffers := e.stringBuffers.insert id retained,
                    nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
                    encodingMemory := true,
+                   newBytesHeaders := e.newBytesHeaders.push (headerPtr, id),
                    yulNames := if isReassigned then e.yulNames.erase name else e.yulNames.insert name (.localVar headerPtr),
                    yulMemoryStructs := if isReassigned then e.yulMemoryStructs.insert name id else e.yulMemoryStructs }
       else
@@ -31351,6 +31437,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                    nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
                    newBytesLocals := if e.newBytesLocals.contains id then e.newBytesLocals else e.newBytesLocals.push id,
                    encodingMemory := true,
+                   newBytesHeaders := e.newBytesHeaders.push (headerPtr, id),
                    yulNames := if isReassigned then e.yulNames.erase name else e.yulNames.insert name (.localVar headerPtr),
                    yulMemoryStructs := if isReassigned then e.yulMemoryStructs.insert name id else e.yulMemoryStructs }
       return allocStmts
@@ -35567,7 +35654,7 @@ def importSlice
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
                         yulCursorOnlyNames := #[], shortStringBuffers := #[],
-                        shortStringPtrVars := #[], mcopySites := #[],
+                        shortStringPtrVars := #[], mcopySites := #[], yulByteLoadSites := #[], newBytesHeaders := #[],
                         initcodeTemplates := #[], initcodeTemplatePtrs := RBMap.empty,
                         create2Sites := #[], clobberPtrVars := #[], hasStructBytesElemWrite := false,
                         rootTransientFields := #[], rootAssembly := none, paramTransientSlotDecls := #[], rootShortcuts := #[],
@@ -35788,6 +35875,13 @@ def importSlice
               "Yul mcopy between byte buffers requires the copied range to be bounded by " ++
                 "both buffers' lengths"
         (recoverAt bad.node () (failAt bad.node msg)).run'
+          { env with currentFile := bad.file, stack := bad.stack }
+      for (bad, kind) in
+          unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
+        let detail := match kind with
+          | .shortStringBuffer => "ShortStrings byte buffer"
+          | .unprovedBounds => "byte-buffer read range is not proved within the payload"
+        (recoverAt bad.node () (failAt bad.node s!"unsupported Yul builtin mload: {detail}")).run'
           { env with currentFile := bad.file, stack := bad.stack }
       let storedPtrExprs := env.bytesStructStoredSites.map (·.1)
       for badC2 in clobberedCreate2Sites body.toList env.create2Sites env.mcopySites
