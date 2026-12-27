@@ -508,7 +508,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -853,7 +853,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -999,7 +999,7 @@ jobs:
       # back to cas.lean.ci artifact-pull across runner hosts.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1294,7 +1294,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1961,7 +1961,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -2009,16 +2009,22 @@ jobs:
           tar -P --keep-directory-symlink -I zstd -xf lean-workspace-compiler-build.tar.zst
           rm -f lean-workspace-compiler-build.tar.zst
 
-      # Build the four shard-0 Lean regression modules via `lake build <Module>`
-      # (elaborating `.olean`s only — no native C link of `compiler-main-test`).
-      # These modules transitively import `EvmYul -> Mathlib -> ProofWidgets` and
-      # use `unsafe`, hitting a catch-22 under `turbo-lean build`:
-      # without dep cones `proofwidgets/lakefile.lean:20` fails the static Lake
-      # config gate (run 51084014034), and with dep cones `EvmYul` fails closed
-      # on native-code/differing `.olean` (runs 51179243222, 51203706475).
+      # Elaborate the shard-0 Lean regression modules directly with `lean --root=.`
+      # against the already-restored workspace `.olean`s on `LEAN_PATH`. Running
+      # `lake build <Module>` here previously rebuilt 7,606 external/workspace
+      # modules (~19m) because CAS-hydrated `.olean`s lack stock Lake trace files.
       - name: Build compiler CLI regression executable
         if: matrix.shard == 0
-        run: stdbuf -oL -eL lake build Compiler.MainTestRunner
+        run: |
+          lean_path="$PWD/.lake/build/lib/lean"
+          for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          mkdir -p .lake/build/lib/lean/Compiler
+          if [ ! -f .lake/build/lib/lean/Compiler/MainTest.olean ]; then
+            LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean
+          fi
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean
 
       - name: Run compiler CLI regression module
         if: matrix.shard == 0
@@ -2038,15 +2044,30 @@ jobs:
 
       - name: Build CompilationModel feature regression module
         if: matrix.shard == 0
-        run: stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest
+        run: |
+          lean_path="$PWD/.lake/build/lib/lean"
+          for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/CompilationModelFeatureTest.olean Compiler/CompilationModelFeatureTest.lean
 
       - name: Build four-features regression module
         if: matrix.shard == 0
-        run: stdbuf -oL -eL lake build Compiler.FourFeaturesTest
+        run: |
+          lean_path="$PWD/.lake/build/lib/lean"
+          for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/FourFeaturesTest.olean Compiler/FourFeaturesTest.lean
 
       - name: Build panic-code regression module
         if: matrix.shard == 0
-        run: stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest
+        run: |
+          lean_path="$PWD/.lake/build/lib/lean"
+          for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
+            [ -d "$d" ] && lean_path="${lean_path}:$d"
+          done
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/PanicCodeRegressionTest.olean Compiler/PanicCodeRegressionTest.lean
 
       - name: Check preinstalled Foundry for Solidity slice comparisons
         id: preinstalled-foundry-slices

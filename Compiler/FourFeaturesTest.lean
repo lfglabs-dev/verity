@@ -39,31 +39,35 @@ private def contains (haystack needle : String) : Bool :=
           else go cs
     go h
 
-private def expectTrue (label : String) (ok : Bool) : IO Unit := do
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
+
+private def expectTrue (label : String) (ok : Bool) : Except String Unit := do
   if !ok then
-    throw (IO.userError s!"✗ {label}")
-  IO.println s!"✓ {label}"
+    throw s!"✗ {label}"
 
 private def selectorsFor (spec : CompilationModel) : List Nat :=
   List.range (spec.functions.filter (fun fn =>
     !fn.isInternal && fn.name != "fallback" && fn.name != "receive")).length
 
-private def expectCompileToYul (label : String) (spec : CompilationModel) : IO String := do
+private def expectCompileToYul (label : String) (spec : CompilationModel) :
+    Except String String := do
   match compile spec (selectorsFor spec) with
   | .ok ir =>
-      IO.println s!"✓ {label}"
       pure (Compiler.Yul.render (Compiler.emitYul ir))
   | .error err =>
-      throw (IO.userError s!"✗ {label}: compile failed: {err}")
+      throw s!"✗ {label}: compile failed: {err}"
 
 private def expectCompileErrorContains (label : String)
-    (spec : CompilationModel) (needle : String) : IO Unit := do
+    (spec : CompilationModel) (needle : String) : Except String Unit := do
   match compile spec (selectorsFor spec) with
-  | .ok _ => throw (IO.userError s!"✗ {label}: expected compile error containing '{needle}'")
+  | .ok _ => throw s!"✗ {label}: expected compile error containing '{needle}'"
   | .error err =>
       if !contains err needle then
-        throw (IO.userError s!"✗ {label}: expected error containing '{needle}', got '{err}'")
-      IO.println s!"✓ {label}"
+        throw s!"✗ {label}: expected error containing '{needle}', got '{err}'"
 
 /-! ## FixedArray-under-mapping -/
 
@@ -126,7 +130,7 @@ private def mappingFixedArrayWriteOutOfBoundsSpec : CompilationModel :=
 
 -- The deep walkers `Stmt.checkRecList`/`Expr.checkRec` are well-founded
 -- recursions and do not reduce definitionally, so these regressions pin the
--- bounds gate at the node level; the `#eval!` block below exercises the same
+-- bounds gate at the node level; the `#guard` below exercises the same
 -- rejection end-to-end through `compile`.
 
 /-- The in-range index used by `mappingFixedArraySpec` passes the bounds gate. -/
@@ -265,7 +269,7 @@ theorem selfDelegate_sequence_preserves_frame_context :
 
 section RuntimeChecks
 
-#eval! do
+private def runtimeChecks : Except String Unit := do
   -- FixedArray-under-mapping: mapping(address => uint256[4]) element 1.
   let mappingYul ←
     expectCompileToYul "mapping-fixed-array spec compiles" mappingFixedArraySpec
@@ -296,7 +300,7 @@ section RuntimeChecks
   let emptyRt ←
     match roundtripShape "emptyPtr" "empty" emptyWrite emptyRead with
     | .ok stmts => pure stmts
-    | .error err => throw (IO.userError s!"empty CodeData: {err}")
+    | .error err => throw s!"empty CodeData: {err}"
   expectTrue "empty CodeData writes STOP prefix"
     (emptyRt.any fun
       | .exprStmt (.call "mstore8" [_, .lit 0]) => true
@@ -311,7 +315,7 @@ section RuntimeChecks
   let shortRt ←
     match writeTyped "shortPtr" "short" shortWrite with
     | .ok stmts => pure stmts
-    | .error err => throw (IO.userError s!"short CodeData: {err}")
+    | .error err => throw s!"short CodeData: {err}"
   expectTrue "short CodeData writes STOP prefix"
     (shortRt.any fun
       | .exprStmt (.call "mstore8" [_, .lit 0]) => true
@@ -325,7 +329,7 @@ section RuntimeChecks
   let dynamicRt ←
     match writeTyped "dynPtr" "dyn" dynamicWrite with
     | .ok stmts => pure stmts
-    | .error err => throw (IO.userError s!"dynamic CodeData: {err}")
+    | .error err => throw s!"dynamic CodeData: {err}"
   expectTrue "dynamic CodeData writes STOP prefix"
     (dynamicRt.any fun
       | .exprStmt (.call "mstore8" [_, .lit 0]) => true
@@ -345,7 +349,8 @@ section RuntimeChecks
     (contains transientYul "storage_array_index_access_uint128_transient")
   expectTrue "transient fieldRootKey stays off persistent storageKeySlot"
     (storageKeySlot (fieldRootKey transientItemsField 0) == none)
-  IO.println "ok: four-features increment"
+
+#guard passes runtimeChecks
 
 end RuntimeChecks
 

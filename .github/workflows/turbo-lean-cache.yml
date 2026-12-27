@@ -145,7 +145,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -286,7 +286,10 @@ jobs:
             --exclude Compiler/SolidityImport/AbiByteLanes.lean
             --exclude Compiler/SolidityImport/AbiMemory.lean
             --exclude Contracts/Interpreter.lean
+            --exclude Compiler/MainTest.lean
             --exclude Compiler/MainTestRunner.lean
+            --exclude Compiler/CompileDriverTest.lean
+            --exclude Compiler/ModuleInputTest.lean
             --exclude StorageLayoutReport.lean
             --exclude scripts/VerityUnionAxioms.lean
             --exclude PrintAxioms.lean

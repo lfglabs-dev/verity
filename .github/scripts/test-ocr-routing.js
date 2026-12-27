@@ -2170,6 +2170,64 @@ function testPacketSemanticVerdictLineReportsCoverage() {
   assert.ok(body.includes("2 groupe(s) de paquets au-delà du budget"));
 }
 
+async function testNonLeanConfigDocsErrorPublishesNeutralCheck() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-post-nonlean-neutral-'));
+  const resultPath = path.join(dir, 'result.json');
+  const metricsPath = path.join(dir, 'metrics.json');
+  fs.writeFileSync(resultPath, JSON.stringify({
+    status: 'error',
+    comments: [],
+    message: 'OCR produced no JSON output',
+  }));
+  fs.writeFileSync(metricsPath, JSON.stringify({ mode: 'config-docs' }));
+
+  const oldEnv = { ...process.env };
+  let publishedCheck = null;
+  Object.assign(process.env, {
+    OCR_PR_NUMBER: '3242',
+    OCR_HEAD_SHA: 'deadbeef',
+    OCR_RESULT_PATH: resultPath,
+    OCR_METRICS_PATH: metricsPath,
+    OCR_RULES_HASH: 'ruleshash',
+    OCR_REVIEWER_VERSION: 'reviewer-v3',
+    OCR_ROUTER_VERSION: router.ROUTER_VERSION,
+    OCR_MODE: 'config-docs',
+  });
+
+  const github = {
+    paginate: async () => [],
+    rest: {
+      issues: {
+        listComments: async () => [],
+        createComment: async () => ({ data: {} }),
+      },
+      pulls: {
+        listReviews: async () => [],
+      },
+      checks: {
+        create: async params => {
+          publishedCheck = params;
+          return { data: {} };
+        },
+      },
+    },
+  };
+
+  try {
+    await postOcrReview({
+      github,
+      context: { repo: { owner: 'lfglabs-dev', repo: 'verity' } },
+      core: { notice() {}, warning() {} },
+    });
+  } finally {
+    process.env = oldEnv;
+  }
+
+  assert.ok(publishedCheck, 'expected OCR semantic review check-run to be published');
+  assert.strictEqual(publishedCheck.name, 'OCR semantic review');
+  assert.strictEqual(publishedCheck.conclusion, 'neutral');
+}
+
 async function run() {
   testNoSupportedFilesSkipped();
   testOneLeanFileNormal();
@@ -2264,6 +2322,7 @@ async function run() {
   testWorkflowDocsEnabled();
   testGenericScriptConfigEnabled();
   await testCompletedWithErrorsRetryablePreservesFindings();
+  await testNonLeanConfigDocsErrorPublishesNeutralCheck();
   await testInvalidJsonSkipsRetryableFailureAfterExistingSuccess();
   await testSuccessfulDuplicateDoesNotRewriteMetrics();
   await testLegacyLargeLeanBaseTagDedupsOnlyMatchingScoutConfig();

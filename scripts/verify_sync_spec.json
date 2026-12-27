@@ -478,7 +478,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       },
       {
         "name": "Prebuild shared audit Lean targets",
@@ -588,7 +588,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       }
     ],
     "build-compiler-binaries": [
@@ -723,7 +723,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       },
       {
         "name": "Publish compiler workspace build locally",
@@ -838,7 +838,7 @@
       {
         "name": "Build compiler CLI regression executable",
         "if": "matrix.shard == 0",
-        "run": "stdbuf -oL -eL lake build Compiler.MainTestRunner"
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nmkdir -p .lake/build/lib/lean/Compiler\nif [ ! -f .lake/build/lib/lean/Compiler/MainTest.olean ]; then\n  LEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean\nfi\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean"
       },
       {
         "name": "Run compiler CLI regression module",
@@ -848,17 +848,17 @@
       {
         "name": "Build CompilationModel feature regression module",
         "if": "matrix.shard == 0",
-        "run": "stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest"
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/CompilationModelFeatureTest.olean Compiler/CompilationModelFeatureTest.lean"
       },
       {
         "name": "Build four-features regression module",
         "if": "matrix.shard == 0",
-        "run": "stdbuf -oL -eL lake build Compiler.FourFeaturesTest"
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/FourFeaturesTest.olean Compiler/FourFeaturesTest.lean"
       },
       {
         "name": "Build panic-code regression module",
         "if": "matrix.shard == 0",
-        "run": "stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest"
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/PanicCodeRegressionTest.olean Compiler/PanicCodeRegressionTest.lean"
       },
       {
         "name": "Bound Lean threads by VM memory",
@@ -867,7 +867,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       },
       {
         "name": "Compare Solidity, Denote and compiled models",

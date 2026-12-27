@@ -6,10 +6,15 @@ open Compiler.ABI.Frame
 open Compiler.CompilationModel
 open Compiler.Yul
 
-private def expectTrue (label : String) (ok : Bool) : IO Unit := do
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
+
+private def expectTrue (label : String) (ok : Bool) : Except String Unit := do
   if !ok then
-    throw (IO.userError s!"frame test failed: {label}")
-  IO.println s!"ok: {label}"
+    throw s!"frame test failed: {label}"
 
 private def takeFields : List FrameField :=
   [ { name := "offer", ty := .tuple [.address, .uint256, .tuple [.bytes32, .uint256]], source := .calldata }
@@ -50,7 +55,7 @@ private def hasExtcodecopy : List YulStmt → Bool :=
     | .exprStmt (.call "extcodecopy" _) => true
     | _ => false
 
-#eval! do
+private def frameChecks : Except String Unit := do
   let takeLayout := layout takeFields
   expectTrue "nested struct supported" (supportsNestedStructs takeLayout)
   expectTrue "dynamic bytes/arrays force pointer mode" (takeLayout.mode == FramePassMode.pointer)
@@ -94,5 +99,7 @@ private def hasExtcodecopy : List YulStmt → Bool :=
   expectTrue "runtime-sized storage copy rejected"
     (materializeRuntimePayloadToMemoryWithPrefix "storage" 0
       { layout dynamicStorageFields with runtimeSize := some (.ident "size") }).toOption.isNone
+
+#guard passes frameChecks
 
 end Compiler.ABI.FrameTest

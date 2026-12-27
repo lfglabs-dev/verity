@@ -2777,10 +2777,15 @@ def rawLogExecutableRejectsTooManyTopics : Bool :=
 
 end MacroEventTraceSmoke
 
-private def expectTrue (label : String) (ok : Bool) : IO Unit := do
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
+
+private def expectTrue (label : String) (ok : Bool) : Except String Unit := do
   if !ok then
-    throw (IO.userError s!"✗ {label}")
-  IO.println s!"✓ {label}"
+    throw s!"✗ {label}"
 
 private def contains (haystack needle : String) : Bool :=
   let h := haystack.toList
@@ -2815,10 +2820,10 @@ private def selectorsFor (spec : CompilationModel) : List Nat :=
   List.range (selectorCount spec)
 
 private def expectCompileErrorContains (label : String)
-    (spec : CompilationModel) (needle : String) : IO Unit := do
+    (spec : CompilationModel) (needle : String) : Except String Unit := do
   match Compiler.CompilationModel.compile spec (selectorsFor spec) with
   | .ok _ =>
-      throw (IO.userError s!"✗ {label}: expected compile failure")
+      throw s!"✗ {label}: expected compile failure"
   | .error msg =>
       expectTrue label (contains msg needle)
 
@@ -2826,15 +2831,17 @@ private def compileToYul (spec : CompilationModel) : Except String String := do
   let contract ← Compiler.CompilationModel.compile spec (selectorsFor spec)
   pure <| Compiler.Yul.render (Compiler.emitYulWithOptions contract {})
 
-private def expectCompile (label : String) (spec : CompilationModel) : IO Compiler.IRContract := do
+private def expectCompile (label : String) (spec : CompilationModel) :
+    Except String Compiler.IRContract := do
   match Compiler.CompilationModel.compile spec (selectorsFor spec) with
   | .ok contract => pure contract
-  | .error err => throw (IO.userError s!"✗ {label} compile failed:\n{err}")
+  | .error err => throw s!"✗ {label} compile failed:\n{err}"
 
-private def expectCompileToYul (label : String) (spec : CompilationModel) : IO String := do
+private def expectCompileToYul (label : String) (spec : CompilationModel) :
+    Except String String := do
   match compileToYul spec with
   | .ok yul => pure yul
-  | .error err => throw (IO.userError s!"✗ {label} compile failed:\n{err}")
+  | .error err => throw s!"✗ {label} compile failed:\n{err}"
 
 /-- The statement right after each `/* fallback() */` marker of a rendered Yul object. -/
 private def fallbackFirstStatements (yul : String) : List String :=
@@ -5766,10 +5773,12 @@ private def preservesAdjacentPackedFields : Bool :=
       (next.world.storage packedSlot).val == expectedWord
   | _ => false
 
-#eval! do
+private def packedStructMemberChecks : Except String Unit := do
   expectTrue
     "packed mapping struct writes preserve adjacent fields in the same word"
     preservesAdjacentPackedFields
+
+#guard passes packedStructMemberChecks
 
 end PackedStructMemberDenoteSmoke
 
@@ -5878,7 +5887,7 @@ private def strictCallsOk (spec : CompilationModel) : Bool :=
 end StrictCalls
 
 set_option maxRecDepth 4096 in
-#eval! do
+private def featureChecks : Except String Unit := do
   let compiled :=
     match Compiler.CompilationModel.compile selectorSmokeSpec (selectorsFor selectorSmokeSpec) with
     | .ok _ => true
@@ -7364,6 +7373,39 @@ set_option maxRecDepth 4096 in
       | .ok () => true
       | .error _ => false)
 
+#guard passes featureChecks
+
+/-! ECM `resultVars` must be bound by the Yul the module emits (else dangling identifiers). -/
+namespace EcmResultBindingSmoke
+
+private def unboundMod : Compiler.ECM.ExternalCallModule :=
+  { Contracts.Smoke.genericECMTripleResultModule with
+    compile := fun _ _ => pure [.let_ "first" (.lit 1)] }
+
+private def unboundSpec : CompilationModel := {
+  name := "EcmUnboundResultVar"
+  fields := []
+  «constructor» := none
+  functions := [
+    { name := "run", params := [], returnType := none,
+      body := [Stmt.ecm unboundMod [], Stmt.stop] }
+  ] }
+
+private def ecmResultBindingChecks : Except String Unit := do
+  expectTrue "ECM binding all declared result variables is accepted"
+    (firstEcmUnboundResultVar Contracts.Smoke.GenericECMTripleResultSmoke.spec == none)
+  expectTrue "ECM leaving a declared result variable unbound is detected"
+    (firstEcmUnboundResultVar unboundSpec == some ("genericTripleResult", "second"))
+  match compile unboundSpec [0x12345678] with
+  | .ok _ => throw "✗ ECM with unbound result variable compiled"
+  | .error err =>
+      expectTrue "ECM with unbound result variable is a compile error"
+        (contains err "does not bind it with a top-level `let`")
+
+#guard passes ecmResultBindingChecks
+
+end EcmResultBindingSmoke
+
 /- Regression for lfglabs-dev/verity#1961. Identifier-shape validation must treat the two external
 forms differently: an ABI-boundary external derived from a typed `interface` carries a dotted
 `Interface.method` audit label (`IPool.supply`) that is lowered by selector and never emitted as a
@@ -7416,7 +7458,7 @@ private def dottedObjectLinkedSpec : CompilationModel := {
   functions := []
 }
 
-#eval! do
+private def externalNameChecks : Except String Unit := do
   expectTrue "dotted ABI-interface external names skip Yul identifier validation"
     (match validateIdentifierShapes dottedAbiInterfaceSpec with
       | .ok _ => true
@@ -7429,6 +7471,8 @@ private def dottedObjectLinkedSpec : CompilationModel := {
     (match validateIdentifierShapes dottedObjectLinkedSpec with
       | .ok _ => false
       | .error _ => true)
+
+#guard passes externalNameChecks
 
 end ExternalNameValidationSmoke
 
@@ -7501,13 +7545,15 @@ def osakaBitmapIteratorClearUsesCapturedBit : Bool :=
       contains yul "not(__forEach_bit)"
   | none => false
 
-#eval! do
+private def bitmapIteratorChecks : Except String Unit := do
   expectTrue "forEachSetBit avoids Osaka CLZ when targetFork is Cancun"
     cancunBitmapIteratorAvoidsClz
   expectTrue "forEachSetBit emits Osaka CLZ when targetFork is Osaka"
     osakaBitmapIteratorUsesClz
   expectTrue "forEachSetBit clears the pre-body bit when the body mutates the iterator"
     osakaBitmapIteratorClearUsesCapturedBit
+
+#guard passes bitmapIteratorChecks
 
 end BitmapIteratorForkSmoke
 
@@ -7588,7 +7634,7 @@ def nonreentrantCompileAcceptedAtDefaultFork : Bool :=
   | .ok _ => true
   | .error _ => false
 
-#eval! do
+private def nonreentrantForkChecks : Except String Unit := do
   expectTrue "nonreentrant(<lock>) passes validateCompileInputs on Cancun"
     nonreentrantAcceptedOnCancun
   expectTrue "nonreentrant(<lock>) still compiles under the default Cancun assumption"
@@ -7599,6 +7645,8 @@ def nonreentrantCompileAcceptedAtDefaultFork : Bool :=
     nonreentrantValidateForkCompatCancun
   expectTrue "validateNonReentrantForkCompatibility accepts the spec on Prague"
     nonreentrantValidateForkCompatPrague
+
+#guard passes nonreentrantForkChecks
 
 end NonreentrantForkCompatibilitySmoke
 
@@ -7665,7 +7713,7 @@ private def twoEntrySpec : CompilationModel := {
   ]
 }
 
-#eval! do
+private def lockReleaseChecks : Except String Unit := do
   -- Unit-level: the IR transform on hand-built bodies.
   expectTrue "#2075 release spliced before a trailing return"
     (applyLockReleaseOnExits rel [work, ret] == [work, rel, ret])
@@ -7859,6 +7907,8 @@ private def twoEntrySpec : CompilationModel := {
   }
   expectCompileErrorContains "forEachWhile enforces loop-body CEI check"
     ceiLoopBodySpec "loop body contains both external call and state write"
+
+#guard passes lockReleaseChecks
 
 end NonreentrantReleaseBeforeReturn
 
