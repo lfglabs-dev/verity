@@ -390,7 +390,8 @@ class CiInfraMaintenanceTests(unittest.TestCase):
 
     def _cas_env(self, tmp: Path, **overrides: str) -> dict:
         env = dict(os.environ, VERITY_CI_HUB_ENV=str(tmp / "absent.env"))
-        env.pop("TURBO_LEAN", None)
+        for name in ("TURBO_LEAN", "GITHUB_EVENT_NAME", "TURBO_LEAN_REMOTE_TOKEN"):
+            env.pop(name, None)
         env.update(overrides)
         return env
 
@@ -416,6 +417,29 @@ class CiInfraMaintenanceTests(unittest.TestCase):
                 (cas_store / "run-7-lean-workspace-build").is_file(),
                 "the CAS store keeps one payload per key",
             )
+
+    def test_pull_request_cas_access_requires_a_remote_token(self) -> None:
+        for token in ("", "secret"):
+            with self.subTest(token=token), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                payload = tmp / "x.tar.zst"
+                payload.write_text("payload", encoding="utf-8")
+                shim_dir = self._cas_shim(tmp, tmp / "cas-store")
+                log = tmp / "cas-calls.log"
+                env = self._cas_env(
+                    tmp, PATH=f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+                    VERITY_CI_ARTIFACT_ROOT=str(tmp / "store"),
+                    GITHUB_EVENT_NAME="pull_request", TURBO_LEAN_REMOTE_TOKEN=token)
+                r = self._persistence(
+                    "publish", "--run-id", "7", "--name", "x", "--path", str(payload), env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("::warning::", r.stdout + r.stderr)
+                self.assertTrue((tmp / "store" / "7" / "x" / ".ready").is_file())
+                self._persistence(
+                    "fetch", "--run-id", "8", "--name", "x", "--timeout", "1", env=env)
+                calls = log.read_text(encoding="utf-8") if log.exists() else ""
+                for call in ("artifact-push --key run-7-x", "artifact-pull --key run-8-x"):
+                    self.assertEqual(call in calls, bool(token), calls)
 
     def test_publish_skips_cas_for_directory_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

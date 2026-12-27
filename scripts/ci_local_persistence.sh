@@ -103,7 +103,8 @@ is_dir_empty() {
 # (the ~10 MB zstd workspace tarballs) can also be pushed to / pulled from the
 # CAS, so a consumer host with neither the local store nor hub access skips the
 # ~20-minute GitHub actions/download-artifact fallback. Set
-# VERITY_CI_CAS_ARTIFACTS=0 to disable entirely.
+# VERITY_CI_CAS_ARTIFACTS=0 to disable entirely. Pull requests without a remote
+# token cannot push (HTTP 403), so their run-scoped keys never exist: skip both.
 cas_turbo_bin() {
   local turbo_bin="${TURBO_LEAN:-}"
   if [ -z "$turbo_bin" ] && command -v turbo-lean >/dev/null 2>&1; then
@@ -113,7 +114,10 @@ cas_turbo_bin() {
 }
 
 cas_artifacts_enabled() {
-  [ "${VERITY_CI_CAS_ARTIFACTS:-}" != "0" ]
+  [ "${VERITY_CI_CAS_ARTIFACTS:-}" != "0" ] || return 1
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -z "${TURBO_LEAN_REMOTE_TOKEN:-}" ]; then
+    return 1
+  fi
 }
 
 # Publish artifact NAME of RUN_ID to cas.lean.ci (file payload only; directory

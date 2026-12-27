@@ -1015,10 +1015,10 @@ example :
       some 7 := by
   decide
 
-example :
+#guard (
     ((Contracts.externalCallContractWords (α := Array Uint256) "dirtyFixed" []
-      structResultAdversary 2).run defaultState).getValue? = some #[7, 9] := by
-  native_decide
+      structResultAdversary 2).run defaultState).getValue? = some #[7, 9]
+)
 
 private def orderedResultAdversary :
     Compiler.CompilationModel.DenoteExternalCalls.AdversaryModel where

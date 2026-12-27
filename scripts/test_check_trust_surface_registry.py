@@ -105,17 +105,32 @@ class CheckTrustSurfaceRegistryTests(unittest.TestCase):
 
         self.assertEqual(errors, [])
 
-    def test_rejects_native_decide_in_compiler_proofs(self) -> None:
+    def test_rejects_native_decide_in_every_root_including_tests(self) -> None:
+        for rel in (
+            "Compiler/Proofs/Bad.lean",
+            "Compiler/Proofs/BadTest.lean",
+            "Contracts/Smoke/BadSmoke.lean",
+            "Verity/Core/Bad.lean",
+        ):
+            with self.subTest(path=rel), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                bad = root / rel
+                bad.parent.mkdir(parents=True)
+                bad.write_text("theorem bad : True := by native_decide\n", encoding="utf-8")
+
+                errors = check_trust_surface_registry.check_native_decide_absent(root)
+
+                self.assertEqual(len(errors), 1)
+                self.assertIn(rel, errors[0])
+
+    def test_accepts_sources_mentioning_native_decide_only_in_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            self._write_valid_string_boundary(root)
-            proof = root / "Compiler" / "Proofs" / "Bad.lean"
-            proof.parent.mkdir(parents=True)
-            proof.write_text("theorem bad : True := by native_decide\n", encoding="utf-8")
-
-            errors = check_trust_surface_registry.check_lean431_string_kernel_facts(root)
-
-        self.assertTrue(any("outside non-test Compiler/Proofs" in error for error in errors))
+            (root / "Compiler").mkdir()
+            (root / "Compiler" / "A.lean").write_text(
+                "-- no native_decide\n#guard 1 = 1\n", encoding="utf-8"
+            )
+            self.assertEqual(check_trust_surface_registry.check_native_decide_absent(root), [])
 
     def test_rejects_relocated_string_boundary_theorem(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

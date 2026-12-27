@@ -30,13 +30,13 @@ def danger_leftover : ByteArray := ⟨Array.replicate 135 (0 : UInt8)⟩
 def danger_padded := padBlock danger_leftover .ethereum
 
 theorem padding_edge_case_is_correct :
-  danger_padded.data.size = 136 ∧ danger_padded.data[135]! = 0x81 := by native_decide
+  danger_padded.data.size = 136 ∧ danger_padded.data[135]! = 0x81 := by decide +kernel
 
 def empty_leftover : ByteArray := ⟨#[]⟩
 def empty_padded := padBlock empty_leftover .nist
 
 theorem padding_empty_case_is_correct :
-  empty_padded.data[0]! = 0x06 ∧ empty_padded.data[135]! = 0x80 := by native_decide
+  empty_padded.data[0]! = 0x06 ∧ empty_padded.data[135]! = 0x80 := by decide +kernel
 
 
 /-! ## NIST/Ethereum Official Vectors -/
@@ -48,12 +48,13 @@ def expected_keccak_empty : ByteArray :=
      0xe5, 0x00, 0xb6, 0x53, 0xca, 0x82, 0x27, 0x3b,
      0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85, 0xa4, 0x70]⟩
 
-theorem keccak_empty_is_correct : keccak256 empty_string_bytes = expected_keccak_empty := by native_decide
+-- `keccak_empty_is_correct`
+#guard (keccak256 empty_string_bytes = expected_keccak_empty)
 
 
 /-! ## EVM ABI Selector Test (The Axiom Killer) -/
 
-theorem transfer_selector_correct :
-  keccak256_selector "transfer(address,uint256)" = 0xa9059cbb#32 := by native_decide
+-- `transfer_selector_correct`
+#guard (keccak256_selector "transfer(address,uint256)" = 0xa9059cbb#32)
 
 end KeccakEngine.Test

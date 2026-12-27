@@ -70,35 +70,34 @@ def emitYulWithOptionsReport (contract : IRContract) (options : YulEmitOptions) 
   let report := Compiler.CodegenCommon.emitYulWithOptionsReport patchBackend contract options
   (Compiler.CodegenCommon.optimizeCheckedArithmeticObjectIfAvailable contract report.1, report.2)
 
-/-- Regression guard:
+/- Regression guard:
     expression/statement/block patching remains runtime-scoped (deploy is unchanged),
     and runtime patch reporting excludes deploy-only candidates. -/
-example :
-    let deployMarker := "__deploy_marker"
-    let runtimeMarker := "__runtime_marker"
-    let contract : IRContract :=
-      { name := "ScopeRegression"
-        deploy := [.exprStmt (.call "add" [.ident deployMarker, .lit 0])]
-        constructorPayable := true
-        functions :=
-          [{ name := "f"
-             selector := 1
-             params := []
-             ret := .unit
-             payable := false
-             body := [.exprStmt (.call "add" [.ident runtimeMarker, .lit 0])] }]
-        usesMapping := false }
-    let options : YulEmitOptions := { patchConfig := { enabled := true, maxIterations := 2 } }
-    let report := emitYulWithOptionsReport contract options
-    let rendered := Yul.render report.1
-    let deployStillHasMarker := Compiler.CodegenCommon.contains rendered s!"add({deployMarker}, 0)"
-    let runtimeNoLongerHasMarker := !(Compiler.CodegenCommon.contains rendered s!"add({runtimeMarker}, 0)")
-    let runtimeMatchCount :=
-      report.2.manifest.foldl
-        (fun acc entry =>
-          if entry.patchName = "add-zero-right" then acc + entry.matchCount else acc)
-        0
-    deployStillHasMarker && runtimeNoLongerHasMarker && runtimeMatchCount == 1 := by
-  native_decide
+#guard (
+  let deployMarker := "__deploy_marker"
+  let runtimeMarker := "__runtime_marker"
+  let contract : IRContract :=
+    { name := "ScopeRegression"
+      deploy := [.exprStmt (.call "add" [.ident deployMarker, .lit 0])]
+      constructorPayable := true
+      functions :=
+        [{ name := "f"
+           selector := 1
+           params := []
+           ret := .unit
+           payable := false
+           body := [.exprStmt (.call "add" [.ident runtimeMarker, .lit 0])] }]
+      usesMapping := false }
+  let options : YulEmitOptions := { patchConfig := { enabled := true, maxIterations := 2 } }
+  let report := emitYulWithOptionsReport contract options
+  let rendered := Yul.render report.1
+  let deployStillHasMarker := Compiler.CodegenCommon.contains rendered s!"add({deployMarker}, 0)"
+  let runtimeNoLongerHasMarker := !(Compiler.CodegenCommon.contains rendered s!"add({runtimeMarker}, 0)")
+  let runtimeMatchCount :=
+    report.2.manifest.foldl
+      (fun acc entry =>
+        if entry.patchName = "add-zero-right" then acc + entry.matchCount else acc)
+      0
+  deployStillHasMarker && runtimeNoLongerHasMarker && runtimeMatchCount == 1)
 
 end Compiler

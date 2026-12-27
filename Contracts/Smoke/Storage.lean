@@ -93,30 +93,30 @@ private def packedFormalFields : List Compiler.CompilationModel.Field := [
   ⟨"flags", .uint256, false, some 0, some { offset := 0, width := 16 }, []⟩,
   ⟨"epoch", .uint256, false, some 0, some { offset := 16, width := 32 }, []⟩]
 
-example :
+#guard (
     let afterFlags := Compiler.Proofs.IRGeneration.SourceSemantics.writeUintFieldSlots
       packedFormalFields "flags" defaultState [0] 7
     let afterEpoch := Compiler.Proofs.IRGeneration.SourceSemantics.writeUintFieldSlots
       packedFormalFields "epoch" afterFlags [0] 9
-    afterEpoch.storage 0 = (7 + 9 * 2 ^ 16 : Nat) := by
-  native_decide
+    afterEpoch.storage 0 = (7 + 9 * 2 ^ 16 : Nat)
+)
 
-example :
+#guard (
     let afterFlags := Compiler.CompilationModel.Denote.writeUintFieldSlots
       packedFormalFields "flags" defaultState [0] 7
     let afterEpoch := Compiler.CompilationModel.Denote.writeUintFieldSlots
       packedFormalFields "epoch" afterFlags [0] 9
-    afterEpoch.storage 0 = (7 + 9 * 2 ^ 16 : Nat) := by
-  native_decide
+    afterEpoch.storage 0 = (7 + 9 * 2 ^ 16 : Nat)
+)
 
 -- Updating either packed field leaves its neighbor's range intact.
-example :
+#guard (
     let afterEpoch := Compiler.CompilationModel.Denote.writeUintFieldSlots
       packedFormalFields "epoch" defaultState [0] 9
     let afterFlags := Compiler.CompilationModel.Denote.writeUintFieldSlots
       packedFormalFields "flags" afterEpoch [0] 7
-    afterFlags.storage 0 = (7 + 9 * 2 ^ 16 : Nat) := by
-  native_decide
+    afterFlags.storage 0 = (7 + 9 * 2 ^ 16 : Nat)
+)
 
 example :
     (((do
@@ -157,10 +157,10 @@ private def transientFixedArraySpec : Compiler.CompilationModel.CompilationModel
     «constructor» := none
     functions := [] }
 
-example :
+#guard (
     Compiler.CompilationModel.validateCompileInputs transientFixedArraySpec [] =
-      .ok () := by
-  native_decide
+      .ok ()
+)
 
 verity_contract PackedStorageSpillSmoke where
   storage
@@ -197,15 +197,15 @@ example : MixedStorageSpacePackingSmoke.spec.fields.map (fun field =>
       (some 20, false, some { offset := 0, width := 128 }),
       (some 20, true, some { offset := 0, width := 128 })] := by decide
 
-example :
+#guard (
     Compiler.CompilationModel.firstFieldWriteSlotConflict
-      MixedStorageSpacePackingSmoke.spec.fields = none := by
-  native_decide
+      MixedStorageSpacePackingSmoke.spec.fields = none
+)
 
-example :
+#guard (
     Compiler.CompilationModel.validateCompileInputs
-      MixedStorageSpacePackingSmoke.spec [] = .ok () := by
-  native_decide
+      MixedStorageSpacePackingSmoke.spec [] = .ok ()
+)
 
 verity_contract TransientPackedExecutableSmoke where
   storage
@@ -230,19 +230,19 @@ example :
         Verity.Core.UIntN.ofUint256 128 7 := by
   rfl
 
-example :
+#guard (
     Compiler.CompilationModel.firstFieldWriteSlotConflict (fields := [
       ⟨"persistentA", .uint256, false, some 41, none, []⟩,
       ⟨"persistentB", .uint256, false, some 41, none, []⟩
-    ]) = some (41, "persistentA", "persistentB") := by
-  native_decide
+    ]) = some (41, "persistentA", "persistentB")
+)
 
-example :
+#guard (
     Compiler.CompilationModel.firstFieldWriteSlotConflict (fields := [
       ⟨"transientA", .uint256, true, some 42, none, []⟩,
       ⟨"transientB", .uint256, true, some 42, none, []⟩
-    ]) = some (42, "transientA", "transientB") := by
-  native_decide
+    ]) = some (42, "transientA", "transientB")
+)
 
 verity_contract InterleavedStorageSpacePackingSmoke where
   storage
@@ -256,20 +256,20 @@ example : InterleavedStorageSpacePackingSmoke.spec.fields.map (fun field =>
       (some 30, true, some { offset := 0, width := 128 }),
       (some 30, false, some { offset := 128, width := 128 })] := by decide
 
-example :
+#guard (
     (Compiler.CompilationModel.firstReservedSlotWriteConflict
-      PackedStorageLoweringSmoke.spec.fields [{ start := 2, end_ := 2 }]).isSome = true := by
-  native_decide
+      PackedStorageLoweringSmoke.spec.fields [{ start := 2, end_ := 2 }]).isSome = true
+)
 
-example :
+#guard (
     (match Compiler.CompilationModel.firstReservedSlotWriteConflict
       [⟨"wrappingArray", .fixedArrayUint128 3, false,
         some (Compiler.Constants.evmModulus - 1), none, []⟩]
       [{ start := 0, end_ := 0 }] with
     | some (resolvedSlot, owner, rangeIdx, _) =>
         resolvedSlot == 0 && owner == "wrappingArray.packedWord[1]" && rangeIdx == 0
-    | none => false) = true := by
-  native_decide
+    | none => false) = true
+)
 
 verity_contract UintMapSmoke where
   storage

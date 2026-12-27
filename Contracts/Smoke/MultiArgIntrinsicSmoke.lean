@@ -44,19 +44,16 @@ verity_intrinsic andTriple (x : Uint256, y : Uint256, z : Uint256) : Uint256
           Verity.Core.Uint256.ofNat (Nat.land (Nat.land x.val y.val) z.val));
         obligation [and_triple_matches_native := assumed "toy multi-arg intrinsic example for #1977 coverage"]
 
-example : (addPair (Verity.Core.Uint256.ofNat 7) (Verity.Core.Uint256.ofNat 35)).val = 42 := by
-  native_decide
+#guard ((addPair (Verity.Core.Uint256.ofNat 7) (Verity.Core.Uint256.ofNat 35)).val = 42)
 
-example :
+#guard (
     (andTriple (Verity.Core.Uint256.ofNat 0b1110)
                (Verity.Core.Uint256.ofNat 0b1101)
-               (Verity.Core.Uint256.ofNat 0b1011)).val = 0b1000 := by
-  native_decide
+               (Verity.Core.Uint256.ofNat 0b1011)).val = 0b1000
+)
 
 -- The intrinsic registry records all parameter names and types in order.
-example :
-    (addPair_intrinsic_obligations).startsWith "add_pair_matches_evm_add: assumed" := by
-  native_decide
+#guard ((addPair_intrinsic_obligations).startsWith "add_pair_matches_evm_add: assumed")
 
 -- A `builtin` lowering with a known fixed arity also cross-checks the
 -- declared parameter count. The Yul `add` builtin takes 2 inputs, so a
@@ -68,9 +65,7 @@ verity_intrinsic addViaBuiltin (a : Uint256, b : Uint256) : Uint256
         semantics := (fun a b => Verity.Core.Uint256.ofNat ((a.val + b.val) % (2 ^ 256)));
         obligation [add_via_builtin_matches_evm_add := assumed "toy builtin arity-match coverage for the PR #1971 Bugbot fix"]
 
-example :
-    (addViaBuiltin (Verity.Core.Uint256.ofNat 9) (Verity.Core.Uint256.ofNat 14)).val = 23 := by
-  native_decide
+#guard ((addViaBuiltin (Verity.Core.Uint256.ofNat 9) (Verity.Core.Uint256.ofNat 14)).val = 23)
 
 -- A three-parameter intrinsic that names the 2-input `add` builtin must be
 -- rejected with a Bugbot-style arity mismatch (PR #1971 Bugbot review:
@@ -102,13 +97,13 @@ verity_intrinsic entryPointPackInnerCalldata (sender : Uint256, gasLimit : Uint2
           Verity.Core.Uint256.ofNat ((sender.val + gasLimit.val + callDataOffset.val + callDataLength.val) % (2 ^ 256)));
         obligation [entrypoint_inner_calldata_layout := assumed "template Yul body is unchecked; ERC-4337 consumer must prove or trust this lowering"]
 
-example :
+#guard (
     (entryPointPackInnerCalldata
       (Verity.Core.Uint256.ofNat 1)
       (Verity.Core.Uint256.ofNat 2)
       (Verity.Core.Uint256.ofNat 3)
-      (Verity.Core.Uint256.ofNat 4)).val = 10 := by
-  native_decide
+      (Verity.Core.Uint256.ofNat 4)).val = 10
+)
 
 private def templateLowering : Verity.Core.Intrinsics.YulLowering :=
   Verity.Core.Intrinsics.YulLowering.template
@@ -143,8 +138,7 @@ def templateIntrinsicCompilesToHelperCall : Bool :=
       [YulExpr.ident "sender", YulExpr.ident "gasLimit", YulExpr.ident "callDataOffset", YulExpr.ident "callDataLength"]) => true
   | _ => false
 
-example : templateIntrinsicCompilesToHelperCall = true := by
-  native_decide
+#guard (templateIntrinsicCompilesToHelperCall = true)
 
 private def templateIntrinsicModel : CompilationModel := {
   name := "TemplateIntrinsicModel"
@@ -196,8 +190,7 @@ def templateIntrinsicCompilationEmitsHelper : Bool :=
         | _ => false
   | .error _ => false
 
-example : templateIntrinsicCompilationEmitsHelper = true := by
-  native_decide
+#guard (templateIntrinsicCompilationEmitsHelper = true)
 
 def templateIntrinsicTrustReportSurfacesObligation : Bool :=
   match Compiler.CompilationModel.collectLocalObligations templateIntrinsicModel with
@@ -252,7 +245,6 @@ def templateIntrinsicRejectsWrongArity : Bool :=
   | .error "Compilation error: intrinsic entryPointPackInnerCalldata template expects 4 arg(s), got 3" => true
   | _ => false
 
-example : templateIntrinsicRejectsWrongArity = true := by
-  native_decide
+#guard (templateIntrinsicRejectsWrongArity = true)
 
 end Contracts.Smoke

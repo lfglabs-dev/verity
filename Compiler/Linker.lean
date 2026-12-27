@@ -474,7 +474,7 @@ example :
       , { name := "C", arity := 0, body := ["function C() {", "let y := 2", "}"] }
       ]
     (selectDirectlyReferencedLibraries obj libs).map (·.name) = ["A", "B"] := by
-  native_decide
+  rfl
 
 -- Validate that all external calls are provided by libraries
 -- Excludes Yul builtins and locally-defined functions

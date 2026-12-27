@@ -39,7 +39,7 @@ def requirePositiveModelUsesCustomErrorGuard : Bool :=
       true
   | _ => false
 
-example : requirePositiveModelUsesCustomErrorGuard = true := by native_decide
+#guard (requirePositiveModelUsesCustomErrorGuard = true)
 
 def rejectLargeModelUsesCustomErrorRevert : Bool :=
   match MacroCustomErrorUsage.rejectLarge_modelBody with
@@ -51,14 +51,14 @@ def rejectLargeModelUsesCustomErrorRevert : Bool :=
       true
   | _ => false
 
-example : rejectLargeModelUsesCustomErrorRevert = true := by native_decide
+#guard (rejectLargeModelUsesCustomErrorRevert = true)
 
 def requirePositiveExecutablePreservesSuccess : Bool :=
   match MacroCustomErrorUsage.requirePositive 7 Verity.defaultState with
   | .success () state => state.sender == Verity.defaultState.sender
   | .revert _ _ => false
 
-example : requirePositiveExecutablePreservesSuccess = true := by native_decide
+#guard (requirePositiveExecutablePreservesSuccess = true)
 
 def rejectLargeExecutableUsesRuntimeFallback : Bool :=
   match MacroCustomErrorUsage.rejectLarge 101 Verity.defaultState with
@@ -68,7 +68,7 @@ def rejectLargeExecutableUsesRuntimeFallback : Bool :=
         state.sender == Verity.defaultState.sender
   | .success _ _ => false
 
-example : rejectLargeExecutableUsesRuntimeFallback = true := by native_decide
+#guard (rejectLargeExecutableUsesRuntimeFallback = true)
 
 end MacroCustomErrorUsageSmoke
 
@@ -89,21 +89,21 @@ def literalPanicModelUsesBuiltInPanic : Bool :=
   | [Stmt.panicCode (Expr.literal 0x11), Stmt.stop] => true
   | _ => false
 
-example : literalPanicModelUsesBuiltInPanic = true := by native_decide
+#guard (literalPanicModelUsesBuiltInPanic = true)
 
 def paramPanicModelUsesBuiltInPanic : Bool :=
   match MacroPanicUsage.failWithParamPanic_modelBody with
   | [Stmt.panicCode (Expr.param "code"), Stmt.stop] => true
   | _ => false
 
-example : paramPanicModelUsesBuiltInPanic = true := by native_decide
+#guard (paramPanicModelUsesBuiltInPanic = true)
 
 def literalPanicExecutableReverts : Bool :=
   match MacroPanicUsage.failWithLiteralPanic Verity.defaultState with
   | .revert _ state => state.sender == Verity.defaultState.sender
   | .success _ _ => false
 
-example : literalPanicExecutableReverts = true := by native_decide
+#guard (literalPanicExecutableReverts = true)
 
 def panicYulPayloadObservable : Bool :=
   match compileStmt (fields := []) (stmt := Stmt.panicCode (Expr.literal 0x11)) with
@@ -115,7 +115,7 @@ def panicYulPayloadObservable : Bool :=
         containsYul "revert(0, 36)"
   | Except.error _ => false
 
-example : panicYulPayloadObservable = true := by native_decide
+#guard (panicYulPayloadObservable = true)
 
 end MacroPanicUsageSmoke
 
@@ -156,7 +156,7 @@ def failRuntimeExecutableUsesRuntimeFallback : Bool :=
         state.sender == Verity.defaultState.sender
   | .success _ _ => false
 
-example : failRuntimeExecutableUsesRuntimeFallback = true := by native_decide
+#guard (failRuntimeExecutableUsesRuntimeFallback = true)
 
 end MacroCustomErrorRuntimeArgSmoke
 
@@ -199,7 +199,7 @@ def checkAddLowersToTypedRequireError : Bool :=
       true
   | _ => false
 
-example : checkAddLowersToTypedRequireError = true := by native_decide
+#guard (checkAddLowersToTypedRequireError = true)
 
 def checkSubLowersToTypedRequireError : Bool :=
   match RequireSomeUintErrorUsage.checkSub_modelBody with
@@ -212,7 +212,7 @@ def checkSubLowersToTypedRequireError : Bool :=
       true
   | _ => false
 
-example : checkSubLowersToTypedRequireError = true := by native_decide
+#guard (checkSubLowersToTypedRequireError = true)
 
 def checkDivLowersToTypedRequireError : Bool :=
   match RequireSomeUintErrorUsage.checkDiv_modelBody with
@@ -225,7 +225,7 @@ def checkDivLowersToTypedRequireError : Bool :=
       true
   | _ => false
 
-example : checkDivLowersToTypedRequireError = true := by native_decide
+#guard (checkDivLowersToTypedRequireError = true)
 
 def checkMulLowersToTypedRequireError : Bool :=
   match RequireSomeUintErrorUsage.checkMul_modelBody with
@@ -242,14 +242,14 @@ def checkMulLowersToTypedRequireError : Bool :=
       true
   | _ => false
 
-example : checkMulLowersToTypedRequireError = true := by native_decide
+#guard (checkMulLowersToTypedRequireError = true)
 
 def checkAddExecutableReturnsSumWhenSafe : Bool :=
   match RequireSomeUintErrorUsage.checkAdd 1 2 Verity.defaultState with
   | .success v _ => v == 3
   | .revert _ _ => false
 
-example : checkAddExecutableReturnsSumWhenSafe = true := by native_decide
+#guard (checkAddExecutableReturnsSumWhenSafe = true)
 
 def checkAddExecutableRevertsOnOverflow : Bool :=
   let maxUint : Uint256 := Verity.Core.Uint256.ofNat Verity.Stdlib.Math.MAX_UINT256
@@ -257,7 +257,7 @@ def checkAddExecutableRevertsOnOverflow : Bool :=
   | .revert msg _ => msg == .custom (Compiler.keccak256_first_4_bytes "AddOverflow()") []
   | .success _ _ => false
 
-example : checkAddExecutableRevertsOnOverflow = true := by native_decide
+#guard (checkAddExecutableRevertsOnOverflow = true)
 
 end RequireSomeUintErrorSmoke
 

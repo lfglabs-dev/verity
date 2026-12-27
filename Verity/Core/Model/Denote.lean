@@ -3039,41 +3039,39 @@ private def smokeFn (body : List Stmt) : FunctionSpec :=
 private def smokeTx : DenoteTransaction :=
   { sender := 1, functionSelector := 0, args := [] }
 
-example :
-    (denoteFunction dummyOracle (smokeSpec [.return (.literal 42)])
-      (smokeFn [.return (.literal 42)]) smokeTx Verity.defaultState).returnValue =
-      some 42 := by native_decide
+#guard (
+  (denoteFunction dummyOracle (smokeSpec [.return (.literal 42)])
+    (smokeFn [.return (.literal 42)]) smokeTx Verity.defaultState).returnValue =
+    some 42)
 
-example :
-    (denoteFunction dummyOracle
-      (smokeSpec [.letVar "x" (.literal 7), .return (.add (.localVar "x") (.literal 5))])
-      (smokeFn [.letVar "x" (.literal 7), .return (.add (.localVar "x") (.literal 5))])
-      smokeTx Verity.defaultState).returnValue = some 12 := by native_decide
+#guard (
+  (denoteFunction dummyOracle
+    (smokeSpec [.letVar "x" (.literal 7), .return (.add (.localVar "x") (.literal 5))])
+    (smokeFn [.letVar "x" (.literal 7), .return (.add (.localVar "x") (.literal 5))])
+    smokeTx Verity.defaultState).returnValue = some 12)
 
-example :
-    (denoteFunction dummyOracle (smokeSpec [.require (.literal 0) "always fails"])
-      (smokeFn [.require (.literal 0) "always fails"]) smokeTx
-      Verity.defaultState).success = false := by native_decide
+#guard (
+  (denoteFunction dummyOracle (smokeSpec [.require (.literal 0) "always fails"])
+    (smokeFn [.require (.literal 0) "always fails"]) smokeTx
+    Verity.defaultState).success = false)
 
-example :
-    let world := { Verity.defaultState with
-      memory := fun offset => if offset = 96 then 41 else 0 }
-    let state : DenoteState :=
-      { world := world
-        bindings := [("xs_data_offset", 96), ("xs_length", 2)] }
-    evalExpr dummyOracle [] state (.memoryArrayLength "xs") = some 2 ∧
-      evalExpr dummyOracle [] state (.memoryArrayElement "xs" (.literal 0)) = some 41 ∧
-      evalExpr dummyOracle [] state (.memoryArrayElement "xs" (.literal 2)) = none := by
-  native_decide
+#guard (
+  let world := { Verity.defaultState with
+    memory := fun offset => if offset = 96 then 41 else 0 }
+  let state : DenoteState :=
+    { world := world
+      bindings := [("xs_data_offset", 96), ("xs_length", 2)] }
+  evalExpr dummyOracle [] state (.memoryArrayLength "xs") = some 2 ∧
+    evalExpr dummyOracle [] state (.memoryArrayElement "xs" (.literal 0)) = some 41 ∧
+    evalExpr dummyOracle [] state (.memoryArrayElement "xs" (.literal 2)) = none)
 
-example :
-    let body :=
-      [ Stmt.letVar "xs_data_offset" (.literal 96)
-      , Stmt.letVar "xs_length" (.literal 1)
-      , Stmt.mstore (.literal 96) (.literal 77)
-      , Stmt.return (.memoryArrayElement "xs" (.literal 0)) ]
-    (denoteFunction dummyOracle (smokeSpec body) (smokeFn body)
-      smokeTx Verity.defaultState).returnValue = some 77 := by
-  native_decide
+#guard (
+  let body :=
+    [ Stmt.letVar "xs_data_offset" (.literal 96)
+    , Stmt.letVar "xs_length" (.literal 1)
+    , Stmt.mstore (.literal 96) (.literal 77)
+    , Stmt.return (.memoryArrayElement "xs" (.literal 0)) ]
+  (denoteFunction dummyOracle (smokeSpec body) (smokeFn body)
+    smokeTx Verity.defaultState).returnValue = some 77)
 
 end Compiler.CompilationModel.Denote

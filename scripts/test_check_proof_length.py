@@ -146,6 +146,17 @@ class MeasureProofsTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0][0], "inside")
 
+    def test_proof_ends_at_guard_command(self) -> None:
+        guards = "\n\n".join(f"#guard ({i} = {i})" for i in range(30))
+        path = self._write_lean(
+            f"theorem before_guards : True := by\n  trivial\n\n{guards}\n"
+        )
+        results = check_proof_length.measure_proofs(path)
+        self.assertEqual(len(results), 1)
+        name, _, length = results[0]
+        self.assertEqual(name, "before_guards")
+        self.assertLessEqual(length, 5)
+
     def test_empty_file(self) -> None:
         path = self._write_lean("")
         results = check_proof_length.measure_proofs(path)

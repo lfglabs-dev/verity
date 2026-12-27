@@ -168,7 +168,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                           'changes': 'ubuntu-latest',
                           'checks': 'ubuntu-latest',
                           'timeout-watchdog': 'ubuntu-latest',
-                          'build': 'lean-auto-min8c-max16c-max32g-ubuntu-2604',
+                          'build': 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604',
                           'build-audits': 'lean-8vcpu-ubuntu-2604',
                           'build-compiler-binaries': 'lean-auto-max8c-max16g-ubuntu-2604',
                           'compiler-audits': 'lean-8vcpu-ubuntu-2604',
@@ -521,7 +521,17 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                        'with': {'name': 'lean-workspace-compiler-build'}},
                                                        {'name': 'Build compiler CLI regression executable',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'stdbuf -oL -eL lake build Compiler.MainTestRunner'},
+                                                        'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
+                                                               'for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do\n'
+                                                               '  [ -d "$d" ] && lean_path="${lean_path}:$d"\n'
+                                                               'done\n'
+                                                               'mkdir -p .lake/build/lib/lean/Contracts .lake/build/lib/lean/Compiler\n'
+                                                               'for smoke in ProxyUpgradeabilityMacroSmoke ProxyUpgradeabilityLayoutCompatibleSmoke ProxyUpgradeabilityLayoutIncompatibleSmoke; do\n'
+                                                               '  LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o ".lake/build/lib/lean/Contracts/${smoke}.olean" "Contracts/${smoke}.lean"\n'
+                                                               'done\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/TempReuseAndLinkerTest.olean Compiler/TempReuseAndLinkerTest.lean\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean'},
                                           {'name': 'Run compiler CLI regression module',
                                            'if': 'matrix.shard == 0',
                                            'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
@@ -537,13 +547,25 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                        {'name': 'Build CompilationModel feature '
                                                                 'regression module',
                                                                 'if': 'matrix.shard == 0',
-                                                                'run': 'stdbuf -oL -eL lake build Compiler.CompilationModelFeatureTest'},
+                                                                'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
+                                                                       'for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do\n'
+                                                                       '  [ -d "$d" ] && lean_path="${lean_path}:$d"\n'
+                                                                       'done\n'
+                                                                       'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/CompilationModelFeatureTest.olean Compiler/CompilationModelFeatureTest.lean'},
                                                        {'name': 'Build four-features regression module',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'stdbuf -oL -eL lake build Compiler.FourFeaturesTest'},
+                                                        'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
+                                                               'for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do\n'
+                                                               '  [ -d "$d" ] && lean_path="${lean_path}:$d"\n'
+                                                               'done\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/FourFeaturesTest.olean Compiler/FourFeaturesTest.lean'},
                                                        {'name': 'Build panic-code regression module',
                                                         'if': 'matrix.shard == 0',
-                                                        'run': 'stdbuf -oL -eL lake build Compiler.PanicCodeRegressionTest'}],
+                                                        'run': 'lean_path="$PWD/.lake/build/lib/lean"\n'
+                                                               'for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do\n'
+                                                               '  [ -d "$d" ] && lean_path="${lean_path}:$d"\n'
+                                                               'done\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/PanicCodeRegressionTest.olean Compiler/PanicCodeRegressionTest.lean'}],
                              'lean-profile': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803'},
                                              {'name': 'Setup Lean',
                                               'uses': './.github/actions/setup-lean',
@@ -1151,7 +1173,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = '363bcd4adf38315ed06f2be1caecf66416f79875'
+TURBO_LEAN_REV = 'ee4c29c8626d4b606ce36d6024d4e2220559d229'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
@@ -1164,6 +1186,7 @@ _setup_lean['with'].pop('build-sticky-disk-key', None)
 # falls back to `lake exe cache get` (1 retry) exactly once.
 _setup_lean['with']['skip-lake-hydration'] = 'true'
 _prebuild = next(st for st in _build_steps if st.get('name') == 'Prebuild shared audit Lean targets')
+_prebuild.setdefault('env', {})['SMOKE_CACHE_HIT'] = '${{ steps.restore-smoke.outputs.cache-hit }}'
 _prebuild['run'] = """set +e
 audit_args=()
 if [ "${GITHUB_REF}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; }; then
@@ -1184,12 +1207,19 @@ if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && "${TURBO_LEAN}" audit-axioms -
   union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms Compiler)
   axiom_audit_args=(audit-axioms Verity Contracts Compiler)
 fi
+# On a smoke cache hit the restored `Contracts.SolidityImportSmoke` oleans
+# match the current inputs; only the library's two `Compiler` roots, which
+# the archive does not hold, are left to build.
+smoke_lib=(SolidityImportSmoke)
+if [ "${SMOKE_CACHE_HIT}" = "true" ]; then
+  smoke_lib=(Compiler.SolidityImport.AbiByteLanes Compiler.SolidityImport.AbiMemory)
+fi
 smoke_targets=()
 if [ "${IMPORTER_CHANGED}" = "true" ] || [ "${VERIFY_CLEAN_BUILD}" = "true" ]; then
-  smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+  smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
 elif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then
   if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [ "${FULL_OR_MUTATIONS_PR}" = "true" ]; then
-    smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)
+    smoke_targets=("${smoke_lib[@]}" Compiler.SolidityImport.Differential)
   fi
 fi
 TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" "${TURBO_LEAN}" --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" \\
@@ -1215,8 +1245,9 @@ _build_steps.insert(_build_steps.index(_prebuild) + 1, {
     'run': 'python3 scripts/solidity_import_smoke_cache.py save',
 })
 _smoke_restore = {
+    'id': 'restore-smoke',
     'name': 'Restore SolidityImportSmoke build from cas.lean.ci',
-    'if': "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    'if': "env.VERIFY_CLEAN_BUILD != 'true'",
     'run': 'python3 scripts/solidity_import_smoke_cache.py restore',
 }
 # The cas.lean.ci pull step owns the cold-toolchain bootstrap: cas.lean.ci
@@ -1256,7 +1287,7 @@ jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_mat
 # first main build succeeds and publishes the new toolchain's cones;
 # every later run sees the cones (or a materialized ProofWidgets
 # build) and never invokes it.
-if ! jq -e '(.dep_cones // 0) > 0' "${report}" >/dev/null 2>&1 \\
+if ! jq -e '(.dep_cones.cones // 0) > 0' "${report}" >/dev/null 2>&1 \\
   && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
   echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
   if ! lake exe cache get; then
@@ -1275,8 +1306,15 @@ _cas_pull_step = next(
 _build_steps.insert(_cas_pull_step + 1, _smoke_restore)
 _build_steps.insert(_build_steps.index(_prebuild), {
     'name': 'Install turbo-lean',
-    'uses': f'Th0rgal/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
+    'uses': f'lfglabs-dev/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
 })
+# Every other pinned install in verify.yml must track the same revision.
+for _job in ('build-audits', 'build-compiler-binaries', 'compiler-regressions'):
+    SPEC['expected_step_contracts'].setdefault(_job, []).append({
+        'id': 'turbo-lean',
+        'name': 'Install turbo-lean',
+        'uses': f'lfglabs-dev/turbo-lean/.github/actions/install-cache-client@{TURBO_LEAN_REV}',
+    })
 # ci_local_persistence.sh publish falls back to cas.lean.ci artifact-push,
 # which needs the turbo-lean binary: the step exports TURBO_LEAN and the
 # job installs turbo-lean (`id: turbo-lean`) before it.
@@ -1340,7 +1378,7 @@ SPEC['expected_job_permissions'] = _insert_before(
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'failure-hints', 'compiler-regressions',
     {'contents': 'read', 'id-token': 'write'})
-SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
-SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-max32g-ubuntu-2604'
+SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
+SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})
