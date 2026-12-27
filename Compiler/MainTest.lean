@@ -64,7 +64,7 @@ build runner. The suite is therefore split into self-contained phases; CI runs
 each phase in a fresh process so peak memory is one phase, not the sum.
 
 The pure parity-pack, linker and temporary-reuse checks are build-time `#guard`s in
-`Compiler.Yul.TempReuseAndLinkerTest`. -/
+`Compiler.TempReuseAndLinkerTest`. -/
 
 set_option maxRecDepth 100000 in
 unsafe def runFlagAndUnitTests : IO Unit := do

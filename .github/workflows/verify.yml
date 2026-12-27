@@ -2020,10 +2020,12 @@ jobs:
           for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do
             [ -d "$d" ] && lean_path="${lean_path}:$d"
           done
-          mkdir -p .lake/build/lib/lean/Compiler
-          if [ ! -f .lake/build/lib/lean/Compiler/MainTest.olean ]; then
-            LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean
-          fi
+          mkdir -p .lake/build/lib/lean/Contracts .lake/build/lib/lean/Compiler
+          for smoke in ProxyUpgradeabilityMacroSmoke ProxyUpgradeabilityLayoutCompatibleSmoke ProxyUpgradeabilityLayoutIncompatibleSmoke; do
+            LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o ".lake/build/lib/lean/Contracts/${smoke}.olean" "Contracts/${smoke}.lean"
+          done
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/TempReuseAndLinkerTest.olean Compiler/TempReuseAndLinkerTest.lean
+          LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean
           LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean
 
       - name: Run compiler CLI regression module

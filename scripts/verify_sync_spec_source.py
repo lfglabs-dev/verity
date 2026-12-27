@@ -525,10 +525,12 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                                'for d in "$PWD"/.lake/packages/*/.lake/build/lib/lean; do\n'
                                                                '  [ -d "$d" ] && lean_path="${lean_path}:$d"\n'
                                                                'done\n'
-                                                               'mkdir -p .lake/build/lib/lean/Compiler\n'
-                                                               'if [ ! -f .lake/build/lib/lean/Compiler/MainTest.olean ]; then\n'
-                                                               '  LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean\n'
-                                                               'fi\n'
+                                                               'mkdir -p .lake/build/lib/lean/Contracts .lake/build/lib/lean/Compiler\n'
+                                                               'for smoke in ProxyUpgradeabilityMacroSmoke ProxyUpgradeabilityLayoutCompatibleSmoke ProxyUpgradeabilityLayoutIncompatibleSmoke; do\n'
+                                                               '  LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o ".lake/build/lib/lean/Contracts/${smoke}.olean" "Contracts/${smoke}.lean"\n'
+                                                               'done\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/TempReuseAndLinkerTest.olean Compiler/TempReuseAndLinkerTest.lean\n'
+                                                               'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean\n'
                                                                'LEAN_PATH="${lean_path}" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean'},
                                           {'name': 'Run compiler CLI regression module',
                                            'if': 'matrix.shard == 0',
