@@ -1,6 +1,6 @@
 module
 
-import Verity.Core.Free.IRStepAttr
+public import Verity.Core.Free.IRStepAttr
 
 public section
 

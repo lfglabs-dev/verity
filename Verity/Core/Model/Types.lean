@@ -23,7 +23,7 @@ module
   - Verified external library integration (#184)
 -/
 
-import Verity.Core.Model.Constants
+public import Verity.Core.Model.Constants
 import Verity.Core.Model.CodeData
 public import Verity.Core.Model.ECM
 import Verity.Core.Model.ProofStatus
