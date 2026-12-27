@@ -64,7 +64,7 @@ class CheckContractStructurePropertyTests(unittest.TestCase):
         self.assertEqual(issues, ["Counter: missing test/PropertyCounter.t.sol"])
 
     def test_excluded_contract_missing_property_is_not_reported(self) -> None:
-        issues = check_contract_structure.check_property_tests(["CryptoHash", "Vault"])
+        issues = check_contract_structure.check_property_tests(["CryptoHash", "ReentrancyRelyGuarantee"])
         self.assertEqual(issues, [])
 
     def test_existing_property_file_clears_issue(self) -> None:
