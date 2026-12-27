@@ -10,16 +10,16 @@ namespace Compiler.CompilationModel
 open Compiler.Json
 
 private def dedupPreserve (items : List String) : List String :=
-  items.foldl (fun acc item => if acc.contains item then acc else acc ++ [item]) []
+  items.foldl (fun (acc : List String) item => if acc.contains item then acc else acc ++ [item]) []
 
 private def dedupExternalFunctions (items : List ExternalFunction) : List ExternalFunction :=
   items.foldl
-    (fun acc item => if acc.any (fun prev => prev.name = item.name) then acc else acc ++ [item])
+    (fun (acc : List ExternalFunction) item => if acc.any (fun prev => prev.name = item.name) then acc else acc ++ [item])
     []
 
 private def dedupLocalObligations (items : List LocalObligation) : List LocalObligation :=
   items.foldl
-    (fun acc item => if acc.any (fun prev => prev.name = item.name) then acc else acc ++ [item])
+    (fun (acc : List LocalObligation) item => if acc.any (fun prev => prev.name = item.name) then acc else acc ++ [item])
     []
 
 private def proofStatusFromIntrinsicString : String → Compiler.ProofStatus
@@ -50,7 +50,7 @@ private def collectTemplateIntrinsicObligationsFromMetadata
   md.subexpressions.flatMap collectTemplateIntrinsicObligationsFromExpr
 
 private def dedupEcmModules (items : List ECM.ExternalCallModule) : List ECM.ExternalCallModule :=
-  items.foldl (fun acc item => if acc.contains item then acc else acc ++ [item]) []
+  items.foldl (fun (acc : List ECM.ExternalCallModule) item => if acc.contains item then acc else acc ++ [item]) []
 
 def collectLowLevelExprMechanics : Expr → List String
   | .intrinsic _ (.builtin "create2") _ args =>
@@ -256,7 +256,7 @@ private def collectLowLevelMechanicsFromEcmModules (modules : List ECM.ExternalC
 private def collectUsedEcmModulesFromStmts (stmts : List Stmt) : List ECM.ExternalCallModule :=
   dedupEcmModules <|
     Stmt.foldList
-      (fun acc stmt _ =>
+      (fun (acc : List ECM.ExternalCallModule) stmt _ =>
         match stmt with
         | .ecm mod _ => acc ++ [mod]
         | _ => acc)
@@ -790,7 +790,7 @@ private def collectUsedExternalNamesByStatus
     (spec : CompilationModel)
     (status : Compiler.ProofStatus) : List String :=
   (collectUsedExternalAssumptions spec).foldl
-    (fun acc ext => if ext.proofStatus == status then acc ++ [ext.name] else acc)
+    (fun (acc : List String) ext => if ext.proofStatus == status then acc ++ [ext.name] else acc)
     []
 
 #guard (collectUsedExternalNamesFromStmts [stmtExternalArgSmoke] = ["oracle"])
@@ -810,7 +810,7 @@ private def collectUsedEcmModuleNamesByStatus
     (spec : CompilationModel)
     (status : Compiler.ProofStatus) : List String :=
   (collectUsedEcmModules spec).foldl
-    (fun acc mod => if mod.proofStatus == status then acc ++ [mod.name] else acc)
+    (fun (acc : List String) mod => if mod.proofStatus == status then acc ++ [mod.name] else acc)
     []
 
 private def collectLocalObligationsFromStmts
@@ -844,7 +844,7 @@ private def collectLocalObligationNamesByStatus
     (spec : CompilationModel)
     (status : Compiler.ProofStatus) : List String :=
   (collectLocalObligations spec).foldl
-    (fun acc obligation =>
+    (fun (acc : List String) obligation =>
       if obligation.proofStatus == status then acc ++ [obligation.name] else acc)
     []
 
@@ -1325,7 +1325,7 @@ private def collectUsageSiteSummaries (spec : CompilationModel) : List UsageSite
     | none => []
   let functionSites :=
     spec.functions.foldl
-      (fun acc fn =>
+      (fun (acc : List UsageSiteSummary) fn =>
         if siteHasTrustSurface spec.externals fn.localObligations fn.body then
           acc ++ [usageSiteSummary spec "function" fn.name fn.localObligations fn.body]
         else
@@ -1442,10 +1442,10 @@ private def namesByProofStatus
     (externals : List ExternalFunction)
     (modules : List ECM.ExternalCallModule) : (List String × List String) :=
   let externalNames := externals.foldl
-    (fun acc ext => if ext.proofStatus == status then acc ++ [ext.name] else acc)
+    (fun (acc : List String) ext => if ext.proofStatus == status then acc ++ [ext.name] else acc)
     []
   let moduleNames := modules.foldl
-    (fun acc mod => if mod.proofStatus == status then acc ++ [mod.name] else acc)
+    (fun (acc : List String) mod => if mod.proofStatus == status then acc ++ [mod.name] else acc)
     []
   (externalNames, moduleNames)
 
@@ -1464,18 +1464,18 @@ def emitVerboseUsageSiteLines (specs : List CompilationModel) : List String :=
               namesByProofStatus .unchecked site.externals site.modules
             let provedLocalObligations :=
               site.localObligations.foldl
-                (fun acc obligation =>
-                  if obligation.proofStatus == .proved then acc ++ [obligation.name] else acc)
+                (fun (acc : List String) obligation =>
+                  if obligation.proofStatus == ProofStatus.proved then acc ++ [obligation.name] else acc)
                 []
             let assumedLocalObligations :=
               site.localObligations.foldl
-                (fun acc obligation =>
-                  if obligation.proofStatus == .assumed then acc ++ [obligation.name] else acc)
+                (fun (acc : List String) obligation =>
+                  if obligation.proofStatus == ProofStatus.assumed then acc ++ [obligation.name] else acc)
                 []
             let uncheckedLocalObligations :=
               site.localObligations.foldl
-                (fun acc obligation =>
-                  if obligation.proofStatus == .unchecked then acc ++ [obligation.name] else acc)
+                (fun (acc : List String) obligation =>
+                  if obligation.proofStatus == ProofStatus.unchecked then acc ++ [obligation.name] else acc)
                 []
             let heading := s!"  {spec.name} [{site.kind}:{site.name}]"
             let mechanicsLines :=
@@ -1535,7 +1535,7 @@ def emitVerboseUsageSiteLines (specs : List CompilationModel) : List String :=
                 []
             let ecmAxiomLines :=
               site.modules.foldl
-                (fun modAcc mod =>
+                (fun (modAcc : List String) mod =>
                   let assumptionLines :=
                     mod.axioms.map
                       (fun assumption =>
@@ -2160,7 +2160,7 @@ def collectEntrypointsReachingOutsideHelpers (spec : CompilationModel) :
     | none => []
   let fnEntries :=
     (spec.functions.filter (fun fn => !fn.isInternal)).foldl
-      (fun acc fn =>
+      (fun (acc : List EntrypointOutsideHelpersEntry) fn =>
         let reached := outsideHelpersFor fn.body
         if reached.isEmpty then acc else
           acc ++ [{ kind := "function", name := fn.name, outsideHelpers := reached }])
