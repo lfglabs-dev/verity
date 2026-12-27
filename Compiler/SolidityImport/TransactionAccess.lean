@@ -222,6 +222,13 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
         (← mappingMemberKeys oracle fields state name member [key1, key2] true)
   | statement => .error s!"unsupported storage observation statement: {repr statement}"
 
+/-- The accesses of one outlined helper call `(name, argument words, caller state)`. The default
+refuses, so a caller that supplies no observer never reports a helper's accesses as empty. -/
+abbrev HelperObserver := String → List Nat → DenoteState → Except String (List Verity.StorageKey)
+
+def noHelperObserver : HelperObserver := fun name _ _ =>
+  .error s!"unsupported storage observation of internal helper {name}"
+
 structure AccessResult where
   outcome : StmtOutcome
   touched : List Verity.StorageKey
@@ -280,7 +287,8 @@ mutual
 that branch using the same evaluator, retaining condition reads in either case.
 The accepted expressions remain the explicit scalar access subset above. -/
 def observedStatementAccesses (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (statement : Stmt) (events : List EventDef) :
+    (state : DenoteState) (statement : Stmt) (events : List EventDef)
+    (helpers : HelperObserver := noHelperObserver) :
     Except String (List Verity.StorageKey) := do
   match statement with
   | .ite condition yes no => do
@@ -289,16 +297,16 @@ def observedStatementAccesses (oracle : DenoteOracle) (fields : List Field)
       | none => throw "conditional observation could not evaluate the condition"
       | some value =>
           if value != 0 then
-            return reads ++ (← observedBodyAccesses oracle fields state yes events)
+            return reads ++ (← observedBodyAccesses oracle fields state yes events helpers)
           else
-            return reads ++ (← observedBodyAccesses oracle fields state no events)
+            return reads ++ (← observedBodyAccesses oracle fields state no events helpers)
   | .forEach varName count body => do
       let reads ← expressionAccesses oracle fields state count
       let some bound := evalExpr oracle fields state count
         | throw "loop observation could not evaluate the count"
       let initial := { state with bindings := bindValue state.bindings varName (wordNormalize 0) }
       let accesses ← forEachAccesses varName
-        (fun loopState => observedBodyAccesses oracle fields loopState body events)
+        (fun loopState => observedBodyAccesses oracle fields loopState body events helpers)
         (fun loopState => execStmtList oracle fields loopState body) initial 0 bound
       return reads ++ accesses
   | .forEachWhile varName count guard body => do
@@ -309,7 +317,7 @@ def observedStatementAccesses (oracle : DenoteOracle) (fields : List Field)
       let accesses ← forEachWhileAccesses varName
         (fun loopState => expressionAccesses oracle fields loopState guard)
         (fun loopState => evalExpr oracle fields loopState guard)
-        (fun loopState => observedBodyAccesses oracle fields loopState body events)
+        (fun loopState => observedBodyAccesses oracle fields loopState body events helpers)
         (fun loopState => execStmtList oracle fields loopState body) initial 0 bound
       return reads ++ accesses
   | .require condition _ => expressionAccesses oracle fields state condition
@@ -320,37 +328,84 @@ def observedStatementAccesses (oracle : DenoteOracle) (fields : List Field)
       | some _ | none => return reads
   | .revertError _ arguments =>
       return (← arguments.mapM (expressionAccesses oracle fields state)).flatten
+  | .internalCall name arguments | .internalCallAssign _ name arguments => do
+      let reads ← arguments.mapM (expressionAccesses oracle fields state)
+      let some values := evalExprList oracle fields state arguments
+        | throw "internal call observation could not evaluate the arguments"
+      return reads.flatten ++ (← helpers name values state)
   | _ => statementAccesses oracle fields state statement events
 
 /-- Follow only executed statements, retaining accesses before a stop or revert.
 State advancement uses the original Denote executor. -/
 def observedBodyAccesses (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (body : List Stmt) (events : List EventDef) :
+    (state : DenoteState) (body : List Stmt) (events : List EventDef)
+    (helpers : HelperObserver := noHelperObserver) :
     Except String (List Verity.StorageKey) := do
   match body with
   | [] => return []
   | head :: tail =>
-      let accesses ← observedStatementAccesses oracle fields state head events
+      let accesses ← observedStatementAccesses oracle fields state head events helpers
       match execStmt oracle fields state head with
       | .continue next =>
-          return accesses ++ (← observedBodyAccesses oracle fields next tail events)
+          return accesses ++ (← observedBodyAccesses oracle fields next tail events helpers)
       | _ => return accesses
 
 end
 
+/-- Observe the helper bodies `Denote.buildInternalCallHandler` runs: the same helper, bindings,
+frame and fuel. It reports accesses only; the call's outcome always comes from that handler. -/
+def buildHelperObserver (oracle : DenoteOracle) (spec : CompilationModel) (selector : Nat)
+    (immutables : String → Verity.Core.Uint256) (byteCalls : ByteCallEnvironment) :
+    Nat → HelperObserver
+  | 0, name, _, _ => .error s!"internal helper {name} is called past the depth limit"
+  | fuel + 1, name, args, caller => do
+      let some fn := spec.functions.find? (fun f => f.isInternal && f.name == name)
+        | throw s!"unknown internal helper {name}"
+      unless args.length == fn.params.length do
+        throw s!"internal helper {name} is called with {args.length} arguments"
+      let callee : DenoteState :=
+        { world := caller.world
+          immutable := immutables
+          bindings := (fn.params.map (·.name)).zip (args.map wordNormalize)
+          selector := selector
+          errors := spec.errors
+          byteCallAdversary := byteCalls.adversary
+          byteCallGas := byteCalls.gas
+          selfDelegate := byteCalls.selfDelegate
+          internalCall := some
+            (buildInternalCallHandler oracle spec selector immutables byteCalls fuel) }
+      observedBodyAccesses oracle (effectiveFields spec) callee fn.body spec.events
+        (buildHelperObserver oracle spec selector immutables byteCalls fuel)
+
+/-- The two halves of outlined helper calls in a traced frame: what `Denote` runs and what is
+observed. Empty for a model without helpers, as in `Denote.denoteFunction`. -/
+structure HelperCalls where
+  handler : Option InternalCallHandler := none
+  observer : HelperObserver := noHelperObserver
+
+def helperCalls (oracle : DenoteOracle) (spec : CompilationModel) (selector : Nat)
+    (byteCalls : ByteCallEnvironment := {})
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0) : HelperCalls :=
+  if spec.functions.any (·.isInternal) then
+    { handler := some (buildInternalCallHandler oracle spec selector immutables byteCalls
+        defaultInternalCallFuel)
+      observer := buildHelperObserver oracle spec selector immutables byteCalls
+        defaultInternalCallFuel }
+  else {}
+
 /-- Keep accesses made before a revert, including writes rolled back later.
 Only the continuation case executes another statement. -/
 def traceStraightLine (oracle : DenoteOracle) (fields : List Field)
-    (state : DenoteState) (body : List Stmt) (events : List EventDef := []) :
-    Except String AccessResult :=
+    (state : DenoteState) (body : List Stmt) (events : List EventDef := [])
+    (helpers : HelperObserver := noHelperObserver) : Except String AccessResult :=
   match body with
   | [] => .ok ⟨.continue state, []⟩
   | statement :: rest => do
-      let accesses ← observedStatementAccesses oracle fields state statement events
+      let accesses ← observedStatementAccesses oracle fields state statement events helpers
       let outcome := execStmt oracle fields state statement
       match outcome with
       | .continue next =>
-          let result ← traceStraightLine oracle fields next rest events
+          let result ← traceStraightLine oracle fields next rest events helpers
           return ⟨result.outcome, accesses ++ result.touched⟩
       | stopped => return ⟨stopped, accesses⟩
 
@@ -395,6 +450,7 @@ def buildTracedSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationMo
                     let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
                     let childHandler := buildTracedSelfDelegateHandler oracle spec dispatchTable
                       hasFallbackOrReceive immutables byteCalls fuel
+                    let helpers := helperCalls oracle spec selector byteCalls immutables
                     let childState : DenoteState :=
                       { world := childWorld
                         immutable := immutables
@@ -403,9 +459,10 @@ def buildTracedSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationMo
                         errors := spec.errors
                         byteCallAdversary := byteCalls.adversary
                         byteCallGas := byteCalls.gas
-                        selfDelegate := some childHandler }
+                        selfDelegate := some childHandler
+                        internalCall := helpers.handler }
                     let traced ← traceStraightLine oracle (effectiveFields spec)
-                      childState fn.body spec.events
+                      childState fn.body spec.events helpers.observer
                     let (ok, postWorld, data) ← selfDelegateChildOutcome callerWorld traced.outcome
                     return (ok, postWorld, data, traced.touched.eraseDups)
           | _ :: _ :: _ => .error "ambiguous self-delegatecall selector"
@@ -417,13 +474,14 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
     (world : Verity.ContractState) (bindings : Env) (body : List Stmt)
     (events : List EventDef := []) (errors : List ErrorDef := []) (selector : Nat := 0)
     (byteCalls : ByteCallEnvironment := {})
-    (immutables : String → Verity.Core.Uint256 := fun _ => 0) :
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0) (helpers : HelperCalls := {}) :
     Except String TracedFrameResult := do
   let initial := beginTransaction world
   let traced ← traceStraightLine oracle fields
     { world := enterFrame world, bindings, errors, selector, immutable := immutables,
       byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
-      selfDelegate := byteCalls.selfDelegate } body events
+      selfDelegate := byteCalls.selfDelegate, internalCall := helpers.handler }
+    body events helpers.observer
   let frame ← finishFrame initial traced.outcome
   return ⟨frame, traced.touched⟩
 
@@ -442,9 +500,9 @@ def executeTracedBodyFrom (oracle : DenoteOracle) (fields : List Field)
 /-- A successful access trace preserves the complete Denote outcome, including
 its final world and exact revert payload. No observable projection is erased. -/
 theorem traceStraightLine_agrees (oracle : DenoteOracle) (fields : List Field)
-    (events : List EventDef)
+    (events : List EventDef) (helpers : HelperObserver)
     (state : DenoteState) (body : List Stmt) (result : AccessResult)
-    (h : traceStraightLine oracle fields state body events = .ok result) :
+    (h : traceStraightLine oracle fields state body events helpers = .ok result) :
     result.outcome = execStmtList oracle fields state body := by
   induction body generalizing state result with
   | nil =>
@@ -452,12 +510,12 @@ theorem traceStraightLine_agrees (oracle : DenoteOracle) (fields : List Field)
       cases h
       rfl
   | cons statement rest ih =>
-      cases ha : observedStatementAccesses oracle fields state statement events with
+      cases ha : observedStatementAccesses oracle fields state statement events helpers with
       | error reason => simp [traceStraightLine, ha, bind, Except.bind] at h
       | ok accesses =>
           cases he : execStmt oracle fields state statement with
           | «continue» next =>
-              cases hr : traceStraightLine oracle fields next rest events with
+              cases hr : traceStraightLine oracle fields next rest events helpers with
               | error reason => simp [traceStraightLine, ha, he, hr, bind, Except.bind] at h
               | ok tail =>
                   simp [traceStraightLine, ha, he, hr, bind, Except.bind, pure, Except.pure] at h

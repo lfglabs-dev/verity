@@ -467,6 +467,7 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
               | some bindings =>
                   executeTracedBody oracle (effectiveFields model) initial
                     bindings fn.body model.events model.errors selector tracedByteCalls immutables
+                    (helperCalls oracle model selector tracedByteCalls immutables)
         unless result.frame.success == publicResult.success do
           throw "traced execution status differs from public Denote"
         if publicResult.success then

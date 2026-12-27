@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Verity Authors
 -/
 import EvmYul.EVM.JumpdestTotal
+import EvmYul.EVM.Proof.Block
 import Compiler.ProofStatus
 import Compiler.Proofs.VerifiedECMShims
 
@@ -196,5 +197,88 @@ theorem push1_immediate_0x5b_not_jumpdest :
     isValidJumpdestList sampleCode 2 = true ∧
     allECMsProved [.proved, .proved, .proved] = true := by
   decide
+
+/-! ## 3. Semantic `EvmYul.EVM.Proof.XReaches` Basic-Block Simulation Certificates -/
+
+open EvmYul.EVM.Proof
+
+/-- A machine-checked basic-block simulation certificate grounded directly in
+    `EvmYul.EVM.Proof.XReaches` (no opaque digest stubs).
+
+    Starting from any EVM state satisfying `pre`, with at least `minFuel` fuel,
+    the real EVM semantics `EvmYul.EVM.X` executes through the block to a state
+    satisfying `post` with remaining fuel `rem`, preserving `X fuel validJumps s₀ = X rem validJumps s₁`. -/
+structure XReachesBlockCert (validJumps : Array UInt256) where
+  blockId : String
+  entryPc : Nat
+  exitPc : Nat
+  requiresJumpdestEntry : Bool := true
+  minFuel : Nat
+  pre : EvmYul.EVM.State → Prop
+  post : EvmYul.EVM.State → Prop
+  reaches :
+    ∀ (fuel : Nat) (s₀ : EvmYul.EVM.State),
+      pre s₀ → minFuel ≤ fuel →
+      ∃ rem s₁, post s₁ ∧ XReaches validJumps fuel s₀ rem s₁
+
+/-- Any `XReachesBlockCert` collapses `EvmYul.EVM.X` from entry to exit. -/
+theorem XReachesBlockCert.X_eq
+    {validJumps : Array UInt256}
+    (cert : XReachesBlockCert validJumps)
+    {fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hpre : cert.pre s₀)
+    (hfuel : cert.minFuel ≤ fuel) :
+    ∃ rem s₁, cert.post s₁ ∧ X fuel validJumps s₀ = X rem validJumps s₁ := by
+  obtain ⟨rem, s₁, hpost, hreach⟩ := cert.reaches fuel s₀ hpre hfuel
+  exact ⟨rem, s₁, hpost, hreach.X_eq⟩
+
+/-- Sequential composition of two `XReachesBlockCert`s when the first block's
+    postcondition implies the second block's precondition and preserves enough fuel. -/
+def XReachesBlockCert.comp
+    {validJumps : Array UInt256}
+    (c₁ c₂ : XReachesBlockCert validJumps)
+    (hlink : ∀ s, c₁.post s → c₂.pre s)
+    (hfuelStep :
+      ∀ (fuel : Nat) (s₀ : EvmYul.EVM.State),
+        c₁.pre s₀ → c₁.minFuel + c₂.minFuel ≤ fuel →
+        ∃ rem s₁, c₁.post s₁ ∧ c₂.minFuel ≤ rem ∧ XReaches validJumps fuel s₀ rem s₁) :
+    XReachesBlockCert validJumps where
+  blockId := c₁.blockId ++ " ; " ++ c₂.blockId
+  entryPc := c₁.entryPc
+  exitPc := c₂.exitPc
+  requiresJumpdestEntry := c₁.requiresJumpdestEntry
+  minFuel := c₁.minFuel + c₂.minFuel
+  pre := c₁.pre
+  post := c₂.post
+  reaches := fun fuel s₀ hpre hfuel => by
+    obtain ⟨rem₁, s₁, hpost₁, hrem₁, hreach₁⟩ := hfuelStep fuel s₀ hpre hfuel
+    obtain ⟨rem₂, s₂, hpost₂, hreach₂⟩ := c₂.reaches rem₁ s₁ (hlink s₁ hpost₁) hrem₁
+    exact ⟨rem₂, s₂, hpost₂, hreach₁.trans hreach₂⟩
+
+/-- Whole-contract semantic bytecode translation certificate combining certified
+    `JUMPDEST` validation with `EvmYul.EVM.Proof.XReaches` block simulation. -/
+structure XReachesTranslationCertificate where
+  contractName : String
+  bytecode : List UInt8
+  validJumps : Array UInt256
+  blocks : List (XReachesBlockCert validJumps)
+  jumpdestsValid :
+    ∀ blk ∈ blocks,
+      blk.entryPc < blk.exitPc ∧
+      (blk.requiresJumpdestEntry = true → isValidJumpdestList bytecode blk.entryPc = true)
+
+/-- **Theorem D3 (Whole-Contract `XReaches` Soundness)**:
+    Every block in a verified `XReachesTranslationCertificate` has a certified `JUMPDEST`
+    entry (when required) and collapses `EvmYul.EVM.X` across its entry/exit states. -/
+theorem XReachesTranslationCertificate.block_sound
+    (cert : XReachesTranslationCertificate)
+    (blk : XReachesBlockCert cert.validJumps)
+    (hmem : blk ∈ cert.blocks)
+    {fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hpre : blk.pre s₀)
+    (hfuel : blk.minFuel ≤ fuel) :
+    (blk.requiresJumpdestEntry = true → isValidJumpdestList cert.bytecode blk.entryPc = true) ∧
+    (∃ rem s₁, blk.post s₁ ∧ X fuel cert.validJumps s₀ = X rem cert.validJumps s₁) :=
+  ⟨(cert.jumpdestsValid blk hmem).2, blk.X_eq hpre hfuel⟩
 
 end Compiler.Proofs.YulGeneration.BytecodeTranslationValidation

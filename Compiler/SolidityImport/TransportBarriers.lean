@@ -18,6 +18,7 @@ Construct-generic classifiers over `CompilationModel.Stmt` and
   `exprStorageFree`, `stmtAfterTrailingCall`, `onlyTrailingLowLevelCallWindows`,
   `onlyTrailingCallReentrancyWindows`, `eraseClosedInteractions`,
   `onlyClosedCallStateWindows`)
+* The CEI classifier for outlined Yul functions (`onlyLocalAssemblyBarriers`)
 * Structural free-memory pointer (`0x40`) prologue detector
   (`ecmRequiresFreePointerInit`, `stmtRequiresFreePointerInit`,
   `stmtListRequiresFreePointerInit`) ensuring any root body that invokes a
@@ -275,6 +276,31 @@ def onlyClosedTransportCEIBarriers (body : List Stmt) : Bool :=
     (Compiler.CompilationModel.stmtListCEIViolation (body.map eraseClosedTransports) false).isNone
 
 abbrev onlyClosedTransportBarriers := onlyClosedTransportCEIBarriers
+
+/-- A body whose only CEI barriers are calls to `helpers`, the outlined Yul functions of the same
+import. The CEI check counts every internal call as a possible external call and a possible write.
+Here neither exists: `body` and every helper call only `helpers`, end the frame only through closed
+memory returns and reverts, and contain no external call, persistent write or opaque Yul. -/
+def onlyLocalAssemblyBarriers (helpers : Array FunctionSpec) (body : List Stmt) : Bool :=
+  let mayInteract : Stmt → Bool
+    | .internalCall name args | .internalCallAssign _ name args =>
+        exprListMayContainExternalCall args || !helpers.any fun helper =>
+          helper.isInternal && helper.name == name && helper.params.length == args.length
+    | .ecm transport args =>
+        !(isClosedReturnMemory transport || isClosedRevertMemory transport) ||
+          exprListMayContainExternalCall args
+    | .unsafeYul _ => true
+    | other => stmtMayContainExternalCallNode other || stmtMayPersistentlyWriteNode other
+  (stmtListCEIViolation body false).isSome && !Stmt.anyDeepList mayInteract body &&
+    helpers.all fun helper => !Stmt.anyDeepList mayInteract helper.body
+
+/-- The recorded obligation of the CEI opt-out `onlyLocalAssemblyBarriers` admits. -/
+def localAssemblyCEIObligation : LocalObligation :=
+  { name := "solidity_local_assembly_cei"
+    obligation := "The only CEI barriers are calls to outlined Yul functions. This body and every " ++
+      "outlined function contain no external call and no persistent write, so the CEI opt-out " ++
+      "admits no reentrant write window. This is checked by the importer, not proved."
+    proofStatus := .unchecked }
 
 /-- A body whose only cross-function reentrancy windows are closed `create2`s. -/
 def onlyCreate2ReentrancyWindows (body : List Stmt) : Bool :=

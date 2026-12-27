@@ -2,7 +2,8 @@
 `staticcall` over memory, typed external calls without return values and the `ecrecover`
 builtin, which share the closed memory-call transport, the Yul `calldataload` split of a
 `bytes calldata` signature in front of it, and post-CALL state-access admission,
-re-entrant callback commit semantics and the calldata copy behind `return msg.data`.
+re-entrant callback commit semantics, the calldata copy behind `return msg.data`, and the memory
+bounds and call depth of terminal inline-assembly roots.
 
 Each runtime mutant must survive an unmodified positive control of its A/B/C campaign and then
 produce a divergence with a reproduced deletion-minimal witness. An admission-guard mutant must
@@ -89,6 +90,12 @@ def calldata_view_case(case):
     """An admission-guard mutant of #3106: the pinned located rejection `case` of
     `check_calldata_view_helper_results_rejections.py` must pass unmodified and fail mutated."""
     return ('rejection', 'solidity_differential.check_calldata_view_helper_results_rejections', case)
+
+
+def terminal_case(case):
+    """An admission-guard mutant of terminal inline-assembly roots: the pinned located rejection
+    `case` of `check_yul_terminal_assembly_rejections.py` must pass unmodified and fail mutated."""
+    return ('rejection', 'solidity_differential.check_yul_terminal_assembly_rejections', case)
 
 
 def positive_case(module, case, expected_diagnostic):
@@ -591,6 +598,41 @@ MUTANTS = {
     'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
+    # Terminal inline-assembly roots (#3149). The memory a root may touch ends one word later.
+    'import-yul-terminal-memory-end': (IMPORT,
+        'private def yulTerminalMemoryEnd : Nat := 0x1000',
+        'private def yulTerminalMemoryEnd : Nat := 0x1020', terminal_case('beyond-memory-end')),
+    # The bounds of an `add` that may wrap, or a `sub` that may go below zero, are kept: a wrapped
+    # `byte` index then hides the byte really read, and a huge offset passes for a small one.
+    'import-yul-range-add-overflow': (IMPORT,
+        'if ha + hb < 2 ^ 256 then some (la + lb, ha + hb) else none',
+        'some (la + lb, ha + hb)', terminal_case('wrapping-add')),
+    'import-yul-range-sub-underflow': (IMPORT,
+        'if hb ≤ la then some (la - hb, ha - lb) else none',
+        'some (la - hb, ha - lb)', terminal_case('wrapping-sub')),
+    # A variable the block assigns again keeps the bounds of its declaration.
+    'import-yul-range-reassigned': (IMPORT,
+        'if fnEnv.terminalMemory && !fnEnv.terminalAssigned.contains vname then',
+        'if fnEnv.terminalMemory then', terminal_case('reassigned-offset')),
+    # A `return` inside an outlined helper records words, not bytes: Denote takes them for the
+    # helper's own results and the root reverts instead of returning. That revert has no payload,
+    # which the campaign reports as a tool failure, so a `#guard` pins the outcome.
+    'import-yul-helper-return-halts': (IMPORT,
+        'let transport := if (← get).yulFnsGet.inFunction then',
+        'let transport := if false then',
+        guard_check_case('Contracts/SolidityImportSmoke/YulTerminalAssemblyChecks.lean',
+                         'nestedHaltAt 10')),
+    # A helper chain deeper than Denote's internal-call fuel is admitted: the model alone reverts.
+    'import-yul-terminal-call-depth': (IMPORT,
+        'if let some deep := yulCallChainBeyond? callGraph Denote.defaultInternalCallFuel then',
+        'if let some deep := (none : Option String) then', terminal_case('seventeen-frames')),
+    # One frame less of that fuel: the importer's depth bound is the same constant, so the
+    # deepest admitted chain (`deepChain` of the campaign) no longer imports.
+    'denote-internal-call-fuel': (DENOTE,
+        'def defaultInternalCallFuel : Nat := 16',
+        'def defaultInternalCallFuel : Nat := 15',
+        positive_case('solidity_differential.check_yul_terminal_assembly_rejections',
+                      'sixteen-frames', 'is nested more than 15 calls deep')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

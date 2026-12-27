@@ -267,6 +267,10 @@ partial def quoteStmt : Stmt → m Term
       `(Compiler.CompilationModel.Stmt.returnBytes $(quote name))
   | .setImmutable name value => do
       `(Compiler.CompilationModel.Stmt.setImmutable $(quote name) $(← quoteExpr value))
+  | .internalCall name args => do
+      `(Compiler.CompilationModel.Stmt.internalCall $(quote name) $(← list (← args.mapM quoteExpr)))
+  | .internalCallAssign names name args => do
+      `(Compiler.CompilationModel.Stmt.internalCallAssign $(← list (names.map quote)) $(quote name) $(← list (← args.mapM quoteExpr)))
   | _ => throwError "internal: the importer cannot quote this statement"
 
 private def quoteKey : MappingKeyType → m Term
@@ -341,14 +345,14 @@ def quoteFunction (f : FunctionSpec) : m Term := do
   -- `isPayable` is written only when set, so a nonpayable root quotes as before.
   if f.isPayable then
     `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
-         returns := $returns, isView := $(quote f.isView), isPayable := true,
+         returns := $returns, isInternal := $(quote f.isInternal), isView := $(quote f.isView), isPayable := true,
          allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
          reentrancyTrusted := $(quote f.reentrancyTrusted),
          reentrancyAdversarial := $(quote f.reentrancyAdversarial),
          body := $body, localObligations := $(← list obligations) } : Compiler.CompilationModel.FunctionSpec))
   else
     `(({ name := $(quote f.name), params := $(← list params), abiDecoding := $abiDecoding, returnType := none,
-         returns := $returns, isView := $(quote f.isView),
+         returns := $returns, isInternal := $(quote f.isInternal), isView := $(quote f.isView),
          allowPostInteractionWrites := $(quote f.allowPostInteractionWrites),
          reentrancyTrusted := $(quote f.reentrancyTrusted),
          reentrancyAdversarial := $(quote f.reentrancyAdversarial),

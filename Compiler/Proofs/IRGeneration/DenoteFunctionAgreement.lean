@@ -213,17 +213,20 @@ theorem denoteFunction_eq
   | none =>
       simp only [toSourceResult_revertedResult]
   | some bindings =>
-      have hexec := execStmtList_eq (SourceSemantics.effectiveFields spec)
+      let st0 : Denote.DenoteState :=
         { world := SourceSemantics.withTransactionContext initialWorld tx,
           immutable := fun _ => 0, bindings := bindings,
-          selector := tx.functionSelector, errors := spec.errors } fn.body hbyteFree
-      simp only [toRuntimeState] at hexec
+          selector := tx.functionSelector, errors := spec.errors,
+          internalCall :=
+            if spec.functions.any (·.isInternal) then
+              some (Denote.buildInternalCallHandler sourceOracle spec tx.functionSelector
+                (fun _ => 0) {} Denote.defaultInternalCallFuel)
+            else none }
+      have hexec := execStmtList_eq (SourceSemantics.effectiveFields spec) st0 fn.body hbyteFree
+      simp only [toRuntimeState, st0] at hexec
       simp only
       rw [← hexec]
-      cases Denote.execStmtList sourceOracle (SourceSemantics.effectiveFields spec)
-          { world := SourceSemantics.withTransactionContext initialWorld tx,
-            immutable := fun _ => 0, bindings := bindings,
-            selector := tx.functionSelector, errors := spec.errors } fn.body <;>
+      cases Denote.execStmtList sourceOracle (SourceSemantics.effectiveFields spec) st0 fn.body <;>
         simp [toStmtResult, toRuntimeState, toSourceResult_revertData]
 
 end DenoteAgreement

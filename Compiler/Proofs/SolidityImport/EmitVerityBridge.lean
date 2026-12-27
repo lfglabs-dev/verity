@@ -157,6 +157,40 @@ theorem execStmtList_rewriteStmtListWithShims
     simp only [rewriteStmtListWithShims, Denote.execStmtList, execStmt_rewriteStmtShimStep]
     cases Denote.execStmt oracle fields state s <;> simp [ih]
 
+/-- `buildInternalCallHandler` is preserved by `emitVerityRoundtripModel`. -/
+@[simp]
+theorem buildInternalCallHandler_emitVerityRoundtripModel
+    (oracle : Denote.DenoteOracle) (spec : CompilationModel)
+    (selector : Nat) (immutables : String → Verity.Core.Uint256)
+    (byteCalls : Denote.ByteCallEnvironment) (fuel : Nat) :
+    Denote.buildInternalCallHandler oracle (emitVerityRoundtripModel spec) selector immutables byteCalls fuel =
+      Denote.buildInternalCallHandler oracle spec selector immutables byteCalls fuel := by
+  induction fuel with
+  | zero => rfl
+  | succ fuel ih =>
+    funext fnName argValues world
+    simp only [Denote.buildInternalCallHandler, ih]
+    simp only [emitVerityRoundtripModel, Denote.effectiveFields]
+    have hfind :
+        (spec.functions.map emitVerityRoundtripFunction).find? (fun f => f.isInternal && f.name == fnName) =
+        (spec.functions.find? (fun f => f.isInternal && f.name == fnName)).map emitVerityRoundtripFunction := by
+      induction spec.functions with
+      | nil => rfl
+      | cons hd tl ihtl =>
+        simp only [List.map_cons, List.find?_cons]
+        have hpred : ((emitVerityRoundtripFunction hd).isInternal && (emitVerityRoundtripFunction hd).name == fnName) =
+            (hd.isInternal && hd.name == fnName) := rfl
+        rw [hpred]
+        cases hd.isInternal && hd.name == fnName <;> simp [ihtl]
+    rw [hfind]
+    cases spec.functions.find? (fun f => f.isInternal && f.name == fnName) with
+    | none => rfl
+    | some fn =>
+      simp only [Option.map_some, emitVerityRoundtripFunction]
+      by_cases hlen : argValues.length = fn.params.length
+      · simp [hlen, execStmtList_rewriteStmtListWithShims]
+      · simp [hlen]
+
 /-- Round-tripping an imported model and function through `EmitVerity`'s shim
 canonicalizer (`emitVerityRoundtripModel` / `emitVerityRoundtripFunction`)
 preserves full functional denotation (`Denote.denoteFunction`). -/
@@ -171,7 +205,8 @@ theorem emitVerity_roundtrip_preserves_denote
       tx initialWorld externalCallSucceeded externalCallReturnValues externalCallPostWorld byteCalls =
     Denote.denoteFunction oracle spec fn
       tx initialWorld externalCallSucceeded externalCallReturnValues externalCallPostWorld byteCalls := by
-  simp [Denote.denoteFunction, emitVerityRoundtripModel, emitVerityRoundtripFunction,
+  simp only [Denote.denoteFunction, buildInternalCallHandler_emitVerityRoundtripModel]
+  simp [emitVerityRoundtripModel, emitVerityRoundtripFunction,
     Denote.effectiveFields, Denote.revertedResult, Denote.successResult, Denote.encodeStorage,
     FunctionSpec.bindingParams]
 

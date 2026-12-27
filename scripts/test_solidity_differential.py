@@ -410,6 +410,12 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-scratch-keccak",
     "yul-scratch-keccak-legacy",
     "yul-scratch-position-key",
+    "yul-terminal-assembly",
+    "yul-terminal-assembly-legacy",
+    "yul-terminal-assembly-legacy-solc0834",
+    "yul-terminal-assembly-negative",
+    "yul-terminal-assembly-rejections",
+    "yul-terminal-assembly-solc0834",
 )
 
 
@@ -838,6 +844,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_struct_array_bytes_arg",
             "check_payable_dispatch",
             "check_payable_root",
+            "check_yul_terminal_assembly",
         }
         for transactions in (64, 3):
             checked = set()

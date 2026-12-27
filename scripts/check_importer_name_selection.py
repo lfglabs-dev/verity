@@ -223,6 +223,7 @@ IMPORTER_BINDINGS = {
     "solidity_static_call_cei", "solidity_trailing_low_level_call_reentrancy",
     "solidity_post_call_state_access", "entry",
     "solidity_linked_library_matches_source",
+    "solidity_assembly_memory", "solidity_local_assembly_cei",
 }
 # Keys of the importer's own JSON (report, differential driver, sequence runner, remapping scan).
 IMPORTER_JSON_KEYS = {
