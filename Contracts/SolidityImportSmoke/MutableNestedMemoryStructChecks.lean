@@ -251,9 +251,9 @@ solidity_import rejRebindSubWhileInnerAliased from "Contracts/SolidityImportSmok
   function rejectRebindSubWhileInnerAliased(uint256)
 
 /--
-error: MutableNestedMemoryStructsRejections.sol:16:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct return member items of type uint256[]
+error: MutableNestedMemoryStructsRejections.sol:20:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct return member inner of type struct MutableNestedMemoryStructsRejections.DynInner
 closure: MutableNestedMemoryStructsRejections.rejectDynNestedReturn -> MutableNestedMemoryStructsRejections._makeDynOuter
-uint256[] items
+DynInner inner
 -/
 #guard_msgs in
 solidity_import rejDynNestedReturn from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"
@@ -262,9 +262,9 @@ solidity_import rejDynNestedReturn from "Contracts/SolidityImportSmoke" entry "M
   function rejectDynNestedReturn()
 
 /--
-error: MutableNestedMemoryStructsRejections.sol:16:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type uint256[]
+error: MutableNestedMemoryStructsRejections.sol:20:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type struct MutableNestedMemoryStructsRejections.DynInner
 closure: MutableNestedMemoryStructsRejections.rejectDynNestedUninitLocal
-uint256[] items
+DynInner inner
 -/
 #guard_msgs in
 solidity_import rejDynNestedUninitLocal from "Contracts/SolidityImportSmoke" entry "MutableNestedMemoryStructsRejections.sol"

@@ -157,17 +157,12 @@ solidity_import rejStringMember from "Contracts/SolidityImportSmoke" entry "Byte
   contract BytesMemberStructOrderAndRejects
   function stringMemberConstruct()
 
--- Dynamic array member `bytes32[]` in helper-returned struct rejects with location:
-/--
-error: BytesMemberStructOrderAndRejects.sol:25:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct return member words of type bytes32[]
-closure: BytesMemberStructOrderAndRejects.callArrayMemberHelper -> BytesMemberStructOrderAndRejects.arrayMemberHelper
-bytes32[] words
--/
-#guard_msgs in
-solidity_import rejArrayMemberHelper from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+-- Dynamic scalar-array member `bytes32[]` in helper-returned struct is admitted:
+solidity_import arrayMemberHelperOk from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
   using viaIr0838
   contract BytesMemberStructOrderAndRejects
   function callArrayMemberHelper()
+#guard arrayMemberHelperOk.report.functions.all (·.denoteCovered)
 
 -- Yul `mload(c)` and `keccak256(c, 96)` on a `bytes`-member struct reject with locations:
 /--
@@ -204,17 +199,12 @@ solidity_import rejRecursiveWalk from "Contracts/SolidityImportSmoke" entry "Byt
   contract BytesMemberStructOrderAndRejects
   function recursiveWalk(bytes,uint256)
 
--- Mixed `bytes` + `bytes32[]` struct reports the unsupported `bytes32[]` member (slice (b) boundary), not `bytes`:
-/--
-error: BytesMemberStructOrderAndRejects.sol:76:9: VariableDeclaration: [solidity-import:unsupported] unsupported bytes-struct member type bytes32[]
-closure: BytesMemberStructMixedRejects.mixedBytesAndArrayLocal
-bytes32[] items
--/
-#guard_msgs in
-solidity_import rejMixedBytesAndArray from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
+-- Mixed `bytes` + `bytes32[]` memory struct is admitted:
+solidity_import mixedBytesAndArrayOk from "Contracts/SolidityImportSmoke" entry "BytesMemberStructOrderAndRejects.sol"
   using viaIr0838
   contract BytesMemberStructMixedRejects
   function mixedBytesAndArrayLocal()
+#guard mixedBytesAndArrayOk.report.functions.all (·.denoteCovered)
 
 -- `bytes.concat` reassignments (conditional, shared buffer, named helper, multi-return helper),
 -- `s.payload[idx] = rhs` & `s.tag += rhs` RHS-first evaluation order, and multi-struct ABI roundtrip:
