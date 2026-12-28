@@ -58,7 +58,7 @@ def succeeded : Response World Access → Bool
 /-- A successful static call must already preserve the complete world. We do
 not turn an adversarial state-changing success into a fictitious success by
 silently discarding its writes or logs. -/
-def valid (request : Request) (before : World) (response : Response World Access) : Prop :=
+@[expose] def valid (request : Request) (before : World) (response : Response World Access) : Prop :=
   match response with
   | .success after _ _ => request.kind = .staticcall → after = before
   | .revert .. | .exceptional .. => True
@@ -102,7 +102,7 @@ structure Observation (World Access : Type) where
   returndata : Bytes
   touched : List Access
 
-def execute (adversary : Adversary World Access) (request : Request) (before : World) :
+@[expose] def execute (adversary : Adversary World Access) (request : Request) (before : World) :
     Observation World Access :=
   let response := adversary.respond request before
   { success := response.succeeded

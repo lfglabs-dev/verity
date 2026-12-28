@@ -1,3 +1,5 @@
+module
+
 /-
   Math Safety Library
 
@@ -9,7 +11,9 @@
   unchecked arithmetic (+ and -) or safe checked operations.
 -/
 
-import Verity.Core
+public import Verity.Core
+
+public section
 
 namespace Verity.Stdlib.Math
 
@@ -20,7 +24,7 @@ open Verity
 abbrev MAX_UINT256 : Nat := Core.MAX_UINT256
 
 -- Safe addition: returns None on overflow
-def safeAdd (a b : Uint256) : Option Uint256 :=
+@[expose] def safeAdd (a b : Uint256) : Option Uint256 :=
   let sum := (a : Nat) + (b : Nat)
   if sum > MAX_UINT256 then
     none
@@ -28,14 +32,14 @@ def safeAdd (a b : Uint256) : Option Uint256 :=
     some (a + b)
 
 -- Safe subtraction: returns None on underflow
-def safeSub (a b : Uint256) : Option Uint256 :=
+@[expose] def safeSub (a b : Uint256) : Option Uint256 :=
   if (b : Nat) > (a : Nat) then
     none
   else
     some (a - b)
 
 -- Safe multiplication: returns None on overflow
-def safeMul (a b : Uint256) : Option Uint256 :=
+@[expose] def safeMul (a b : Uint256) : Option Uint256 :=
   let prod := (a : Nat) * (b : Nat)
   if prod > MAX_UINT256 then
     none
@@ -43,24 +47,24 @@ def safeMul (a b : Uint256) : Option Uint256 :=
     some (a * b)
 
 -- Safe division: returns None if divisor is zero
-def safeDiv (a b : Uint256) : Option Uint256 :=
+@[expose] def safeDiv (a b : Uint256) : Option Uint256 :=
   if b.val = 0 then
     none
   else
     some (a / b)
 
 /-- Fixed-point scaling factor used by `wMulDown` and `wDivUp`. -/
-def WAD : Uint256 := 1000000000000000000
+@[expose] def WAD : Uint256 := 1000000000000000000
 
 /-- Natural-number form of the wad scale for fixed-point reference code. -/
-def WAD_NAT : Nat := 1000000000000000000
+@[expose] def WAD_NAT : Nat := 1000000000000000000
 
 /-- BN254 scalar field modulus used by Groth16/BN254 circuit public inputs. -/
 def SNARK_SCALAR_FIELD : Uint256 :=
   21888242871839275222246405745257275088548364400416034343698204186575808495617
 
 /-- Reduce a word modulo the BN254 scalar field. -/
-def modField (x : Uint256) : Uint256 :=
+@[expose] def modField (x : Uint256) : Uint256 :=
   Verity.Core.Uint256.mod x SNARK_SCALAR_FIELD
 
 /-- Count leading zero bits in a 256-bit word. This is the executable
@@ -73,11 +77,11 @@ def msb (x : Uint256) : Uint256 :=
   if x.val = 0 then 0 else Verity.Core.Uint256.ofNat (255 - (clz x).val)
 
 /-- `mulDivDown(a, b, c)` = `floor(a * b / c)` under the EVM's `div` semantics. -/
-def mulDivDown (a b c : Uint256) : Uint256 :=
+@[expose] def mulDivDown (a b c : Uint256) : Uint256 :=
   (a * b) / c
 
 /-- `mulDivUp(a, b, c)` = `ceil(a * b / c)` when the numerator fits without wrapping. -/
-def mulDivUp (a b c : Uint256) : Uint256 :=
+@[expose] def mulDivUp (a b c : Uint256) : Uint256 :=
   ((a * b) + (c - 1)) / c
 
 /-- Full-precision floor multiply-divide.
@@ -87,7 +91,7 @@ precision and returns `none` only when the divisor is zero or the final quotient
 does not fit in `uint256`. This matches the proof shape needed for Solidity
 `Math.mulDiv(..., Rounding.Floor)` / `FullMath.mulDiv` modeling without adding
 an artificial no-overflow hypothesis on `a * b`. -/
-def mulDiv512Down? (a b c : Uint256) : Option Uint256 :=
+@[expose] def mulDiv512Down? (a b c : Uint256) : Option Uint256 :=
   if (c : Nat) = 0 then
     none
   else
@@ -99,7 +103,7 @@ def mulDiv512Down? (a b c : Uint256) : Option Uint256 :=
 The product is computed in unbounded natural-number precision. The helper
 returns `none` when the divisor is zero or the rounded-up quotient does not fit
 in `uint256`. -/
-def mulDiv512Up? (a b c : Uint256) : Option Uint256 :=
+@[expose] def mulDiv512Up? (a b c : Uint256) : Option Uint256 :=
   if (c : Nat) = 0 then
     none
   else
@@ -133,7 +137,7 @@ def mulDiv512Up (a b c : Uint256) : Uint256 :=
     Note: When `b = 0` and `a > 0`, EVM `DIV` returns 0, so this yields 1.
     Solidity ≥0.8 reverts on `/0` at the compiler level; that revert is modeled
     at the contract level, not here. -/
-def ceilDiv (a b : Uint256) : Uint256 :=
+@[expose] def ceilDiv (a b : Uint256) : Uint256 :=
   if a == 0 then 0
   else (a - 1) / b + 1
 
@@ -141,11 +145,11 @@ def ceilDiv (a b : Uint256) : Uint256 :=
   ceilDiv a b = if a == 0 then 0 else (a - 1) / b + 1 := rfl
 
 /-- Multiply two wad-scaled values and round down. -/
-def wMulDown (a b : Uint256) : Uint256 :=
+@[expose] def wMulDown (a b : Uint256) : Uint256 :=
   mulDivDown a b WAD
 
 /-- Divide two wad-scaled values and round up. -/
-def wDivUp (a b : Uint256) : Uint256 :=
+@[expose] def wDivUp (a b : Uint256) : Uint256 :=
   mulDivUp a WAD b
 
 /-! ### Wad fixed-point exponential reference (verity#1998)
@@ -160,26 +164,26 @@ The reference intentionally keeps unbounded `Nat`/`Int` arithmetic at this layer
 so proofs can state the mathematical shape independently of EVM wrapping. -/
 
 /-- Wad-scaled `ln 2` constant used by the `wExp` reference. -/
-def WEXP_LN2 : Nat := 693147180559945309
+@[expose] def WEXP_LN2 : Nat := 693147180559945309
 
 /-- Rounding offset used before dividing by `ln 2` in `wExp`. -/
-def WEXP_RANGE_OFFSET : Nat := 322611214989459870
+@[expose] def WEXP_RANGE_OFFSET : Nat := 322611214989459870
 
 /-- Wad-scaled `1e36`, used for reciprocal inversion of negative exponents. -/
-def WEXP_ONE_E36 : Nat := 1000000000000000000000000000000000000
+@[expose] def WEXP_ONE_E36 : Nat := 1000000000000000000000000000000000000
 
 /-- Cubic residual approximation for `exp(r / 1e18)`, wad-scaled.
 
 For a nonnegative residual `r`, this is
 `1e18 + r + floor(r^2 / (2 * 1e18)) +
  floor(floor(r^2 / (2 * 1e18)) * r / (3 * 1e18))`. -/
-def wExpCubicKernel (r : Nat) : Nat :=
+@[expose] def wExpCubicKernel (r : Nat) : Nat :=
   let second := (r * r) / (2 * WAD_NAT)
   let third := (second * r) / (3 * WAD_NAT)
   WAD_NAT + r + second + third
 
 /-- Signed division matching EVM `sdiv`: quotient truncates toward zero. -/
-def sdivTrunc (a b : Int) : Int :=
+@[expose] def sdivTrunc (a b : Int) : Int :=
   if b = 0 then
     0
   else if a < 0 then
@@ -188,28 +192,28 @@ def sdivTrunc (a b : Int) : Int :=
     Int.ofNat (Int.toNat a / Int.natAbs b)
 
 /-- Signed cubic residual approximation used after `wExp` range reduction. -/
-def wExpSignedCubicKernel (r : Int) : Int :=
+@[expose] def wExpSignedCubicKernel (r : Int) : Int :=
   let second := sdivTrunc (r * r) (2 * Int.ofNat WAD_NAT)
   let third := sdivTrunc (second * r) (3 * Int.ofNat WAD_NAT)
   Int.ofNat WAD_NAT + r + second + third
 
 /-- Absolute value as a natural number for `wExp` inputs. -/
-def wExpAbsInput (x : Int) : Nat :=
+@[expose] def wExpAbsInput (x : Int) : Nat :=
   if x < 0 then Int.natAbs x else Int.toNat x
 
 /-- `wExp` range-reduction quotient, rounded with `WEXP_RANGE_OFFSET`. -/
-def wExpRangeQ (xAbs : Nat) : Nat :=
+@[expose] def wExpRangeQ (xAbs : Nat) : Nat :=
   (xAbs + WEXP_RANGE_OFFSET) / WEXP_LN2
 
 /-- `wExp` signed residual after range reduction by `ln 2`. -/
-def wExpRangeR (xAbs : Nat) : Int :=
+@[expose] def wExpRangeR (xAbs : Nat) : Int :=
   Int.ofNat xAbs - Int.ofNat (wExpRangeQ xAbs * WEXP_LN2)
 
 /-- Lean reference for the wad exponential approximation.
 
 Approximate the range-reduced residual with `wExpSignedCubicKernel`, scale by
 `2^q`, and invert around `1e36` for negative inputs. -/
-def tickWExpReference (x : Int) : Nat :=
+@[expose] def tickWExpReference (x : Int) : Nat :=
   let xAbs := wExpAbsInput x
   let q := wExpRangeQ xAbs
   let r := wExpRangeR xAbs
@@ -218,7 +222,7 @@ def tickWExpReference (x : Int) : Nat :=
 
 -- Helper: Require with Option - fails if None
 -- For Uint256 specifically (can be generalized later if needed)
-def requireSomeUint (opt : Option Uint256) (message : Verity.Core.RevertPayload) :
+@[expose] def requireSomeUint (opt : Option Uint256) (message : Verity.Core.RevertPayload) :
     Contract Uint256 := do
   match opt with
   | some value => return value
@@ -252,7 +256,7 @@ The macro lowers `let x ← addPanic a b` to a direct failure check followed by
 the structured Solidity `Panic(0x11)` payload. -/
 
 /-- Require with `Option Int256` — fails if `none`. -/
-def requireSomeInt (opt : Option Int256) (message : Verity.Core.RevertPayload) :
+@[expose] def requireSomeInt (opt : Option Int256) (message : Verity.Core.RevertPayload) :
     Contract Int256 := do
   match opt with
   | some value => return value
@@ -389,3 +393,5 @@ theorem WAD_ne_zero : WAD ≠ 0 := by
   wDivUp a b = mulDivUp a WAD b := rfl
 
 end Verity.Stdlib.Math
+
+end

@@ -31,6 +31,8 @@ LEAN_PRELUDE_RE = re.compile(r"^\s*prelude\b")
 LEAN_IMPORT_RE = re.compile(
     r"^\s*(?:public\s+)?(?:meta\s+)?import(?:\s+all)?\b(?P<body>.*)$"
 )
+# Any Lean 4.37 import command up to the module name: `[public] [meta] import [all]`.
+LEAN_IMPORT_PREFIX = r"(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?"
 _LEAN_LETTER_LIKE_PAT = (
     r"[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f"
     r"\u0391-\u039f\u03a1-\u03a2\u03a4-\u03a9"

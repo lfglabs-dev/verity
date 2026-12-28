@@ -14,7 +14,7 @@ namespace Compiler.CompilationModel.DenoteMemory
 abbrev Byte := Fin 256
 abbrev Word := Fin 32 → Byte
 
-def zeroByte : Byte := ⟨0, by decide⟩
+@[expose] def zeroByte : Byte := ⟨0, by decide⟩
 
 /-- Runtime EVM memory. `size` is the expanded byte length and is always
 intended to be a multiple of 32; `bytes` is total to expose zero-filled reads
@@ -24,7 +24,7 @@ structure Memory where
   size : Nat
 
 /-- Zero-extended read of a finite byte list. -/
-def listByte (bytes : List Byte) (offset : Nat) : Byte :=
+@[expose] def listByte (bytes : List Byte) (offset : Nat) : Byte :=
   bytes.getD offset zeroByte
 
 def Memory.empty : Memory :=
@@ -32,29 +32,29 @@ def Memory.empty : Memory :=
 
 instance : Nonempty Memory := ⟨Memory.empty⟩
 
-def expandedLength (endOffset : Nat) : Nat :=
+@[expose] def expandedLength (endOffset : Nat) : Nat :=
   if endOffset = 0 then 0 else 32 * ((endOffset + 31) / 32)
 
-def Memory.readByte (memory : Memory) (offset : Nat) : Byte :=
+@[expose] def Memory.readByte (memory : Memory) (offset : Nat) : Byte :=
   if offset < memory.size then memory.bytes offset else zeroByte
 
 
-def Memory.expand (memory : Memory) (endOffset : Nat) : Memory :=
+@[expose] def Memory.expand (memory : Memory) (endOffset : Nat) : Memory :=
   { bytes := memory.readByte, size := Nat.max memory.size (expandedLength endOffset) }
 
 
-def Memory.writeByte (memory : Memory) (offset : Nat) (value : Byte) : Memory :=
+@[expose] def Memory.writeByte (memory : Memory) (offset : Nat) (value : Byte) : Memory :=
   let expanded := memory.expand (offset + 1)
   { expanded with bytes := fun address => if address = offset then value else memory.readByte address }
 
 /-- The `size` bytes starting at `offset`, zero-extended. -/
-def Memory.slice (memory : Memory) (offset size : Nat) : List Byte :=
+@[expose] def Memory.slice (memory : Memory) (offset size : Nat) : List Byte :=
   (List.range size).map (fun index => memory.readByte (offset + index))
 
-def Memory.readWord (memory : Memory) (offset : Nat) : Word :=
+@[expose] def Memory.readWord (memory : Memory) (offset : Nat) : Word :=
   fun index => memory.readByte (offset + index)
 
-def Memory.writeWord (memory : Memory) (offset : Nat) (value : Word) : Memory :=
+@[expose] def Memory.writeWord (memory : Memory) (offset : Nat) (value : Word) : Memory :=
   let expanded := memory.expand (offset + 32)
   { expanded with
     bytes := fun address =>

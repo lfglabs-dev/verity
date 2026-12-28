@@ -1,5 +1,7 @@
-import Verity.Core
-import Verity.Core.Model.ByteExternalCall
+module
+
+public import Verity.Core
+public import Verity.Core.Model.ByteExternalCall
 
 /-!
 # Caller-storage hypothesis for code after a byte `CALL`
@@ -17,6 +19,8 @@ channels (`slot`, `transient`, `map`, ...) and other accounts' words under
 a post-call read sees the pre-call value (`executeChecked_storage_of_callKeepsCallerStorage`,
 `executeChecked_storageArray_of_callKeepsCallerStorage`); without it, it need not.
 -/
+public section
+
 namespace Compiler.CompilationModel.Denote
 
 open ByteExternalCall
@@ -96,3 +100,5 @@ theorem callKeepsCallerStorage_inertCallee : CallKeepsCallerStorage inertCallee 
   fun _ _ _ => ⟨fun _ _ => rfl, rfl⟩
 
 end Compiler.CompilationModel.Denote
+
+end

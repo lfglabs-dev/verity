@@ -1,3 +1,5 @@
+module
+
 /-
   Verity 2.0 Safe-by-Construction Arithmetic (`SafeArith`)
 
@@ -7,7 +9,9 @@
   `truncateMask`).
 -/
 
-import Verity.Core
+public import Verity.Core
+
+public section
 
 namespace Verity.Core.SafeArith
 
@@ -237,7 +241,7 @@ def checkedDivU256 (a b : Nat) : Option Nat :=
   if b = 0 then none else some (a / b)
 
 /-- Lift an `Option α` result into the `Contract` monad, reverting with `msg` on `none`. -/
-def requireSome {α : Type} (opt : Option α)
+@[expose] def requireSome {α : Type} (opt : Option α)
     (msg : Verity.Core.RevertPayload := "SafeArith: arithmetic failure") :
     Contract α :=
   fun s =>
@@ -364,3 +368,5 @@ theorem checkedMul_comm (a b : Uint256) :
   rw [Nat.mul_comm a.val b.val, hMul]
 
 end Verity.Core.SafeArith
+
+end

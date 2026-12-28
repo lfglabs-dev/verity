@@ -17,7 +17,7 @@ public section
 namespace Verity.Core
 
 -- EVM maximum value for uint256
-def MAX_UINT256 : Nat := 2^256 - 1
+@[expose] def MAX_UINT256 : Nat := 2^256 - 1
 
 -- 256-bit modulus
 @[expose] def UINT256_MODULUS : Nat := 2^256
@@ -118,7 +118,7 @@ instance (a b : Uint256) : Decidable (a ≤ b) := by
 @[expose] def add (a b : Uint256) : Uint256 := ofNat (a.val + b.val)
 
 -- Modular subtraction (two's complement wrapping)
-def sub (a b : Uint256) : Uint256 :=
+@[expose] def sub (a b : Uint256) : Uint256 :=
   if b.val ≤ a.val then
     ofNat (a.val - b.val)
   else
@@ -192,11 +192,11 @@ theorem powEff_eq_pow (base exponent : Uint256) :
   val_injective (by simp [powEff, powBySquaring_val, pow, ofNat])
 
 -- Division (returns 0 on division by zero, matching EVM)
-def div (a b : Uint256) : Uint256 :=
+@[expose] def div (a b : Uint256) : Uint256 :=
   if b.val = 0 then ofNat 0 else ofNat (a.val / b.val)
 
 -- Modulo (returns 0 on mod by zero, matching EVM)
-def mod (a b : Uint256) : Uint256 :=
+@[expose] def mod (a b : Uint256) : Uint256 :=
   if b.val = 0 then ofNat 0 else ofNat (a.val % b.val)
 
 -- Bitwise operations (EVM semantics)

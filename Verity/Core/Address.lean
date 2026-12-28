@@ -16,7 +16,7 @@ public section
 namespace Verity.Core
 
 -- EVM address space is 160 bits
-def ADDRESS_MODULUS : Nat := 2^160
+@[expose] def ADDRESS_MODULUS : Nat := 2^160
 
 structure Address where
   val : Nat

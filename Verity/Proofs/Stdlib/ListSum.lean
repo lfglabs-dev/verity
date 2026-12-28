@@ -1,3 +1,5 @@
+module
+
 /-
   Shared list-sum lemmas for balance conservation proofs.
 
@@ -7,7 +9,9 @@
   SimpleToken/Supply proofs.
 -/
 
-import Verity.Core
+public import Verity.Core
+
+public section
 
 namespace Verity.Proofs.Stdlib.ListSum
 
@@ -159,3 +163,5 @@ theorem map_sum_transfer_eq
         simpa [Verity.Core.Uint256.add_assoc] using congrArg (fun x => f a + x) ih
 
 end Verity.Proofs.Stdlib.ListSum
+
+end

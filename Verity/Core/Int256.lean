@@ -12,13 +12,13 @@ structure Int256 where
 
 namespace Int256
 
-def modulus : Nat := Uint256.modulus
+@[expose] def modulus : Nat := Uint256.modulus
 
 def signBit : Nat := 2 ^ 255
 
-def minValue : Int := -Int.ofNat signBit
+@[expose] def minValue : Int := -Int.ofNat signBit
 
-def maxValue : Int := Int.ofNat signBit - 1
+@[expose] def maxValue : Int := Int.ofNat signBit - 1
 
 @[expose] def ofUint256 (value : Uint256) : Int256 := ⟨value⟩
 
@@ -130,9 +130,9 @@ theorem toInt_in_range (value : Int256) : minValue ≤ (value : Int) ∧ (value 
 @[expose] def neg (value : Int256) : Int256 := ofUint256 <| Uint256.ofNat (modulus - value.word.val)
 
 /-- Absolute value as `Nat`. Exposed for downstream bridge proofs. -/
-def signedAbsNat (value : Int) : Nat := Int.natAbs value
+@[expose] def signedAbsNat (value : Int) : Nat := Int.natAbs value
 
-def div (a b : Int256) : Int256 :=
+@[expose] def div (a b : Int256) : Int256 :=
   let lhs : Int := a
   let rhs : Int := b
   if rhs = 0 then
@@ -145,7 +145,7 @@ def div (a b : Int256) : Int256 :=
     else
       ofInt (-Int.ofNat quotient)
 
-def mod (a b : Int256) : Int256 :=
+@[expose] def mod (a b : Int256) : Int256 :=
   let lhs : Int := a
   let rhs : Int := b
   if rhs = 0 then
@@ -184,27 +184,27 @@ def sle (a b : Int256) : Bool := decide ((a : Int) ≤ (b : Int))
 def sge (a b : Int256) : Bool := decide ((a : Int) ≥ (b : Int))
 
 /-- True iff `z` is a representable `int256` value. -/
-def inRange (z : Int) : Prop :=
+@[expose] def inRange (z : Int) : Prop :=
   minValue ≤ z ∧ z ≤ maxValue
 
 /-- Solidity 0.8 overflow condition for signed addition. -/
-def addOverflows (a b : Int256) : Prop :=
+@[expose] def addOverflows (a b : Int256) : Prop :=
   ¬ inRange ((a : Int) + (b : Int))
 
 /-- Solidity 0.8 overflow condition for signed subtraction. -/
-def subOverflows (a b : Int256) : Prop :=
+@[expose] def subOverflows (a b : Int256) : Prop :=
   ¬ inRange ((a : Int) - (b : Int))
 
 /-- Solidity 0.8 overflow condition for signed multiplication. -/
-def mulOverflows (a b : Int256) : Prop :=
+@[expose] def mulOverflows (a b : Int256) : Prop :=
   ¬ inRange ((a : Int) * (b : Int))
 
 /-- Solidity 0.8 failure for signed division: divide-by-zero or `minValue / -1`. -/
-def divFails (a b : Int256) : Prop :=
+@[expose] def divFails (a b : Int256) : Prop :=
   (b : Int) = 0 ∨ ((a : Int) = minValue ∧ (b : Int) = -1)
 
 /-- Solidity 0.8 overflow condition for signed negation. -/
-def negOverflows (value : Int256) : Prop :=
+@[expose] def negOverflows (value : Int256) : Prop :=
   (value : Int) = minValue
 
 /-- Solidity 0.8 failure for signed modulo: divide-by-zero only. -/

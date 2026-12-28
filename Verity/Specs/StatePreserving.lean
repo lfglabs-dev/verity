@@ -1,6 +1,8 @@
-import Verity.Specs.Common
-import Verity.Specs.StatePreservingTactic
-import Verity.Stdlib.Math
+module
+
+public import Verity.Specs.Common
+public import Verity.Specs.StatePreservingTactic
+public import Verity.Stdlib.Math
 
 /-!
 # State-preserving contract computations
@@ -19,6 +21,8 @@ constructor, instead of unfolding the body and case-splitting on every revert.
 primitives (`Contracts.Common` does so for custom errors, `loopList` and the memory writers
 `mstore`, `calldatacopy` and `returndatacopy`, which change only memory).
 -/
+
+public section
 
 namespace Verity.Specs
 
@@ -129,3 +133,5 @@ theorem foldlM {σ ι : Type} {f : σ → ι → Contract σ} (hf : ∀ acc i, S
 end StatePreserving
 
 end Verity.Specs
+
+end

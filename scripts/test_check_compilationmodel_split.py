@@ -51,6 +51,30 @@ class CheckCompilationModelSplitTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("CompilationModel split check passed", stdout.getvalue())
 
+    def _run_facade(self, facade_text: str) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory(dir=SCRIPT_DIR.parent) as tempdir_str:
+            facade, module_dir = self._make_layout(Path(tempdir_str), facade_text=facade_text)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                rc = checker.check_compilationmodel_split(facade=facade, submodule_dir=module_dir)
+        return rc, stderr.getvalue()
+
+    def test_passes_for_module_facade(self) -> None:
+        rc, err = self._run_facade(
+            "/- facade -/\nmodule\n\n"
+            "public import Compiler.CompilationModel.Types\n"
+            "public meta import Compiler.CompilationModel.Compile\n"
+        )
+        self.assertEqual((rc, err), (0, ""))
+
+    def test_rejects_module_keyword_after_imports(self) -> None:
+        rc, err = self._run_facade(
+            "import Compiler.CompilationModel.Types\nmodule\n"
+            "import Compiler.CompilationModel.Compile\n"
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("found `module`", err)
+
     def test_rejects_over_budget_facade(self) -> None:
         with tempfile.TemporaryDirectory(dir=SCRIPT_DIR.parent) as tempdir_str:
             tempdir = Path(tempdir_str)

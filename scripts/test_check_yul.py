@@ -72,6 +72,17 @@ def evalExpr :=
         failures = self._run_boundary_check(body)
         self.assertEqual(failures, [])
 
+    def test_module_system_import_forms_satisfy_boundary(self) -> None:
+        for prefix in ("public import", "meta import", "public meta import", "import all"):
+            with self.subTest(prefix=prefix):
+                body = "module\n\n" + self.NATIVE_BODY.replace("import", prefix, 1)
+                self.assertEqual(self._run_boundary_check(body), [])
+
+    def test_missing_native_import_is_reported(self) -> None:
+        body = self.NATIVE_BODY.split("\n", 1)[1]
+        failures = self._run_boundary_check(body)
+        self.assertTrue(any("missing import" in failure for failure in failures))
+
     def test_backend_wrapper_call_no_longer_satisfies_boundary(self) -> None:
         body = """import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanBuiltinSemantics
 def evalExpr :=

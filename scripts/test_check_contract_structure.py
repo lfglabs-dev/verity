@@ -111,6 +111,19 @@ class CheckContractStructureImportTests(unittest.TestCase):
             ["Contracts.lean imports Contracts.Counter but Contracts/Counter.lean does not exist"],
         )
 
+    def test_module_system_import_forms_are_recognized(self) -> None:
+        for prefix in ("public import", "meta import", "public meta import", "import all"):
+            with self.subTest(prefix=prefix):
+                (self.root / "Contracts.lean").write_text(
+                    f"module\n\n{prefix} Contracts.Counter\n", encoding="utf-8"
+                )
+                self.assertEqual(check_contract_structure.check_all_lean_imports(["Counter"]), [])
+                self.assertEqual(
+                    check_contract_structure.check_all_lean_imports_exist(),
+                    ["Contracts.lean imports Contracts.Counter but "
+                     "Contracts/Counter.lean does not exist"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

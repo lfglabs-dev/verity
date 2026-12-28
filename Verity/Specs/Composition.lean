@@ -1,3 +1,5 @@
+module
+
 /-
   Mixin composition helpers.
 
@@ -6,9 +8,11 @@
   disjoint from the mixin's, so mixin invariants are preserved.
 -/
 
-import Verity.Core
-import Verity.Core.Invariant
-import Verity.Specs.Common
+public import Verity.Core
+public import Verity.Core.Invariant
+public import Verity.Specs.Common
+
+public section
 
 namespace Verity.Specs.Composition
 
@@ -334,3 +338,5 @@ theorem WritesOnly.to_unchangedExcept {fp : Footprint} {s s' : ContractState}
           (List.mem_append_right _ (List.mem_map.mpr ⟨idx, hm, rfl⟩)))))))
 
 end Verity.Specs.Composition
+
+end
