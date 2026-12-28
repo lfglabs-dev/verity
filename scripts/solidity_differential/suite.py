@@ -347,6 +347,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--output', str(output / 'fallback-root-rejections')]))
     checks.append(('fallback-root', ['-m', 'solidity_differential.check_fallback_root',
         '--output', str(output / 'fallback-root')]))
+    checks.append(('nonpayable-fallback', ['-m', 'solidity_differential.check_nonpayable_fallback',
+        '--output', str(output / 'nonpayable-fallback')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),

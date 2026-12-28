@@ -1,4 +1,4 @@
-"""Located rejections and positive controls for selecting a real payable `fallback()`.
+"""Located rejections and positive controls for selecting a real `fallback()`, payable or not.
 
 Selection is by declaration kind (`FunctionDefinition.kind == "fallback"` with an empty name), never
 by the spelling of a function name and never by a fabricated selector. Each case is imported on its
@@ -46,12 +46,43 @@ CASES = [
      '}\n',
      ('fallback(bytes calldata data) external payable',
       'only a parameterless fallback() is supported', 'FunctionDefinition'), 'function fallback()'),
-    # A nonpayable fallback cannot receive the value the dispatch path assumes.
+    # A non-payable fallback is admitted: its `stateMutability` keeps solc's value guard.
     ('fallback-nonpayable',
      'contract Fixture {\n'
      f'    fallback() external {{ {WORD_RETURN} }}\n'
      '}\n',
-     ('fallback() external {', 'fallback() must be payable for this dispatch path',
+     None, 'function fallback()'),
+    # The same through whole-contract discovery, beside an ordinary root.
+    ('fallback-nonpayable-whole-contract',
+     'contract Fixture {\n'
+     '    function named(uint256 x) external pure returns (uint256) { return x; }\n'
+     f'    fallback() external {{ {WORD_RETURN} }}\n'
+     '}\n',
+     None, ''),
+    # A non-payable fallback overriding a non-payable virtual one.
+    ('fallback-nonpayable-overridden',
+     'abstract contract Base {\n'
+     '    fallback() external virtual;\n'
+     '}\n'
+     'contract Fixture is Base {\n'
+     f'    fallback() external override {{ {WORD_RETURN} }}\n'
+     '}\n',
+     None, ''),
+    # Payability does not lift the remaining shape rejections: a typed non-payable fallback...
+    ('fallback-nonpayable-typed',
+     'contract Fixture {\n'
+     '    fallback(bytes calldata data) external returns (bytes memory) { return data; }\n'
+     '}\n',
+     ('fallback(bytes calldata data) external returns',
+      'only a parameterless fallback() is supported', 'FunctionDefinition'), ''),
+    # ...and a non-payable fallback beside `receive()`.
+    ('fallback-nonpayable-with-receive',
+     'contract Fixture {\n'
+     '    receive() external payable {}\n'
+     f'    fallback() external {{ {WORD_RETURN} }}\n'
+     '}\n',
+     ('fallback() external {',
+      'a contract with receive() and fallback() is outside this slice',
       'FunctionDefinition'), 'function fallback()'),
     # `receive()` and `fallback()` route empty calldata differently on the EVM.
     ('fallback-with-receive',
