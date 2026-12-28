@@ -7,12 +7,12 @@ import re
 import sys
 from pathlib import Path
 
-from property_utils import ROOT, strip_lean_comments
+from property_utils import LEAN_IMPORT_PREFIX, ROOT, strip_lean_comments
 
 FACADE = ROOT / "Compiler" / "CompilationModel.lean"
 SUBMODULE_DIR = ROOT / "Compiler" / "CompilationModel"
 MAX_FACADE_LINES = 200
-IMPORT_RE = re.compile(r"^\s*import\s+(?P<module>[A-Za-z0-9_.']+)\s*$")
+IMPORT_RE = re.compile(rf"^\s*{LEAN_IMPORT_PREFIX}(?P<module>[A-Za-z0-9_.']+)\s*$")
 
 
 def _render_path(path: Path) -> str:
@@ -44,11 +44,15 @@ def _collect_imports(lines: list[str]) -> list[str]:
 def _find_non_import_lines(facade: Path) -> list[str]:
     stripped = strip_lean_comments(facade.read_text(encoding="utf-8"))
     errors: list[str] = []
+    seen_code = False
     for line_no, line in enumerate(stripped.splitlines(), 1):
         text = line.strip()
         if not text:
             continue
-        if IMPORT_RE.match(text):
+        # `public import` is only legal below a leading `module` header.
+        is_module_header = text == "module" and not seen_code
+        seen_code = True
+        if is_module_header or IMPORT_RE.match(text):
             continue
         errors.append(
             f"{_render_path(facade)}:{line_no}: facade should contain only imports/comments, found `{text}`"

@@ -155,8 +155,13 @@ async function publishSemanticReviewCheck({ github, core, owner, repo, head_sha,
     let title = 'Triage only — no semantic review';
     const packet = result.summary?.packet_semantic;
     if (retryable || result.status === 'error') {
-      conclusion = 'failure';
-      title = 'Review errored — treat as unreviewed';
+      if (mode === 'config-docs' || mode === 'no-supported') {
+        conclusion = 'neutral';
+        title = 'Non-Lean review errored — advisory only (treat as unreviewed)';
+      } else {
+        conclusion = 'failure';
+        title = 'Review errored — treat as unreviewed';
+      }
     } else if (mode === 'no-supported' || result.status === 'no-supported') {
       conclusion = 'neutral';
       title = 'No OCR-supported files in diff';

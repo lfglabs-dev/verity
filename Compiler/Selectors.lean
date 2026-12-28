@@ -28,10 +28,8 @@ namespace Compiler
 def keccak256_first_4_bytes (sig : String) : Nat :=
   (KeccakEngine.keccak256_selector sig).toNat
 
-example : keccak256_first_4_bytes "transfer(address,uint256)" = 0xa9059cbb := by
-  native_decide
+#guard (keccak256_first_4_bytes "transfer(address,uint256)" = 0xa9059cbb)
 
-example : keccak256_first_4_bytes "approve(address,uint256)" = 0x095ea7b3 := by
-  native_decide
+#guard (keccak256_first_4_bytes "approve(address,uint256)" = 0x095ea7b3)
 
 end Compiler

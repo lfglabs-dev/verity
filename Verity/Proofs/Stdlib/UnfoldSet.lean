@@ -1,3 +1,5 @@
+module
+
 /-
   The simp set behind `verity_unfold` (see `Verity/Proofs/Stdlib/Automation.lean`).
 
@@ -8,7 +10,11 @@
   be used by modules that import the one registering it, hence this separate file.)
 -/
 
-import Verity.Core
+public import Verity.Core
+
+public section
 
 /-- Declarations unfolded by `verity_unfold`. -/
 register_simp_attr verity_unfold_simps
+
+end

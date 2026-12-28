@@ -170,8 +170,9 @@ private theorem execForEachLoop_continue_eq_forEachFrom
   induction remaining generalizing env index with
   | zero => rfl
   | succ remaining ih =>
-      rw [Compiler.Proofs.IRGeneration.SourceSemantics.execForEachLoop,
-        hbody, forEachFrom]
+      rw [Compiler.Proofs.IRGeneration.SourceSemantics.execForEachLoop]
+      dsimp only
+      rw [hbody, forEachFrom]
       exact ih (envStep env index) (index + 1)
 
 /-- Bridge the pure loop simulation to `SourceSemantics.execForEachLoop` when

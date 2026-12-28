@@ -122,7 +122,7 @@ example :
 
 /-- One call appends exactly one journal entry. -/
 theorem single_call_journals_one_entry (s : ContractState) :
-    ((notify 1).run s).snd.calls = s.calls ++ [notifyEntry 1] := rfl
+    ((notify 1).run s).snd.calls = s.calls ++ ([notifyEntry 1] : List ExternalCall) := rfl
 
 /-- (a) Duplication is observable: calling twice journals two entries, so the
 double-call mutant is separated from the original program by `calls` — in
@@ -131,7 +131,7 @@ mutant class. -/
 theorem duplicated_call_observable (s : ContractState) :
     (((do notify 1; notify 1) : Contract Unit).run s).snd.calls ≠
       ((notify 1).run s).snd.calls := by
-  show s.calls ++ [notifyEntry 1] ++ [notifyEntry 1] ≠ s.calls ++ [notifyEntry 1]
+  show s.calls ++ ([notifyEntry 1] : List ExternalCall) ++ ([notifyEntry 1] : List ExternalCall) ≠ s.calls ++ ([notifyEntry 1] : List ExternalCall)
   intro h
   have hlen := congrArg List.length h
   simp only [List.length_append, List.length_cons, List.length_nil] at hlen
@@ -142,7 +142,7 @@ program changes the journal in every pre-state. -/
 theorem omitted_call_observable (s : ContractState) :
     (((do notify 1; notify 2) : Contract Unit).run s).snd.calls ≠
       ((notify 1).run s).snd.calls := by
-  show s.calls ++ [notifyEntry 1] ++ [notifyEntry 2] ≠ s.calls ++ [notifyEntry 1]
+  show s.calls ++ ([notifyEntry 1] : List ExternalCall) ++ ([notifyEntry 2] : List ExternalCall) ≠ s.calls ++ ([notifyEntry 1] : List ExternalCall)
   intro h
   have hlen := congrArg List.length h
   simp only [List.length_append, List.length_cons, List.length_nil] at hlen
@@ -157,10 +157,10 @@ theorem reordered_calls_observable (s : ContractState) :
       (((do Contracts.externalCallBind ([] : List String) "beta" ([1] : List Uint256)
             Contracts.externalCallBind ([] : List String) "alpha" ([1] : List Uint256)) :
         Contract Unit).run s).snd.calls := by
-  show s.calls ++ [Contracts.linkedCallEntry "alpha" [1]] ++
-        [Contracts.linkedCallEntry "beta" [1]] ≠
-      s.calls ++ [Contracts.linkedCallEntry "beta" [1]] ++
-        [Contracts.linkedCallEntry "alpha" [1]]
+  show s.calls ++ ([Contracts.linkedCallEntry "alpha" [1]] : List ExternalCall) ++
+        ([Contracts.linkedCallEntry "beta" [1]] : List ExternalCall) ≠
+      s.calls ++ ([Contracts.linkedCallEntry "beta" [1]] : List ExternalCall) ++
+        ([Contracts.linkedCallEntry "alpha" [1]] : List ExternalCall)
   rw [List.append_assoc, List.append_assoc]
   intro h
   have hpair := List.append_cancel_left h
@@ -177,8 +177,8 @@ theorem renamed_call_observable (s : ContractState) :
         ([2] : List Uint256)).run s).snd.calls ≠
       ((Contracts.externalCallBind ([] : List String) "transferFrom"
         ([2] : List Uint256)).run s).snd.calls := by
-  show s.calls ++ [Contracts.linkedCallEntry "transfer" [2]] ≠
-      s.calls ++ [Contracts.linkedCallEntry "transferFrom" [2]]
+  show s.calls ++ ([Contracts.linkedCallEntry "transfer" [2]] : List ExternalCall) ≠
+      s.calls ++ ([Contracts.linkedCallEntry "transferFrom" [2]] : List ExternalCall)
   intro h
   have hpair := List.append_cancel_left h
   have hhead : Contracts.linkedCallEntry "transfer" [2] =
@@ -190,7 +190,7 @@ theorem renamed_call_observable (s : ContractState) :
 argument words, so `notify 0` is separated from `notify 7`. -/
 theorem zeroed_arg_observable (s : ContractState) :
     ((notify 7).run s).snd.calls ≠ ((notify 0).run s).snd.calls := by
-  show s.calls ++ [notifyEntry 7] ≠ s.calls ++ [notifyEntry 0]
+  show s.calls ++ ([notifyEntry 7] : List ExternalCall) ≠ s.calls ++ ([notifyEntry 0] : List ExternalCall)
   intro h
   have hpair := List.append_cancel_left h
   have hhead : notifyEntry 7 = notifyEntry 0 := by
@@ -211,11 +211,11 @@ theorem double_send_observable (token toAddr : Address) (amount : Uint256)
   let entry := Contracts.erc20WriteEntry "safeTransfer" token
     [Verity.addressToWord toAddr, amount]
   let s₁ := { s with
-    calls := s.calls ++ [entry]
+    calls := s.calls ++ ([entry] : List ExternalCall)
     returndata := []
     rawReturndata := none }
   let s₂ := { s₁ with
-    calls := s₁.calls ++ [entry]
+    calls := s₁.calls ++ ([entry] : List ExternalCall)
     returndata := []
     rawReturndata := none }
   have h₁ : (Contracts.safeTransfer token toAddr amount).run s =
@@ -308,8 +308,8 @@ theorem same_length_array_mutation_observable (s : ContractState) :
         [(#[11, 12] : Array Uint256)]).run s).snd.calls ≠
       ((Contracts.externalCallBind ([] : List String) "arrayArg"
         [(#[11, 13] : Array Uint256)]).run s).snd.calls := by
-  show s.calls ++ [Contracts.linkedCallEntry "arrayArg" [2, 11, 12]] ≠
-      s.calls ++ [Contracts.linkedCallEntry "arrayArg" [2, 11, 13]]
+  show s.calls ++ ([Contracts.linkedCallEntry "arrayArg" [2, 11, 12]] : List ExternalCall) ≠
+      s.calls ++ ([Contracts.linkedCallEntry "arrayArg" [2, 11, 13]] : List ExternalCall)
   intro h
   have hpair := List.append_cancel_left h
   have hhead : Contracts.linkedCallEntry "arrayArg" [2, 11, 12] =
@@ -335,8 +335,8 @@ theorem same_length_bytes_mutation_observable (s : ContractState) :
         [(⟨#[0x11, 0x12]⟩ : ByteArray)]).run s).snd.calls ≠
       ((Contracts.externalCallBind ([] : List String) "bytesArg"
         [(⟨#[0x11, 0x13]⟩ : ByteArray)]).run s).snd.calls := by
-  show s.calls ++ [Contracts.linkedCallEntry "bytesArg" [2, 0x11, 0x12]] ≠
-      s.calls ++ [Contracts.linkedCallEntry "bytesArg" [2, 0x11, 0x13]]
+  show s.calls ++ ([Contracts.linkedCallEntry "bytesArg" [2, 0x11, 0x12]] : List ExternalCall) ≠
+      s.calls ++ ([Contracts.linkedCallEntry "bytesArg" [2, 0x11, 0x13]] : List ExternalCall)
   intro h
   have hpair := List.append_cancel_left h
   have hhead : Contracts.linkedCallEntry "bytesArg" [2, 0x11, 0x12] =
@@ -350,24 +350,24 @@ wrapper arguments as calldata. -/
 example (token toAddr : Address) (amount : Uint256) (s : ContractState)
     (hcode : s.codeSize token.toNat ≠ 0) :
     ((Contracts.safeTransfer token toAddr amount .stub).run s).snd.calls =
-      s.calls ++ [Contracts.erc20WriteEntry "safeTransfer" token
-        [Verity.addressToWord toAddr, amount]] := by
+      s.calls ++ ([Contracts.erc20WriteEntry "safeTransfer" token
+        [Verity.addressToWord toAddr, amount]] : List ExternalCall) := by
   rw [Contracts.safeTransfer_run _ _ _ _ hcode]
   rfl
 
 example (token fromAddr toAddr : Address) (amount : Uint256) (s : ContractState)
     (hcode : s.codeSize token.toNat ≠ 0) :
     ((Contracts.safeTransferFrom token fromAddr toAddr amount .stub).run s).snd.calls =
-      s.calls ++ [Contracts.erc20WriteEntry "safeTransferFrom" token
-        [Verity.addressToWord fromAddr, Verity.addressToWord toAddr, amount]] := by
+      s.calls ++ ([Contracts.erc20WriteEntry "safeTransferFrom" token
+        [Verity.addressToWord fromAddr, Verity.addressToWord toAddr, amount]] : List ExternalCall) := by
   rw [Contracts.safeTransferFrom_run _ _ _ _ _ hcode]
   rfl
 
 example (token spender : Address) (amount : Uint256) (s : ContractState)
     (hcode : s.codeSize token.toNat ≠ 0) :
     ((Contracts.safeApprove token spender amount .stub).run s).snd.calls =
-      s.calls ++ [Contracts.erc20WriteEntry "safeApprove" token
-        [Verity.addressToWord spender, amount]] := by
+      s.calls ++ ([Contracts.erc20WriteEntry "safeApprove" token
+        [Verity.addressToWord spender, amount]] : List ExternalCall) := by
   rw [Contracts.safeApprove_run _ _ _ _ hcode]
   rfl
 

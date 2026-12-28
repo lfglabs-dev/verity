@@ -1,10 +1,14 @@
-import Verity.Core.ByteMemory
+module
+
+public import Verity.Core.ByteMemory
+
+public section
 
 namespace Compiler.CompilationModel.DenoteMemory
 
 /-- Big-endian digits for a variable byte width, used to bound the proof by
 one digit per induction step rather than reducing a complete execution. -/
-def boundedDigits (width value : Nat) : Fin width → Byte :=
+@[expose] def boundedDigits (width value : Nat) : Fin width → Byte :=
   fun index => ⟨value / 256^(width - 1 - index.val) % 256, Nat.mod_lt _ (by decide)⟩
 
 theorem boundedDigits_fold (width value : Nat) (bound : value < 256^width) :
@@ -51,3 +55,5 @@ theorem wordValue_valueWord (value : Verity.Core.Uint256) :
       exact Nat.mod_eq_of_lt bound
 
 end Compiler.CompilationModel.DenoteMemory
+
+end

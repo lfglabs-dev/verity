@@ -39,7 +39,7 @@ Follow the prompts, then **reload your shell**:
 
 ```bash
 source ~/.elan/env    # or open a new terminal
-lean --version        # should print leanprover/lean4:v4.36.0 (or whatever lean-toolchain pins)
+lean --version        # should print leanprover/lean4:v4.37.1 (or whatever lean-toolchain pins)
 ```
 
 > **Tip**: If `source ~/.elan/env` does not work, check `~/.profile` or `~/.bashrc` for the elan path entry.
@@ -53,6 +53,14 @@ curl -L https://foundry.paradigm.xyz | bash
 foundryup
 forge --version
 ```
+
+> **Using Verity from your own project?** You do not need to clone this repository. Pin a daily snapshot release (`vYYYY.MM.DD`) as a Lake dependency and download prebuilt `.olean` files instead of compiling, or let `verity init` scaffold it for you:
+>
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode import --sol src/Token.sol
+> ```
+>
+> See the [README](https://github.com/lfglabs-dev/verity#verity-init-scaffold-a-project-in-an-existing-repository) sections "Pinning a release", "Prebuilt `.olean` cache for downstream projects" and "`verity init`". The rest of this page sets up a clone of Verity itself.
 
 ## 3. Clone and build
 

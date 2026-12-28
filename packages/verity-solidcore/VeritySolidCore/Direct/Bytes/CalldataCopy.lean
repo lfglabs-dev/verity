@@ -105,34 +105,41 @@ private theorem combined_lt_pow256 (a b : Nat) :
     _ ≤ 2 ^ 32 * 2 ^ 224 := Nat.mul_le_mul_right _ hs
     _ = 2 ^ 256 := pow32_mul_pow224
 
-/-- `cdWord sel ws 0` equals `(sel % 2^32) * 2^224 + (ws.getD 0 0 % 2^256) / 2^32`. -/
-theorem cdWord_zero (sel : Nat) (ws : List Nat) :
-    cdWord sel ws 0 = (sel % 2 ^ 32) * 2 ^ 224 + (ws.getD 0 0 % 2 ^ 256) / 2 ^ 32 := by
-  have h0 : calldataloadWord sel ws 0 = (sel % 2 ^ 32) * 2 ^ 224 := by
-    unfold calldataloadWord selectorWord Compiler.Constants.selectorModulus
-      Compiler.Constants.selectorShift
-    rfl
-  have h4 : calldataloadWord sel ws 4 = ws.getD 0 0 % 2 ^ 256 := by
-    unfold calldataloadWord
-    rfl
-  have h4lt : ws.getD 0 0 % 2 ^ 256 < 2 ^ 256 := Nat.mod_lt _ pow256_two_pos
-  have hlo : (ws.getD 0 0 % 2 ^ 256) / 2 ^ 32 < 2 ^ 224 :=
+private theorem combine_zero (sel w : Nat) :
+    (Uint256.or (Uint256.ofNat ((sel % 2 ^ 32) * 2 ^ 224))
+      (Uint256.ofNat (Uint256.shr (Uint256.ofNat 32)
+        (Uint256.ofNat (w % 2 ^ 256))).val)).val =
+      (sel % 2 ^ 32) * 2 ^ 224 + (w % 2 ^ 256) / 2 ^ 32 := by
+  have h4lt : w % 2 ^ 256 < 2 ^ 256 := Nat.mod_lt _ pow256_two_pos
+  have hlo : (w % 2 ^ 256) / 2 ^ 32 < 2 ^ 224 :=
     Nat.div_lt_of_lt_mul (by rw [pow32_mul_pow224]; exact h4lt)
-  have hsum := combined_lt_pow256 sel (ws.getD 0 0)
+  have hsum := combined_lt_pow256 sel w
   have hlt0 : (sel % 2 ^ 32) * 2 ^ 224 < 2 ^ 256 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hsum
   have h32lt : 32 < 2 ^ 256 :=
     Nat.lt_of_lt_of_le (by decide : 32 < 2 ^ 6) (Nat.pow_le_pow_right (by decide) (by decide))
-  have hlol : (ws.getD 0 0 % 2 ^ 256) / 2 ^ 32 < 2 ^ 256 :=
+  have hlol : (w % 2 ^ 256) / 2 ^ 32 < 2 ^ 256 :=
     Nat.lt_of_le_of_lt (Nat.div_le_self _ _) h4lt
-  unfold cdWord
-  rw [if_pos rfl, h0, h4]
   unfold Uint256.or Uint256.shr
   rw [Uint256.val_ofNat, Uint256.val_ofNat, Uint256.val_ofNat, Uint256.val_ofNat,
     Uint256.val_ofNat, Uint256.val_ofNat, modulus_eq]
   rw [Nat.mod_eq_of_lt hlt0, Nat.mod_eq_of_lt h4lt, Nat.mod_eq_of_lt h32lt,
     Nat.shiftRight_eq_div_pow, Nat.mod_eq_of_lt hlol, Nat.mod_eq_of_lt hlol]
-  change ((sel % 2 ^ 32) * 2 ^ 224 ||| (ws.getD 0 0 % 2 ^ 256) / 2 ^ 32) % 2 ^ 256 = _
+  change ((sel % 2 ^ 32) * 2 ^ 224 ||| (w % 2 ^ 256) / 2 ^ 32) % 2 ^ 256 = _
   rw [or_mul_two_pow hlo, Nat.mod_eq_of_lt hsum]
+
+/-- `cdWord sel ws 0` equals `(sel % 2^32) * 2^224 + (ws.getD 0 0 % 2^256) / 2^32`. -/
+theorem cdWord_zero (sel : Nat) (ws : List Nat) :
+    cdWord sel ws 0 = (sel % 2 ^ 32) * 2 ^ 224 + (ws.getD 0 0 % 2 ^ 256) / 2 ^ 32 := by
+  unfold cdWord
+  rw [if_pos rfl]
+  have h0 : calldataloadWord sel ws 0 = (sel % 2 ^ 32) * 2 ^ 224 := by
+    rw [calldataloadWord, if_pos rfl, selectorWord, Compiler.Constants.selectorModulus, Compiler.Constants.selectorShift]
+  have h4 : calldataloadWord sel ws 4 = ws.getD 0 0 % 2 ^ 256 := by
+    rw [calldataloadWord, if_neg (by decide : (4 : Nat) ≠ 0), if_neg (by decide : ¬ (4 : Nat) < 4)]
+    dsimp only
+    rw [if_pos (by decide : (4 - 4 : Nat) % 32 = 0)]
+  rw [h0, h4]
+  exact combine_zero sel (ws.getD 0 0)
 
 /-- `cdWord sel ws (k + 1)` equals the `r = 28` combination of word `k` and word `k + 1`. -/
 theorem cdWord_succ (sel : Nat) (ws : List Nat) (k : Nat) :
@@ -305,7 +312,7 @@ theorem cdCopyLoop_exec {iv pv : String} {P N : Nat}
         (by rw [show ls.world = st.world from rfl, hw, show ls.selector = W.selector from hsel]; rfl)
         (fun y hy => by rw [hlsb y hy, hb y hy])
       refine ⟨bs, ?_, hbs⟩
-      rw [execForEachLoop, hstep]; dsimp only
+      rw [execForEachLoop]; dsimp only; rw [hstep]; dsimp only
       rw [hrest, show k + 1 + n = k + (n + 1) by omega]
 
 /-- **Calldata copy loop rule**: the importer's `msg.data` copy `forEach` loop establishes

@@ -105,7 +105,7 @@ theorem stmtEvalsA_tryExternalCall_cleanupFail {ans : Answerer} {table : Functio
   change runAns ans (EvmCompiler.Simulation.Interaction.request
     (scCallQuery ctx rt₃ kind target cd) _ >>= _) = _
   rw [runAns_bind]; simp only [runAns]
-  simp only [decodeCallResponse_success, decodeCallResponse_output, hsucc, if_true, hdec, hclean,
+  simp only [decodeCallResponse, hsucc, if_true, hdec, hclean,
     Bool.false_eq_true, if_false]
   rfl
 

@@ -153,6 +153,19 @@ function testLargeLeanPacketized() {
   assert.strictEqual(decision.packets[0].end_line, 12);
 }
 
+function testLeanModuleSystemImportsTriggerChangedImports() {
+  const signalsFor = line => {
+    const leanFile = file('Verity/ModuleImports.lean', 10, 0);
+    leanFile.hunks = [hunk('Verity/ModuleImports.lean', 20, [['add', line]])];
+    return router.buildReviewPackets([leanFile])[0].signals;
+  };
+  for (const line of ['import Foo', 'public import Foo', 'meta import Foo',
+    'public meta import Foo', 'import all Foo']) {
+    assert.ok(signalsFor(line).includes('changed imports'), line);
+  }
+  assert.ok(!signalsFor('public section').includes('changed imports'));
+}
+
 function testLeanCommentDoesNotTriggerSorrySignal() {
   const leanFile = file('Compiler/Proofs/Comment.lean', 10, 0);
   leanFile.hunks = [hunk('Compiler/Proofs/Comment.lean', 20, [
@@ -2170,12 +2183,77 @@ function testPacketSemanticVerdictLineReportsCoverage() {
   assert.ok(body.includes("2 groupe(s) de paquets au-delà du budget"));
 }
 
+async function testOcrSemanticCheckConclusionByModeOnError() {
+  for (const [mode, expectedConclusion] of [
+    ['config-docs', 'neutral'],
+    ['no-supported', 'neutral'],
+    ['small-lean', 'failure'],
+  ]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ocr-post-${mode}-`));
+    const resultPath = path.join(dir, 'result.json');
+    const metricsPath = path.join(dir, 'metrics.json');
+    fs.writeFileSync(resultPath, JSON.stringify({
+      status: 'error',
+      comments: [],
+      message: 'OCR produced no JSON output',
+    }));
+    fs.writeFileSync(metricsPath, JSON.stringify({ mode }));
+
+    const oldEnv = { ...process.env };
+    let publishedCheck = null;
+    Object.assign(process.env, {
+      OCR_PR_NUMBER: '3242',
+      OCR_HEAD_SHA: 'deadbeef',
+      OCR_RESULT_PATH: resultPath,
+      OCR_METRICS_PATH: metricsPath,
+      OCR_RULES_HASH: 'ruleshash',
+      OCR_REVIEWER_VERSION: 'reviewer-v3',
+      OCR_ROUTER_VERSION: router.ROUTER_VERSION,
+      OCR_MODE: mode,
+    });
+
+    const github = {
+      paginate: async () => [],
+      rest: {
+        issues: {
+          listComments: async () => [],
+          createComment: async () => ({ data: {} }),
+        },
+        pulls: {
+          listReviews: async () => [],
+        },
+        checks: {
+          create: async params => {
+            publishedCheck = params;
+            return { data: {} };
+          },
+        },
+      },
+    };
+
+    try {
+      await postOcrReview({
+        github,
+        context: { repo: { owner: 'lfglabs-dev', repo: 'verity' } },
+        core: { notice() {}, warning() {} },
+      });
+    } finally {
+      process.env = oldEnv;
+    }
+
+    assert.ok(publishedCheck, `expected OCR semantic review check-run for ${mode}`);
+    assert.strictEqual(publishedCheck.name, 'OCR semantic review');
+    assert.strictEqual(publishedCheck.conclusion, expectedConclusion, `wrong conclusion for ${mode}`);
+  }
+}
+
 async function run() {
   testNoSupportedFilesSkipped();
   testOneLeanFileNormal();
   testBaseOnlyLeanChangesDoNotRouteThroughLeanPath();
   testLargeLeanPacketized();
   testLargeDiffStillProducesBoundedSemanticPlan();
+  testLeanModuleSystemImportsTriggerChangedImports();
   testLeanCommentDoesNotTriggerSorrySignal();
   testLeanBlockCommentDoesNotTriggerSorrySignal();
   testLeanBlockCommentStateFromContextDoesNotTriggerSignals();
@@ -2264,6 +2342,7 @@ async function run() {
   testWorkflowDocsEnabled();
   testGenericScriptConfigEnabled();
   await testCompletedWithErrorsRetryablePreservesFindings();
+  await testOcrSemanticCheckConclusionByModeOnError();
   await testInvalidJsonSkipsRetryableFailureAfterExistingSuccess();
   await testSuccessfulDuplicateDoesNotRewriteMetrics();
   await testLegacyLargeLeanBaseTagDedupsOnlyMatchingScoutConfig();

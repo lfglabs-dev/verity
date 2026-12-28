@@ -48,21 +48,19 @@ permissions:
 
 concurrency:
   group: turbo-lean-cache-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: a12eab728b13933fe64d055145c47074330ed6ba # main (#751 fast-local/--audit, #757 #710 CLI exclude, #758 dep-cone & local CAS, #759 negative controls, #760 TLCP v1 cone pack shards, #762 CAS 5xx retry)
+  TURBO_LEAN_COMMIT: ee4c29c8626d4b606ce36d6024d4e2220559d229 # main (#955)
 
 jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
-    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-auto-max8c-max40g-ubuntu-2604' || 'ubuntu-latest' }}
-    # 90 min sufficed at turbo-lean@497e8569 (main, run 47827763785: 67 min). At 59afe256 the
-    # whole-project csimp posture pass (see NOTE on the pr-verify step) adds a sequential
-    # ~380-module overlay compile after the HEAD build; run 48334082584 was cancelled at the 90
-    # min cap with no error while that pass was still running.
+    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-auto-min8c-max16c-min16g-max40g-ubuntu-2604' || 'ubuntu-latest' }}
+    # Sized for a cold CAS: the audit build, the BASE/HEAD statement builds and `pr-verify`'s
+    # sequential csimp posture pass all run in this job, and a 90 min cap has cancelled it before.
     timeout-minutes: 180
     env:
       # CI only needs verdicts; keep turbo-lean from spooling telemetry under ~/.cache.
@@ -115,6 +113,14 @@ jobs:
           build-sticky-disk-key: turbo-lean-build-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}
           build-main-fallback-sticky-key: ${{ github.event_name == 'pull_request' && format('turbo-lean-build-{0}-{1}-{2}-{3}-{4}-{5}', env.VERIFY_MAIN_CACHE_BUCKET, runner.os, runner.arch, hashFiles('lean-toolchain'), hashFiles('lakefile.lean'), hashFiles('lake-manifest.json')) || '' }}
           disable-lake-cache-restore: "true"
+          # `turbo-lean cache pull --dep-cones` below hydrates all 9 external
+          # package cones from cas.lean.ci; materialize the pinned checkouts
+          # from the manifest instead of `lake exe cache get` + `lake update`.
+          # The only exception is the cold-toolchain bootstrap in that step:
+          # before the first main build on a new Lean toolchain, cas.lean.ci
+          # has no cones yet and the job falls back to `lake exe cache get`
+          # once.
+          skip-lake-hydration: "true"
 
       - name: Pre-clone pinned EVMYulLean FFI C dependencies hermetically
         shell: bash
@@ -139,7 +145,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -196,6 +202,26 @@ jobs:
           turbo-lean --json cache pull --url https://cas.lean.ci --repo "${GITHUB_REPOSITORY}" \
             --branch main --project-dir . --trust-domain trusted --dep-cones > "${RUNNER_TEMP}/cas-pull.json" || true
           jq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' "${RUNNER_TEMP}/cas-pull.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # Cold-toolchain bootstrap: cas.lean.ci publishes a toolchain's TLCP
+          # v1 dependency cones only after the first main build on that
+          # toolchain, so on the first run after a Lean bump (e.g. v4.37.1) the
+          # pull above installs no cones and leaves
+          # .lake/packages/{proofwidgets,mathlib}/.lake/build empty. Run
+          # Mathlib's `lake exe cache get` exactly once in that case so the
+          # first main build succeeds and publishes the new toolchain's cones;
+          # every later run sees the cones (or a materialized ProofWidgets
+          # build) and never invokes it.
+          if ! jq -e '(.dep_cones.cones // 0) > 0' "${RUNNER_TEMP}/cas-pull.json" >/dev/null 2>&1 \
+            && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then
+            echo "::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)"
+            if ! lake exe cache get; then
+              echo "::warning::lake exe cache get failed; retrying once"
+              sleep 5
+              lake exe cache get || echo "::warning::lake exe cache get failed after retry; continuing with source builds"
+            fi
+          else
+            echo "cas.lean.ci dependency cones present; skipping lake exe cache get"
+          fi
 
       - name: Setup pinned solc for Solidity import
         shell: bash
@@ -225,14 +251,8 @@ jobs:
             BASE_REF="HEAD~1"
           fi
           git checkout -- lake-manifest.json
-          # Worktree-only cleanup (without touching the git index or HEAD) for the
-          # `lib/forge-std` Foundry gitlink (mode 160000): `materialize_statement_tree`
-          # skips non-Lean gitlinks and `verify_index_gitlinks_clean_at_pinned_oid` treats
-          # absent submodule directories as clean, whereas `overlay_statement_sources`
-          # requires `meta.is_file()` for every `git ls-files --cached` entry present on
-          # disk and cleanly skips `NotFound`. Keep tracked `.lean` trees (`experiments`,
-          # `packages/verity-solidcore`, excluded via CLI `--exclude`) untouched on disk so
-          # `statement_inputs_identical` stays `true` on non-Lean commits.
+          # Reused worktrees can keep a populated `lib/forge-std` with nested `forge-std` gitlinks;
+          # `pr-verify` needs clean gitlinks and treats an absent submodule directory as clean.
           rm -rf lib/forge-std
           # Pre-fetch and build ALL imported external dependency `.olean`s (`EvmYul`,
           # `Batteries`, and every `Mathlib.*` module imported anywhere across `Verity/`,
@@ -249,7 +269,7 @@ jobs:
           export TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-2}"
           echo "Effective bounds: ulimit_n=$(ulimit -n) MemTotal=${mem_mib}MiB LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2} TURBO_LEAN_JOBS=${TURBO_LEAN_JOBS} max_mem_mb=${max_mem_mb}"
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
           if jq -e '.dep_cones.cones >= 9 and .dep_cones.replay_authority_rows >= 3400' "${RUNNER_TEMP}/cas-pull.json" >/dev/null 2>&1; then
             echo "cas.lean.ci dependency cones installed (>=9 cones, >=3400 replay authority rows); skipping Lake dependency prebuild."
@@ -261,6 +281,23 @@ jobs:
             fi
             lake build EvmYul $EXT_IMPORTS
           fi
+          EXCLUDES=(
+            --exclude Contracts/SolidityImportSmoke
+            --exclude Compiler/SolidityImport/AbiByteLanes.lean
+            --exclude Compiler/SolidityImport/AbiMemory.lean
+            --exclude Contracts/Interpreter.lean
+            --exclude Compiler/MainTest.lean
+            --exclude Compiler/MainTestRunner.lean
+            --exclude Compiler/CompileDriverTest.lean
+            --exclude Compiler/ModuleInputTest.lean
+            --exclude StorageLayoutReport.lean
+            --exclude scripts/VerityUnionAxioms.lean
+            --exclude PrintAxioms.lean
+            --exclude scripts
+            --exclude experiments
+            --exclude test
+            --exclude packages/verity-solidcore
+          )
           # Materialize all cached root `.olean`s + `.turbo_verified_sources.json` into
           # `.lake/build` (and compile any remaining leaf `Compiler.*Test` modules in parallel)
           # so `pr-verify`'s `compute_project_transitive_csimp_posture_digest` sees
@@ -268,20 +305,11 @@ jobs:
           # single-threaded `compile_overlay_modules_direct` across 700+ modules.
           turbo-lean --max-memory-mb "$max_mem_mb" build --audit \
             Verity Contracts Compiler \
-            --exclude Contracts/SolidityImportSmoke \
-            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
-            --exclude Compiler/SolidityImport/AbiMemory.lean \
-            --exclude Contracts/Interpreter.lean \
-            --exclude Compiler/MainTestRunner.lean \
-            --exclude StorageLayoutReport.lean \
-            --exclude scripts/VerityUnionAxioms.lean \
-            --exclude PrintAxioms.lean \
-            --exclude scripts \
-            --exclude experiments \
-            --exclude packages/verity-solidcore \
-            --trust-domain trusted || true
+            "${EXCLUDES[@]}" \
+            --trust-domain trusted
           turbo-lean --max-memory-mb "$max_mem_mb" --json hydrate-traces --project-dir .
-          turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted
+          turbo-lean --max-memory-mb "$max_mem_mb" --json seed-shards --project-dir . --trust-domain trusted \
+            "${EXCLUDES[@]}"
           turbo-lean --max-memory-mb "$max_mem_mb" --json audit-spec "$CHECK_FILE" --decl "$CHECK_DECL"
           # Run `pr-verify` with `--mode trusted` rather than `--mode untrusted`:
           # `pr-verify --mode untrusted` wipes `.lake/` (including Mathlib's 8,542
@@ -297,44 +325,15 @@ jobs:
           # native `trusted_statement_build` CAS path (avoiding stock `lake build` fallback where
           # `Contracts/SolidityImportSmoke/remapping-fixtures` symlinks defeat `lib_sources_all_excluded_by_cli`)
           # and preserving full unscoped `pr-verify` across `Verity/`, `Compiler/`, and `Contracts/`.
-          # NOTE (turbo-lean@59afe256): these CLI `--exclude` patterns no longer keep the
-          # `SolidityImportSmoke` modules out of the whole job. `b0780e1` (#668) added
-          # `compute_project_transitive_csimp_posture_digest` (`zygote/audit.rs:2757`), run
-          # unconditionally at the end of `pr-verify` (`pr_verify.rs:15259`): it builds a
-          # whole-project DAG (`build_module_dag_with_trust(&cfg, &[], _)`, `audit.rs:2769`),
-          # compiles every root module that is stale, missing or kernel-unaudited in the real
-          # checkout into a private overlay (`compile_overlay_modules_direct`,
-          # `module_builder/publish.rs:468`, sequential), then dumps csimp for all of them.
-          # With empty targets the DAG honours CLI excludes only per *target*
-          # (`default_targets_excluding_cli`, `dag.rs:8757` -> `lib_sources_all_excluded_by_cli`,
-          # `dag.rs:8611`), and that check fails closed for the `SolidityImportSmoke` lib because
-          # `pkg_submodules_dir_strictly_excluded` refuses any directory containing a symlink
-          # (`dag.rs:8510`) and this repo tracks 7 symlinks under
-          # `Contracts/SolidityImportSmoke/remapping-fixtures/`. So the 381
-          # `Contracts.SolidityImportSmoke.*` modules plus `Compiler.SolidityImport.AbiByteLanes`
-          # and `AbiMemory` are in that DAG and get compiled there anyway (the BASE/HEAD
-          # statement builds still honour the excludes: 698 owned targets). The "Setup pinned
-          # solc for Solidity import" step above therefore installs every pinned solc release so
-          # they compile and are csimp-audited here as well as in `verify.yml` (strictly more
-          # verification, no gate relaxed). The excludes are kept because the statement builds
-          # still honour them. Tracked upstream: Th0rgal/turbo-lean#710.
+          # `EXCLUDES` applies to the BASE/HEAD statement builds and, since turbo-lean#757, to the
+          # whole-project csimp posture pass; `verify.yml` builds the excluded smoke modules.
           # Cache and runner isolation are preserved independently: fork PRs route to
           # ephemeral `ubuntu-latest` VMs, non-main runs isolate `TURBO_LEAN_HOME` under
           # `${RUNNER_TEMP}/turbo-lean-home` (and CLI binaries under `${RUNNER_TEMP}`),
           # restored `.tlpack` bundles import into the `untrusted` CAS domain on PRs, and
           # all `actions/cache/save` steps are strictly gated to `success() && trusted_cache_write == 'true'`.
           turbo-lean --max-memory-mb "$max_mem_mb" --json pr-verify --base "$BASE_REF" --project-dir . --mode trusted \
-            --exclude Contracts/SolidityImportSmoke \
-            --exclude Compiler/SolidityImport/AbiByteLanes.lean \
-            --exclude Compiler/SolidityImport/AbiMemory.lean \
-            --exclude Contracts/Interpreter.lean \
-            --exclude Compiler/MainTestRunner.lean \
-            --exclude StorageLayoutReport.lean \
-            --exclude scripts/VerityUnionAxioms.lean \
-            --exclude PrintAxioms.lean \
-            --exclude scripts \
-            --exclude experiments \
-            --exclude packages/verity-solidcore \
+            "${EXCLUDES[@]}" \
             --receipt /tmp/verity-ci-receipt.json
           turbo-lean --json verify-receipt /tmp/verity-ci-receipt.json
           # `turbo-lean check` is strictly a trusted interactive command (`main.rs:930-934`);

@@ -285,9 +285,10 @@ theorem stmtEvalsA_tryExternalCall_typed_ok {ans : Answerer} {table : FunctionTa
   change runAns ans (EvmCompiler.Simulation.Interaction.request
     (scCallQuery ctx rt₃ kind target cd) _ >>= _) = _
   rw [runAns_bind]; simp only [runAns]
-  simp only [decodeCallResponse_success, decodeCallResponse_output, hsucc, if_true, hdec, hcl,
+  simp only [decodeCallResponse, hsucc, if_true, hdec, hcl,
     hbind]
   change runAns ans (Stmt.eval k table ctx _ successBody >>= _) = _
+  simp only [decodeCallResponse, hsucc] at hn
   rw [runAns_bind, hn k (by omega)]
   rfl
 

@@ -338,13 +338,11 @@ private theorem eval_slt_small {oracle : DenoteOracle} {fields : List Field} {d 
     evalExpr oracle fields d (.slt a b) = some (if va < vb then 1 else 0) := by
   have hva256 : va < 2 ^ 256 := by omega
   have hvb256 : vb < 2 ^ 256 := by omega
-  simp [Denote.evalExpr, ha, hb, wordNormalize_eq_of_lt hva256, wordNormalize_eq_of_lt hvb256,
-    Verity.Core.Int256.ofUint256, Verity.Core.Int256.slt, Verity.Core.Int256.toInt,
-    Verity.Core.Int256.signBit, Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus,
-    Verity.Core.UINT256_MODULUS,
-    show va % 2 ^ 256 = va from Nat.mod_eq_of_lt hva256,
-    show vb % 2 ^ 256 = vb from Nat.mod_eq_of_lt hvb256,
-    show ¬ (2 ^ 255 ≤ va) by omega, show ¬ (2 ^ 255 ≤ vb) by omega, Denote.boolWord]
+  norm_num at hva hvb hva256 hvb256
+  simp [Denote.evalExpr, ha, hb, Verity.Core.Int256.toInt,
+    Verity.Core.Int256.ofUint256, Verity.Core.Int256.signBit, Verity.Core.Uint256.val_ofNat,
+    Verity.Core.Uint256.modulus, Verity.Core.UINT256_MODULUS, Nat.mod_eq_of_lt hva256,
+    Nat.mod_eq_of_lt hvb256, if_pos hva, if_pos hvb, Denote.boolWord]
   by_cases h : va < vb <;> simp [h] <;> omega
 
 private theorem exec_cdDecodePrologue_part2a {oracle : DenoteOracle} {fields : List Field}

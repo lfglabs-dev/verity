@@ -66,16 +66,16 @@ _DECL_KEYWORDS = (
 )
 _DECL_HEAD_RE = re.compile(
     r"^(?:@\[[^\]]*\]\s*)*"
-    r"(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*"
+    r"(?:(?:public|meta|private|protected|noncomputable|unsafe|partial|nonrec)\s+)*"
     rf"(?:{_DECL_KEYWORDS})\s+([^\s:({{\[]+)"
 )
 _MUTUAL_DECL_HEAD_RE = re.compile(
     r"^\s+(?:@\[[^\]]*\]\s*)*"
-    r"(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*"
+    r"(?:(?:public|meta|private|protected|noncomputable|unsafe|partial|nonrec)\s+)*"
     rf"(?:{_DECL_KEYWORDS})\s+([^\s:({{\[]+)"
 )
 _NAMESPACE_RE = re.compile(r"^namespace\s+([^\s]+)")
-_SECTION_RE = re.compile(r"^section(?:\s+([^\s]+))?\s*$")
+_SECTION_RE = re.compile(r"^(?:(?:public|meta)\s+)*section(?:\s+([^\s]+))?\s*$")
 _END_RE = re.compile(r"^end(?:\s+([^\s]+))?\s*$")
 _MUTUAL_START_RE = re.compile(r"^mutual\s*$")
 # Column-0 lines that still belong to the preceding declaration.
@@ -207,7 +207,7 @@ def locate_declaration(path: Path, name: str) -> tuple[int, int]:
 def detect_toolchain_tag(repo_root: Path = ROOT) -> str:
     toolchain_file = repo_root / "lean-toolchain"
     if not toolchain_file.exists():
-        return "v4.36.0"
+        return "v4.37.1"
     raw = toolchain_file.read_text(encoding="utf-8").strip()
     version = raw.split(":")[-1].strip()
     if not version.startswith("v"):
@@ -519,6 +519,11 @@ def extract_file_slice(path: Path, start_line: int, end_line: int | None) -> str
     return "\n".join(lines[start_idx:end_idx])
 
 
+_HEADER_MODULE_RE = re.compile(r"^module(?:\s+prelude)?(?:\s*--.*)?$")
+_HEADER_IMPORT_RE = re.compile(r"^(?:(?:public|meta)\s+)*import(?:\s+all)?\s+\S")
+_HEADER_SECTION_RE = re.compile(r"^(?:(?:public|meta)\s+)*section(?:\s+[^\s]+)?(?:\s*--.*)?$")
+
+
 def extract_import_header(path: Path, until_line: int | None) -> str:
     lines = path.read_text(encoding="utf-8").splitlines()
     if until_line is not None:
@@ -535,8 +540,11 @@ def extract_import_header(path: Path, until_line: int | None) -> str:
         if (
             not stripped
             or stripped.startswith("--")
-            or stripped.startswith("import ")
+            or _HEADER_MODULE_RE.match(stripped)
+            or _HEADER_IMPORT_RE.match(stripped)
+            or _HEADER_SECTION_RE.match(stripped)
             or stripped.startswith("open ")
+            or stripped.startswith("export ")
             or stripped.startswith("set_option ")
             or stripped.startswith("universe ")
             or stripped.startswith("variable ")

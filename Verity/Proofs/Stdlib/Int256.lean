@@ -1,14 +1,14 @@
+module
+
 /-
   Two's-complement wrapping of `Int256` agrees with unbounded `Int`
   arithmetic exactly on the Solidity 0.8 success side.
 -/
 
-import Verity.Core
-import Mathlib.Algebra.Order.Group.Abs
-import Mathlib.Algebra.Order.Group.Unbundled.Int
-import Mathlib.Tactic.Linarith
-import Mathlib.Tactic.Ring
-import Mathlib.Tactic.SplitIfs
+public import Verity.Core
+import Verity.Proofs.Stdlib.Int256Imports
+
+public section
 
 namespace Verity.Proofs.Stdlib.Int256
 
@@ -559,3 +559,5 @@ theorem modPanic_failure_iff (a b : Int256) :
   · exact modPanic_failure a b
 
 end Verity.Proofs.Stdlib.Int256
+
+end

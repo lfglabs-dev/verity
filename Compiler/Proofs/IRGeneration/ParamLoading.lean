@@ -162,29 +162,37 @@ private theorem exec_genScalarLoad_supported_then_word_passthrough
       state
       (genScalarLoad (fun pos => YulExpr.call "calldataload" [pos]) name ty (4 + 32 * idx) ++ rest) =
       execIRStmts (rest.length + extraFuel + 1) (state.setVar name value) rest := by
-  rcases hpassthrough with rfl | rfl | rfl <;> (
-    have hstmt :
-        execIRStmt (rest.length + extraFuel + 1) state
-          (YulStmt.let_ name (YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)])) =
-          .continue (state.setVar name value) := by
-        have hvalue : value = state.calldata.getD idx 0 % Compiler.Constants.evmModulus := by
-          simpa [SourceSemantics.decodeSupportedParamWord, SourceSemantics.wordNormalize,
-            Verity.Core.UINT256_MODULUS, uint256_modulus_eq_evm] using hdecode.symm
-        cases hvalue
-        simp [execIRStmt, evalIRExpr, evalIRCall, evalIRExprs,
-          Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallWithEvmYulLeanContext,
-          Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallViaEvmYulLean, calldataloadWord_aligned]
-    simpa [genScalarLoad, genScalarCleanLoad, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using
-      execIRStmts_cons_of_execIRStmt_continue_extraFuel extraFuel state (state.setVar name value)
-        (YulStmt.let_ name (YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)])) rest hstmt
-  )
+  have hvalue : value = state.calldata.getD idx 0 % Compiler.Constants.evmModulus := by
+    rcases hpassthrough with rfl | rfl | rfl <;>
+      simpa [SourceSemantics.decodeSupportedParamWord, SourceSemantics.wordNormalize,
+        Verity.Core.UINT256_MODULUS, uint256_modulus_eq_evm] using hdecode.symm
+  have hstmt :
+      execIRStmt (rest.length + extraFuel + 1) state
+        (YulStmt.let_ name (YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)])) =
+        .continue (state.setVar name value) := by
+    cases hvalue
+    simp [execIRStmt, evalIRExpr, evalIRCall, evalIRExprs,
+      Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallWithEvmYulLeanContext,
+      Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallViaEvmYulLean, calldataloadWord_aligned]
+  have hload :
+      genScalarLoad (fun pos => YulExpr.call "calldataload" [pos]) name ty (4 + 32 * idx) =
+        [YulStmt.let_ name (YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)])] := by
+    rcases hpassthrough with rfl | rfl | rfl <;> rfl
+  rw [hload]
+  simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using
+    execIRStmts_cons_of_execIRStmt_continue_extraFuel extraFuel state (state.setVar name value)
+      (YulStmt.let_ name (YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)])) rest hstmt
 
 /-- A one-statement `revert(0, 0)` block reverts at any fuel. -/
 private theorem execIRStmts_revert_zero (fuel : Nat) (state : IRState) :
     execIRStmts fuel state
       [YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])] =
       .revert state := by
-  rcases fuel with _ | _ | fuel <;> simp [execIRStmts, execIRStmt]
+  rcases fuel with _ | _ | fuel
+  · rfl
+  · rfl
+  · rw [execIRStmts, execIRStmt]
+    simp only [evalIRExpr, IRState.recordRevert, beq_self_eq_true, ↓reduceIte]
 
 /-- An `if cond { revert(0, 0) }` guard continues when `cond` is zero and
 reverts otherwise. -/
@@ -220,14 +228,15 @@ private theorem evalIRExpr_scalarValidationCond
         YulExpr.call "calldataload" [YulExpr.lit (4 + 32 * idx)]]]) =
       some (if clean = state.calldata.getD idx 0 % Compiler.Constants.evmModulus
         then 0 else 1) := by
-  have hsize : EvmYul.UInt256.size = Compiler.Constants.evmModulus := rfl
-  simp only [List.getD_eq_getElem?_getD]
+  simp only [evalIRExpr, evalIRExprs, IRState.getVar, IRState.setVar, beq_self_eq_true,
+    evalIRCall, Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallWithEvmYulLeanContext,
+    Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallViaEvmYulLean,
+    calldataloadWord_aligned,
+    Compiler.Proofs.YulGeneration.Backends.evalPureBuiltinViaEvmYulLean_eq_native,
+    Compiler.Proofs.YulGeneration.Backends.evalPureBuiltinViaEvmYulLean_iszero_native,
+    Nat.mod_eq_of_lt hclean, Nat.mod_mod, List.getD_eq_getElem?_getD]
   by_cases h : clean = state.calldata[idx]?.getD 0 % Compiler.Constants.evmModulus <;>
-    simp [evalIRExpr, evalIRCall, evalIRExprs,
-      Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallWithEvmYulLeanContext,
-      Compiler.Proofs.YulGeneration.Backends.evalBuiltinCallViaEvmYulLean,
-      Compiler.Proofs.YulGeneration.Backends.evalPureBuiltinViaEvmYulLean,
-      calldataloadWord_aligned, hsize, h, Nat.mod_eq_of_lt hclean]
+    simp [h, Nat.mod_eq_of_lt hclean]
 
 /-- A validated scalar load binds the cleaned word, then continues past its
 guard when the word was clean and reverts otherwise. -/
@@ -618,11 +627,13 @@ private theorem exec_genParamLoads_supported_then_extraFuel_guard
         [YulExpr.call "calldatasize" [], YulExpr.lit (4 + 32 * params.length)])
         [YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])])
       (body ++ rest) (by simpa [body] using hguard)
-  have hfuel' : extraFuel + (rest.length + (2 + body.length)) =
-      extraFuel + (rest.length + (1 + (1 + body.length))) := by omega
-  simpa [Compiler.CompilationModel.genParamLoads, Compiler.CompilationModel.genParamLoadsFrom,
-    body, List.length_append, supportedScalarHeadSize_eq params hsupported,
-    hfuel', Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using hstep
+  have hshape : genParamLoads params = YulStmt.if_ (YulExpr.call "lt"
+      [YulExpr.call "calldatasize" [], YulExpr.lit (4 + 32 * params.length)])
+      [YulStmt.exprStmt (YulExpr.call "revert" [YulExpr.lit 0, YulExpr.lit 0])] :: body := by
+    simp only [genParamLoads, genParamLoadsFrom, body, supportedScalarHeadSize_eq params hsupported]
+  rw [hshape, show ∀ guard : YulStmt, (guard :: body).length + rest.length + extraFuel + 1 =
+    (body ++ rest).length + extraFuel + 2 from fun _ => by simp; omega, List.cons_append]
+  exact hstep
 
 theorem exec_genParamLoads_supported_then_extraFuel
     (state : IRState) (params : List Param) (bindings : List (String × Nat))

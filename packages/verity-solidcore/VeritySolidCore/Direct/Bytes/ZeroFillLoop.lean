@@ -103,7 +103,7 @@ theorem zeroFillLoop_exec {iv pv : String} {P N : Nat}
         (by omega) (by rw [show ls.world = st.world from rfl, hw]; rfl)
         (fun y hy => by rw [hlsb y hy, hb y hy])
       refine ⟨bs, ?_, hbs⟩
-      rw [execForEachLoop, hstep]
+      rw [execForEachLoop]; dsimp only; rw [hstep]
       dsimp only
       rw [hrest, show k + 1 + n = k + (n + 1) by omega]
 

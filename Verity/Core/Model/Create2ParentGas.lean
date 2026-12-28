@@ -1,4 +1,6 @@
-import Verity.Core.Model.DenoteCreate2
+module
+
+public import Verity.Core.Model.DenoteCreate2
 
 /-!
 CREATE2 parent-opcode charging for the pinned Osaka fork. This component
@@ -7,6 +9,8 @@ it does not accept an adversary-supplied child allowance. Whole-frame source
 gas tracking and canonical Stmt integration remain required before admission.
 Static/size/depth/account checks remain in their respective control layers.
 -/
+public section
+
 namespace Compiler.CompilationModel.Create2ParentGas
 
 /-- EVM memory expansion is charged by words, with the quadratic term. -/
@@ -112,3 +116,5 @@ theorem finished_gas_bound (gas oldWords offset size : Nat) (state : Charged)
   omega
 
 end Compiler.CompilationModel.Create2ParentGas
+
+end

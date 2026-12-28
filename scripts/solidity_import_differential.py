@@ -22,6 +22,8 @@ def main():
     parser.add_argument("--mutations", action="store_true", help="test importer and Denote mutants in isolated snapshots")
     parser.add_argument("--mutant", action="append", help="select a named mutant")
     parser.add_argument("--stateful", action="store_true", help="run stateful scalar A/B/C instrument checks")
+    parser.add_argument("--shard-index", type=int, default=0, help="0-based index of the stateful-campaign shard to run (requires --stateful)")
+    parser.add_argument("--shard-count", type=int, default=1, help="number of stateful-campaign shards (requires --stateful)")
     args = parser.parse_args()
     if args.cases < 0 or args.programs < 0 or args.reduce_seconds <= 0 or args.jobs <= 0:
         parser.error("case/program counts must be nonnegative and reduction budget and jobs positive")
@@ -29,10 +31,15 @@ def main():
         parser.error("choose exactly one of --config, --replay, --programs, --reduce, --mutations, --stateful")
     if args.mutant and not args.mutations:
         parser.error("--mutant requires --mutations")
+    if (args.shard_index != 0 or args.shard_count != 1) and not args.stateful:
+        parser.error("--shard-index/--shard-count require --stateful")
+    if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+        parser.error("invalid shard: require 0 <= --shard-index < --shard-count and --shard-count >= 1")
     try:
         if args.stateful:
             from solidity_differential.suite import stateful_campaign
-            report = stateful_campaign(args.output, args.cases, args.seed, args.jobs)
+            report = stateful_campaign(args.output, args.cases, args.seed, args.jobs,
+                                       shard_index=args.shard_index, shard_count=args.shard_count)
         elif args.mutations:
             from solidity_differential.mutations import mutation_campaign
             report = mutation_campaign(args.output, args.mutant)

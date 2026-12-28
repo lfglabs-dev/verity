@@ -48,8 +48,9 @@ theorem evalIRExpr_memory_insensitive :
   | .call f args, h, state, m, bytes => by
       obtain ⟨hml, hkec, hargs⟩ := h
       simp only [evalIRExpr]
-      rw [evalIRCall, evalIRCall,
-        evalIRExprs_memory_insensitive args hargs state m bytes]
+      rw [evalIRCall, evalIRCall]
+      dsimp only
+      rw [evalIRExprs_memory_insensitive args hargs state m bytes]
       cases hv : evalIRExprs state args with
       | none => simp
       | some argVals => simp [hml, hkec]

@@ -4,9 +4,9 @@ open Lake DSL
 package «verity» where
   version := v!"1.0.0"
 
--- Pinned at the Lean 4.36.0 / Mathlib v4.36.0 upgrade of EVMYulLean.
+-- Pinned at lfglabs-dev/EVMYulLean main (Lean 4.37.1 / Mathlib v4.37.1 + #20 pure Keccak & Yul Checkpoint/leave).
 require evmyul from git
-  "https://github.com/lfglabs-dev/EVMYulLean.git"@"bd2b3b3fe62d05ae0ba1f374dcf2b4be54216bfb"
+  "https://github.com/lfglabs-dev/EVMYulLean.git"@"5a8e79e6a019cee775ba23ab1a48e10a18d7bb0b"
 
 @[default_target]
 lean_lib «Verity» where

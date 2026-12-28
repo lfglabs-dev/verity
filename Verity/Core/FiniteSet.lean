@@ -1,3 +1,5 @@
+module
+
 /-
   Finite set implementation for address tracking and sum properties.
 
@@ -10,7 +12,9 @@
   Key theorems: insert_of_not_mem, mem_elements_insert, sum_empty.
 -/
 
-import Verity.Core.Address
+public import Verity.Core.Address
+
+public section
 
 namespace Verity.Core
 
@@ -25,11 +29,11 @@ namespace FiniteSet
 variable {α : Type}
 
 /-- Create an empty finite set -/
-def empty : FiniteSet α :=
+@[expose] def empty : FiniteSet α :=
   ⟨[], List.nodup_nil⟩
 
 /-- Number of elements in the set. -/
-def card (s : FiniteSet α) : Nat :=
+@[expose] def card (s : FiniteSet α) : Nat :=
   s.elements.length
 
 /-- Membership predicate for finite sets. -/
@@ -40,7 +44,7 @@ instance : Membership α (FiniteSet α) where
   mem := mem
 
 /-- Insert an element into the set (maintains no duplicates) -/
-def insert [DecidableEq α] (a : α) (s : FiniteSet α) : FiniteSet α :=
+@[expose] def insert [DecidableEq α] (a : α) (s : FiniteSet α) : FiniteSet α :=
   if h : a ∈ s.elements then
     s
   else
@@ -79,7 +83,7 @@ def contains [DecidableEq α] (a : α) (s : FiniteSet α) : Bool :=
   decide (a ∈ s.elements)
 
 /-- Sum a function over all elements in the set -/
-def sum [Add β] [OfNat β 0] (s : FiniteSet α) (f : α → β) : β :=
+@[expose] def sum [Add β] [OfNat β 0] (s : FiniteSet α) (f : α → β) : β :=
   s.elements.foldl (fun acc x => acc + f x) 0
 
 /-!
@@ -200,11 +204,11 @@ structure FiniteAddressSet where
 namespace FiniteAddressSet
 
 /-- Create an empty address set -/
-def empty : FiniteAddressSet :=
+@[expose] def empty : FiniteAddressSet :=
   ⟨FiniteSet.empty⟩
 
 /-- Number of tracked addresses. -/
-def card (s : FiniteAddressSet) : Nat :=
+@[expose] def card (s : FiniteAddressSet) : Nat :=
   s.addresses.card
 
 /-- Address membership proposition. -/
@@ -215,7 +219,7 @@ instance : Membership Address FiniteAddressSet where
   mem := mem
 
 /-- Insert an address into the set -/
-def insert (addr : Address) (s : FiniteAddressSet) : FiniteAddressSet :=
+@[expose] def insert (addr : Address) (s : FiniteAddressSet) : FiniteAddressSet :=
   ⟨s.addresses.insert addr⟩
 
 /-- Remove an address from the set. -/
@@ -302,11 +306,11 @@ structure FiniteNatSet where
 namespace FiniteNatSet
 
 /-- Create an empty nat set. -/
-def empty : FiniteNatSet :=
+@[expose] def empty : FiniteNatSet :=
   ⟨FiniteSet.empty⟩
 
 /-- Number of tracked nat values. -/
-def card (s : FiniteNatSet) : Nat :=
+@[expose] def card (s : FiniteNatSet) : Nat :=
   s.nats.card
 
 /-- Nat membership proposition. -/
@@ -397,3 +401,5 @@ def contains (n : Nat) (s : FiniteNatSet) : Bool :=
 end FiniteNatSet
 
 end Verity.Core
+
+end

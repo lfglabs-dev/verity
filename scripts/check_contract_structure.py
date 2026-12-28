@@ -12,7 +12,16 @@ from __future__ import annotations
 
 import sys
 
-from property_utils import ROOT, die
+from property_utils import ROOT, die, extract_lean_header_imports
+
+
+def _project_imports(text: str) -> list[str]:
+    """Return actual (comment-stripped) `Verity.*` / `Contracts.*` header imports."""
+    return [
+        mod
+        for mod in extract_lean_header_imports(text)
+        if mod.startswith(("Verity.", "Contracts."))
+    ]
 
 # Contracts that use non-standard structure (inline proofs, proof-only, etc.)
 EXCLUDED_CONTRACTS = {
@@ -26,7 +35,6 @@ EXCLUDED_CONTRACTS = {
 # Contracts excluded from property test check
 EXCLUDED_FROM_PROPERTY_TESTS = {
     "CryptoHash",               # External-library contract, no property tests
-    "Vault",                    # Minimal scaffolding landed before proof/property suite completion
     "ReentrancyRelyGuarantee",  # Abstract state-transformer proofs, no compiled contract to property-test
     "Ownable",                  # Mixin proofs are reused by hosts; no compiled property harness
     "OwnedCounterComposed",     # Proof-composition host; OwnedCounter remains the Foundry target
@@ -94,19 +102,18 @@ def check_all_lean_imports(contracts: list[str]) -> list[str]:
     if not all_lean.exists():
         return [f"Contracts.lean not found"]
 
-    line_set = {line.strip() for line in all_lean.read_text().splitlines()}
+    imported = set(_project_imports(all_lean.read_text(encoding="utf-8")))
     missing = []
     for name in contracts:
-        expected_import = f"import Contracts.{name}"
-        if expected_import not in line_set:
-            missing.append(f"Contracts.lean missing: {expected_import}")
+        if f"Contracts.{name}" not in imported:
+            missing.append(f"Contracts.lean missing: import Contracts.{name}")
     return missing
 
 
 def check_all_lean_imports_exist() -> list[str]:
     """Check that every import in Contracts.lean points to a file that exists.
 
-    Parses all ``import Contracts.*`` lines and verifies the corresponding
+    Parses all ``Verity.*`` / ``Contracts.*`` import lines and verifies the corresponding
     ``.lean`` file is present on disk.  This catches orphaned imports
     (e.g. someone deletes a proof file but forgets to remove the import)
     and typos in module paths.
@@ -116,13 +123,8 @@ def check_all_lean_imports_exist() -> list[str]:
         return ["Contracts.lean not found"]
 
     issues: list[str] = []
-    for line in all_lean.read_text().splitlines():
-        stripped = line.strip()
-        # Skip comments and blank lines
-        if not stripped.startswith("import Verity.") and not stripped.startswith("import Contracts."):
-            continue
-        # "import Contracts.Counter" → "Contracts/Counter.lean"
-        module = stripped.removeprefix("import ").split()[0]
+    for module in _project_imports(all_lean.read_text(encoding="utf-8")):
+        # "Contracts.Counter" → "Contracts/Counter.lean"
         file_path = ROOT / (module.replace(".", "/") + ".lean")
         if not file_path.exists():
             rel = str(file_path.relative_to(ROOT))

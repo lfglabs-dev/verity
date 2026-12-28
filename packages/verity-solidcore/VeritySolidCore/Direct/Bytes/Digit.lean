@@ -1,6 +1,5 @@
 import Verity.Core.Model.ByteMemoryInverse
-import Mathlib.Tactic.Ring
-import Mathlib.Tactic.Set
+import VeritySolidCore.Direct.Bytes.DigitTactics
 
 /-!
 # Base-256 digit arithmetic and non-wrapping word operations

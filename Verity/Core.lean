@@ -1,3 +1,5 @@
+module
+
 /-
   Verity: Minimal EDSL Core
 
@@ -5,18 +7,20 @@
   Philosophy: Keep it minimal - only add what examples actually need.
 -/
 
-import Verity.Core.Address
-import Verity.Core.AccountState
-import Verity.Core.Int256
-import Verity.Core.NarrowTypes
-import Verity.Core.Panic
-import Verity.Core.RevertPayload
-import Verity.Core.Uint16
-import Verity.Core.Uint256
-import Verity.Core.FiniteSet
-import Verity.Core.Intrinsics
-import Verity.Core.StorageAttr
-import Verity.Core.ByteMemory
+public import Verity.Core.Address
+public import Verity.Core.AccountState
+public import Verity.Core.Int256
+public import Verity.Core.NarrowTypes
+public import Verity.Core.Panic
+public import Verity.Core.RevertPayload
+public import Verity.Core.Uint16
+public import Verity.Core.Uint256
+public import Verity.Core.FiniteSet
+public import Verity.Core.Intrinsics
+public import Verity.Core.StorageAttr
+public import Verity.Core.ByteMemory
+
+public section
 
 namespace Verity
 
@@ -455,7 +459,7 @@ namespace ContractState
 
 /-- Commit one account while synchronizing the existing code-size and caller
 balance views. Raw address aliases are normalized exactly as EVM addresses. -/
-def writeAccount (state : ContractState) (address : Address)
+@[expose] def writeAccount (state : ContractState) (address : Address)
     (account : Verity.Core.AccountState) : ContractState :=
   { state with
     accountWorld := Verity.Core.AccountWorld.write state.accountWorld address account
@@ -501,7 +505,7 @@ slot derivation) is a swap of lens implementations under stable names and
 the `storage_simps` simp set — not another ~1400-site rewrite.
 -/
 
-def storage (s : ContractState) : Nat → Uint256 :=
+@[expose] def storage (s : ContractState) : Nat → Uint256 :=
   fun slot => s.storageWords (.slot slot)
 
 theorem storageWords_slot (s : ContractState) (n : Nat) :
@@ -512,19 +516,19 @@ theorem storageWords_slot (s : ContractState) (n : Nat) :
 def contractStorage (s : ContractState) : Nat → Nat → Uint256 :=
   fun contract slot => if contract == 0 then s.storage slot else s.storageWords (.contractSlot contract slot)
 
-def transientStorage (s : ContractState) : Nat → Uint256 :=
+@[expose] def transientStorage (s : ContractState) : Nat → Uint256 :=
   fun slot => s.storageWords (.transient slot)
 
-def storageAddr (s : ContractState) : Nat → Address :=
+@[expose] def storageAddr (s : ContractState) : Nat → Address :=
   fun slot => wordToAddress (s.storageWords (.addr slot))
 
-def storageMap (s : ContractState) : Nat → Address → Uint256 :=
+@[expose] def storageMap (s : ContractState) : Nat → Address → Uint256 :=
   fun slot key => s.storageWords (.map slot key)
 
-def storageMapUint (s : ContractState) : Nat → Uint256 → Uint256 :=
+@[expose] def storageMapUint (s : ContractState) : Nat → Uint256 → Uint256 :=
   fun slot key => s.storageWords (.mapUint slot key)
 
-def storageMap2 (s : ContractState) : Nat → Address → Address → Uint256 :=
+@[expose] def storageMap2 (s : ContractState) : Nat → Address → Address → Uint256 :=
   fun slot key1 key2 => s.storageWords (.map2 slot key1 key2)
 
 /-! Partial-application unfold lemmas for the storage views. Unlike the
@@ -544,15 +548,15 @@ theorem storageMap2_unfold (s : ContractState) :
 theorem transientStorage_unfold (s : ContractState) :
     s.transientStorage = fun n => s.storageWords (.transient n) := rfl
 
-def readSlot (s : ContractState) (slot : Nat) : Uint256 := s.storage slot
+@[expose] def readSlot (s : ContractState) (slot : Nat) : Uint256 := s.storage slot
 
-def writeSlot (s : ContractState) (slot : Nat) (value : Uint256) : ContractState :=
+@[expose] def writeSlot (s : ContractState) (slot : Nat) (value : Uint256) : ContractState :=
   { s with storageWords := fun key => if key == .slot slot then value else s.storageWords key }
 
 /-- Physical persistent self-slot write. Unlike the legacy source-channel
 lens, this also synchronizes the concrete self account's finite storage.
 Code-size and balance views are preserved even if metadata is not coherent. -/
-def writePhysicalSlot (s : ContractState) (slot : Nat) (value : Uint256) : ContractState :=
+@[expose] def writePhysicalSlot (s : ContractState) (slot : Nat) (value : Uint256) : ContractState :=
   { s with
     storageWords := fun key => if key == .slot slot then value else s.storageWords key
     accountWorld := Verity.Core.AccountWorld.write s.accountWorld s.thisAddress
@@ -574,7 +578,7 @@ def writeContractSlot (s : ContractState) (contract : Nat) (slot : Nat)
 
 /-- Replace the whole word map. Canonical bulk surface for hop namespacing
     (`switchSlotWorld`) and the denotational channel rebuilds. -/
-def withStorageWords (s : ContractState) (f : StorageKey → Uint256) : ContractState :=
+@[expose] def withStorageWords (s : ContractState) (f : StorageKey → Uint256) : ContractState :=
   { s with storageWords := f }
 
 @[simp] theorem storageWords_withStorageWords (s : ContractState) (f : StorageKey → Uint256) :
@@ -588,7 +592,7 @@ def withStorageWords (s : ContractState) (f : StorageKey → Uint256) : Contract
     `.scoped id k`. Parked worlds of contracts other than `parkId` are left
     unchanged. `storageArray` (a separate field) is NOT namespaced and stays
     global across hops. Swapping the ids restores the plain world. -/
-def switchSlotWorld (s : ContractState) (parkId loadId : Nat) : ContractState :=
+@[expose] def switchSlotWorld (s : ContractState) (parkId loadId : Nat) : ContractState :=
   s.withStorageWords fun key =>
     match key with
     | .slot n => s.storageWords (.contractSlot loadId n)
@@ -603,7 +607,7 @@ def switchSlotWorld (s : ContractState) (parkId loadId : Nat) : ContractState :=
     `msgValue := 0`, empty returndata, and its own namespaced storage world
     (`.contractSlot callee` scalar slots, `.scoped callee` non-slot channels);
     the caller's world is parked under `caller`. -/
-def enterHop (s : ContractState) (caller callee : Address) : ContractState :=
+@[expose] def enterHop (s : ContractState) (caller callee : Address) : ContractState :=
   { s.switchSlotWorld caller.toNat callee.toNat with
     sender := caller
     thisAddress := callee
@@ -620,7 +624,7 @@ def withCaughtRevert (s : ContractState) (payload : Verity.Core.RevertPayload) :
 /-- Pop a successful hop: the callee's plain world is parked back under
     `callee` (`.contractSlot` / `.scoped`), the caller's world is restored, and
     caller context fields return. -/
-def exitHop (snap s' : ContractState) (caller callee : Address) : ContractState :=
+@[expose] def exitHop (snap s' : ContractState) (caller callee : Address) : ContractState :=
   { s'.switchSlotWorld callee.toNat caller.toNat with
     sender := snap.sender
     thisAddress := snap.thisAddress
@@ -666,29 +670,29 @@ theorem writeContractSlot_contract (s : ContractState) (c n : Nat) (v : Uint256)
     exact (h this).elim
   · simp
 
-def readAddrSlot (s : ContractState) (slot : Nat) : Address :=
+@[expose] def readAddrSlot (s : ContractState) (slot : Nat) : Address :=
   s.storageAddr slot
 
-def writeAddrSlot (s : ContractState) (slot : Nat) (value : Address) : ContractState :=
+@[expose] def writeAddrSlot (s : ContractState) (slot : Nat) (value : Address) : ContractState :=
   { s with storageWords := fun key =>
       if key == .addr slot then writeAddressWord (s.storageWords key) value else s.storageWords key }
 
-def readTransient (s : ContractState) (slot : Nat) : Uint256 :=
+@[expose] def readTransient (s : ContractState) (slot : Nat) : Uint256 :=
   s.transientStorage slot
 
 def writeTransient (s : ContractState) (slot : Nat) (value : Uint256) : ContractState :=
   { s with storageWords := fun key => if key == .transient slot then value else s.storageWords key }
 
-def readUint (s : ContractState) (slot : StorageSlot Uint256) : Uint256 :=
+@[expose] def readUint (s : ContractState) (slot : StorageSlot Uint256) : Uint256 :=
   s.storage slot.slot
 
-def readAddr (s : ContractState) (slot : StorageSlot Address) : Address :=
+@[expose] def readAddr (s : ContractState) (slot : StorageSlot Address) : Address :=
   s.storageAddr slot.slot
 
-def readMap (s : ContractState) (slot : StorageSlot (Address → Uint256)) (k : Address) : Uint256 :=
+@[expose] def readMap (s : ContractState) (slot : StorageSlot (Address → Uint256)) (k : Address) : Uint256 :=
   s.storageMap slot.slot k
 
-def writeMap (s : ContractState) (slot : Nat) (key : Address) (value : Uint256) : ContractState :=
+@[expose] def writeMap (s : ContractState) (slot : Nat) (key : Address) (value : Uint256) : ContractState :=
   { s with storageWords := fun storageKey =>
       if storageKey == .map slot key then value else s.storageWords storageKey }
 
@@ -1087,10 +1091,10 @@ def writeMap (s : ContractState) (slot : Nat) (key : Address) (value : Uint256) 
     (s.writeMap slot key value).storageWords storageKey =
       if storageKey == .map slot key then value else s.storageWords storageKey := rfl
 
-def readMapUint (s : ContractState) (slot : Nat) (key : Uint256) : Uint256 :=
+@[expose] def readMapUint (s : ContractState) (slot : Nat) (key : Uint256) : Uint256 :=
   s.storageMapUint slot key
 
-def writeMapUint (s : ContractState) (slot : Nat) (key : Uint256) (value : Uint256) : ContractState :=
+@[expose] def writeMapUint (s : ContractState) (slot : Nat) (key : Uint256) (value : Uint256) : ContractState :=
   { s with storageWords := fun storageKey =>
       if storageKey == .mapUint slot key then value else s.storageWords storageKey }
 
@@ -1137,10 +1141,10 @@ def writeMapUint (s : ContractState) (slot : Nat) (key : Uint256) (value : Uint2
 @[simp] theorem returndata_writeMapUint (s : ContractState) (slot : Nat) (key value : Uint256) :
     (s.writeMapUint slot key value).returndata = s.returndata := rfl
 
-def readMap2 (s : ContractState) (slot : StorageSlot (Address → Address → Uint256)) (k1 k2 : Address) : Uint256 :=
+@[expose] def readMap2 (s : ContractState) (slot : StorageSlot (Address → Address → Uint256)) (k1 k2 : Address) : Uint256 :=
   s.storageMap2 slot.slot k1 k2
 
-def writeMap2 (s : ContractState) (slot : Nat) (key1 key2 : Address) (value : Uint256) :
+@[expose] def writeMap2 (s : ContractState) (slot : Nat) (key1 key2 : Address) (value : Uint256) :
     ContractState :=
   { s with storageWords := fun storageKey =>
       if storageKey == .map2 slot key1 key2 then value else s.storageWords storageKey }
@@ -1269,30 +1273,30 @@ namespace them per contract via `StorageKey.scoped`, and `Contract.run`
 rollback restores them with the rest of `storageWords`. -/
 
 /-- View of the hashed mapping-chain channel. -/
-def storageMapChain (s : ContractState) : Nat → List Nat → Nat → Uint256 :=
+@[expose] def storageMapChain (s : ContractState) : Nat → List Nat → Nat → Uint256 :=
   fun slot keys offset => s.storageWords (.mapChain slot keys offset)
 
 /-- View of the transient hashed mapping-chain channel. -/
-def transientStorageMapChain (s : ContractState) : Nat → List Nat → Uint256 :=
+@[expose] def transientStorageMapChain (s : ContractState) : Nat → List Nat → Uint256 :=
   fun slot keys => s.storageWords (.transientMapChain slot keys)
 
 /-- Read word `offset` under key path `keys` of the mapping rooted at `slot`. -/
-def readMapChain (s : ContractState) (slot : Nat) (keys : List Nat) (offset : Nat) :
+@[expose] def readMapChain (s : ContractState) (slot : Nat) (keys : List Nat) (offset : Nat) :
     Uint256 :=
   s.storageMapChain slot keys offset
 
 /-- Write word `offset` under key path `keys` of the mapping rooted at `slot`. -/
-def writeMapChain (s : ContractState) (slot : Nat) (keys : List Nat) (offset : Nat)
+@[expose] def writeMapChain (s : ContractState) (slot : Nat) (keys : List Nat) (offset : Nat)
     (value : Uint256) : ContractState :=
   s.withStorageWords fun key =>
     if key == .mapChain slot keys offset then value else s.storageWords key
 
 /-- Read the transient word under key path `keys` of the transient mapping at `slot`. -/
-def readTransientMapChain (s : ContractState) (slot : Nat) (keys : List Nat) : Uint256 :=
+@[expose] def readTransientMapChain (s : ContractState) (slot : Nat) (keys : List Nat) : Uint256 :=
   s.transientStorageMapChain slot keys
 
 /-- Write the transient word under key path `keys` of the transient mapping at `slot`. -/
-def writeTransientMapChain (s : ContractState) (slot : Nat) (keys : List Nat)
+@[expose] def writeTransientMapChain (s : ContractState) (slot : Nat) (keys : List Nat)
     (value : Uint256) : ContractState :=
   s.withStorageWords fun key =>
     if key == .transientMapChain slot keys then value else s.storageWords key
@@ -1667,10 +1671,10 @@ theorem writeMapChain_enterHop_frame (s : ContractState) (caller callee : Addres
 @[simp] theorem returndata_writeMap2 (s : ContractState) (slot : Nat) (key1 key2 : Address) (value : Uint256) :
     (s.writeMap2 slot key1 key2 value).returndata = s.returndata := rfl
 
-def readArray (s : ContractState) (slot : Nat) : List Uint256 :=
+@[expose] def readArray (s : ContractState) (slot : Nat) : List Uint256 :=
   s.storageArray slot
 
-def writeArray (s : ContractState) (slot : Nat) (values : List Uint256) : ContractState :=
+@[expose] def writeArray (s : ContractState) (slot : Nat) (values : List Uint256) : ContractState :=
   { s with storageArray := fun sl => if sl == slot then values else s.storageArray sl }
 
 @[simp] theorem storage_writeArray (s : ContractState) (slot : Nat)
@@ -1706,14 +1710,14 @@ the only sanctioned multi-slot write surface over the storage channels.
 -/
 
 /-- Write `value` at every slot in `targets` (uint channel). -/
-def writeSlots (s : ContractState) (targets : List Nat) (value : Uint256) :
+@[expose] def writeSlots (s : ContractState) (targets : List Nat) (value : Uint256) :
     ContractState :=
   { s with storageWords := fun key => match key with
       | .slot slot => if targets.contains slot then value else s.storageWords key
       | _ => s.storageWords key }
 
 /-- Read-modify-write every slot in `targets` (uint channel). -/
-def modifySlots (s : ContractState) (targets : List Nat)
+@[expose] def modifySlots (s : ContractState) (targets : List Nat)
     (f : Uint256 → Uint256) : ContractState :=
   { s with storageWords := fun key => match key with
       | .slot slot => if targets.contains slot then f (s.storageWords key) else s.storageWords key
@@ -1721,7 +1725,7 @@ def modifySlots (s : ContractState) (targets : List Nat)
 
 /-- Physical batch write, retaining all legacy storage-channel projections
 while synchronizing the self account. Duplicate targets remain aliases. -/
-def writePhysicalSlots (s : ContractState) (targets : List Nat) (value : Uint256) : ContractState :=
+@[expose] def writePhysicalSlots (s : ContractState) (targets : List Nat) (value : Uint256) : ContractState :=
   { s with
     storageWords := fun key => match key with
       | .slot slot => if targets.contains slot then value else s.storageWords key
@@ -1731,7 +1735,7 @@ def writePhysicalSlots (s : ContractState) (targets : List Nat) (value : Uint256
 
 /-- Every physical transformed value is computed from the original world,
 including duplicate targets, matching the atomic legacy bulk operation. -/
-def modifyPhysicalSlots (s : ContractState) (targets : List Nat)
+@[expose] def modifyPhysicalSlots (s : ContractState) (targets : List Nat)
     (f : Uint256 → Uint256) : ContractState :=
   { s with
     storageWords := fun key => match key with
@@ -1742,21 +1746,21 @@ def modifyPhysicalSlots (s : ContractState) (targets : List Nat)
         (fun slot => f (s.storageWords (.slot slot)))) }
 
 /-- Write `value` at every transient slot in `targets`. -/
-def writeTransientSlots (s : ContractState) (targets : List Nat)
+@[expose] def writeTransientSlots (s : ContractState) (targets : List Nat)
     (value : Uint256) : ContractState :=
   { s with storageWords := fun key => match key with
       | .transient slot => if targets.contains slot then value else s.storageWords key
       | _ => s.storageWords key }
 
 /-- Read-modify-write every transient slot in `targets`. -/
-def modifyTransientSlots (s : ContractState) (targets : List Nat)
+@[expose] def modifyTransientSlots (s : ContractState) (targets : List Nat)
     (f : Uint256 → Uint256) : ContractState :=
   { s with storageWords := fun key => match key with
       | .transient slot => if targets.contains slot then f (s.storageWords key) else s.storageWords key
       | _ => s.storageWords key }
 
 /-- Write `value` at every address slot in `targets`. -/
-def writeAddrSlots (s : ContractState) (targets : List Nat) (value : Address) :
+@[expose] def writeAddrSlots (s : ContractState) (targets : List Nat) (value : Address) :
     ContractState :=
   { s with storageWords := fun key => match key with
       | .addr slot => if targets.contains slot then writeAddressWord (s.storageWords key) value
@@ -1767,7 +1771,7 @@ def writeAddrSlots (s : ContractState) (targets : List Nat) (value : Address) :
 layer's flat-view rebuilds (mapping writes rendered through a `Nat → Nat`
 storage view) are channel-wide, not slot-guarded; this is their sanctioned
 surface. The C5 flip reimplements it as a `.slot`-key-restricted update. -/
-def withStorageChannel (s : ContractState)
+@[expose] def withStorageChannel (s : ContractState)
     (f : (Nat → Uint256) → Nat → Uint256) : ContractState :=
   s.withStorageWords fun key => match key with
     | .slot slot => f s.storage slot
@@ -2370,14 +2374,14 @@ namespace ContractResult
 -- WARNING: `fst` returns `default` on revert — proofs using `fst` must
 -- independently establish that the result is `success`.
 -- Prefer `getValue?` for new code.
-def fst {α : Type} [Inhabited α] : ContractResult α → α
+@[expose] def fst {α : Type} [Inhabited α] : ContractResult α → α
   | success a _ => a
   | revert _ _ => default
 
 -- On revert, returns the state carried in the `ContractResult`.
 -- When results are produced via `Contract.run`, this is always the original
 -- pre-call snapshot (rollback-by-construction; see issue #254).
-def snd {α : Type} : ContractResult α → ContractState
+@[expose] def snd {α : Type} : ContractResult α → ContractState
   | success _ s => s
   | revert _ s => s
 
@@ -2399,17 +2403,17 @@ end ContractResult
 abbrev Contract (α : Type) := ContractState → ContractResult α
 
 -- Monad operations for Contract
-def pure {α : Type} (a : α) : Contract α :=
+@[expose] def pure {α : Type} (a : α) : Contract α :=
   fun s => ContractResult.success a s
 
-def bind {α β : Type} (ma : Contract α) (f : α → Contract β) : Contract β :=
+@[expose] def bind {α β : Type} (ma : Contract α) (f : α → Contract β) : Contract β :=
   fun s => match ma s with
     | ContractResult.success a s' => f a s'
     | ContractResult.revert msg s' => ContractResult.revert msg s'
 
 -- Convenience: run a Contract with EVM-like revert semantics.
 -- Any revert is normalized to the pre-call snapshot `s`.
-def Contract.run {α : Type} (c : Contract α) (s : ContractState) : ContractResult α :=
+@[expose] def Contract.run {α : Type} (c : Contract α) (s : ContractState) : ContractResult α :=
   match c s with
   | ContractResult.success a s' => ContractResult.success a s'
   | ContractResult.revert msg _ => ContractResult.revert msg s
@@ -2631,7 +2635,7 @@ theorem try_success_commits {α : Type}
   exact hok
 
 -- Helper: check if result is success
-def ContractResult.isSuccess {α : Type} : ContractResult α → Bool
+@[expose] def ContractResult.isSuccess {α : Type} : ContractResult α → Bool
   | success _ _ => true
   | revert _ _ => false
 
@@ -2654,7 +2658,7 @@ def runValue {α : Type} [Inhabited α] (c : Contract α) (s : ContractState) : 
   | ContractResult.success a _ => a
   | ContractResult.revert _ _ => default
 
-def runState {α : Type} (c : Contract α) (s : ContractState) : ContractState :=
+@[expose] def runState {α : Type} (c : Contract α) (s : ContractState) : ContractState :=
   match c s with
   | ContractResult.success _ s' => s'
   | ContractResult.revert _ _ => s
@@ -2667,16 +2671,16 @@ def runState {α : Type} (c : Contract α) (s : ContractState) : ContractState :
 end Contract
 
 -- Storage operations for Uint256 (routed through the canonical lens API)
-def getStorage (s : StorageSlot Uint256) : Contract Uint256 :=
+@[expose] def getStorage (s : StorageSlot Uint256) : Contract Uint256 :=
   fun state => ContractResult.success (state.readSlot s.slot) state
 
-def setStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
+@[expose] def setStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () (state.writeSlot s.slot value)
 
-def getTransientStorage (s : StorageSlot Uint256) : Contract Uint256 :=
+@[expose] def getTransientStorage (s : StorageSlot Uint256) : Contract Uint256 :=
   fun state => ContractResult.success (state.readTransient s.slot) state
 
-def setTransientStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
+@[expose] def setTransientStorage (s : StorageSlot Uint256) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () (state.writeTransient s.slot value)
 
 def getPackedStorage (s : StorageSlot Uint256) (offset width : Nat) : Contract Uint256 :=
@@ -2725,10 +2729,10 @@ def setPackedTransientStorage (s : StorageSlot Uint256) (offset width : Nat)
   (setTransientStorage s value).run state = ContractResult.success () (state.writeTransient s.slot value) := rfl
 
 -- Storage operations for Address (routed through the canonical lens API)
-def getStorageAddr (s : StorageSlot Address) : Contract Address :=
+@[expose] def getStorageAddr (s : StorageSlot Address) : Contract Address :=
   fun state => ContractResult.success (state.readAddrSlot s.slot) state
 
-def setStorageAddr (s : StorageSlot Address) (value : Address) : Contract Unit :=
+@[expose] def setStorageAddr (s : StorageSlot Address) (value : Address) : Contract Unit :=
   fun state => ContractResult.success () (state.writeAddrSlot s.slot value)
 
 @[simp] theorem getStorageAddr_run (s : StorageSlot Address) (state : ContractState) :
@@ -2742,10 +2746,10 @@ def setStorageAddr (s : StorageSlot Address) (value : Address) : Contract Unit :
 
 -- Mapping operations (Address → Uint256), routed through the canonical lens API.
 -- `setMapping` additionally tracks the key in `knownAddresses` (sum properties).
-def getMapping (s : StorageSlot (Address → Uint256)) (key : Address) : Contract Uint256 :=
+@[expose] def getMapping (s : StorageSlot (Address → Uint256)) (key : Address) : Contract Uint256 :=
   fun state => ContractResult.success (state.readMap s.slot key) state
 
-def setMapping (s : StorageSlot (Address → Uint256)) (key : Address) (value : Uint256) : Contract Unit :=
+@[expose] def setMapping (s : StorageSlot (Address → Uint256)) (key : Address) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () { state.writeMap s.slot key value with
     knownAddresses := fun slot =>
       if slot == s.slot then
@@ -2808,10 +2812,10 @@ theorem Contract.hopCallView_getMapping (callee : Address)
   rfl
 
 -- Typed address-valued mapping helpers on top of the word-backed storage model.
-def getMappingAddr (s : StorageSlot (Address → Uint256)) (key : Address) : Contract Address :=
+@[expose] def getMappingAddr (s : StorageSlot (Address → Uint256)) (key : Address) : Contract Address :=
   fun state => ContractResult.success (wordToAddress (state.readMap s.slot key)) state
 
-def setMappingAddr (s : StorageSlot (Address → Uint256)) (key value : Address) : Contract Unit :=
+@[expose] def setMappingAddr (s : StorageSlot (Address → Uint256)) (key value : Address) : Contract Unit :=
   setMapping s key (addressToWord value)
 
 @[simp] theorem getMappingAddr_run (s : StorageSlot (Address → Uint256)) (key : Address)
@@ -2825,7 +2829,7 @@ def setMappingAddr (s : StorageSlot (Address → Uint256)) (key value : Address)
     (setMapping s key (addressToWord value)).run state := rfl
 
 -- Double mapping operations (Address → Address → Uint256) (#154)
-def getMapping2 (s : StorageSlot (Address → Address → Uint256)) (key1 key2 : Address) : Contract Uint256 :=
+@[expose] def getMapping2 (s : StorageSlot (Address → Address → Uint256)) (key1 key2 : Address) : Contract Uint256 :=
   fun state => ContractResult.success (state.readMap2 s.slot key1 key2) state
 
 /-- Same as `hopCallView_getMapping` for the `getMapping2` (allowance) channel. -/
@@ -2839,7 +2843,7 @@ theorem Contract.hopCallView_getMapping2 (callee : Address)
   rw [Contract.hopCallView_of_ne callee _ s h]
   rfl
 
-def setMapping2 (s : StorageSlot (Address → Address → Uint256)) (key1 key2 : Address) (value : Uint256) : Contract Unit :=
+@[expose] def setMapping2 (s : StorageSlot (Address → Address → Uint256)) (key1 key2 : Address) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () (state.writeMap2 s.slot key1 key2 value)
 
 -- Full-result simp lemmas for double mappings
@@ -2851,10 +2855,10 @@ def setMapping2 (s : StorageSlot (Address → Address → Uint256)) (key1 key2 :
     (state.writeMap2 s.slot key1 key2 value) := rfl
 
 -- Uint256-keyed mapping operations (#154)
-def getMappingUint (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) : Contract Uint256 :=
+@[expose] def getMappingUint (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) : Contract Uint256 :=
   fun state => ContractResult.success (state.readMapUint s.slot key) state
 
-def setMappingUint (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (value : Uint256) : Contract Unit :=
+@[expose] def setMappingUint (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (value : Uint256) : Contract Unit :=
   fun state => ContractResult.success () (state.writeMapUint s.slot key value)
 
 -- Full-result simp lemmas for uint mappings
@@ -2865,10 +2869,10 @@ def setMappingUint (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (valu
   (setMappingUint s key value).run state = ContractResult.success ()
     (state.writeMapUint s.slot key value) := rfl
 
-def getMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) : Contract Address :=
+@[expose] def getMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) : Contract Address :=
   fun state => ContractResult.success (wordToAddress (state.readMapUint s.slot key)) state
 
-def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (value : Address) :
+@[expose] def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (value : Address) :
     Contract Unit :=
   setMappingUint s key (addressToWord value)
 
@@ -3258,19 +3262,50 @@ def setMappingUintAddr (s : StorageSlot (Uint256 → Uint256)) (key : Uint256) (
     ((setMapping slotMap k v).run s).snd.readMap2 slot k1 k2 = s.readMap2 slot k1 k2 := by
   simp
 
-private def storageArraySetAt : List Uint256 → Nat → Uint256 → Option (List Uint256)
+/-- Replace the element at an index, or `none` when the index is out of bounds.
+    Public because the `setStorageArrayElement` equations below are stated through it. -/
+def storageArraySetAt : List Uint256 → Nat → Uint256 → Option (List Uint256)
   | [], _, _ => none
   | _ :: rest, 0, value => some (value :: rest)
   | head :: rest, idx + 1, value => do
       let updatedRest ← storageArraySetAt rest idx value
       some (head :: updatedRest)
 
-private def storageArrayDropLast? : List Uint256 → Option (List Uint256)
+/-- Drop the last element, or `none` on the empty list.
+    Public because the `popStorageArray` equations below are stated through it. -/
+def storageArrayDropLast? : List Uint256 → Option (List Uint256)
   | [] => none
   | [_] => some []
   | head :: rest => do
       let updatedRest ← storageArrayDropLast? rest
       some (head :: updatedRest)
+
+/-- The storage-array write helper is `List.set` within bounds and fails out of bounds. Public, so
+code outside this file can discharge the hypotheses of `setStorageArrayElement_run_some` and
+`setStorageArrayElement_run_none`. -/
+theorem storageArraySetAt_eq (ws : List Uint256) (i : Nat) (v : Uint256) :
+    storageArraySetAt ws i v = if i < ws.length then some (ws.set i v) else none := by
+  induction ws generalizing i with
+  | nil => simp [storageArraySetAt]
+  | cons h t ih =>
+    cases i with
+    | zero => simp [storageArraySetAt]
+    | succ i =>
+      simp only [storageArraySetAt, ih, List.length_cons]
+      by_cases hi : i < t.length <;> simp [hi, Bind.bind, Option.bind]
+
+/-- The storage-array pop helper is `List.dropLast` on a non-empty array and fails on an empty
+one. Public, for the hypotheses of `popStorageArray_run_some` and `popStorageArray_run_none`. -/
+theorem storageArrayDropLast?_eq (ws : List Uint256) :
+    storageArrayDropLast? ws = if ws = [] then none else some ws.dropLast := by
+  induction ws with
+  | nil => simp [storageArrayDropLast?]
+  | cons h t ih =>
+    cases t with
+    | nil => simp [storageArrayDropLast?]
+    | cons h2 t2 =>
+      simp only [storageArrayDropLast?] at ih ⊢
+      simp [ih, Bind.bind, Option.bind]
 
 class StorageArrayElem (α : Type) where
   toWord : α → Uint256
@@ -3293,7 +3328,7 @@ instance : StorageArrayElem (UIntN bits) where
   fromWord value := Verity.Core.UIntN.ofUint256 bits value
 
 -- Storage dynamic-array operations (#1571), routed through the canonical lens API
-def getStorageArrayLength {α : Type} (s : StorageSlot (List α)) : Contract Uint256 :=
+@[expose] def getStorageArrayLength {α : Type} (s : StorageSlot (List α)) : Contract Uint256 :=
   fun state => ContractResult.success (((state.readArray s.slot).length : Nat) : Uint256) state
 
 def getStorageArrayElement {α : Type} [StorageArrayElem α]
@@ -3314,7 +3349,7 @@ def getFixedStorageArrayElement {α : Type} [StorageArrayElem α]
     else
       ContractResult.revert "Storage array index out of bounds" state
 
-def pushStorageArray {α : Type} [StorageArrayElem α]
+@[expose] def pushStorageArray {α : Type} [StorageArrayElem α]
     (s : StorageSlot (List α)) (value : α) : Contract Unit :=
   fun state =>
     ContractResult.success ()
@@ -3407,7 +3442,7 @@ def setFixedStorageArrayElement {α : Type} [StorageArrayElem α]
   simp [Contract.run, setStorageArrayElement, ContractState.readArray, h]
 
 -- Event emission (#153)
-def emitEvent (name : String) (args : List Uint256) (indexedArgs : List Uint256 := []) : Contract Unit :=
+@[expose] def emitEvent (name : String) (args : List Uint256) (indexedArgs : List Uint256 := []) : Contract Unit :=
   fun state => ContractResult.success () { state with
     events := state.events ++ [{ name := name, args := args, indexedArgs := indexedArgs }]
   }
@@ -3418,10 +3453,10 @@ def emitEvent (name : String) (args : List Uint256) (indexedArgs : List Uint256 
   } := rfl
 
 -- Read-only context accessors
-def msgSender : Contract Address :=
+@[expose] def msgSender : Contract Address :=
   fun state => ContractResult.success state.sender state
 
-def contractAddress : Contract Address :=
+@[expose] def contractAddress : Contract Address :=
   fun state => ContractResult.success state.thisAddress state
 
 /-- `tx.origin` — the EOA at the root of the call chain.  Distinct
@@ -3429,31 +3464,31 @@ def contractAddress : Contract Address :=
     intermediary.  ERC-4337 v0.9's `nonReentrant` modifier uses
     `tx.origin == msg.sender` together with `extcodesize(msg.sender) ==
     0` to reject every contract caller. -/
-def txOrigin : Contract Address :=
+@[expose] def txOrigin : Contract Address :=
   fun state => ContractResult.success state.txOrigin state
 
-def msgValue : Contract Uint256 :=
+@[expose] def msgValue : Contract Uint256 :=
   fun state => ContractResult.success state.msgValue state
 
-def selfBalance : Contract Uint256 :=
+@[expose] def selfBalance : Contract Uint256 :=
   fun state => ContractResult.success state.selfBalance state
 
-def blockTimestamp : Contract Uint256 :=
+@[expose] def blockTimestamp : Contract Uint256 :=
   fun state => ContractResult.success state.blockTimestamp state
 
-def blockNumber : Contract Uint256 :=
+@[expose] def blockNumber : Contract Uint256 :=
   fun state => ContractResult.success state.blockNumber state
 
-protected def blobbasefee : Contract Uint256 :=
+@[expose] protected def blobbasefee : Contract Uint256 :=
   fun state => ContractResult.success state.blobBaseFee state
 
-def baseFee : Contract Uint256 :=
+@[expose] def baseFee : Contract Uint256 :=
   fun state => ContractResult.success state.baseFee state
 
-def gasPrice : Contract Uint256 :=
+@[expose] def gasPrice : Contract Uint256 :=
   fun state => ContractResult.success state.gasPrice state
 
-def chainid : Contract Uint256 :=
+@[expose] def chainid : Contract Uint256 :=
   fun state => ContractResult.success state.chainId state
 
 @[simp] theorem msgSender_run (state : ContractState) :
@@ -3490,17 +3525,17 @@ def chainid : Contract Uint256 :=
   chainid.run state = ContractResult.success state.chainId state := rfl
 
 -- Require guard (explicit failure on condition = false)
-def require (condition : Bool) (message : String) : Contract Unit :=
+@[expose] def require (condition : Bool) (message : String) : Contract Unit :=
   fun s => if condition
            then ContractResult.success () s
            else ContractResult.revert (.errorString message) s
 
 /-- Revert with an explicit payload (`Panic(uint256)`, a custom error, raw bytes). -/
-def revertWith {α : Type} (payload : Verity.Core.RevertPayload) : Contract α :=
+@[expose] def revertWith {α : Type} (payload : Verity.Core.RevertPayload) : Contract α :=
   fun s => ContractResult.revert payload s
 
 /-- `require` with an explicit revert payload. -/
-def requireWith (condition : Bool) (payload : Verity.Core.RevertPayload) : Contract Unit :=
+@[expose] def requireWith (condition : Bool) (payload : Verity.Core.RevertPayload) : Contract Unit :=
   fun s => if condition
            then ContractResult.success () s
            else ContractResult.revert payload s
@@ -3631,3 +3666,5 @@ This eliminates a trust assumption noted in issue #146.
   | revert msg s' => rfl
 
 end Verity
+
+end

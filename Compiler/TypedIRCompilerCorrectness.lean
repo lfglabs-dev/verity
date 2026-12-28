@@ -6250,7 +6250,18 @@ theorem witness_abiHeadParamShapes_compile :
           | [TStmt.stop] => true
           | _ => false
     | .error _ => false) = true := by
-  native_decide
+  have hstop : compileStmts [] [Stmt.stop] =
+      fun st => Except.ok ((), { st with body := st.body.push TStmt.stop }) :=
+    funext (compileStmts_single_stop_run [])
+  have hblock : compileFunctionNamed abiHeadParamWitnessSpec "acceptHeads" =
+      Except.ok { params := (List.range 5).map (⟨·, Ty.uint256⟩), locals := [],
+                  body := [TStmt.stop] } := by
+    change compileFunctionToTBlock abiHeadParamWitnessSpec abiHeadParamWitnessFn = _
+    unfold compileFunctionToTBlock
+    simp only [abiHeadParamWitnessSpec, abiHeadParamWitnessFn, hstop]
+    rfl
+  rw [hblock]
+  decide +kernel
 
 -- -- getApproved(tokenId) -- --
 

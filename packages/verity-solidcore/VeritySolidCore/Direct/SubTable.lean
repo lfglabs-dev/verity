@@ -42,7 +42,7 @@ theorem find?_of_findIdx {α : Type} {p : α → Bool} :
       simp only [List.findIdx_cons] at hi
       by_cases hb : p b
       · simp [hb] at hi
-      · simp only [hb, cond_false, Nat.add_right_cancel_iff] at hi
+      · simp [hb] at hi
         simp only [List.getElem?_cons_succ] at h
         simp [hb, find?_of_findIdx h hi hp]
 

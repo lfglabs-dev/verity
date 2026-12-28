@@ -356,6 +356,49 @@ class LeanReplDaemonTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("pass a distinct --socket", err)
 
+    def test_extract_import_header_and_locate_decl_for_module_files(self) -> None:
+        sample = self.root / "ModuleSample.lean"
+        sample.write_text(
+            "\n".join(
+                [
+                    "module -- Lean 4.37 module",
+                    "",
+                    "public  import Std",
+                    "import all Compiler.Hex",
+                    "public meta import Lean",
+                    "",
+                    "public section",
+                    "",
+                    "set_option autoImplicit false",
+                    "namespace Foo.Bar",
+                    "export Foo (baz)",
+                    "open Foo",
+                    "",
+                    "public def helper : Nat := 1",
+                    "",
+                    "theorem my_thm : helper = 1 := rfl",
+                    "",
+                    "end Foo.Bar",
+                    "end",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        header = lean_repl_daemon.extract_import_header(sample, None)
+        self.assertIn("module -- Lean 4.37 module", header)
+        self.assertIn("public section", header)
+        self.assertIn("set_option autoImplicit false", header)
+        self.assertIn("namespace Foo.Bar", header)
+        self.assertIn("export Foo (baz)", header)
+        self.assertIn("open Foo", header)
+        self.assertNotIn("public def helper", header)
+
+        start_helper, _ = lean_repl_daemon.locate_declaration(sample, "Foo.Bar.helper")
+        self.assertEqual(start_helper, 14)
+        start_thm, _ = lean_repl_daemon.locate_declaration(sample, "Foo.Bar.my_thm")
+        self.assertEqual(start_thm, 16)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@ import Contracts.Common
 import Compiler.Keccak.PhysicalSlice
 import Verity.Core.Model.ByteMemoryInverse
 import Verity.Core.Model.InitCodeExecution
-import Mathlib.Tactic
+import Compiler.Imports.Tactics
 
 /-!
 # Memory and hashing facts for the executable EDSL

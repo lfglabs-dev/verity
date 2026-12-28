@@ -1084,7 +1084,8 @@ private theorem exec_block_store0_calldataload4_stop_shared_halt
   rw [show fuel + 7 = (fuel + 6) + 1 by omega]
   rw [Backends.Native.primCall_sstore_ok
     (fuel + 6) _ _ _ hPerm]
-  rfl
+  simp [EvmYul.Yul.State.setState, EvmYul.Yul.exec, EvmYul.Yul.execPrimCall,
+    EvmYul.Yul.evalArgs, EvmYul.Yul.reverse', EvmYul.Yul.multifill']
 
 /-- Post-init dispatcher calldata with at least one argument word fits in a
 `UInt256` and is long enough for the `calldataload(4)` argument guard. -/

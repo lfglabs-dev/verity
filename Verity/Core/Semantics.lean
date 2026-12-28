@@ -1,4 +1,8 @@
-import Verity.Core
+module
+
+public import Verity.Core
+
+public section
 
 namespace Verity
 
@@ -43,3 +47,5 @@ def World.withEnv (w : World) (env : Env) : World :=
   }
 
 end Verity
+
+end

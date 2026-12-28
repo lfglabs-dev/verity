@@ -684,63 +684,61 @@ private def typedIRPackedStorageRejectionSmokeSpec : CompilationModel := {
   ]
 }
 
-/-- Packed scalar fields must not lower to whole-word typed-IR storage operations.
+/- Packed scalar fields must not lower to whole-word typed-IR storage operations.
 The typed path rejects them until it has the same masked read-modify-write lowering
 as the production Yul path, so writing `epoch` cannot erase neighboring `flags`. -/
-example :
-    (match compileFunctionNamed typedIRPackedStorageRejectionSmokeSpec "setEpoch" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "uses packedBits") = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed typedIRPackedStorageRejectionSmokeSpec "setEpoch" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "uses packedBits") = true)
 
-example :
-    (match compileFunctionNamed typedIROverloadSmokeSpec "echo" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "function 'echo' is overloaded") = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed typedIROverloadSmokeSpec "echo" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "function 'echo' is overloaded") = true)
 
-example :
-    (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(uint256)" with
-    | Except.ok block => decide (block.params.map TVar.ty = [Ty.uint256])
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(uint256)" with
+  | Except.ok block => decide (block.params.map TVar.ty = [Ty.uint256])
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(address)" with
-    | Except.ok block => decide (block.params.map TVar.ty = [Ty.address])
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIROverloadSmokeSpec "echo(address)" with
+  | Except.ok block => decide (block.params.map TVar.ty = [Ty.address])
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionWithSignature typedIRAmbiguousSignatureSmokeSpec "echo(uint256)" with
-    | Except.ok _ => false
-    | Except.error msg => stringContains msg "signature 'echo(uint256)' is ambiguous") = true := by
-  native_decide
+#guard (
+  (match compileFunctionWithSignature typedIRAmbiguousSignatureSmokeSpec "echo(uint256)" with
+  | Except.ok _ => false
+  | Except.error msg => stringContains msg "signature 'echo(uint256)' is ambiguous") = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block => decide (block.params.map TVar.ty = abiHeadExpectedParamTys)
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block => decide (block.params.map TVar.ty = abiHeadExpectedParamTys)
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block => decide (block.locals = ([] : List TVar))
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block => decide (block.locals = ([] : List TVar))
+  | Except.error _ => false) = true)
 
-example :
-    (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
-    | Except.ok block =>
-      match block.body with
-      | [TStmt.stop] => true
-      | _ => false
-    | Except.error _ => false) = true := by
-  native_decide
+#guard (
+  (match compileFunctionNamed abiHeadParamSmokeSpec "acceptHeads" with
+  | Except.ok block =>
+    match block.body with
+    | [TStmt.stop] => true
+    | _ => false
+  | Except.error _ => false) = true)
 
--- The compilation-shape theorems below use `simp` to unfold the compiler pipeline.
--- With many definitions to expand, this exceeds the default step limits.
-set_option maxHeartbeats 800000
+-- The compilation-shape theorems below unfold the compiler pipeline with targeted
+-- `simp only` rewrites so every proof elaborates within the default heartbeat limit.
+
+/-- A lone `stop` lowers to one typed `stop` from any compiler state. -/
+theorem compileStmts_single_stop_run (fields : List Field) (st : CompileState) :
+    (compileStmts fields [Stmt.stop]).run st =
+      Except.ok ((), { st with body := st.body.push TStmt.stop }) := by
+  simp only [compileStmts, compileStmt, emit]
+  rfl
 
 /-- Single-statement compilation shape for the supported subset:
 `setStorage fieldName (literal n)` lowers to one typed `setStorage` when the
@@ -788,9 +786,7 @@ theorem compileStmts_single_setStorageWord_wraps_slot_run
     (compileStmts fields
       [Stmt.setStorageWord fieldName Compiler.Constants.evmModulus (Expr.literal n)]).run st =
       Except.ok ((), { st with body := st.body.push (TStmt.setStorageWord (slot % Compiler.Constants.evmModulus) (TExpr.uintLit n)) }) := by
-  simp [compileStmts, compileStmt, hfind, asUInt256, liftExcept, emit,
-    storageWordSlot, Nat.add_mod_right]
-  rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, compileExpr, asUInt256, liftExcept, compileStmts, compileStmt, hfind, emit, storageWordSlot, Nat.add_mod_right]
 
 /-- Two-statement compilation shape for a broader supported subset:
 `letVar tmp (literal n); setStorage fieldName (localVar tmp)` lowers to one SSA `let_`
@@ -811,8 +807,7 @@ theorem compileStmts_let_literal_setStorage_local_run
             TStmt.let_ { id := 0, ty := Ty.uint256 } (TExpr.uintLit n),
             TStmt.setStorage slot (TExpr.var { id := 0, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for a broader supported subset:
@@ -839,8 +834,7 @@ theorem compileStmts_let_assign_literal_setStorage_local_run
             TStmt.let_ { id := 1, ty := Ty.uint256 } (TExpr.uintLit m),
             TStmt.setStorage slot (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, bne, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for an arithmetic supported subset:
@@ -868,8 +862,7 @@ theorem compileStmts_let_assign_add_literal_setStorage_local_run
               (TExpr.add (TExpr.var { id := 0, ty := Ty.uint256 }) (TExpr.uintLit m)),
             TStmt.setStorage slot (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, bne, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, asUInt256, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for an arithmetic supported subset:
@@ -897,8 +890,7 @@ theorem compileStmts_let_assign_sub_literal_setStorage_local_run
               (TExpr.sub (TExpr.var { id := 0, ty := Ty.uint256 }) (TExpr.uintLit m)),
             TStmt.setStorage slot (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, bne, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, asUInt256, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for an arithmetic supported subset:
@@ -926,8 +918,7 @@ theorem compileStmts_let_assign_mul_literal_setStorage_local_run
               (TExpr.mul (TExpr.var { id := 0, ty := Ty.uint256 }) (TExpr.uintLit m)),
             TStmt.setStorage slot (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, bne, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, asUInt256, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Single-statement compilation shape for a broader supported subset:
@@ -955,8 +946,7 @@ theorem compileStmts_let_return_local_literal_run
             TStmt.let_ { id := 0, ty := Ty.uint256 } (TExpr.uintLit n),
             TStmt.returnUint (TExpr.var { id := 0, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal,
-    lookupVar, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit]
   rfl
 
 /-- Single-statement compilation shape for a broader supported branch subset:
@@ -1631,8 +1621,7 @@ theorem compileStmts_let_storage_setStorage_add_local_stop_run
               (TExpr.add (TExpr.var { id := 0, ty := Ty.uint256 }) (TExpr.uintLit m)),
             TStmt.stop
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, asUInt256, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for Counter.decrement pattern:
@@ -1658,8 +1647,7 @@ theorem compileStmts_let_storage_setStorage_sub_local_stop_run
               (TExpr.sub (TExpr.var { id := 0, ty := Ty.uint256 }) (TExpr.uintLit m)),
             TStmt.stop
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, asUInt256, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Three-statement compilation shape for timestamp-write pattern:
@@ -1685,8 +1673,7 @@ theorem compileStmts_let_blockTimestamp_setStorage_local_stop_run
               (TExpr.var { id := 0, ty := Ty.uint256 }),
             TStmt.stop
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Two-statement compilation shape for Counter.getCount pattern:
@@ -1709,8 +1696,7 @@ theorem compileStmts_let_storage_return_local_run
             TStmt.let_ { id := 0, ty := Ty.uint256 } (TExpr.getStorage slot),
             TStmt.returnUint (TExpr.var { id := 0, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Single-statement compilation shape for direct storage return (uint256):
@@ -1722,8 +1708,7 @@ theorem compileStmts_single_return_storage_run
       some ({ name := fieldName, ty := FieldType.uint256 }, slot)) :
     (compileStmts fields [Stmt.return (Expr.storage fieldName)]).run st =
       Except.ok ((), { st with body := st.body.push (TStmt.returnUint (TExpr.getStorage slot)) }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hfind, emit]
-  rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, Bool.false_eq_true, ↓reduceIte, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hfind, emit]
 
 /-- Single-statement compilation shape for direct storage return (address):
 `return (storage fieldName)` lowers to one typed `returnAddr (getStorageAddr slot)`. -/
@@ -1734,8 +1719,7 @@ theorem compileStmts_single_return_storage_addr_run
       some ({ name := fieldName, ty := FieldType.address }, slot)) :
     (compileStmts fields [Stmt.return (Expr.storage fieldName)]).run st =
       Except.ok ((), { st with body := st.body.push (TStmt.returnAddr (TExpr.getStorageAddr slot)) }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hfind, emit]
-  rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, Bool.false_eq_true, ↓reduceIte, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hfind, emit]
 
 /-- Compilation shape for `require (eq caller (storage ownerField)) msg ; setStorage countField (add (storage countField) (literal n)) ; stop`.
 This pattern is used by OwnedCounter.increment. -/
@@ -1760,8 +1744,7 @@ theorem compileStmts_require_caller_eq_storage_addr_setStorage_add_storage_liter
             TStmt.setStorage countSlot (TExpr.add (TExpr.getStorage countSlot) (TExpr.uintLit n)),
             TStmt.stop
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, fieldTypeToTy,
-    hOwner, hCount, asBool, asUInt256, liftExcept, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, Bool.false_eq_true, ↓reduceIte, compileExpr, asUInt256, asBool, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hOwner, hCount, emit]
   rfl
 
 /-- Compilation shape for `require (eq caller (storage ownerField)) msg ; setStorage countField (sub (storage countField) (literal n)) ; stop`.
@@ -1787,8 +1770,7 @@ theorem compileStmts_require_caller_eq_storage_addr_setStorage_sub_storage_liter
             TStmt.setStorage countSlot (TExpr.sub (TExpr.getStorage countSlot) (TExpr.uintLit n)),
             TStmt.stop
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, fieldTypeToTy,
-    hOwner, hCount, asBool, asUInt256, liftExcept, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, Bool.false_eq_true, ↓reduceIte, compileExpr, asUInt256, asBool, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, fieldTypeToTy, hOwner, hCount, emit]
   rfl
 
 /-- Single-statement compilation shape for mapping return with caller key:
@@ -1799,8 +1781,7 @@ theorem compileStmts_single_return_mapping_caller_run
     (hSlot : findFieldSlot fields fieldName = some slot) :
     (compileStmts fields [Stmt.return (Expr.mapping fieldName Expr.caller)]).run st =
       Except.ok ((), { st with body := st.body.push (TStmt.returnUint (TExpr.getMapping slot TExpr.sender)) }) := by
-  simp [compileStmts, compileStmt, asAddress, hSlot, emit, liftExcept]
-  rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.modifyGet, MonadState.modifyGet, modify, modifyGet, compileExpr, asAddress, liftExcept, compileStmts, compileStmt, hSlot, emit]
 
 /-- Two-statement compilation shape for address storage read + return:
 `letVar tmp (storage field); return (localVar tmp)` (address variant)
@@ -1822,8 +1803,7 @@ theorem compileStmts_let_storage_addr_return_local_run
             TStmt.let_ { id := 0, ty := Ty.address } (TExpr.getStorageAddr slot),
             TStmt.returnAddr (TExpr.var { id := 0, ty := Ty.address })
           ] }) := by
-  simp [compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.find?, compileExpr, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, compileStorageRead, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, fieldTypeToTy, hfind, emit]
   rfl
 
 /-- Two-statement compilation shape for mapping(param) read + return from 1-param state. -/
@@ -1849,9 +1829,7 @@ theorem compileStmts_let_mapping_param_return_local_run
               (TExpr.getMapping slot (TExpr.var { id := 0, ty := Ty.address })),
             TStmt.returnUint (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, asAddress, liftExcept, hSlot, emit,
-    List.find?]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asAddress, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, hSlot, emit]; rfl
 
 /-- Two-statement compilation shape for mapping2(param1, param2) read + return from 2-param state. -/
 theorem compileStmts_let_mapping2_params_return_local_run
@@ -1882,9 +1860,7 @@ theorem compileStmts_let_mapping2_params_return_local_run
             TStmt.returnUint (TExpr.var { id := 2, ty := Ty.uint256 })
           ] }) := by
   have hne : (p2 == p1) = false := beq_false_of_ne hp.symm
-  simp [compileStmts, compileStmt, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, asAddress, liftExcept, hSlot, emit,
-    List.find?, hne]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asAddress, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, hSlot, emit, hne]; rfl
 
 /-- Three-statement compilation shape for approve pattern. -/
 theorem compileStmts_let_caller_setMapping2_stop_run
@@ -1920,9 +1896,7 @@ theorem compileStmts_let_caller_setMapping2_stop_run
   have hne1 : (senderVar == p2) = false := beq_false_of_ne h1
   have hne2 : (senderVar == p1) = false := beq_false_of_ne h2
   have hne3 : (p2 == p1) = false := beq_false_of_ne h3
-  simp [compileStmts, compileStmt, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, asAddress, asUInt256, liftExcept, hSlot, emit,
-    List.find?, hne1, hne2, hne3]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, asAddress, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, hSlot, emit, hne1, hne2, hne3]; rfl
 
 /-- Two-statement compilation shape for mappingUint(param) read + return from 1-param Uint256 state. -/
 theorem compileStmts_let_mappingUint_param_return_local_run
@@ -1947,9 +1921,7 @@ theorem compileStmts_let_mappingUint_param_return_local_run
               (TExpr.getMappingUint slot (TExpr.var { id := 0, ty := Ty.uint256 })),
             TStmt.returnUint (TExpr.var { id := 1, ty := Ty.uint256 })
           ] }) := by
-  simp [compileStmts, compileStmt, emitSSABind, freshVar,
-    bindVar, pushLocal, lookupVar, asUInt256, liftExcept, hSlot, emit,
-    List.find?]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, hSlot, emit]; rfl
 
 /-- Two-statement compilation shape for setMappingUint(param1, param2) + stop from 2-param Uint256 state. -/
 theorem compileStmts_setMappingUint_params_stop_run
@@ -1978,14 +1950,11 @@ theorem compileStmts_setMappingUint_params_stop_run
             TStmt.stop
           ] }) := by
   have hne : (p2 == p1) = false := beq_false_of_ne hp.symm
-  simp [compileStmts, compileStmt,
-    lookupVar, asUInt256, liftExcept, hSlot, emit,
-    List.find?, hne]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, liftExcept, compileStmts, compileStmt, lookupVar, hSlot, emit, hne]; rfl
 
 section OwnerGuardedRuns
 
-attribute [local simp] compileStmts compileStmt compileBranch emitSSABind freshVar bindVar
-  pushLocal lookupVar asAddress asBool asUInt256 liftExcept emit fieldTypeToTy List.find?
+
 
 /-- `Expr.storage` of an address-typed field compiles to `getStorageAddr`. -/
 private theorem compileStorageRead_address_of_find {fields : List Field} {f : String}
@@ -2050,7 +2019,7 @@ theorem compileStmts_letCallerLetStorageAddrReqEqReqNeqSetStorageAddrParamStop_r
             TStmt.setStorageAddr ownerSlot (TExpr.var { id := 0, ty := Ty.address }),
             TStmt.stop
           ] }) := by
-  simp [compileStorageRead_address_of_find hOwner, beq_false_of_ne, monadLift, *]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asBool, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, fieldTypeToTy, compileStorageRead_address_of_find hOwner, beq_false_of_ne hne_sv_p, beq_false_of_ne hne_ov_p, beq_false_of_ne hne_ov_sv, *]; rfl
 
 /-- Compilation shape for the owner-authorized set-address-field pattern:
 `letVar senderVar caller ; letVar ownerVar (storage ownerField) ;
@@ -2127,14 +2096,11 @@ theorem compileStmts_letCallerLetStorageAddrReqEqLetStorageAddrReqNeqSetStorageA
   have h6 : (targetVar == ownerVar) = false := beq_false_of_ne hne_tv_ov
   have hsrOwner : compileStorageRead fields ownerField =
       Except.ok ⟨Ty.address, TExpr.getStorageAddr ownerSlot⟩ := by
-    simp [compileStorageRead, hOwner, fieldTypeToTy]; rfl
+    simp only [Bind.bind, Pure.pure, Except.bind, Except.pure, Bool.false_eq_true, ↓reduceIte, ensureTypedIRScalarStorageFieldSupported, fieldTypeToTy, compileStorageRead, hOwner]
   have hsrTarget : compileStorageRead fields targetField =
       Except.ok ⟨Ty.address, TExpr.getStorageAddr targetSlot⟩ := by
-    simp [compileStorageRead, hTarget, fieldTypeToTy]; rfl
-  simp [ownerAuthSetFeeRecipientStmts, ownerAuthSetFeeRecipientExpectedState,
-    compileStmts, compileStmt, hsrOwner, hsrTarget, hTarget, fieldTypeToTy,
-    emitSSABind, freshVar, bindVar, pushLocal, lookupVar, asBool,
-    liftExcept, emit, List.find?, h1, h2, h3, h4, monadLift]; rfl
+    simp only [Bind.bind, Pure.pure, Except.bind, Except.pure, Bool.false_eq_true, ↓reduceIte, ensureTypedIRScalarStorageFieldSupported, fieldTypeToTy, compileStorageRead, hTarget]
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asBool, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, fieldTypeToTy, ownerAuthSetFeeRecipientStmts, ownerAuthSetFeeRecipientExpectedState, hsrOwner, hsrTarget, hTarget, h1, h2, h3, h4]; rfl
 
 /-- Owner-guarded mapping-plus-storage add pattern:
 `letVar senderVar caller ; letVar ownerVar (storage ownerField) ;
@@ -2231,10 +2197,7 @@ theorem compileStmts_letCallerLetStorageAddrReqEqLetMappingLetStorageSetMappingA
       Except.ok ((),
         letCallerOwnerGuardMappingStorageAddExpectedState ownerSlot mappingSlot supplySlot
           senderVar ownerVar balanceVar supplyVar toParam amountParam msg) := by
-  simp [letCallerOwnerGuardMappingStorageAddStmts,
-    letCallerOwnerGuardMappingStorageAddExpectedState,
-    compileStorageRead_address_of_find hOwner, compileStorageRead_uint256_of_find hSupply,
-    beq_false_of_ne, *]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, asAddress, asBool, liftExcept, ensureTypedIRScalarStorageFieldSupported, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, fieldTypeToTy, letCallerOwnerGuardMappingStorageAddStmts, letCallerOwnerGuardMappingStorageAddExpectedState, compileStorageRead_address_of_find hOwner, compileStorageRead_uint256_of_find hSupply, beq_false_of_ne hne_ap_tp, beq_false_of_ne hne_sv_tp, beq_false_of_ne hne_sv_ap, beq_false_of_ne hne_ov_tp, beq_false_of_ne hne_ov_ap, beq_false_of_ne hne_ov_sv, beq_false_of_ne hne_bv_tp, beq_false_of_ne hne_bv_ap, beq_false_of_ne hne_sp_tp, beq_false_of_ne hne_sp_ap, beq_false_of_ne hne_sp_bv, *]; rfl
 
 /-- Owner-guarded enable-flag pattern:
 `letVar senderVar caller ; letVar ownerVar (storage ownerField) ;
@@ -2307,9 +2270,7 @@ theorem compileStmts_letCallerLetStorageAddrReqEqLetMappingReqEqLitSetMappingSto
       Except.ok ((),
         letCallerOwnerGuardMappingReqZeroSetExpectedState ownerSlot mappingSlot writeVal
           senderVar ownerVar currentVar keyParam msg1 msg2) := by
-  simp [letCallerOwnerGuardMappingReqZeroSetStmts,
-    letCallerOwnerGuardMappingReqZeroSetExpectedState,
-    compileStorageRead_address_of_find hOwner, beq_false_of_ne, *]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, asAddress, asBool, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, letCallerOwnerGuardMappingReqZeroSetStmts, letCallerOwnerGuardMappingReqZeroSetExpectedState, compileStorageRead_address_of_find hOwner, beq_false_of_ne hne_sv_kp, beq_false_of_ne hne_ov_kp, beq_false_of_ne hne_ov_sv, beq_false_of_ne hne_cv_kp, *]; rfl
 
 /-- Owner-guarded bounded enable-threshold pattern:
 `letVar senderVar caller ; letVar ownerVar (storage ownerField) ;
@@ -2388,9 +2349,7 @@ theorem compileStmts_letCallerLetStorageAddrReqEqLetMappingUintReqEqLitReqLtSetM
       Except.ok ((),
         letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState ownerSlot mappingSlot
           bound writeVal senderVar ownerVar currentVar keyParam msg1 msg2 msg3) := by
-  simp [letCallerOwnerGuardMappingUintReqZeroReqLtSetStmts,
-    letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState,
-    compileStorageRead_address_of_find hOwner, beq_false_of_ne, *]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, asBool, liftExcept, compileStmts, compileStmt, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, letCallerOwnerGuardMappingUintReqZeroReqLtSetStmts, letCallerOwnerGuardMappingUintReqZeroReqLtSetExpectedState, compileStorageRead_address_of_find hOwner, beq_false_of_ne hne_sv_kp, beq_false_of_ne hne_ov_kp, beq_false_of_ne hne_ov_sv, beq_false_of_ne hne_cv_kp, *]; rfl
 
 /-- Caller-keyed mapping2 toggle pattern:
 `letVar senderVar caller ;
@@ -2478,8 +2437,7 @@ theorem compileStmts_letCallerLetMapping2IteParamReqSetMapping2Stop_run
       Except.ok ((),
         letCallerMapping2IteParamReqSetExpectedState
           mappingSlot senderVar currentVar authParam boolParam msg1 msg2) := by
-  simp [letCallerMapping2IteParamReqSetStmts, letCallerMapping2IteParamReqSetExpectedState,
-    beq_false_of_ne, *]; rfl
+  simp only [StateT.run, StateT.bind, StateT.pure, StateT.get, StateT.set, StateT.modifyGet, Bind.bind, Pure.pure, Except.bind, Except.pure, MonadStateOf.get, MonadStateOf.set, MonadStateOf.modifyGet, MonadState.modifyGet, get, getThe, set, modify, modifyGet, beq_self_eq_true, List.find?, compileExpr, asUInt256, asAddress, asBool, liftExcept, compileStmts, compileStmt, compileBranch, emitSSABind, freshVar, bindVar, pushLocal, lookupVar, emit, letCallerMapping2IteParamReqSetStmts, letCallerMapping2IteParamReqSetExpectedState, beq_false_of_ne hne_sv_bp, beq_false_of_ne hne_sv_ap, beq_false_of_ne hne_cv_bp, beq_false_of_ne hne_cv_ap, beq_false_of_ne hne_cv_sv, beq_false_of_ne hne_bp_ap, *]; rfl
 
 end OwnerGuardedRuns
 

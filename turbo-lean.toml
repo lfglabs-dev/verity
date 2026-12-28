@@ -14,8 +14,8 @@ timeout_secs = 900
 # out: scripts/.assurance_fixtures declares axioms, uses sorry, sets checking options and
 # adds @[csimp] on purpose, which turbo-lean's soundness hygiene gate refuses, and
 # UnionAxiomsControls and PrintAxioms.lean import them; Lake builds those.
-# packages/verity-solidcore is a standalone Lean v4.31.0 subpackage (own lakefile.lean and
-# lean-toolchain), not part of the root Lean v4.36.0 workspace.
+# packages/verity-solidcore is a standalone Lean subpackage (own lakefile.lean and
+# lean-toolchain), not part of the root Lean v4.37.1 workspace.
 exclude = ["experiments", "packages/verity-solidcore", "scripts/.assurance_fixtures", "scripts/UnionAxiomsControls.lean", "PrintAxioms.lean"]
 
 [hygiene]
@@ -36,30 +36,13 @@ negative_control_modules = [
 allow = ["UnionAxiomsFixture.NativeAndAttrs.pureInc_eq_fastInc"]
 
 [axioms]
-# Lean.ofReduceBool + explicit native_decide origins from scripts/check_axioms.py
-# (NATIVE_DECIDE_AXIOM_ORIGINS) and excluded *Test modules, plus the 3 bv_decide
-# origins in Compiler.Autoresearch.MaxwellGasSuperoptimizer on main.
+# Only the 3 bv_decide origins in Compiler.Autoresearch.MaxwellGasSuperoptimizer.
+# `native_decide` is forbidden across Verity/, Compiler/ and Contracts/
+# (scripts/check_lean_hygiene.py), so it has no origin here.
 allow = [
-  "Lean.ofReduceBool",
   "Compiler.Autoresearch.MaxwellGasSuperoptimizer.bitvec256_and_assoc_fuse._native.bv_decide.ax_*",
   "Compiler.Autoresearch.MaxwellGasSuperoptimizer.bitvec256_or_assoc_fuse._native.bv_decide.ax_*",
   "Compiler.Autoresearch.MaxwellGasSuperoptimizer.bitvec256_xor_involutive_cancel._native.bv_decide.ax_*",
-  "Compiler.ERC20MinimalNativeWitness.lowerRuntimeContractNative_ok._native.native_decide.ax_*",
-  "Compiler.ERC20MinimalNativeWitness.lowerRuntimeContractNative_eq._native.native_decide.ax_*",
-  "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_ok._native.native_decide.ax_*",
-  "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_eq._native.native_decide.ax_*",
-  "Compiler.VaultMinimalNativeWitness.lowerRuntimeContractNative_ok._native.native_decide.ax_*",
-  "Compiler.VaultMinimalNativeWitness.lowerRuntimeContractNative_eq._native.native_decide.ax_*",
-  "Verity.Core.Free.witness_abiHeadParamShapes_compile._native.native_decide.ax_*",
-  "Verity.Core.Uint16.ofUint256_toUint256._native.native_decide.ax_*",
-  "Verity.keccak256_nat_empty._native.native_decide.ax_*",
-  "Verity.keccak256_lit_empty_val._native.native_decide.ax_*",
-  "Compiler.Proofs.IRGeneration.ContractFeatureTest.*._native.native_decide.ax_*",
-  "Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.*._native.native_decide.ax_*",
-  # Their `private` declarations: Lean names those `_private.<module>.0.<name>`.
-  "_private.Compiler.Proofs.IRGeneration.ContractFeatureTest.0.Compiler.Proofs.IRGeneration.ContractFeatureTest.*._native.native_decide.ax_*",
-  "_private.Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.0.Compiler.Proofs.IRGeneration.SourceSemanticsFeatureTest.*._native.native_decide.ax_*",
-  "KeccakEngine.Test.*._native.native_decide.ax_*",
 ]
 
 [implemented_by]
@@ -93,7 +76,6 @@ allow = [
   "Compiler.ModuleInput.loadSpecsFromRawModules",
   "Compiler.ModuleInputTest.runTests",
   "Compiler.Gas.main",
-  "Compiler.Modules.CallsTest.runTests",
   "Compiler.SolidityImport.elabEmitVerityContractCmd",
   "Compiler.CompilationModel.SolidityImport.evalProfileUnsafe",
   "Compiler.CompilationModel.SolidityImport.evalModelUnsafe",
@@ -116,9 +98,8 @@ trust = [
   "LeanSearchClient.LoogleSyntax",
   # `says`: in CI (env `CI`) it also re-checks the suggested tactic; the proof is the same.
   "Mathlib.Tactic.Says",
-  # `include_str` of git-tracked `widget/src/penrose/*` files of the pinned checkout.
-  "Mathlib.Tactic.Widget.StringDiagram",
-  "Mathlib.Tactic.Widget.CommDiag",
+  # Mathlib v4.37.1 stores Penrose programs as Lean string literals. CommDiag
+  # and StringDiagram no longer read widget files and need no exception.
   # `#clear_deprecations` maintenance command (file reads/writes on invocation only).
   "Mathlib.Tactic.Linter.FindDeprecations",
   # `#eval` of pure computations (parser / Float / list sanity checks): messages only.
@@ -137,11 +118,19 @@ trust = [
   # without the entry every module importing `Batteries` (the whole Mathlib and EVMYulLean closure)
   # inherits the taint and turbo-lean fails closed on the dependency checkout. Nothing in Verity or
   # its closure invokes `#lint` / `#list_linters`.
-  # The entry is name-based, so it only vouches for the pinned batteries `b4b25a3`: on every
-  # Batteries bump, re-read `Batteries/Tactic/Lint/Frontend.lean` at the exact new pinned commit and
+  # The entry is name-based, so it only vouches for the pinned batteries `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: on every
+  # Batteries bump, re-read `Batteries/Linter/Frontend.lean` at the exact new pinned commit and
   # re-assert the two properties above (no `#eval` / `run_cmd` / `include_str` / `unsafe*`, and
   # `initialize registerTraceClass` as the only import-time effect) before keeping this line.
-  "Batteries.Tactic.Lint.Frontend",
+  "Batteries.Linter.Frontend",
+  # Pure IO process helpers (`runCmdWithInput'`, `runCmdWithInput`) at pinned batteries
+  # `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: no `#eval`, `run_cmd`, `include_str`,
+  # `initialize`, or `unsafe*`, so its `.olean` cannot depend on host state.
+  "Batteries.Lean.IO.Process",
+  # `#do` / `#do_meta` / `#clear_do` command elaborators at pinned batteries
+  # `18769424d1fbdc9c879be31a1c59d2f3aa5622b1`: only import-time effect is
+  # `registerEnvExtension (pure {})`; nothing in Verity or its closure invokes `#do`.
+  "Batteries.Tactic.DoCommand",
 ]
 
 [cache]

@@ -7806,10 +7806,7 @@ private theorem NativeGeneratedSelectedUserBodyExecOnlyBridgeAtFuelRevived.of_em
   rcases hFinalOk with ⟨shared, store, hFinalOk⟩
   refine ⟨final, nativeYul, shared, store, ?_, by rw [hFinalOk]; rfl, rfl, ?_⟩
   · intro _pre suffix
-    simpa [final] using
-      (Compiler.Proofs.YulGeneration.Backends.Native.exec_block_nil_ok_add_ten
-        (nativeGeneratedSelectorHitUserBodyFuel irContract fn cases')
-        suffix.length (some nativeContract) final)
+    simp [switchId, final]
   · exact nativeResultsMatchOn_execIRFunction_empty_body_markedPrefix
       irContract tx state observableSlots nativeContract fn switchId
       Compiler.Proofs.YulGeneration.Backends.Native.nativeSwitchHasSelectorStore hBody
@@ -7882,7 +7879,14 @@ private theorem NativeGeneratedSelectedUserBodyHaltExecBridgeAtFuel.of_stop_body
     simpa [switchId, haltState] using
       (Compiler.Proofs.YulGeneration.Backends.Native.exec_block_stop_halt_add_ten
         (nativeGeneratedSelectorHitUserBodyFuel irContract fn cases')
-        suffix.length (some nativeContract) haltState)
+        suffix.length (some nativeContract) haltState
+        (by
+          intro j h
+          simp [haltState,
+            Compiler.Proofs.YulGeneration.Backends.Native.nativeSwitchPostInitFreeMemoryStoreMarkedPrefixStateForId,
+            Compiler.Proofs.YulGeneration.Backends.Native.nativeSwitchPostInitFreeMemoryStorePrefixStateForId,
+            Compiler.Proofs.YulGeneration.Backends.Native.nativeSwitchPostInitFreeMemoryState,
+            EvmYul.Yul.State.insert] at h))
   · simpa [switchId, haltState, nativeYul] using
       (nativeResultsMatchOn_execIRFunction_stop_body_markedPrefix
         irContract tx state observableSlots nativeContract fn switchId

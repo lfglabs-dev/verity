@@ -1,3 +1,5 @@
+module
+
 /-
   Core Uint256 Operations
 
@@ -10,22 +12,24 @@
   verification and compiled EVM execution.
 -/
 
+public section
+
 namespace Verity.Core
 
 -- EVM maximum value for uint256
-def MAX_UINT256 : Nat := 2^256 - 1
+@[expose] def MAX_UINT256 : Nat := 2^256 - 1
 
 -- 256-bit modulus
-def UINT256_MODULUS : Nat := 2^256
+@[expose] def UINT256_MODULUS : Nat := 2^256
 
 structure Uint256 where
   val : Nat
   isLt : val < UINT256_MODULUS
-  deriving DecidableEq
+  deriving @[expose] DecidableEq
 
 namespace Uint256
 
-def modulus : Nat := UINT256_MODULUS
+@[expose] def modulus : Nat := UINT256_MODULUS
 
 theorem modulus_pos : 0 < modulus := by
   have h2 : (0 : Nat) < (2 : Nat) := by decide
@@ -50,7 +54,7 @@ theorem val_le_max (a : Uint256) : a.val ≤ MAX_UINT256 := by
         exact max_uint256_succ_eq_modulus
   exact Nat.lt_succ_iff.mp hlt'
 
-def ofNat (n : Nat) : Uint256 :=
+@[expose] def ofNat (n : Nat) : Uint256 :=
   ⟨n % modulus, Nat.mod_lt _ modulus_pos⟩
 
 instance : OfNat Uint256 n := ⟨ofNat n⟩
@@ -111,17 +115,17 @@ instance (a b : Uint256) : Decidable (a ≤ b) := by
 @[simp] theorem lt_def (a b : Uint256) : (a < b) = (a.val < b.val) := rfl
 
 -- Modular addition (wraps at 2^256)
-def add (a b : Uint256) : Uint256 := ofNat (a.val + b.val)
+@[expose] def add (a b : Uint256) : Uint256 := ofNat (a.val + b.val)
 
 -- Modular subtraction (two's complement wrapping)
-def sub (a b : Uint256) : Uint256 :=
+@[expose] def sub (a b : Uint256) : Uint256 :=
   if b.val ≤ a.val then
     ofNat (a.val - b.val)
   else
     ofNat (modulus - (b.val - a.val))
 
 -- Modular multiplication (wraps at 2^256)
-def mul (a b : Uint256) : Uint256 := ofNat (a.val * b.val)
+@[expose] def mul (a b : Uint256) : Uint256 := ofNat (a.val * b.val)
 
 /-- EVM EXP semantics: exponentiation modulo `2^256`. -/
 def pow (base exponent : Uint256) : Uint256 := ofNat (base.val ^ exponent.val)
@@ -188,11 +192,11 @@ theorem powEff_eq_pow (base exponent : Uint256) :
   val_injective (by simp [powEff, powBySquaring_val, pow, ofNat])
 
 -- Division (returns 0 on division by zero, matching EVM)
-def div (a b : Uint256) : Uint256 :=
+@[expose] def div (a b : Uint256) : Uint256 :=
   if b.val = 0 then ofNat 0 else ofNat (a.val / b.val)
 
 -- Modulo (returns 0 on mod by zero, matching EVM)
-def mod (a b : Uint256) : Uint256 :=
+@[expose] def mod (a b : Uint256) : Uint256 :=
   if b.val = 0 then ofNat 0 else ofNat (a.val % b.val)
 
 -- Bitwise operations (EVM semantics)
@@ -617,3 +621,5 @@ theorem add_right_cancel {a b c : Uint256} (h : a + c = b + c) : a = b := by
 end Uint256
 
 end Verity.Core
+
+end

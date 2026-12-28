@@ -1,5 +1,9 @@
-import Verity.Core.Model.ByteMemoryRoundtrip
-import Verity.Core.Model.PhysicalMemory
+module
+
+public import Verity.Core.Model.ByteMemoryRoundtrip
+public import Verity.Core.Model.PhysicalMemory
+
+public section
 
 namespace Compiler.CompilationModel.DenoteMemory
 
@@ -90,3 +94,5 @@ theorem physicalByte_word_grid_value (world : Verity.ContractState)
   exact byte.symm
 
 end Compiler.CompilationModel.DenoteMemory
+
+end

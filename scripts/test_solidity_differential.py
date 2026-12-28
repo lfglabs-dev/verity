@@ -2,6 +2,7 @@
 import importlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +61,12 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "custom-error-dynamic-legacy-solc0838",
     "custom-error-dynamic-negative",
     "custom-error-dynamic-solc0838",
+    "conditional-bytes-tuple-return",
+    "conditional-bytes-tuple-return-legacy",
+    "conditional-bytes-tuple-return-rejections",
+    "discarded-bytes-call",
+    "discarded-bytes-call-legacy",
+    "discarded-bytes-call-rejections",
     "dispatched-spill",
     "early-return",
     "ecrecover",
@@ -382,6 +389,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "terminal-input-window-rejections",
     "byte-exact-return",
     "byte-exact-return-rejections",
+    "yul-byte-buffer-load",
     "fallback-root-rejections",
     "fallback-root",
     "yul-array-length-shrink",
@@ -421,7 +429,7 @@ def importable_campaign_modules():
     return patch.dict(sys.modules, stubs)
 
 
-def scheduled_checks(transactions):
+def scheduled_checks(transactions, shard_index=0, shard_count=1):
     """`(name, argv)` of every check `stateful_campaign` schedules for `transactions`."""
     captured = []
 
@@ -432,7 +440,8 @@ def scheduled_checks(transactions):
     with tempfile.TemporaryDirectory() as directory, importable_campaign_modules(), \
          patch("solidity_differential.suite.command", lambda argv, **kwargs: ""), \
          patch("solidity_differential.suite.run_checks", fake_run_checks):
-        stateful_campaign(Path(directory) / "stateful", transactions, 2449, jobs=6)
+        stateful_campaign(Path(directory) / "stateful", transactions, 2449, jobs=6,
+                          shard_index=shard_index, shard_count=shard_count)
     return captured
 
 
@@ -717,12 +726,96 @@ class SolidityDifferentialTests(unittest.TestCase):
         for fixture in STORAGE_FIXTURES:
             self.assertIn("storage-" + fixture, captured)
 
+    def test_stateful_campaign_shards_partition_every_check(self):
+        # CI's 4-way compiler-regressions matrix (verify.yml): stride
+        # interleaving must partition the ordered checks so that the union of
+        # the shards' scheduled names is disjoint and equals the exact full
+        # EXPECTED_CAMPAIGN_CHECKS set, with every shard roughly even.
+        scheduled = []
+        for shard_index in range(4):
+            names = [name for name, _ in scheduled_checks(64, shard_index=shard_index, shard_count=4)]
+            self.assertEqual(len(names), len(set(names)), f"shard {shard_index} repeats a check")
+            scheduled.append(names)
+        union = sorted(name for names in scheduled for name in names)
+        self.assertEqual(union, sorted(EXPECTED_CAMPAIGN_CHECKS))
+        # Every non-empty shard carries a within-one share of the campaign.
+        sizes = [len(names) for names in scheduled]
+        self.assertLessEqual(max(sizes) - min(sizes), 1)
+        # Stride interleaving spreads the heaviest checks across the shards:
+        # no shard owns two of the first four (heavy-first) checks.
+        for names in scheduled:
+            self.assertLessEqual(
+                sum(name in names for name in (
+                    "extcodecopy-struct-decode", "create2-struct-emit",
+                    "hashing-programs", "nested-dynamic-struct-abi")),
+                1,
+            )
+
+    def test_stateful_campaign_records_shard_fields_in_report(self):
+        for shard_index, shard_count in ((0, 1), (2, 4)):
+            with self.subTest(shard_index=shard_index, shard_count=shard_count):
+                captured = []
+
+                def fake_run_checks(output, checks, transactions, seed, jobs):
+                    captured.extend(name for name, _ in checks)
+                    return {"checks": list(captured), "transactionsPerVariant": transactions,
+                            "seed": seed, "divergences": []}
+
+                with tempfile.TemporaryDirectory() as directory, importable_campaign_modules(), \
+                     patch("solidity_differential.suite.command", lambda argv, **kwargs: ""), \
+                     patch("solidity_differential.suite.run_checks", fake_run_checks):
+                    report = stateful_campaign(Path(directory) / "stateful", 64, 2449,
+                                               shard_index=shard_index, shard_count=shard_count)
+                self.assertEqual(report["shard_index"], shard_index)
+                self.assertEqual(report["shard_count"], shard_count)
+
+    def test_stateful_campaign_rejects_invalid_shards(self):
+        for shard_index, shard_count in ((4, 4), (-1, 4), (0, 0), (3, 1)):
+            with self.subTest(shard_index=shard_index, shard_count=shard_count), \
+                 self.assertRaisesRegex(HarnessError, "invalid shard"):
+                scheduled_checks(64, shard_index=shard_index, shard_count=shard_count)
+
+    def test_cli_rejects_shard_options_outside_stateful(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / "scripts" / "solidity_import_differential.py"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "stateful"
+            cases = [
+                ["--stateful", "--shard-index", "4", "--shard-count", "4", "--output", str(output)],
+                ["--stateful", "--shard-index", "0", "--shard-count", "0", "--output", str(output)],
+                ["--config", "x.json", "--output", str(output), "--shard-index", "1", "--shard-count", "4"],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv):
+                    result = subprocess.run(
+                        [sys.executable, str(script), *argv],
+                        capture_output=True, text=True, cwd=root,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn("shard", result.stderr)
+
+    def test_cli_accepts_valid_stateful_shard_options(self):
+        # A valid shard request passes argparse validation (the campaign itself
+        # is not executed here: --cases 3 fails the minimum-transactions guard
+        # after parsing, proving validation succeeded).
+        root = Path(__file__).resolve().parents[1]
+        script = root / "scripts" / "solidity_import_differential.py"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "stateful"
+            result = subprocess.run(
+                [sys.executable, str(script), "--stateful", "--cases", "1",
+                 "--shard-index", "3", "--shard-count", "4", "--output", str(output)],
+                capture_output=True, text=True, cwd=root,
+            )
+            self.assertNotIn("shard", result.stderr)
+
     def test_registered_transactions_meet_each_campaign_minimum(self):
         # CI runs the stateful suite with `--cases 64` (verify.yml); 3 is the smallest count the
         # suite accepts. A campaign module that declares MINIMUM_TRANSACTIONS must get at least
         # that many, or it fails as a tool error ("at least N transactions ...") on main only.
         declaring = {
             "check_custom_error_dynamic",
+            "check_conditional_bytes_tuple_return",
             "check_calldata_view_helper_results",
             "check_slice_two_calldata_views",
             "check_general_while_and_helper_continue",
@@ -733,6 +826,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_struct_array_return",
             "check_interface_static_call",
             "check_nonview_typed_call",
+            "check_discarded_bytes_call",
             "check_try_catch_clauses",
             "check_try_named_args",
             "check_calldata_slice_selector_arg",

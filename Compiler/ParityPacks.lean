@@ -69,6 +69,6 @@ def allParityPacksProofCompositionValid : Bool :=
   allParityPacks.all (fun pack => pack.proofCompositionValid)
 
 example : allParityPacksProofCompositionValid = true := by
-  native_decide
+  rfl
 
 end Compiler

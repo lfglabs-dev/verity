@@ -91,9 +91,13 @@ def pipeline_checks(output, name, module, transactions, seed, cap, floor=0):
             for suffix, flags in PIPELINE_VARIANTS]
 
 
-def stateful_campaign(output, transactions, seed, jobs=1):
+def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_count=1):
     if transactions < 3:
         raise HarnessError('stateful campaign requires at least three transactions')
+    if shard_count < 1 or not 0 <= shard_index < shard_count:
+        raise HarnessError(
+            'invalid shard: require 0 <= shard_index < shard_count and shard_count >= 1 '
+            f'(got shard_index={shard_index}, shard_count={shard_count})')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     # Finish all compilation before taking executable snapshots in adapters.
@@ -335,6 +339,9 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('byte-exact-return-rejections', ['-m',
         'solidity_differential.check_byte_exact_return_rejections',
         '--output', str(output / 'byte-exact-return-rejections')]))
+    checks.append(('yul-byte-buffer-load', ['-m',
+        'solidity_differential.check_yul_byte_buffer_load',
+        '--output', str(output / 'yul-byte-buffer-load')]))
     checks.append(('fallback-root-rejections', ['-m',
         'solidity_differential.check_fallback_root_rejections',
         '--output', str(output / 'fallback-root-rejections')]))
@@ -420,6 +427,16 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))
+    # Typed non-static interface calls discarding a `bytes memory` result: scalar
+    # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'discarded-bytes-call{suffix}', ['-m',
+            'solidity_differential.check_discarded_bytes_call', *flags,
+            '--transactions', str(capped('check_discarded_bytes_call', transactions, 104)),
+            '--seed', str(seed), '--output', str(output / f'discarded-bytes-call{suffix}')]))
+    checks.append(('discarded-bytes-call-rejections', ['-m',
+        'solidity_differential.check_discarded_bytes_call_rejections',
+        '--output', str(output / 'discarded-bytes-call-rejections')]))
     checks.append(('reentrant-callback-rejections', ['-m',
         'solidity_differential.check_reentrant_callback_rejections',
         '--output', str(output / 'reentrant-callback-rejections')]))
@@ -783,6 +800,19 @@ def stateful_campaign(output, transactions, seed, jobs=1):
         '--negative-control', '--output', str(output / 'forwarded-bytes-tuple-call-negative')]))
     checks.append(('forwarded-bytes-tuple-call-rejections', ['-m', 'solidity_differential.check_forwarded_bytes_tuple_call_rejections',
         '--output', str(output / 'forwarded-bytes-tuple-call-rejections')]))
+    # Conditional multi-result tuples with `bytes` / `string` components (the
+    # `SafeERC20Lib.safeTransferFrom` shape): the empty true branch, the non-empty
+    # revert-bytes and successful-call false branches, and the `E_Failed(bool, bytes)`
+    # re-revert, on both pipelines.
+    for suffix, flags in (('', []), ('-legacy', ['--no-via-ir'])):
+        checks.append((f'conditional-bytes-tuple-return{suffix}', ['-m',
+            'solidity_differential.check_conditional_bytes_tuple_return',
+            '--transactions', str(capped('check_conditional_bytes_tuple_return', transactions, 48)),
+            '--seed', str(seed), *flags, '--output',
+            str(output / f'conditional-bytes-tuple-return{suffix}')]))
+    checks.append(('conditional-bytes-tuple-return-rejections', ['-m',
+        'solidity_differential.check_conditional_bytes_tuple_return_rejections',
+        '--output', str(output / 'conditional-bytes-tuple-return-rejections')]))
     checks.append(('checked-arguments', ['-m', 'solidity_differential.check_checked_arguments',
         '--output', str(output / 'checked-arguments')]))
     checks.append(('loops-storage-guards-enum-decode', ['-m', 'solidity_differential.check_loops_storage_guards_and_enum_decode',
@@ -917,7 +947,15 @@ def stateful_campaign(output, transactions, seed, jobs=1):
     )
     priority = {name: rank for rank, name in enumerate(heavy_first)}
     checks.sort(key=lambda item: priority.get(item[0], len(heavy_first)))
-    return run_checks(output, checks, transactions, seed, jobs)
+    # Deterministic stride partition for the 4-way CI shards: interleaving
+    # spreads the adjacent multi-part/heavy checks evenly across all shards,
+    # so no shard owns a contiguous tail of slow checks.
+    if shard_count > 1:
+        checks = checks[shard_index::shard_count]
+    report = run_checks(output, checks, transactions, seed, jobs)
+    report['shard_index'] = shard_index
+    report['shard_count'] = shard_count
+    return report
 
 
 def run_checks(output, checks, transactions, seed, jobs=1):

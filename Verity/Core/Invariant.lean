@@ -1,3 +1,5 @@
+module
+
 /-
   Rely-guarantee core for Verity reentrancy reasoning.
 
@@ -15,10 +17,12 @@
   per entrypoint, with no enumeration of interleavings.
 -/
 
+public section
+
 namespace Verity.Core.Invariant
 
 /-- A state transformer `c` *preserves* the invariant `Inv`. -/
-def Preserves {σ : Type} (Inv : σ → Prop) (c : σ → σ) : Prop :=
+@[expose] def Preserves {σ : Type} (Inv : σ → Prop) (c : σ → σ) : Prop :=
   ∀ s, Inv s → Inv (c s)
 
 namespace Preserves
@@ -49,7 +53,7 @@ def PreservedBy {σ : Type} (Inv : σ → Prop) (R : σ → σ → Prop) : Prop 
 /-- A reentrant adversary as a finite *schedule* of picked entrypoints, applied
     left to right. A bounded call depth is exactly a finite list; unbounded
     mutual recursion is out of scope (it is not expressible as a `List`). -/
-def runSeq {σ : Type} (picks : List (σ → σ)) (s : σ) : σ :=
+@[expose] def runSeq {σ : Type} (picks : List (σ → σ)) (s : σ) : σ :=
   picks.foldl (fun acc f => f acc) s
 
 @[simp] theorem runSeq_nil {σ : Type} (s : σ) : runSeq [] s = s := rfl
@@ -74,3 +78,5 @@ theorem runSeq_preserves {σ : Type} {Inv : σ → Prop} :
       exact ih hfs (f s) (hf s hs)
 
 end Verity.Core.Invariant
+
+end

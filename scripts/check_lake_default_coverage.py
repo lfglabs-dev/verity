@@ -36,7 +36,9 @@ _EXE_RE = re.compile(r"(?P<attr>@\[default_target\]\s*)?lean_exe\s+«(?P<name>[^
 _BIN_RE = re.compile(r"\.lake/build/bin/(?P<name>[A-Za-z0-9_-]+)")
 # Where binaries are run from: the Makefile, scripts and CI workflows.
 INVOKER_GLOBS = ("Makefile", "scripts/**/*", ".github/**/*.yml", "test/**/*.sh")
-_IMPORT_RE = re.compile(r"^import\s+(?P<mods>[^\n]+)", re.M)
+_IMPORT_RE = re.compile(
+    r"^(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?(?P<mods>[^\n]+)", re.M
+)
 
 
 def _strip_comments(text: str) -> str:

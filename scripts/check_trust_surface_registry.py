@@ -5,7 +5,7 @@ The Lean kernel axiom registry is intentionally separate from Verity's broader
 trusted surface. This checker covers mechanisms that do not create project
 Lean axioms, but still matter for audit soundness:
 
-* `native_decide`
+* `native_decide` (forbidden in Verity/, Compiler/ and Contracts/)
 * `@[implemented_by ...]`
 * `partial def`
 * explicit ECM assumption strings in `axioms := [...]`
@@ -19,6 +19,7 @@ from pathlib import Path
 from property_utils import ROOT, report_errors, scrub_lean_code, strip_lean_comments
 
 SCAN_ROOTS = ("Compiler", "Verity", "Contracts", "Benchmark")
+NATIVE_DECIDE_FREE_ROOTS = ("Verity", "Compiler", "Contracts")
 DOC_PATHS = ("docs/AXIOMS.md", "docs/TRUST_ASSUMPTIONS.md")
 DOC_DIRS = ("docs",)
 
@@ -110,19 +111,21 @@ def check_lean431_string_kernel_facts(root: Path = ROOT) -> list[str]:
                 f"{name}: expected one declaration in {expected_path}, found {locations}"
             )
 
-    proofs_root = root / "Compiler" / "Proofs"
-    if proofs_root.is_dir():
-        for path in sorted(proofs_root.rglob("*.lean")):
-            rel = path.relative_to(root)
-            stem = path.stem
-            if "Test" in stem or "Profile" in stem or "Smoke" in stem or "Smoke" in rel.parts:
-                continue
-            text = scrub_lean_code(path.read_text(encoding="utf-8"))
-            if re.search(r"\bnative_decide\b", text):
-                errors.append(
-                    f"{rel}: native_decide must remain outside non-test Compiler/Proofs"
-                )
+    return errors
 
+
+def check_native_decide_absent(root: Path = ROOT) -> list[str]:
+    """Reject `native_decide` in every library, proof, test and smoke module."""
+    errors: list[str] = []
+    for path in _iter_lean_files(root):
+        rel = path.relative_to(root)
+        if rel.parts[0] not in NATIVE_DECIDE_FREE_ROOTS:
+            continue
+        if re.search(r"\bnative_decide\b", scrub_lean_code(path.read_text(encoding="utf-8"))):
+            errors.append(
+                f"{rel}: native_decide is forbidden in {', '.join(NATIVE_DECIDE_FREE_ROOTS)} "
+                "(tests included)"
+            )
     return errors
 
 
@@ -131,6 +134,7 @@ def main() -> int:
     mechanisms, ecm_axioms = collect_trust_surface()
 
     errors = check_lean431_string_kernel_facts()
+    errors.extend(check_native_decide_absent())
     for name, count in mechanisms.items():
         if count > 0 and name not in docs:
             errors.append(
@@ -148,8 +152,7 @@ def main() -> int:
         "OK: trust-surface registry documents "
         f"{len(ecm_axioms)} ECM assumption(s), "
         + ", ".join(f"{name}={count}" for name, count in mechanisms.items())
-        + "; native_decide trusts Lean.ofReduceBool or Lean 4.31 generated "
-        + "per-proof native_decide axioms + Lean.trustCompiler; "
+        + "; native_decide is forbidden in Verity, Compiler and Contracts; "
         + f"Lean 4.31 kernel string facts={LEAN431_STRING_FACTS} (2 facts)"
     )
     return 0

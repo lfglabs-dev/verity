@@ -1228,9 +1228,9 @@ theorem undeclaredWrittenFields_eq_nil_iff (declared actual : List String) :
       checkDeclaredWritesCoverActual declared actual = true := by
   induction actual with
   | nil =>
-    simp only [undeclaredWrittenFields, checkDeclaredWritesCoverActual, List.filter, List.all]
+    exact iff_of_true rfl rfl
   | cons f rest ih =>
-    simp only [undeclaredWrittenFields, checkDeclaredWritesCoverActual, List.filter, List.all]
+    simp only [undeclaredWrittenFields, checkDeclaredWritesCoverActual_cons, List.filter]
     cases h : declared.contains f
     · simp only [Bool.not_false, Bool.false_and, reduceCtorEq, Bool.false_eq_true]
     · simp only [Bool.not_true, Bool.true_and]

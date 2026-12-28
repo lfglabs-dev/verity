@@ -7,7 +7,7 @@ Both `AGENTS.md` and `CLAUDE.md` are authoritative for all coding agents (`claud
 ## 1. Non-Negotiables & Hard Rules
 
 1. **Zero ProofShortcuts**:
-   - **No `sorry`**, **no new project `axiom`s**, and **no `native_decide`** in compiler, importer, or proof modules (enforced by `scripts/check_lean_hygiene.py` and `scripts/check_axioms.py`).
+   - **No `sorry`**, **no new project `axiom`s**, and **no `native_decide`** anywhere in `Verity/`, `Compiler/` or `Contracts/`, tests and smoke modules included; use `#guard` for executable checks (enforced by `scripts/check_lean_hygiene.py` and `scripts/check_axioms.py`).
    - No `#eval`, `#check`, or `#print` left in proof files.
    - Proofs must stay **under 30 lines** (over 50 fails `scripts/check_proof_length.py`). Decompose long proofs into small helper lemmas.
 2. **Never Weaken Checks or Goldens**:
@@ -42,11 +42,11 @@ Because each agent shell tool call runs in a fresh subshell, running `lake build
 ### Install & Versions (Installed vs. CI)
 Install the prebuilt `turbo-lean` CLI into `~/.local/bin` (override with `TURBO_LEAN_INSTALL_DIR`; ensure `~/.local/bin` is on `PATH`):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Th0rgal/turbo-lean/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/turbo-lean/main/install.sh | sh
 ```
 Prerequisites: `elan` with the project's `lean-toolchain`, and `git >= 2.46`.
 
-- **Upstream release vs. CI pin**: `install.sh` installs the rolling `turbo-lean-bin` release, which includes `turbo-lean setup` and `turbo-lean doctor`. CI pins a specific revision (`Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba` in `.github/workflows/verify.yml`) with `TURBO_LEAN_NO_DAEMON=1`.
+- **Upstream release vs. CI pin**: `install.sh` installs the rolling `turbo-lean-bin` release, which includes `turbo-lean setup` and `turbo-lean doctor`. CI pins a specific revision with `TURBO_LEAN_NO_DAEMON=1`: the `lfglabs-dev/turbo-lean/.github/actions/install-cache-client@<sha>` steps in `.github/workflows/verify.yml` are the source of truth (`grep -m1 install-cache-client@ .github/workflows/verify.yml`).
 - **Check your binary first**: Older or locally pinned binaries (such as `0.1.0` on some hosts) may not include `setup` or `doctor`. Run `turbo-lean --version` and `turbo-lean --help` before invoking subcommands.
 
 ### Git Requirement (`>= 2.46`) & `TURBO_LEAN_GIT`
@@ -92,7 +92,7 @@ Note: `scripts/lean_repl_daemon.py check --file F --decl D` is retained only as 
 
 ### Repo Policy & Exclusions (`turbo-lean.toml`)
 `turbo-lean.toml` at the repository root defines project exclusions and verification policy:
-- `[project] exclude`: excludes `experiments` (standalone scripts outside Lake targets), `packages/verity-solidcore` (a standalone Lean `v4.31.0` subpackage with its own `lakefile.lean` and `lean-toolchain`), and the union-axiom negative-control fixtures (`scripts/.assurance_fixtures`, `scripts/UnionAxiomsControls.lean`, `PrintAxioms.lean`).
+- `[project] exclude`: excludes `experiments` (standalone scripts outside Lake targets), `packages/verity-solidcore` (a standalone Lean subpackage with its own `lakefile.lean` and `lean-toolchain`), and the union-axiom negative-control fixtures (`scripts/.assurance_fixtures`, `scripts/UnionAxiomsControls.lean`, `PrintAxioms.lean`).
 - `[hygiene] negative_control_modules`, `[csimp] allow`, `[axioms] allow`, `[implemented_by] allow`, `[unsafe] allow`, `[host_effects] trust` (clean git-pinned dependency modules), `[cache]`, and `[verify] protected_paths`.
 - Never widen allowlists or `[verify] protected_paths` to bypass a failing check.
 
@@ -171,7 +171,7 @@ When writing or refactoring compiler passes, specifications (`Denote`), and proo
      2. Extract complex sub-expressions into `let` / `have` bindings with explicit types.
      3. Split case analyses into standalone helper lemmas (<30 lines each).
 
-### 5.1 Five Architectural Rules (Adapted from `Th0rgal/turbo-lean/AGENTS.md`)
+### 5.1 Five Architectural Rules (Adapted from `lfglabs-dev/turbo-lean/AGENTS.md`)
 
 1. **Two-Layer Specification Compression (`Layer I` Meta-Specs vs. `Layer II` Corollaries `<= 3` Lines)**:
    - All structural compiler/importer reasoning lives in reusable `Layer I` meta-specifications and algebraic combinators (`Compiler/Proofs/MetaSpecs.lean`, `Compiler/Proofs/EndToEnd/DispatchConfig.lean`, `Compiler/Proofs/IRGeneration/SupportedSpec/SupportProfile.lean`), with `Layer II` instantiations restricted to `<= 3`-line corollaries and `Compiler/Proofs/SpecHarness.lean` table-driven `by decide` rows (`0 native_decide`).

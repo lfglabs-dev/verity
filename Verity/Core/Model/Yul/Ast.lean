@@ -1,3 +1,7 @@
+module
+
+public section
+
 namespace Compiler.Yul
 
 inductive YulExpr
@@ -42,3 +46,5 @@ structure YulObject where
   deriving Repr
 
 end Compiler.Yul
+
+end

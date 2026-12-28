@@ -1,5 +1,7 @@
-import Verity.Core
-import Verity.Core.Invariant
+module
+
+public import Verity.Core
+public import Verity.Core.Invariant
 
 /-!
 # Source-level semantics of the `nonreentrant(lock)` guard
@@ -25,6 +27,8 @@ follow-up steps of this lane.  EIP-1153 end-of-transaction erasure is not
 modeled here: within a transaction the release on successful exit already
 restores the pre-call lock value.
 -/
+public section
+
 namespace Verity.Core.NonReentrantGuard
 
 open Verity
@@ -45,7 +49,7 @@ def setLock (slot : Nat) (value : Uint256) (s : ContractState) : ContractState :
     ContractState.readTransient_writeTransient_other s h value
 
 /-- Executable semantics of a `nonreentrant(slot)` entrypoint. -/
-def guarded (slot : Nat) (body : Contract α) : Contract α :=
+@[expose] def guarded (slot : Nat) (body : Contract α) : Contract α :=
   fun s =>
     if s.transientStorage slot = 0 then
       match body.run (setLock slot 1 s) with
@@ -121,3 +125,5 @@ theorem guarded_preserves_on_locked (slot : Nat) (body : Contract Unit)
   exact hInv
 
 end Verity.Core.NonReentrantGuard
+
+end

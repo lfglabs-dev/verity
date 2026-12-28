@@ -1,4 +1,4 @@
-import Mathlib.Data.Nat.Basic
+import Compiler.Imports.NatBasic
 import Compiler.SolidityImport.Access
 
 /-!

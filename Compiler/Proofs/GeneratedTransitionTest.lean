@@ -5,12 +5,17 @@ namespace Compiler.Proofs.GeneratedTransitionTest
 open Compiler.CompilationModel
 open Compiler.Proofs.GeneratedTransition
 
-private def expectTrue (label : String) (ok : Bool) : IO Unit := do
-  if !ok then
-    throw (IO.userError s!"GeneratedTransition test failed: {label}")
-  IO.println s!"ok: {label}"
+/-- True when every check passed; otherwise traces the label of the first failing check, which
+`#guard` alone would not show. -/
+private def passes : Except String Unit → Bool
+  | .ok _ => true
+  | .error msg => dbgTrace msg fun _ => false
 
-#eval! do
+private def expectTrue (label : String) (ok : Bool) : Except String Unit := do
+  if !ok then
+    throw s!"GeneratedTransition test failed: {label}"
+
+private def transitionChecks : Except String Unit := do
   let summary := extract
     [ Stmt.require (Expr.gt (Expr.storage "totalSupply") (Expr.literal 0)) "nonzero"
     , Stmt.setMapping "balances" (Expr.param "account") (Expr.storage "totalSupply")
@@ -28,5 +33,7 @@ private def expectTrue (label : String) (ok : Bool) : IO Unit := do
   let literalRequireError := extract
     [Stmt.requireError (Expr.literal 0) "InsufficientBalance" [Expr.literal 1]]
   expectTrue "literal requireError payload remains read-free" literalRequireError.reads.isEmpty
+
+#guard passes transitionChecks
 
 end Compiler.Proofs.GeneratedTransitionTest

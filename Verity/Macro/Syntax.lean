@@ -1,4 +1,8 @@
-import Lean
+module
+
+public import Lean
+
+public section
 
 namespace Verity.Macro
 
@@ -312,3 +316,5 @@ syntax (name := checkContractCmd)
   "#check_contract " ident : command
 
 end Verity.Macro
+
+end

@@ -46,7 +46,6 @@ def findInternalFunctionForCall? (functions : List FunctionSpec) (name : String)
   | _ => none
 
 -- Compile expression to Yul (using mutual recursion for lists)
-set_option maxHeartbeats 800000 in
 mutual
 def compileExprListWithInternals (fields : List Field)
     (dynamicSource : DynamicDataSource := .calldata)

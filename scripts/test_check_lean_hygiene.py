@@ -406,7 +406,7 @@ class SorryAllowlistTests(HygieneFixtureTestBase):
 
 
 class NativeDecideTests(HygieneFixtureTestBase):
-    """Check 4: native_decide in proof files."""
+    """Check 4: native_decide anywhere in Verity/, Compiler/ or Contracts/."""
 
     def test_native_decide_in_proof_detected(self) -> None:
         proof = self.root / "Compiler" / "Proofs" / "Theorem.lean"
@@ -415,28 +415,48 @@ class NativeDecideTests(HygieneFixtureTestBase):
         self.assertNotEqual(rc, 0)
         self.assertIn("native_decide", output)
 
-    def test_native_decide_in_test_file_ignored(self) -> None:
+    def test_native_decide_in_test_file_detected(self) -> None:
         test = self.root / "Compiler" / "Proofs" / "FooTest.lean"
         test.write_text("theorem foo := by native_decide\n", encoding="utf-8")
         rc, output = self._run_main()
-        self.assertEqual(rc, 0, output)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("native_decide", output)
 
-    def test_native_decide_in_profile_file_ignored(self) -> None:
+    def test_native_decide_in_profile_file_detected(self) -> None:
         profile = self.root / "Compiler" / "Proofs" / "BarProfile.lean"
         profile.write_text("theorem foo := by native_decide\n", encoding="utf-8")
         rc, output = self._run_main()
-        self.assertEqual(rc, 0, output)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("native_decide", output)
 
-    def test_native_decide_in_smoke_file_ignored(self) -> None:
+    def test_native_decide_in_smoke_file_detected(self) -> None:
         smoke = self.root / "Contracts" / "Smoke" / "BarSmoke.lean"
         smoke.parent.mkdir(parents=True, exist_ok=True)
         smoke.write_text("theorem foo := by native_decide\n", encoding="utf-8")
         rc, output = self._run_main()
-        self.assertEqual(rc, 0, output)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("native_decide", output)
 
-    def test_native_decide_outside_proof_dirs_ignored(self) -> None:
+    def test_native_decide_outside_proof_dirs_detected(self) -> None:
         lib = self.root / "Compiler" / "Lib.lean"
         lib.write_text("theorem foo := by native_decide\n", encoding="utf-8")
+        rc, output = self._run_main()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("native_decide", output)
+
+    def test_native_decide_in_verity_core_detected(self) -> None:
+        core = self.root / "Verity" / "Core" / "Word.lean"
+        core.parent.mkdir(parents=True, exist_ok=True)
+        core.write_text("theorem foo := by native_decide\n", encoding="utf-8")
+        rc, output = self._run_main()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Verity/Core/Word.lean:1", output)
+
+    def test_native_decide_in_comment_or_string_ignored(self) -> None:
+        lib = self.root / "Compiler" / "Lib.lean"
+        lib.write_text(
+            '-- no native_decide here\ndef s := "native_decide"\n', encoding="utf-8"
+        )
         rc, output = self._run_main()
         self.assertEqual(rc, 0, output)
 

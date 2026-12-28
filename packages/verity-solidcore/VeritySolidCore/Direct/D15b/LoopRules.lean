@@ -316,7 +316,7 @@ private theorem forEachConst_step {Sinv SbodyOut : DScope} {mi ci : String} {k r
   | revert | stop _ | «return» _ _ => cases rb <;> simp only [hxo, OutRel] at hoB
   | revertWithData _ =>
     cases rb with
-    | reverted rtv rd => simp only [hxo, OutRel] at hoB; exact ⟨.reverted rtv rd, forEvals_step_abrupt hc hFb (.inl ⟨_, _, rfl⟩), by rw [execForEachLoop, hxo]; exact hoB⟩
+    | reverted rtv rd => simp only [hxo, OutRel] at hoB; exact ⟨.reverted rtv rd, forEvals_step_abrupt hc hFb (.inl ⟨_, _, rfl⟩), by rw [execForEachLoop]; dsimp only; rw [hxo]; exact hoB⟩
     | _ => simp only [hxo, OutRel] at hoB
   | «continue» d1 =>
     cases rb with
@@ -332,7 +332,7 @@ private theorem forEachConst_step {Sinv SbodyOut : DScope} {mi ci : String} {k r
       obtain ⟨L2, hL2, hlk2, hoth2, hinc⟩ := exec_loopInc X.table X.ctx rt1 hlk1 (by omega)
       obtain ⟨rEnd, ⟨Fend, hFend⟩, hoEnd⟩ := ih d1 { rt1 with locals := L2 }
         (srel_assign_other (hR1'.mono (le_self_dropC_addLocal hci)) hci hL2 hoth2) hlk2
-      refine ⟨rEnd, forEvals_step_normal hc hFb hinc hFend, ?_⟩; rw [execForEachLoop, hxo]
+      refine ⟨rEnd, forEvals_step_normal hc hFb hinc hFend, ?_⟩; rw [execForEachLoop]; dsimp only; rw [hxo]
       cases hxe : execForEachLoop mi (fun ls => execStmtList X.oracle X.fields ls mbody) d1 (k + 1) rem <;>
         cases rEnd <;> simp only [hxe, OutRel] at hoEnd ⊢ <;> try exact hoEnd
       exact ⟨hoEnd.1, hoEnd.2.1, shape_loopStep hsh1 (shape_of_localEnv_assign hL2) hoEnd.2.2⟩

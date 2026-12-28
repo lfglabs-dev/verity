@@ -1,4 +1,6 @@
-import Verity.Core.Model.InitCodeExecution
+module
+
+public import Verity.Core.Model.InitCodeExecution
 
 /-!
 # Concrete CREATE2 account transition
@@ -13,6 +15,8 @@ charged its CREATE2 opcode. Parent instruction charging, memory provenance and
 the canonical Stmt arm remain integration obligations; this module alone does
 not admit Solidity CREATE2. Osaka deliberately does not apply EIP-7610.
 -/
+public section
+
 namespace Compiler.CompilationModel.DenoteCreate2
 
 open Verity.Core
@@ -83,7 +87,7 @@ def templateCost (code : List Byte) : Option Nat :=
 
 /-- Commit exact runtime bytes. Candidate storage is cleared on Osaka creation,
 while an existing balance is retained and the transferred value is added. -/
-def commitRuntime (world : Verity.ContractState) (creator target : Address)
+@[expose] def commitRuntime (world : Verity.ContractState) (creator target : Address)
     (value : Uint256) (runtime : List Byte) : Verity.ContractState :=
   let creatorAccount := world.accountWorld creator
   let targetAccount := world.accountWorld target
@@ -91,7 +95,7 @@ def commitRuntime (world : Verity.ContractState) (creator target : Address)
   paid.writeAccount target
     { nonce := 1, balance := targetAccount.balance + value, code := runtime }
 
-def denoteCreate2 (hash : ByteHash) (world : Verity.ContractState)
+@[expose] def denoteCreate2 (hash : ByteHash) (world : Verity.ContractState)
     (context : Context) (salt : Uint256) (code : List Byte) : Except String Result := do
   if context.isStatic then
     return { control := .abort .staticViolation, world, childGasLeft := 0 }
@@ -167,3 +171,5 @@ theorem commitRuntime_clears_storage (world : Verity.ContractState) (creator tar
   simp [commitRuntime, AccountState.storageAt]
 
 end Compiler.CompilationModel.DenoteCreate2
+
+end

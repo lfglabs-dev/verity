@@ -1,6 +1,6 @@
 import Compiler.Keccak.MemorySlice
 import Verity.Core.Model.ByteMemoryInverse
-import Mathlib.Tactic
+import Compiler.Imports.Tactics
 
 /-!
 # Byte slices of physical memory read through a word view

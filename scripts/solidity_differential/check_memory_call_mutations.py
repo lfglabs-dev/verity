@@ -22,6 +22,7 @@ from solidity_differential.mutations import release, snapshot
 
 IMPORT = 'Compiler/SolidityImport/Import.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
+ABI_LOWERING = 'Compiler/SolidityImport/AbiLowering.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
 DENOTE = 'Verity/Core/Model/Denote.lean'
 RAWDISPATCH = 'Verity/Core/Model/DenoteRawDispatch.lean'
@@ -74,6 +75,8 @@ THIS_VALUE = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'this', '--transactions', '180', '--seed', '2948',
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
+BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
+             'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
 
 
 def rejection_case(case):
@@ -565,6 +568,29 @@ MUTANTS = {
         '    let origins0 := #[c2.rootPtrVar]',
         ('rejection', 'solidity_differential.check_proxy_factory_rejections',
          'clobbered-creation-code-loop-mcopy')),
+    # Bounded dynamic/unaligned Yul `mload` over modelled `bytes`/`string memory` buffers.
+    'import-yul-byte-load-bounds-guard': (YUL_MCOPY,
+        '      proveLeq st (rawOff.add (.ofConst site.readEnd))\n'
+        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))', '      true',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'off-by-one')),
+    'import-yul-byte-load-header-guard': (YUL_MCOPY,
+        '      proveLeq st (.ofConst 32) rawOff &&\n',
+        '      proveLeq st (.ofConst 0) rawOff &&\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'dynamic-below-32')),
+    'import-yul-byte-load-short-string-taint': (YUL_MCOPY,
+        '  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)',
+        '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'short-string-alias')),
+    'import-yul-byte-load-shr-span': (IMPORT,
+        '    else if fname == "shr" && k < 256 then pure ((256 - k + 7) / 8) else return none',
+        '    else if fname == "shr" && k < 256 then pure ((256 - k) / 8) else return none',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'narrow-shr-oob')),
+    'import-yul-byte-load-offset-drop': (IMPORT,
+        '    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))',
+        '    else Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr litSum offVars)', BYTE_LOAD),
+    'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
+        '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
+        '  ]\n\n/-- Allocate', BYTE_LOAD),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

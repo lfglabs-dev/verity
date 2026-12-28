@@ -107,7 +107,7 @@ theorem emit_restore {α : Type} (vs : List α) (flags : List Bool) (hl : flags.
     (mem_emitSched hl i).mp hi
   rw [zip_select hlt]
   conv => rhs; rw [← filterMap_range_getElem vs]
-  apply List.filterMap_congr
+  apply List.filterMap_congr rfl
   intro i hi
   have hi' := List.mem_range.mp hi
   rw [find_select hi' hlt ((mem_emitSched hl i).mpr hi'), List.getElem?_eq_getElem hi']

@@ -27,6 +27,8 @@ Fetch prebuilt `.olean` artifacts from Verity's public R2 cache (`https://verity
 no credentials required) before building:
 
 ```sh
+scope="$(python3 scripts/lake_cache_evmyul_mappings.py --namespace)"
+export LAKE_CACHE_DIR="$PWD/.lake/cache/$scope"
 python3 scripts/lake_cache_evmyul_mappings.py --fetch --mappings-only
 LAKE_CONFIG=./lake-cache.toml lake build     # downloads only needed .oleans on demand
 make check     # repository checks run in CI (no Lean build)
@@ -47,7 +49,7 @@ LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 
 ### Downstream external projects (without cloning `mathlib4`)
 
-If your external Lean project only imports `Verity.Core`, `Verity.EVM.*`, `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), set your project's `lean-toolchain` to match `packages/verity-core/lean-toolchain` (`leanprover/lean4:v4.36.0`), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit, and run `lake update`:
+If your external Lean project only imports `Verity.Core`, `Verity.EVM.*`, `Verity.Stdlib.Math`, `Verity.Macro`, `Compiler.CompilationModel`, or `Compiler.SolidityImport.Import` (no `EvmYul` or `Mathlib` proof dependencies), set your project's `lean-toolchain` to match `packages/verity-core/lean-toolchain` (`leanprover/lean4:v4.37.1`), depend on the Mathlib-free `packages/verity-core` subpackage pinned to a Verity commit, and run `lake update`:
 
 ```toml
 [[require]]
@@ -63,6 +65,62 @@ lake build
 ```
 
 Projects that also need full EVMYulLean or Mathlib-backed proof modules (`Verity`, `Compiler.Proofs.*`, `Contracts.ProofKit.*`) should require the root `verity` package instead.
+
+### Pinning a release
+
+Every day (01:00 UTC) a snapshot release tags the newest `main` commit whose
+Verify proofs `checks` and `ci-gate` jobs passed and whose Lean code was built
+green (its own `build` job, or that of the last Lean commit with every commit
+since green), as `vYYYY.MM.DD` (`.N` if that name is taken); a day with nothing new to release is skipped. Pin the tag instead of a raw SHA:
+
+```lean
+require verity from git "https://github.com/lfglabs-dev/verity.git" @ "v2026.12.20"
+```
+
+(or `rev = "v2026.12.20"` in the `verity-core` block above). Copy the release's
+`lean-toolchain` asset (the same toolchain for `verity` and `verity-core`) into your project, then `lake update`. Each
+[release](https://github.com/lfglabs-dev/verity/releases) also ships prebuilt
+`verity-import-check` archives with `SHA256SUMS.txt`, the exact commit, the R2
+`.olean` cache status for that commit, and a machine-readable `latest.json`
+(`https://github.com/lfglabs-dev/verity/releases/latest/download/latest.json`
+always points at the newest snapshot).
+
+### Prebuilt `.olean` cache for downstream projects
+
+Every daily snapshot release first publishes the Lake cache mappings of its commit to `https://verity.lfg.rs`
+(`.github/workflows/lake-r2-cache.yml`) for root `verity` (`Verity`, `Compiler`),
+`packages/verity-core`, and each pinned dependency (`evmyul`, `mathlib`, ...). After `lake update`,
+a consumer pinning a release downloads them instead of compiling (a commit between two releases reuses the
+nearest published ancestor, and Lake compiles what changed since):
+
+```sh
+lake update
+python3 .lake/packages/verity-core/scripts/lake_cache_evmyul_mappings.py --fetch   # or .lake/packages/verity/...
+lake build
+```
+
+The script detects `verity` / `verity-core` in your `lake-manifest.json` and fetches them by the
+pinned Verity commit (backtracking to the nearest published ancestor), never by your project's own
+commits. With `--mappings-only`, keep
+`LAKE_CONFIG=.lake/packages/<verity|verity-core>/lake-cache.toml` (or a copy of it in your project,
+as `verity init` writes) set during `lake build` so Lake can download artifacts on demand.
+
+### `verity init`: scaffold a project in an existing repository
+
+From the root of your repository (Foundry or not), with [elan](https://github.com/leanprover/elan) installed:
+
+```sh
+# Write Verity contracts directly (no importer, no solc):
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode native
+# Import Solidity (default when foundry.toml exists); --sol picks your contract:
+curl -fsSL https://raw.githubusercontent.com/lfglabs-dev/verity/main/scripts/verity_init.py -o /tmp/verity_init.py && python3 /tmp/verity_init.py --mode import --sol src/Token.sol
+```
+
+It creates `verity/` (`--dir` to change it) with `lean-toolchain`, `lakefile.toml`, `lake-cache.toml`, a starter `.lean` file and `.gitignore`, then runs `lake update` and registers the pinned revision's prebuilt `.olean` cache (see above; best-effort, Lake compiles whatever is not published). Build with `LAKE_CONFIG=./lake-cache.toml lake build`. Existing files are never overwritten without `--force`; `--dry-run` prints the plan, `--no-install` only writes files.
+
+- Verity is pinned to `--rev`, by default the latest snapshot release (`latest.json`). Without a published release it pins the current `main` commit and says so.
+- `--mode import` requires the Mathlib-free `packages/verity-core` (`--full` for the root package), writes a `solidity_import` of `--sol` (or of a sample `Counter.sol`) with a `solidity_profile` read from `foundry.toml` (solc version, EVM version, via-IR, optimizer, metadata hash), and installs that checksum-pinned `solc` into `verity/.lake/solidity-import/`.
+- `--mode native` writes a small `verity_contract`. It requires the root `verity` package, because the code `verity_contract` generates uses `Contracts.Common` (EvmYul/Mathlib). It runs `lake exe cache get` for Mathlib and never installs `solc`.
 
 ## Where things are
 
@@ -93,7 +151,7 @@ Verity uses `turbo-lean` for incremental Lean 4 theorem verification and is part
 
 | Repository | Role |
 | --- | --- |
-| [`Th0rgal/turbo-lean`](https://github.com/Th0rgal/turbo-lean) | Content-addressed incremental Lean 4 build DAG engine, rolling GitHub Release CAS sync (`turbo-lean cache pull` / `push`), shared-RAM CoW Zygote MCP workers, sandboxed `pr-verify` / `ci-verify` with `[verify] protected_paths`, and `audit-spec --proved-runs` / `spec-card` / CPU `fast-check` |
+| [`lfglabs-dev/turbo-lean`](https://github.com/lfglabs-dev/turbo-lean) | Content-addressed incremental Lean 4 build DAG engine, rolling GitHub Release CAS sync (`turbo-lean cache pull` / `push`), shared-RAM CoW Zygote MCP workers, sandboxed `pr-verify` / `ci-verify` with `[verify] protected_paths`, and `audit-spec --proved-runs` / `spec-card` / CPU `fast-check` |
 | [`Th0rgal/lean-native`](https://github.com/Th0rgal/lean-native) | Standalone formally verified optimizing compiler backend (`Lean.Compiler.LCNF` → `LNIR0` → `LLVMAst`, `--backend=lnir\|lake-llvm\|hybrid`, offline `lean-native optimize` with `@[csimp]` certs, plus opt-in Metal/CUDA/TPU/MCU targets) |
 | [`Th0rgal/lean-sys`](https://github.com/Th0rgal/lean-sys) | Standalone `0 import Lean`, `libleanrt.a`-only verified systems & wire runtime (crash-atomic WAL/CAS/LSM storage, `ShmRing` IPC, zero-copy JSON/JSON-RPC 2.0, HTTP/1.1 Keep-Alive, Landlock sandboxing, and unboxed C-ABI safety gates) |
 | [`Th0rgal/lean-ui`](https://github.com/Th0rgal/lean-ui) | Pure Lean 4 GPU-accelerated native UI engine (Wayland, Vulkan 1.3 SDF pipeline, HarfBuzz/FreeType) with `233/233` kernel-checked layout, damage, focus, glyph-atlas, and Shared Verified Widget Kit specifications |

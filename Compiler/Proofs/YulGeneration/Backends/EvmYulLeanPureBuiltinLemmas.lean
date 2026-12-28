@@ -1,6 +1,6 @@
 import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanNativeLowering
 import Compiler.Proofs.YulGeneration.Backends.EvmYulLeanNativeSignedArithLemmas
-import Mathlib.Data.Nat.Bitwise
+import Compiler.Imports.NatBitwise
 import Verity.Core.Int256
 import Verity.Core.Uint256
 

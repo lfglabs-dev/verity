@@ -29,6 +29,22 @@ commits, and stops with the file list (exit 3) on any other conflict; rerun it
 after resolving to resume. It never pushes: it prints the
 `git push --force-with-lease` command to run.
 
+## Releases
+
+`.github/workflows/snapshot-release.yml` publishes a snapshot every day at
+01:00 UTC: it picks the newest `main` commit whose Verify proofs run passed
+`checks` and `ci-gate` and whose Lean code was built green (its own `build` job,
+or the last Lean commit's with every commit since green; never an unverified
+commit), skips it if that commit or a newer one already has a snapshot tag,
+publishes that commit's R2 `.olean` cache (`lake-r2-cache.yml`; if this fails,
+nothing is released that day), tags it `vYYYY.MM.DD` (`.N` if taken), and attaches
+the `verity-import-check` binaries (same build as `importer-cli-build.yml`),
+`lean-toolchain`, `SHA256SUMS.txt` and `latest.json`, with the R2 cache status
+in the notes. The selection logic is `scripts/snapshot_release.py` (tests in
+`scripts/test_snapshot_release.py`). To release by hand, run the workflow from
+`main` with `dry_run` off (optionally `sha` and `tag`); the default `dry_run`
+only prints the plan. Tags are never moved or deleted.
+
 ## Proof hygiene
 
 Enforced by CI; changing a rule means changing its script.
@@ -44,8 +60,9 @@ Enforced by CI; changing a rule means changing its script.
    on demand and never committed: `make status` prints them.
 4. Proofs stay under 30 lines; over 50 needs an allowlist entry with a reason
    (`scripts/check_proof_length.py`).
-5. No `native_decide` outside smoke tests, and no `#eval`/`#check`/`#print`
-   in proof files.
+5. No `native_decide` in `Verity/`, `Compiler/` or `Contracts/`, tests included
+   (use `#guard` for executable checks), and no `#eval`/`#check`/`#print` in
+   proof files.
 
 ## Adding an axiom
 

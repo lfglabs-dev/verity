@@ -54,7 +54,7 @@ theorem abiStatic_fixedBytes (k s : Nat) (hk1 : 1 ≤ k) (hk2 : k ≤ 32) (hs : 
   have hfits : abiFixedBytesFits k s = true := by
     simp only [abiFixedBytesFits, SolidCore.Solidity.Source.wordBytes,
       VeritySolidCore.Core.norm_of_lt hlt256, Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨by omega, hk2⟩, hs⟩
+    exact ⟨⟨by omega, decide_eq_true hk2⟩, hs⟩
   simp [abiEncodeStaticValue?, abiStaticBytes?, hfits, SolidCore.Solidity.Source.wordBytes]
 
 /-! ## Inductive static-tuple encoding -/

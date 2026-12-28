@@ -254,7 +254,7 @@ theorem cpLoop_exec {iv B D src dst : String} {offE : Expr} {s d o N : Nat}
         (by dsimp only [stNext]; rw [show ls.world = st.world from rfl, hw]; rfl)
         (fun y h1 h2 h3 => by
           rw [lookupValue_bindValue_other _ _ h3, lookupValue_bindValue_other _ _ h2, hlsb _ h1, hb _ h1 h2 h3])
-      exact ⟨bs, by rw [execForEachLoop, hstep]; dsimp only; rw [hrest, show k + 1 + n = k + (n + 1) by omega], hbs⟩
+      exact ⟨bs, by rw [execForEachLoop]; dsimp only; rw [hstep]; dsimp only; rw [hrest, show k + 1 + n = k + (n + 1) by omega], hbs⟩
 
 /-- **Byte-copy loop rule**: `forEach iv cnt (cpBody iv B D src dst offE)` copies `N` bytes
     from `src` to `dst + off` (zero-filled, disjoint), framing all other bytes and bindings. -/

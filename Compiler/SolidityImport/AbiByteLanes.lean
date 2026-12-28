@@ -1,4 +1,4 @@
-import Mathlib.Data.Nat.Basic
+import Compiler.Imports.NatBasic
 
 namespace Compiler.CompilationModel.SolidityImport.AbiByteLanes
 

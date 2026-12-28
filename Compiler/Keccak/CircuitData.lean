@@ -1,4 +1,8 @@
-import Compiler.Keccak.Circuit
+module
+
+public import Compiler.Keccak.Circuit
+
+public section
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 0
@@ -3798,3 +3802,5 @@ def sha3_round_23 : Array Instr := #[
 ]
 
 end KeccakEngine
+
+end

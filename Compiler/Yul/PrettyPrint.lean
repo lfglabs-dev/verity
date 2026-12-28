@@ -1,5 +1,9 @@
-import Compiler.Yul.Ast
-import Compiler.Hex
+module
+
+public import Compiler.Yul.Ast
+import all Compiler.Hex
+
+public section
 
 namespace Compiler.Yul
 
@@ -123,9 +127,11 @@ def render (obj : YulObject) : String :=
   "\n".intercalate (ppObject obj)
 
 example : ppCases 0 [(0, [])] = ["case 0 {", "}"] := by
-  native_decide
+  decide +kernel
 
 example : ppCases 0 [(1, [])] = ["case 0x00000001 {", "}"] := by
-  native_decide
+  decide +kernel
 
 end Compiler.Yul
+
+end

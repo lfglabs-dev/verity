@@ -1,4 +1,6 @@
-import Verity.Core.Model.InitCodeExecution
+module
+
+public import Verity.Core.Model.InitCodeExecution
 
 /-!
 Byte-level representation for an immutable Solidity memory bytes object.
@@ -7,6 +9,8 @@ equivalence assertion. Callers must establish the source object's base address,
 allocation bounds and scope before using it. Numeric pointer observations are
 not justified by a representation relation alone.
 -/
+
+public section
 
 namespace Compiler.CompilationModel.BytesObjectMemory
 
@@ -108,3 +112,5 @@ theorem materialize_preserves_before (memory : Memory) (base nextBase : Nat)
     exact represented.2 index
 
 end Compiler.CompilationModel.BytesObjectMemory
+
+end

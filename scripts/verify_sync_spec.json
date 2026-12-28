@@ -248,13 +248,13 @@
     "changes": "ubuntu-latest",
     "checks": "ubuntu-latest",
     "timeout-watchdog": "ubuntu-latest",
-    "build": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "build": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "route-build": "ubuntu-latest",
     "build-audits": "${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}",
-    "build-compiler-binaries": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "build-compiler-binaries": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "route-compiler": "ubuntu-latest",
     "compiler-audits": "${{ fromJSON(needs.route-compiler.outputs.compiler_audits_runs_on) }}",
-    "compiler-regressions": "lean-auto-min8c-max16c-max32g-ubuntu-2604",
+    "compiler-regressions": "lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604",
     "lean-profile": "lean-auto-max8c-max16g-ubuntu-2604",
     "foundry-gas-calibration": "${{ fromJSON(needs.route-compiler.outputs.foundry_gas_calibration_runs_on) }}",
     "foundry": "${{ fromJSON(needs.route-compiler.outputs.foundry_runs_on) }}",
@@ -289,7 +289,8 @@
   "expected_job_strategy_fail_fast": {
     "foundry": false,
     "foundry-multi-seed": false,
-    "import-mutations": false
+    "import-mutations": false,
+    "compiler-regressions": false
   },
   "expected_job_strategy_max_parallel": {
     "import-mutations": null,
@@ -344,9 +345,17 @@
       "actions": "read",
       "contents": "read"
     },
+    "build-compiler-binaries": {
+      "contents": "read",
+      "id-token": "write"
+    },
     "route-compiler": {
       "actions": "read",
       "contents": "read"
+    },
+    "compiler-regressions": {
+      "contents": "read",
+      "id-token": "write"
     },
     "failure-hints": {
       "contents": "read",
@@ -361,7 +370,7 @@
   },
   "expected_workflow_concurrency": {
     "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action == 'closed' && format('closed-pr-cleanup-{0}-{1}', github.event.pull_request.number, github.run_id) || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'schedule' && format('schedule-{0}', github.ref) || github.ref)) }}",
-    "cancel-in-progress": "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
+    "cancel-in-progress": "${{ (github.event_name == 'pull_request' && github.event.action != 'closed') || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}"
   },
   "expected_workflow_env": {
     "SOLC_VERSION": "0.8.33",
@@ -463,16 +472,25 @@
           "sticky-disk-key-prefix": "verify",
           "use-build-sticky-disk": "false",
           "disable-lake-cache-restore": "${{ env.VERIFY_DISABLE_LAKE_CACHE_RESTORE }}",
-          "cache-primary-key": "lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"
+          "cache-primary-key": "lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}",
+          "skip-lake-hydration": "true"
         }
       },
       {
         "name": "Install turbo-lean",
-        "uses": "Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       },
       {
         "name": "Prebuild shared audit Lean targets",
-        "run": "set +e\naudit_args=()\nif [ \"${GITHUB_REF}\" = \"refs/heads/main\" ] && { [ \"${GITHUB_EVENT_NAME}\" = \"push\" ] || [ \"${GITHUB_EVENT_NAME}\" = \"workflow_dispatch\" ]; }; then\n  audit_args=(--audit)\nfi\nsmoke_targets=()\nif [ \"${IMPORTER_CHANGED}\" = \"true\" ] || [ \"${VERIFY_CLEAN_BUILD}\" = \"true\" ]; then\n  smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\nelif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then\n  if [ \"${GITHUB_EVENT_NAME}\" != \"pull_request\" ] || [ \"${FULL_OR_MUTATIONS_PR}\" = \"true\" ]; then\n    smoke_targets=(SolidityImportSmoke Compiler.SolidityImport.Differential)\n  fi\nfi\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build \"${audit_args[@]}\" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport \\\n  audit-controls importer-digest-test \"${smoke_targets[@]}\" \\\n  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi"
+        "run": "set +e\naudit_args=()\nif [ \"${GITHUB_REF}\" = \"refs/heads/main\" ] && { [ \"${GITHUB_EVENT_NAME}\" = \"push\" ] || [ \"${GITHUB_EVENT_NAME}\" = \"workflow_dispatch\" ]; }; then\n  audit_args=(--audit)\nfi\n# PRs audit axioms straight from the sources (`turbo-lean audit-axioms`,\n# <3s) instead of elaborating the 690-import VerityUnionAxioms module\n# (~5m on root edits). Main pushes keep VerityUnionAxioms +\n# UnionAxiomsControls, which `build-audits` inspects.\nunion_axiom_targets=(UnionAxiomsControls VerityUnionAxioms)\naxiom_audit_args=()\nif [ \"${GITHUB_EVENT_NAME}\" = \"pull_request\" ] && \"${TURBO_LEAN}\" audit-axioms --help >/dev/null 2>&1; then\n  # The next step `Run Lean check executables` runs\n  # ./.lake/build/bin/audit-controls, which loads\n  # UnionAxiomsControls.olean (~1.5s to build): keep it prebuilt.\n  # Only VerityUnionAxioms (~5m on root edits) is replaced by\n  # `turbo-lean audit-axioms Verity Contracts Compiler`.\n  union_axiom_targets=(UnionAxiomsControls VerityUnionAxioms Compiler)\n  axiom_audit_args=(audit-axioms Verity Contracts Compiler)\nfi\n# On a smoke cache hit the restored `Contracts.SolidityImportSmoke` oleans\n# match the current inputs; only the library's two `Compiler` roots, which\n# the archive does not hold, are left to build.\nsmoke_lib=(SolidityImportSmoke)\nif [ \"${SMOKE_CACHE_HIT}\" = \"true\" ]; then\n  smoke_lib=(Compiler.SolidityImport.AbiByteLanes Compiler.SolidityImport.AbiMemory)\nfi\nsmoke_targets=()\nif [ \"${IMPORTER_CHANGED}\" = \"true\" ] || [ \"${VERIFY_CLEAN_BUILD}\" = \"true\" ]; then\n  smoke_targets=(\"${smoke_lib[@]}\" Compiler.SolidityImport.Differential)\nelif [ ! -f .lake/build/lib/lean/Contracts/SolidityImportSmoke/AbiCoverageChecks.olean ] || [ ! -f .lake/build/lib/lean/Compiler/SolidityImport/Differential.olean ]; then\n  if [ \"${GITHUB_EVENT_NAME}\" != \"pull_request\" ] || [ \"${FULL_OR_MUTATIONS_PR}\" = \"true\" ]; then\n    smoke_targets=(\"${smoke_lib[@]}\" Compiler.SolidityImport.Differential)\n  fi\nfi\nTURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n  build \"${audit_args[@]}\" AxiomAudit \"${union_axiom_targets[@]}\" StorageLayoutReport \\\n  audit-controls importer-digest-test \"${smoke_targets[@]}\" \\\n  --trust-domain trusted --diagnostics-out lean-audit-diagnostics.jsonl 2>&1 | tee -a lake-build.log\nbuild_status=${PIPESTATUS[0]}\nif [ \"${build_status}\" -ne 0 ]; then\n  diagnostics=\"$(grep -E 'error:|unsolved goals|declaration uses|failed to synthesize|maximum recursion depth' lake-build.log | tail -80)\"\n  diagnostics=\"${diagnostics//'%'/'%25'}\"\n  diagnostics=\"${diagnostics//$'\\n'/'%0A'}\"\n  diagnostics=\"${diagnostics//$'\\r'/'%0D'}\"\n  echo \"::error title=Lean audit target diagnostics::${diagnostics}\"\n  exit \"${build_status}\"\nfi\nif [ \"${#axiom_audit_args[@]}\" -gt 0 ]; then\n  TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" \"${TURBO_LEAN}\" --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" \\\n    \"${axiom_audit_args[@]}\"\nfi",
+        "env": {
+          "SMOKE_CACHE_HIT": "${{ steps.restore-smoke.outputs.cache-hit }}"
+        }
+      },
+      {
+        "name": "Save SolidityImportSmoke build to cas.lean.ci",
+        "if": "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'",
+        "run": "python3 scripts/solidity_import_smoke_cache.py save"
       },
       {
         "name": "Upload prepared Lean workspace build",
@@ -494,6 +512,26 @@
       {
         "name": "Bound Lean threads by VM memory",
         "run": "scripts/ci_lean_threads.sh"
+      },
+      {
+        "name": "Restore modules and dependency cones from cas.lean.ci",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
+        "run": "set -uo pipefail\nif [ \"${VERIFY_CLEAN_BUILD}\" = \"true\" ] || [ \"${GITHUB_EVENT_NAME}\" != \"pull_request\" ]; then\n  rm -rf .lake/build\nfi\nTURBO_LEAN_HOME=\"$(mktemp -d \"${RUNNER_TEMP}/turbo-lean-XXXXXX\")\"\necho \"TURBO_LEAN_HOME=${TURBO_LEAN_HOME}\" >> \"$GITHUB_ENV\"\nexport TURBO_LEAN_HOME\n# Setup Lean restores .lake, but the dependency cones live in the\n# fresh TURBO_LEAN_HOME above. Pull them even on warm PRs so the\n# builder can reuse ProofWidgets without running its widgetJsAll target.\ngit fetch --no-tags --quiet --depth=200 origin \"${GITHUB_SHA}\" || true\nreport=\"${RUNNER_TEMP}/cas-pull.json\"\npull_rc=0\n\"${TURBO_LEAN}\" --json cache pull --url https://cas.lean.ci --repo \"${GITHUB_REPOSITORY}\" \\\n  --branch main --project-dir . --trust-domain trusted --dep-cones > \"${report}\" || pull_rc=$?\necho \"cache pull exit ${pull_rc}\"\njq -c '{source, matched_commit, ancestor_distance, imported_actions, modules_materialized, dep_cones, elapsed_ms}' \"${report}\" \\\n  | tee -a \"$GITHUB_STEP_SUMMARY\" || true\n# Cold-toolchain bootstrap: cas.lean.ci publishes a toolchain's TLCP\n# v1 dependency cones only after the first main build on that\n# toolchain, so on the first run after a Lean bump (e.g. v4.37.1) the\n# pull above installs no cones and leaves\n# .lake/packages/{proofwidgets,mathlib}/.lake/build empty. Run\n# Mathlib's `lake exe cache get` exactly once in that case so the\n# first main build succeeds and publishes the new toolchain's cones;\n# every later run sees the cones (or a materialized ProofWidgets\n# build) and never invokes it.\nif ! jq -e '(.dep_cones.cones // 0) > 0' \"${report}\" >/dev/null 2>&1 \\\n  && { [ ! -d .lake/packages/proofwidgets/.lake/build ] || [ ! -d .lake/packages/mathlib/.lake/build ]; }; then\n  echo \"::warning::cas.lean.ci has no dependency cones for $(cat lean-toolchain) yet; running lake exe cache get (cold-toolchain bootstrap)\"\n  if ! lake exe cache get; then\n    echo \"::warning::lake exe cache get failed; retrying once\"\n    sleep 5\n    lake exe cache get || echo \"::warning::lake exe cache get failed after retry; continuing with source builds\"\n  fi\nelse\n  echo \"cas.lean.ci dependency cones present; skipping lake exe cache get\"\nfi"
+      },
+      {
+        "id": "restore-smoke",
+        "name": "Restore SolidityImportSmoke build from cas.lean.ci",
+        "if": "env.VERIFY_CLEAN_BUILD != 'true'",
+        "run": "python3 scripts/solidity_import_smoke_cache.py restore"
+      },
+      {
+        "name": "Publish Lean workspace build locally",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
+        "run": "scripts/ci_local_persistence.sh publish \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-build \\\n  --path lean-workspace-build.tar.zst"
       }
     ],
     "build-audits": [
@@ -521,6 +559,9 @@
       },
       {
         "name": "Restore prepared Lean workspace build (local)",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
         "run": "scripts/ci_local_persistence.sh fetch \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-build \\\n  --timeout 60"
       },
       {
@@ -543,6 +584,11 @@
         "name": "Bound Lean threads by VM memory",
         "if": "needs.route-build.outputs.build_audits_on_lean == 'true'",
         "run": "scripts/ci_lean_threads.sh"
+      },
+      {
+        "id": "turbo-lean",
+        "name": "Install turbo-lean",
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
       }
     ],
     "build-compiler-binaries": [
@@ -563,6 +609,9 @@
       },
       {
         "name": "Restore prepared Lean workspace build (local)",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
         "run": "scripts/ci_local_persistence.sh fetch \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-build \\\n  --timeout 60"
       },
       {
@@ -670,6 +719,18 @@
       {
         "name": "Bound Lean threads by VM memory",
         "run": "scripts/ci_lean_threads.sh"
+      },
+      {
+        "id": "turbo-lean",
+        "name": "Install turbo-lean",
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+      },
+      {
+        "name": "Publish compiler workspace build locally",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
+        "run": "scripts/ci_local_persistence.sh publish \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-compiler-build \\\n  --path lean-workspace-compiler-build.tar.zst"
       }
     ],
     "compiler-audits": [
@@ -746,6 +807,9 @@
       },
       {
         "name": "Restore prepared Lean workspace build (local)",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
         "run": "scripts/ci_local_persistence.sh fetch \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-build \\\n  --timeout 60"
       },
       {
@@ -758,6 +822,9 @@
       },
       {
         "name": "Restore compiler workspace build (local)",
+        "env": {
+          "TURBO_LEAN": "${{ steps.turbo-lean.outputs.binary }}"
+        },
         "run": "scripts/ci_local_persistence.sh fetch \\\n  --run-id \"${{ github.run_id }}\" \\\n  --name lean-workspace-compiler-build \\\n  --timeout 60"
       },
       {
@@ -770,23 +837,49 @@
       },
       {
         "name": "Build compiler CLI regression executable",
-        "run": "LEAN_CC=\"${GITHUB_WORKSPACE}/scripts/lean_cc_ccache_clang.sh\" stdbuf -oL -eL lake build compiler-main-test"
+        "if": "matrix.shard == 0",
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nmkdir -p .lake/build/lib/lean/Contracts .lake/build/lib/lean/Compiler\nfor smoke in ProxyUpgradeabilityMacroSmoke ProxyUpgradeabilityLayoutCompatibleSmoke ProxyUpgradeabilityLayoutIncompatibleSmoke; do\n  LEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o \".lake/build/lib/lean/Contracts/${smoke}.olean\" \"Contracts/${smoke}.lean\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/TempReuseAndLinkerTest.olean Compiler/TempReuseAndLinkerTest.lean\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTest.olean Compiler/MainTest.lean\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/MainTestRunner.olean Compiler/MainTestRunner.lean"
       },
       {
         "name": "Run compiler CLI regression module",
-        "run": "chmod +x ./.lake/build/bin/compiler-main-test\nfor phase in flags compile gates mechanics; do\n  echo \"::group::compiler-main-test $phase\"\n  stdbuf -oL -eL ./.lake/build/bin/compiler-main-test \"$phase\"\n  echo \"::endgroup::\"\ndone"
+        "if": "matrix.shard == 0",
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nfor phase in flags compile gates mechanics; do\n  echo \"::group::compiler-main-test $phase\"\n  LEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --run Compiler/MainTestRunner.lean \"$phase\"\n  echo \"::endgroup::\"\ndone"
       },
       {
         "name": "Build CompilationModel feature regression module",
-        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build Compiler.CompilationModelFeatureTest --trust-domain trusted"
+        "if": "matrix.shard == 0",
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/CompilationModelFeatureTest.olean Compiler/CompilationModelFeatureTest.lean"
+      },
+      {
+        "name": "Build four-features regression module",
+        "if": "matrix.shard == 0",
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/FourFeaturesTest.olean Compiler/FourFeaturesTest.lean"
       },
       {
         "name": "Build panic-code regression module",
-        "run": "TURBO_LEAN_JOBS=\"${LEAN_NUM_THREADS}\" stdbuf -oL -eL turbo-lean --max-memory-mb \"${TURBO_LEAN_MAX_MEMORY_MB}\" build Compiler.PanicCodeRegressionTest --trust-domain trusted"
+        "if": "matrix.shard == 0",
+        "run": "lean_path=\"$PWD/.lake/build/lib/lean\"\nfor d in \"$PWD\"/.lake/packages/*/.lake/build/lib/lean; do\n  [ -d \"$d\" ] && lean_path=\"${lean_path}:$d\"\ndone\nLEAN_PATH=\"${lean_path}\" stdbuf -oL -eL lean --root=. -o .lake/build/lib/lean/Compiler/PanicCodeRegressionTest.olean Compiler/PanicCodeRegressionTest.lean"
       },
       {
         "name": "Bound Lean threads by VM memory",
         "run": "scripts/ci_lean_threads.sh"
+      },
+      {
+        "id": "turbo-lean",
+        "name": "Install turbo-lean",
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+      },
+      {
+        "name": "Compare Solidity, Denote and compiled models",
+        "if": "matrix.shard == 0"
+      },
+      {
+        "name": "Stateful Solidity instrument checks",
+        "run": "# 46 independent checks; scale concurrency with vCPUs (up to 10 on 16-vCPU VMs).\nstateful_jobs=$(( $(nproc) / 2 + 2 ))\n[ \"$stateful_jobs\" -lt 6 ] && stateful_jobs=6\n[ \"$stateful_jobs\" -gt 10 ] && stateful_jobs=10\nscripts/check_solidity_differential.sh --stateful --cases 64 --seed 2449 --jobs \"$stateful_jobs\" --output .lake/import-differential/stateful --shard-index \"${{ matrix.shard }}\" --shard-count 4"
+      },
+      {
+        "name": "Extended Solidity slice campaigns",
+        "if": "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.shard == 0"
       }
     ],
     "lean-profile": [
@@ -1025,12 +1118,14 @@
   "expected_build_commands": [
     "setup_solc_import.py",
     "generate_print_axioms.py",
+    "solidity_import_smoke_cache.py restore",
     "check_lean_warning_regression.py --diagnostics lean-diagnostics.jsonl",
+    "solidity_import_smoke_cache.py save",
     "generate_storage_layout_report.py --check"
   ],
   "required_build_run_commands": [
     "build \"${audit_args[@]}\" Verity Contracts",
-    "build \"${audit_args[@]}\" AxiomAudit UnionAxiomsControls VerityUnionAxioms StorageLayoutReport"
+    "build \"${audit_args[@]}\" AxiomAudit \"${union_axiom_targets[@]}\" StorageLayoutReport"
   ],
   "expected_build_audit_commands": [
     "check_split_package_builds.py",
@@ -1115,7 +1210,7 @@
       "static-gas-report-patched"
     ],
     "compiler-regressions": [
-      "solidity-import-differential"
+      "solidity-import-differential-${{ matrix.shard }}"
     ],
     "lean-profile": [
       "lean-perf-queue"

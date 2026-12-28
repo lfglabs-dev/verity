@@ -90,13 +90,11 @@ private def staleCaller : Compiler.CompilationModel.Denote.DenoteState :=
 private def rawCallSite : CallSite :=
   { siteId := 0, kind := .call, target := 9, value := 0, calldata := [7], gas := 1000 }
 
-/-- `readMemoryWords` reads byte ranges of the word view: one 32-byte region denotes one
+/- `readMemoryWords` reads byte ranges of the word view: one 32-byte region denotes one
 word, and consecutive words are read at 32-byte offsets. -/
-example : readMemoryWords (fun i => if i = 0 then 7 else if i = 32 then 9 else 11) 0 32 = [7] := by
-  native_decide
+#guard (readMemoryWords (fun i => if i = 0 then 7 else if i = 32 then 9 else 11) 0 32 = [7])
 
-example : readMemoryWords (fun i => if i = 0 then 7 else if i = 32 then 9 else 11) 0 64 = [7, 9] := by
-  native_decide
+#guard (readMemoryWords (fun i => if i = 0 then 7 else if i = 32 then 9 else 11) 0 64 = [7, 9])
 
 private def rawCallLetVarWorks : Bool :=
     match execStmtWithCalls echoEnv [] staleCaller
@@ -107,8 +105,7 @@ private def rawCallLetVarWorks : Bool :=
           post.world.calls.length == 1
     | _ => false
 
-example : rawCallLetVarWorks = true := by
-  native_decide
+#guard (rawCallLetVarWorks = true)
 
 /-- A linked call nested under result normalization is evaluated through the
 call environment, and its post-state is retained. -/
@@ -118,8 +115,7 @@ private def nestedLinkedCallWorks : Bool :=
   | some (value, post) => value == 7 && post.world.calls.length == 1
   | none => false
 
-example : nestedLinkedCallWorks = true := by
-  native_decide
+#guard (nestedLinkedCallWorks = true)
 
 /-! #### Call-bearing operands in non-binding statements
 
@@ -134,16 +130,14 @@ private def callBearingMstoreWorks : Bool :=
   | .continue post => post.world.memory 0 == 7 && post.world.calls.length == 1
   | _ => false
 
-example : callBearingMstoreWorks = true := by
-  native_decide
+#guard (callBearingMstoreWorks = true)
 
 private def callBearingRequireWorks : Bool :=
   match execStmtWithCalls echoEnv [] staleCaller (.require linkedSeven "linked") with
   | .continue post => post.world.calls.length == 1
   | _ => false
 
-example : callBearingRequireWorks = true := by
-  native_decide
+#guard (callBearingRequireWorks = true)
 
 private def callStorageFields : List Compiler.CompilationModel.Field :=
   [⟨"saved", .uint256, false, some 0, none, []⟩]
@@ -154,8 +148,7 @@ private def callBearingStorageWriteWorks : Bool :=
   | .continue post => post.world.storage 0 == 7 && post.world.calls.length == 1
   | _ => false
 
-example : callBearingStorageWriteWorks = true := by
-  native_decide
+#guard (callBearingStorageWriteWorks = true)
 
 private def callBitBuffer (r : Option (Nat × Compiler.CompilationModel.Denote.DenoteState)) :
     Option (Nat × List Nat) :=
@@ -167,53 +160,47 @@ private def outcomeBuffer (r : StmtOutcome) : Option (List Nat) :=
 private def outcomeBinding (name : String) (r : StmtOutcome) : Option Nat :=
   match r with | .continue s => s.bindings.lookup name | _ => none
 
-/-- `applyRawCall` success installs the callee's words as the buffer. -/
-example :
-    callBitBuffer (applyRawCall echoEnv staleCaller rawCallSite 0 0) = some (1, [7]) := by
-  native_decide
+/- `applyRawCall` success installs the callee's words as the buffer. -/
+#guard (callBitBuffer (applyRawCall echoEnv staleCaller rawCallSite 0 0) = some (1, [7]))
 
-/-- Regression: a reverting callee refills the buffer with its revert payload
+/- Regression: a reverting callee refills the buffer with its revert payload
 instead of leaving the caller's stale `[3]` in place. -/
-example :
-    callBitBuffer (applyRawCall revertEnv staleCaller rawCallSite 0 0) = some (0, [5]) := by
-  native_decide
+#guard (callBitBuffer (applyRawCall revertEnv staleCaller rawCallSite 0 0) = some (0, [5]))
 
-/-- Regression: a failing callee clears the buffer; the stale `[3]` cannot
+/- Regression: a failing callee clears the buffer; the stale `[3]` cannot
 survive the call. -/
-example :
-    callBitBuffer (applyRawCall failEnv staleCaller rawCallSite 0 0) = some (0, []) := by
-  native_decide
+#guard (callBitBuffer (applyRawCall failEnv staleCaller rawCallSite 0 0) = some (0, []))
 
-/-- Regression: the linked success lane installs the returned words over the
+/- Regression: the linked success lane installs the returned words over the
 stale buffer. -/
-example :
+#guard (
     outcomeBuffer (execExternalCallBind echoEnv [] staleCaller ["x"] "linked"
-      [.literal 7]) = some [7] := by
-  native_decide
+      [.literal 7]) = some [7]
+)
 
-/-- Regression: the try-lane failure branch installs the observed payload,
+/- Regression: the try-lane failure branch installs the observed payload,
 mirroring the source-lane `tryExternalCallBind_failure_installs_returndata`. -/
-example :
+#guard (
     outcomeBuffer (execTryExternalCallBind revertEnv [] staleCaller "ok" ["r"] "linked"
-      [.literal 7]) = some [5] := by
-  native_decide
+      [.literal 7]) = some [5]
+)
 
 example :
     outcomeBinding "r" (execTryExternalCallBind revertEnv [] staleCaller "ok" ["r"]
       "linked" [.literal 7]) = some 5 := by
   decide
 
-/-- Regression: the try-lane success branch installs the returned words. -/
-example :
+/- Regression: the try-lane success branch installs the returned words. -/
+#guard (
     outcomeBuffer (execTryExternalCallBind echoEnv [] staleCaller "ok" ["r"] "linked"
-      [.literal 7]) = some [7] := by
-  native_decide
+      [.literal 7]) = some [7]
+)
 
-/-- A result-returning try call supplies its exact name and arity to `.stub`. -/
-example :
+/- A result-returning try call supplies its exact name and arity to `.stub`. -/
+#guard (
     outcomeBinding "r" (execTryExternalCallBind stubEnv [] staleCaller "ok" ["r"]
-      "linked" [.literal 7]) = some (AdversaryModel.stubWord "linked" [7]) := by
-  native_decide
+      "linked" [.literal 7]) = some (AdversaryModel.stubWord "linked" [7])
+)
 
 /-- Successful try calls reject returndata outside the declared arity. -/
 private def oversizedTryReverts : Bool :=
@@ -221,8 +208,7 @@ private def oversizedTryReverts : Bool :=
   | .revert => true
   | _ => false
 
-example : oversizedTryReverts = true := by
-  native_decide
+#guard (oversizedTryReverts = true)
 
 /-- An unresolved outer try-call retains the post-state produced while
 evaluating its nested call-bearing arguments. -/
@@ -235,8 +221,7 @@ private def unresolvedTryRetainsArgumentCall : Bool :=
         Compiler.CompilationModel.Denote.lookupValue post.bindings "r" == 0
   | _ => false
 
-example : unresolvedTryRetainsArgumentCall = true := by
-  native_decide
+#guard (unresolvedTryRetainsArgumentCall = true)
 
 private def effectOnlyEcm : Compiler.ECM.ExternalCallModule where
   name := "effectOnly"
@@ -253,16 +238,14 @@ private def oversizedEffectOnlyEcmReverts : Bool :=
   | .revert => true
   | _ => false
 
-example : oversizedEffectOnlyEcmReverts = true := by
-  native_decide
+#guard (oversizedEffectOnlyEcmReverts = true)
 
 private def emptyEffectOnlyEcmSucceeds : Bool :=
   match execStmtWithCalls identityEnv [] staleCaller (.ecm effectOnlyEcm []) with
   | .continue post => post.world.calls.length == 1
   | _ => false
 
-example : emptyEffectOnlyEcmSucceeds = true := by
-  native_decide
+#guard (emptyEffectOnlyEcmSucceeds = true)
 
 /-! #### Insufficient caller balance (PR #2400 Codex P1, round 2)
 
@@ -278,18 +261,16 @@ private def unaffordableEnv : CallEnv :=
     adversary := echoAdversary
     resolve := fun _ => some { target := 9, value := 200, siteId := 0 } }
 
-/-- Regression: `applyRawCall` fails the unfundable `call` with bit 0 and
+/- Regression: `applyRawCall` fails the unfundable `call` with bit 0 and
 clears the buffer; the stale `[3]` cannot survive the attempt. -/
-example :
-    callBitBuffer (applyRawCall echoEnv staleCaller unfundedCallSite 0 0) = some (0, []) := by
-  native_decide
+#guard (callBitBuffer (applyRawCall echoEnv staleCaller unfundedCallSite 0 0) = some (0, []))
 
-/-- Regression: the try-lane insufficient-funds branch binds failure and
+/- Regression: the try-lane insufficient-funds branch binds failure and
 clears the buffer instead of preserving the pre-call `[3]`. -/
-example :
+#guard (
     outcomeBuffer (execTryExternalCallBind unaffordableEnv [] staleCaller "ok" ["r"]
-      "linked" [.literal 7]) = some [] := by
-  native_decide
+      "linked" [.literal 7]) = some []
+)
 
 /-! #### Call-frame entry reset -/
 
@@ -306,12 +287,12 @@ private def busCallSite : CallSite :=
   { siteId := 0, kind := .call, target := gatewayAddr.toNat, value := 0,
     calldata := [], gas := 1000 }
 
-/-- Regression: the callee enters its call frame with an empty buffer; the
+/- Regression: the callee enters its call frame with an empty buffer; the
 caller-side stale data cannot cross the frame boundary. -/
-example :
+#guard (
     (callEntry staleCalleeEntryWorld busAddr gatewayAddr busCallSite).map
-      (fun frame => frame.calleeEntry.returndata) = some [] := by
-  native_decide
+      (fun frame => frame.calleeEntry.returndata) = some []
+)
 
 /-! #### Round-3 Codex P1s: caller-side install and self-delegate entry
 
@@ -336,38 +317,38 @@ private def framedSuccessBody (_frame : CallFrame) : CalleeExecution :=
 private def framedRevertBody (_frame : CallFrame) : CalleeExecution :=
   { result := .revert [5], post := Verity.defaultState }
 
-/-- Regression: the framed call installs the callee's payload into the
+/- Regression: the framed call installs the callee's payload into the
 caller's EIP-211 buffer; the caller's stale `[3]` cannot survive its own
 outbound call. -/
-example :
+#guard (
     (Verity.MultiContract.call staleCallerEntryWorld busAddr gatewayAddr busCallSite framedSuccessBody).map
-      (fun observation => (lookup observation.world busAddr).returndata) = some [5] := by
-  native_decide
+      (fun observation => (lookup observation.world busAddr).returndata) = some [5]
+)
 
-/-- Regression: a reverting framed call installs the revert payload into
+/- Regression: a reverting framed call installs the revert payload into
 the caller's buffer. -/
-example :
+#guard (
     (Verity.MultiContract.call staleCallerEntryWorld busAddr gatewayAddr busCallSite framedRevertBody).map
-      (fun observation => (lookup observation.world busAddr).returndata) = some [5] := by
-  native_decide
+      (fun observation => (lookup observation.world busAddr).returndata) = some [5]
+)
 
-/-- Regression: `callValue` clears the caller's buffer, matching the empty
+/- Regression: `callValue` clears the caller's buffer, matching the empty
 result it journals. -/
-example :
+#guard (
     (callValue staleCallerEntryWorld busAddr gatewayAddr 0).map
-      (fun world => (lookup world busAddr).returndata) = some [] := by
-  native_decide
+      (fun world => (lookup world busAddr).returndata) = some []
+)
 
 private def selfDelegateSite : CallSite :=
   { siteId := 0, kind := .delegatecall, target := busAddr.toNat, value := 0,
     calldata := [], gas := 1000 }
 
-/-- Regression: a self-delegate frame enters with an empty buffer; the
+/- Regression: a self-delegate frame enters with an empty buffer; the
 account's stale `[3]` cannot cross the frame boundary. -/
-example :
+#guard (
     (selfDelegateEntry staleCallerEntryWorld busAddr selfDelegateSite).map
-      (fun frame => frame.calleeEntry.returndata) = some [] := by
-  native_decide
+      (fun frame => frame.calleeEntry.returndata) = some []
+)
 
 /-! ### PR3 executable `evmCallWords` memory / value close-out -/
 
@@ -382,22 +363,22 @@ private def echoCallAdv :
   result := fun site _ => .success site.calldata
   gasUsed := fun _ _ => 0
 
-/-- Successful raw call reads caller memory as calldata, writes its 32 returndata
+/- Successful raw call reads caller memory as calldata, writes its 32 returndata
 bytes at the output offset, and debits value. -/
-example :
+#guard (
     let r := (Contracts.evmCallWords echoCallAdv 1000 9 10 0 32 2 32).run memState
     r.fst = (1 : Uint256) ∧
       r.snd.selfBalance = (90 : Uint256) ∧
       r.snd.returndata = [7] ∧
-      r.snd.memory 2 = (7 : Uint256) := by
-  native_decide
+      r.snd.memory 2 = (7 : Uint256)
+)
 
-/-- Unfunded raw call returns bit 0 with an empty buffer and never invokes
+/- Unfunded raw call returns bit 0 with an empty buffer and never invokes
 the adversary (stale `[3]` does not survive). -/
-example :
+#guard (
     let r := (Contracts.evmCallWords echoCallAdv 1000 9 200 0 1 0 0).run memState
-    r.fst = (0 : Uint256) ∧ r.snd.returndata = [] ∧ r.snd.calls = [] := by
-  native_decide
+    r.fst = (0 : Uint256) ∧ r.snd.returndata = [] ∧ r.snd.calls = []
+)
 
 /-! ### Value-bearing ECM `selfBalance` debit (#2561) -/
 
@@ -410,8 +391,7 @@ private def fundedValueEcmWorks : Bool :=
         post.world.calls.length == 1
   | _ => false
 
-example : fundedValueEcmWorks = true := by
-  native_decide
+#guard (fundedValueEcmWorks = true)
 
 private def unfundedValueEcmReverts : Bool :=
   match execStmtWithCalls identityEnv [] staleCaller
@@ -420,14 +400,13 @@ private def unfundedValueEcmReverts : Bool :=
   | .revert => true
   | _ => false
 
-example : unfundedValueEcmReverts = true := by
-  native_decide
+#guard (unfundedValueEcmReverts = true)
 
-example :
+#guard (
     let r := (Contracts.ecmDoWords Compiler.Modules.Calls.callWithValueModule
       .stub [9, 40, 0, 0] 0).run memState
-    r.snd.selfBalance = (60 : Uint256) ∧ r.snd.calls.length = 1 := by
-  native_decide
+    r.snd.selfBalance = (60 : Uint256) ∧ r.snd.calls.length = 1
+)
 
 private def fundedSelfCallEcmPreservesBalance : Bool :=
   match execStmtWithCalls identityEnv [] staleCaller
@@ -438,14 +417,13 @@ private def fundedSelfCallEcmPreservesBalance : Bool :=
         post.world.calls.length == 1
   | _ => false
 
-example : fundedSelfCallEcmPreservesBalance = true := by
-  native_decide
+#guard (fundedSelfCallEcmPreservesBalance = true)
 
-example :
+#guard (
     let r := (Contracts.ecmDoWords Compiler.Modules.Calls.callWithValueModule
       .stub [0, 40, 0, 0] 0).run memState
-    r.snd.selfBalance = (100 : Uint256) ∧ r.snd.calls.length = 1 := by
-  native_decide
+    r.snd.selfBalance = (100 : Uint256) ∧ r.snd.calls.length = 1
+)
 
 /-! ### Raw-call output lands as bytes
 

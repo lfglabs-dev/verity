@@ -33,7 +33,7 @@ permissions:
 
 concurrency:
   group: solidity-import-coverage-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   measure:
@@ -66,7 +66,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@a12eab728b13933fe64d055145c47074330ed6ba
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
 
       - name: Restore modules and dependency cones from cas.lean.ci
         continue-on-error: true
@@ -91,7 +91,7 @@ jobs:
           TURBO_LEAN_NO_AUTO_PULL: "1"
         run: |
           if [ ! -f .lake/packages/evmyul/.lake/build/lib/libleanffi.a ]; then
-            lake build evmyul/libleanffi 2>&1 | tail -n 3
+            scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
           TURBO_LEAN_JOBS="${LEAN_NUM_THREADS:-4}" "${TURBO_LEAN}" build Compiler.SolidityImport.Import --trust-domain trusted
 

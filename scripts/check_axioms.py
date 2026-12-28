@@ -66,23 +66,13 @@ BV_DECIDE_AXIOM_RE = re.compile(
     r"^(?P<origin>.+)\._native\.bv_decide\.ax(?:_[0-9]+)+$"
 )
 
-# Lean 4.31 generates per-proof axiom names for these pre-Phase-0b native_decide
-# theorems in the verified population (`bv_decide` has zero origins in the
-# verified population). Keep origins explicit: accepting the suffix alone would
+# Lean 4.31+ generates one auxiliary axiom per `native_decide`/`bv_decide` proof.
+# The verified population uses neither, so both origin allowlists are empty and
+# every generated auxiliary axiom is rejected. `scripts/check_lean_hygiene.py`
+# bans `native_decide` at source level across Verity/, Compiler/ and Contracts/.
+# Any future origin must be listed explicitly: accepting the suffix alone would
 # let an unrelated dependency disguise an ordinary axiom as generated code.
-# Phase 0b+1 eliminates these origins.
-NATIVE_DECIDE_AXIOM_ORIGINS = frozenset([
-    "Compiler.ERC20MinimalNativeWitness.lowerRuntimeContractNative_ok",
-    "Compiler.ERC20MinimalNativeWitness.lowerRuntimeContractNative_eq",
-    "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_ok",
-    "Compiler.SimpleStorageNativeWitness.lowerRuntimeContractNative_eq",
-    "Compiler.VaultMinimalNativeWitness.lowerRuntimeContractNative_ok",
-    "Compiler.VaultMinimalNativeWitness.lowerRuntimeContractNative_eq",
-    "Verity.Core.Free.witness_abiHeadParamShapes_compile",
-    "Verity.Core.Uint16.ofUint256_toUint256",
-    "Verity.keccak256_nat_empty",
-    "Verity.keccak256_lit_empty_val",
-])
+NATIVE_DECIDE_AXIOM_ORIGINS: frozenset[str] = frozenset()
 
 BV_DECIDE_AXIOM_ORIGINS: frozenset[str] = frozenset()
 

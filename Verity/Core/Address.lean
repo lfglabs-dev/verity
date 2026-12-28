@@ -1,3 +1,5 @@
+module
+
 /-
   Core Address Type
 
@@ -9,10 +11,12 @@
   Design follows the Uint256 pattern in Core/Uint256.lean.
 -/
 
+public section
+
 namespace Verity.Core
 
 -- EVM address space is 160 bits
-def ADDRESS_MODULUS : Nat := 2^160
+@[expose] def ADDRESS_MODULUS : Nat := 2^160
 
 structure Address where
   val : Nat
@@ -21,7 +25,7 @@ structure Address where
 
 namespace Address
 
-def modulus : Nat := ADDRESS_MODULUS
+@[expose] def modulus : Nat := ADDRESS_MODULUS
 
 theorem modulus_pos : 0 < modulus := by
   have h2 : (0 : Nat) < (2 : Nat) := by decide
@@ -29,7 +33,7 @@ theorem modulus_pos : 0 < modulus := by
   simp [modulus]
   exact h
 
-def ofNat (n : Nat) : Address :=
+@[expose] def ofNat (n : Nat) : Address :=
   ⟨n % modulus, Nat.mod_lt _ modulus_pos⟩
 
 instance : OfNat Address n := ⟨ofNat n⟩
@@ -62,7 +66,7 @@ instance : LawfulBEq Address where
     exact decide_eq_true rfl
 
 -- Address.toNat is just val (coercion)
-def toNat (a : Address) : Nat := a.val
+@[expose] def toNat (a : Address) : Nat := a.val
 
 @[simp] theorem toNat_ofNat (n : Nat) : (ofNat n).toNat = n % modulus := rfl
 @[simp] theorem val_zero : (0 : Address).val = 0 := by
@@ -103,3 +107,5 @@ theorem toNat_beq_false_of_ne (a b : Address) (h : a ≠ b) :
 end Address
 
 end Verity.Core
+
+end

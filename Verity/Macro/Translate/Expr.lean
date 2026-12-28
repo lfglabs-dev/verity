@@ -848,21 +848,21 @@ partial def staticAbiLeafNames? : ValueType → Option (List String)
       let mut out : List String := []
       for idx in List.range size do
         for suffix in elemNames do
-          out := out ++ [if suffix == "" then toString idx else s!"{idx}_{suffix}"]
+          out := out ++ ([if suffix == "" then toString idx else s!"{idx}_{suffix}"] : List String)
       some out
   | .tuple elemTys => do
       let mut out : List String := []
       for (ty, idx) in elemTys.zipIdx do
         let elemNames ← staticAbiLeafNames? ty
         for suffix in elemNames do
-          out := out ++ [if suffix == "" then toString idx else s!"{idx}_{suffix}"]
+          out := out ++ ([if suffix == "" then toString idx else s!"{idx}_{suffix}"] : List String)
       some out
   | .struct _ fields => do
       let mut out : List String := []
       for (fieldName, fieldTy) in fields do
         let fieldNames ← staticAbiLeafNames? fieldTy
         for suffix in fieldNames do
-          out := out ++ [if suffix == "" then fieldName else s!"{fieldName}_{suffix}"]
+          out := out ++ ([if suffix == "" then fieldName else s!"{fieldName}_{suffix}"] : List String)
       some out
   | .newtype _ baseType => staticAbiLeafNames? baseType
   | .enum _ _ => some [""]
@@ -875,7 +875,7 @@ partial def staticStructDirectFieldLocals?
   for (fieldName, fieldTy) in fields do
     unless isSingleWordStaticValueType fieldTy do
       failure
-    out := out ++ [(fieldName, s!"{baseName}_{fieldName}")]
+    out := out ++ ([(fieldName, s!"{baseName}_{fieldName}")] : List (String × String))
   some out
 
 def flattenExternalResultNames
@@ -1098,7 +1098,7 @@ partial def structFieldPath?
       | .struct _ fields =>
           fields.zipIdx.findSome? fun (field, idx) =>
             if field.fst == fieldName then
-              structFieldPath? field.snd rest (indices ++ [idx])
+              structFieldPath? field.snd rest (indices ++ ([idx] : List Nat))
             else
               none
       | _ => none
@@ -4316,7 +4316,7 @@ partial def translatePureExprWithTypes
       let _ ← lookupStructMemberDecl fields fieldName memberName false
       `(Compiler.CompilationModel.Expr.structMember
           $(strTerm fieldName)
-          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals key visitingConstants linkedExternalLowerer?)
+          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals (← checkMappingKeyTerm key) visitingConstants linkedExternalLowerer?)
           $(strTerm memberName))
   | `(term| structMember2 $field:term $key1:term $key2:term $member:term) =>
       let fieldName := ← expectStringOrIdent field
@@ -4324,8 +4324,8 @@ partial def translatePureExprWithTypes
       let _ ← lookupStructMemberDecl fields fieldName memberName true
       `(Compiler.CompilationModel.Expr.structMember2
           $(strTerm fieldName)
-          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals key1 visitingConstants linkedExternalLowerer?)
-          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals key2 visitingConstants linkedExternalLowerer?)
+          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals (← checkMappingKeyTerm key1) visitingConstants linkedExternalLowerer?)
+          $(← translatePureExprWithTypes fields constDecls immutableDecls params locals (← checkMappingKeyTerm key2) visitingConstants linkedExternalLowerer?)
           $(strTerm memberName))
   | _ =>
       match ← translateLeanDefCall? fields constDecls immutableDecls #[] params locals stx visitingConstants linkedExternalLowerer? with
@@ -4774,7 +4774,7 @@ def tupleLiteralOrStructValueExprs?
           let _ ← lookupStructMemberDecl fields fieldName memberName false
           `(Compiler.CompilationModel.Expr.structMember
               $(strTerm fieldName)
-              $(← translateExpr key)
+              $(← translateExpr (← checkMappingKeyTerm key))
               $(strTerm memberName))
         pure (some exprs)
     | `(term| structMembers2 $field:term $key1:term $key2:term $members:term) => do
@@ -4788,8 +4788,8 @@ def tupleLiteralOrStructValueExprs?
           let _ ← lookupStructMemberDecl fields fieldName memberName true
           `(Compiler.CompilationModel.Expr.structMember2
               $(strTerm fieldName)
-              $(← translateExpr key1)
-              $(← translateExpr key2)
+              $(← translateExpr (← checkMappingKeyTerm key1))
+              $(← translateExpr (← checkMappingKeyTerm key2))
               $(strTerm memberName))
         pure (some exprs)
     | _ => pure none
@@ -5568,8 +5568,8 @@ def callResultBindStmt?
           let payloadVar := freshSyntheticLocalName s!"{resultName}_returndata" params usedAfterSuccess #[]
           resultVars := resultVars.push payloadVar
           resultVarTys := resultVarTys.push retTy
-          fieldLocals := fieldLocals ++ [("returndata", payloadVar)]
-          resultFields := resultFields ++ [("returndata", retTy)]
+          fieldLocals := fieldLocals ++ ([("returndata", payloadVar)] : List (String × String))
+          resultFields := resultFields ++ ([("returndata", retTy)] : List (String × ValueType))
       | retTys =>
           let mut indexedLocals := usedAfterSuccess
           for (retTy, idx) in retTys.zipIdx do
@@ -5578,8 +5578,8 @@ def callResultBindStmt?
             indexedLocals := indexedLocals.push (mkTypedLocal payloadVar retTy)
             resultVars := resultVars.push payloadVar
             resultVarTys := resultVarTys.push retTy
-            fieldLocals := fieldLocals ++ [(fieldName, payloadVar)]
-            resultFields := resultFields ++ [(fieldName, retTy)]
+            fieldLocals := fieldLocals ++ ([(fieldName, payloadVar)] : List (String × String))
+            resultFields := resultFields ++ ([(fieldName, retTy)] : List (String × ValueType))
       let resultVarTerms := resultVars.map strTerm
       let stmt ← `(Compiler.CompilationModel.Stmt.tryExternalCallBind
           $(strTerm successVar)
@@ -6049,7 +6049,7 @@ def translateBindSource
       let _ ← lookupStructMemberDecl fields fieldName memberName false
       `(Compiler.CompilationModel.Expr.structMember
           $(strTerm fieldName)
-          $(← translateOperand key)
+          $(← translateOperand (← checkMappingKeyTerm key))
           $(strTerm memberName))
   | `(term| structMember2 $field:term $key1:term $key2:term $member:term) =>
       let fieldName := ← expectStringOrIdent field
@@ -6057,8 +6057,8 @@ def translateBindSource
       let _ ← lookupStructMemberDecl fields fieldName memberName true
       `(Compiler.CompilationModel.Expr.structMember2
           $(strTerm fieldName)
-          $(← translateOperand key1)
-          $(← translateOperand key2)
+          $(← translateOperand (← checkMappingKeyTerm key1))
+          $(← translateOperand (← checkMappingKeyTerm key2))
           $(strTerm memberName))
   | `(term| msgSender) | `(term| Verity.msgSender) => `(Compiler.CompilationModel.Expr.caller)
   | `(term| msgValue) | `(term| Verity.msgValue) => `(Compiler.CompilationModel.Expr.msgValue)

@@ -35,6 +35,7 @@ _SPLIT_THEOREM_RE = re.compile(
 _SPLIT_NAME_RE = re.compile(r"^\s*(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b")
 _END_RE = re.compile(r"^\s*end\b")
 _SECTION_RE = re.compile(r"^\s*(?:section|namespace)\b")
+_CMD_RE = re.compile(r"^\s*#(?:guard|guard_msgs|eval|check|print|reduce)\b")
 
 SOFT_LIMIT = 30
 HARD_LIMIT = 50
@@ -56,8 +57,13 @@ PROOF_DIRS = [
 
 
 def _is_proof_terminator(line: str) -> bool:
-    """Return True if *line* starts a new declaration or ends a scope."""
-    return bool(_DECL_RE.match(line) or _END_RE.match(line) or _SECTION_RE.match(line))
+    """Return True if *line* starts a new declaration/command or ends a scope."""
+    return bool(
+        _DECL_RE.match(line)
+        or _END_RE.match(line)
+        or _SECTION_RE.match(line)
+        or _CMD_RE.match(line)
+    )
 
 
 def _theorem_name_at(lines: list[str], i: int) -> str | None:
