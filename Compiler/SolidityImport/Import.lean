@@ -5671,8 +5671,13 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
                yulCursorOnlyNames := savedCursorOnly, yulLoopExit := savedLoopExit,
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return scStmts
-  if let some (prefixLen, dst, metaNodes, lenNode, targetNode, _) := metadataForwardBlock? stmts then
-    let prefixSlice := stmts.extract 0 prefixLen
+  if let some forward := metadataForwardBlock? stmts then
+    let { dst, metadata := metaNodes, lengthNode := lenNode, targetNode, .. } := forward
+    unless forward.lengthBounded do
+      failAt lenNode (s!"delegatecall metadata length must be a literal of at most " ++
+        s!"{32 * metaNodes.size} or guarded by `if gt(length, bound) \{ revert(0, 0) }` with " ++
+        "such a bound right before the calldatacopy")
+    let prefixSlice := stmts.extract 0 forward.prefixLength
     let prefixOut ← if prefixSlice.isEmpty then pure #[]
       else lowerYulStmtSlice j prefixSlice refs retName atRootAbiExit
     let mut metaExprs : Array Expr := #[]
@@ -5686,7 +5691,6 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
     unless lenVal.pre.isEmpty do failAt lenNode "delegatecall length must be effect-free"
     let lenVar ← fresh
     let result ← fresh
-    let cap := 32 * metaNodes.size
     modify fun e =>
       { e with yulNames := savedYulNames, yulScratch0 := savedScratch0,
                yulScratch32 := savedScratch32, yulWrittenBytes := savedWritten,
@@ -5695,7 +5699,6 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
                arenaState := { e.arenaState with yulScratchBase := savedScratchBase } }
     return prefixOut ++ #[
       .letVar lenVar lenVal.expr,
-      .ite (.lt (.literal cap) (.localVar lenVar)) [.revertEmpty] [],
       .ecm (Compiler.ECM.RawCalldataAppend.module metaNodes.size)
         ([Expr.literal dst] ++ metaExprs.toList),
       .ecm (Compiler.ECM.YulMemoryDelegateCall.module result)
@@ -36791,9 +36794,11 @@ def importSlice
               cleanScalarWord (paramTypeToSolidityString ty) rawWord
             abiGuards := abiGuards.push (.letVar binding word)
       let body := abiGuards ++ body
-      -- A `payable` self-delegatecall reuses `msg.value` across sub-calls, which the lowering does
-      -- not model (every sub-call would see the same payment), so reject `payable` self-delegatecall
-      -- callers.
+      -- A `payable` self-delegatecall runs its child in the caller's own context: every sub-call
+      -- sees the same `msg.value`, and the child commits or rolls back its whole world. Denote
+      -- models exactly that when all interactions of the body are closed
+      -- (`onlyClosedSelfDelegateStateWindows`), or when no persistent write or log follows the
+      -- self-delegatecall (`onlySelfDelegatePostCheckWindows`); reject every other payable caller.
       if optStr fn "stateMutability" == some "payable" &&
           body.toList.any stmtContainsClosedSelfDelegateCall &&
           !(onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList ||

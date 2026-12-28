@@ -4582,8 +4582,9 @@ private def yulResultCall? (st : Json) : Option (String × Json) := do
     let rhs ← field? st "value"
     return (name, rhs)
   guard (optStr st "nodeType" == some "YulVariableDeclaration")
+  -- A declared variable is a `YulTypedName`, not a `YulIdentifier`.
   let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
-  let name ← yulIdentName? v
+  let name ← optStr v "name"
   let rhs ← field? st "value"
   return (name, rhs)
 
@@ -4600,13 +4601,50 @@ private def fullResultExit? (branch : Json) (name : String) : Option Unit := do
   guard (yulLitNat? b == some 0 && isYulZeroArgCall l "returndatasize" &&
     yulLitNat? g == some 0 && isYulZeroArgCall r "returndatasize")
 
+/-- The bound `b` of a source guard `if gt(name, b) { revert(0, 0) }` with a literal `b`. -/
+private def yulRevertAboveBound? (st : Json) (name : String) : Option Nat := do
+  guard (optStr st "nodeType" == some "YulIf")
+  let #[len, bound] ← (field? st "condition").bind (yulCallArgs? · "gt") | none
+  guard (yulIdentName? len == some name)
+  let #[exit] ← ((field? st "body").bind (field? · "statements")).bind
+    (·.getArr?.toOption) | none
+  let #[off, size] ← yulExprCallArgs? exit "revert" | none
+  guard (yulLitNat? off == some 0 && yulLitNat? size == some 0)
+  yulLitNat? bound
+
+/-- Is the forwarded suffix length at most `cap` on every path into the copy? Either the length
+is a literal, or `previous?`, the statement right before the copy, is a source guard with a
+bound of at most `cap`. Nothing between that guard and the delegatecall assigns a variable. -/
+private def metadataLengthBounded (previous? : Option Json) (lenNode : Json) (cap : Nat) :
+    Bool :=
+  match yulLitNat? lenNode with
+  | some n => decide (n ≤ cap)
+  | none =>
+      match previous?, yulIdentName? lenNode with
+      | some previous, some name => (yulRevertAboveBound? previous name).any (· ≤ cap)
+      | _, _ => false
+
+/-- A block matched by `metadataForwardBlock?`. -/
+structure MetadataForward where
+  /-- Number of statements before the copy; they lower normally. -/
+  prefixLength : Nat
+  /-- Literal memory destination of the calldata copy. -/
+  dst : Nat
+  /-- The appended words, in memory order. -/
+  metadata : Array Json
+  /-- The forwarded length beyond `calldatasize()`. -/
+  lengthNode : Json
+  /-- The delegatecall target. -/
+  targetNode : Json
+  /-- Whether the source bounds the length by the `32 * metadata.size` initialized bytes. A
+  caller must reject the block otherwise: it would forward memory this shape does not track. -/
+  lengthBounded : Bool
+
 /-- Match a whole assembly block that copies all calldata to a literal destination, appends
 consecutive 32-byte metadata stores at `destination + calldatasize() + 32*k`, then terminals a
 `delegatecall` of `calldatasize() + length` bytes over that footprint and forwards the child's
-exact returndata or revert. Returns `(prefixLength, dst, metadataValues, lengthNode,
-targetNode, resultVar)`; the statements before the copy lower normally. -/
-def metadataForwardBlock? (stmts : Array Json) :
-    Option (Nat × Nat × Array Json × Json × Json × String) := do
+exact returndata or revert. The match itself does not bound `length`; `lengthBounded` does. -/
+def metadataForwardBlock? (stmts : Array Json) : Option MetadataForward := do
   let mut found? : Option (Nat × Nat) := none
   for i in [:stmts.size] do
     if found?.isNone then
@@ -4628,7 +4666,10 @@ def metadataForwardBlock? (stmts : Array Json) :
   let #[d, s, n] ← yulExprCallArgs? copyBack "returndatacopy" | none
   guard (yulLitNat? d == some 0 && yulLitNat? s == some 0 && isYulZeroArgCall n "returndatasize")
   fullResultExit? exit resultVar
-  return (copyIdx, dst, metas, lenNode, target, resultVar)
+  let previous? := if copyIdx = 0 then none else stmts[copyIdx - 1]?
+  return { prefixLength := copyIdx, dst, metadata := metas, lengthNode := lenNode,
+           targetNode := target,
+           lengthBounded := metadataLengthBounded previous? lenNode (32 * metas.size) }
 
 private def yulLetValue? (st : Json) : Option (String × Json) := do
   guard (optStr st "nodeType" == some "YulVariableDeclaration")

@@ -2730,10 +2730,12 @@ coverage lemma in `Compiler/SolidityImport/Coverage.lean`:
   (`execStmt_ecm_rawCalldataAppend_arm`). It requires a raw frame whose physical size matches,
   writes the metadata words into physical memory, halts with empty revert data when the complete
   footprint exceeds `RawCalldataAppend.rangeLimit = 2^32`, and is an instrumentation error on a
-  missing or mismatched raw frame. The importer guards the forwarded suffix against
-  `32 * metaCount` initialized bytes before emitting the delegatecall. `WholeCalldataAppendChecks`
-  covers exact success/revert bytes, a 60-byte partial metadata word with nonzero trailing suffix,
-  changed destination offsets, stale lengths, malformed shapes and the raw-frame refusals.
+  missing or mismatched raw frame. The importer admits the form only when the source bounds the
+  forwarded suffix by the `32 * metaCount` initialized bytes (a literal length, or an explicit
+  `if gt(length, bound) { revert(0, 0) }` right before the copy) and emits no guard of its own.
+  `WholeCalldataAppendChecks` covers exact success/revert bytes, a 60-byte partial metadata word
+  with nonzero trailing suffix, changed destination offsets, both sides of the source guard,
+  unbounded lengths, malformed shapes and the raw-frame refusals.
 - **`PaddedCalldataInput.module`** — materializes one fixed ABI/memory layout for the padded
   calldata call: `[0..4)` selector, `[4..36)` `address()`, `[36..68)` `caller()`, `[68..100)`
   `callvalue()`, `[100..132)` offset `128`, `[132..164)` `n = calldatasize() - 64`,

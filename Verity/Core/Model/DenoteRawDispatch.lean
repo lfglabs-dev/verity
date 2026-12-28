@@ -249,12 +249,24 @@ inductive RawPlan where
   /-- Execute `fn` with `bindings` on a frame entered through the payload's own bytes. -/
   | execute (fn : FunctionSpec) (bindings : Env) (selector : Nat)
 
+/-- Does this statement, one nested in it (branches, loops, unsafe blocks, match arms), or any of
+their expressions call an internal function? -/
+def stmtHasInternalCall (stmt : Stmt) : Bool :=
+  stmt.anyDeep fun
+    | .internalCall _ _ | .internalCallAssign _ _ _ => true
+    | node => node.directMetadata.subexpressions.any (·.anyDeep fun
+        | .internalCall _ _ => true
+        | _ => false)
+
 /-- Run `fn` in raw mode. `rawFrame` installs no internal-call handler, so a model with outlined
-helpers is refused: its calls would revert in the model alone. -/
+helpers is refused, and so is a body with an internal call whose callee the model does not even
+declare: such calls would revert in the model alone. -/
 def executeRaw (spec : CompilationModel) (fn : FunctionSpec) (bindings : Env) (selector : Nat) :
     Except String RawPlan :=
   if spec.functions.any (·.isInternal) then
     .error "raw mode does not run a model with outlined internal helpers"
+  else if fn.body.any stmtHasInternalCall then
+    .error s!"{fn.name}: raw mode does not run a body with internal calls"
   else .ok (.execute fn bindings selector)
 
 /-- Decide what a raw payload does: select by bytes, refuse a value a non-payable entrypoint cannot

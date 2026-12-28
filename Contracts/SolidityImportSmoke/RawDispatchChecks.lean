@@ -350,6 +350,30 @@ private def calldataCopyReturn (src : Nat) (bytes : List UInt8) : Option (List U
 #guard calldataCopyReturn 0 []
   == some (List.replicate 32 0)
 
+-- A raw frame has no internal-call handler, so a body with an internal call is a setup error even
+-- when the model declares no internal function. It must never plan or run as a Solidity revert.
+private def rawBodyRefused (body : List Stmt) : Bool :=
+  let fn : FunctionSpec := { name := "fallback", params := [], returnType := none, body }
+  let spec : CompilationModel :=
+    { name := "UnresolvedCall", fields := [], «constructor» := none, functions := [fn] }
+  let table : SourceDispatch := { entries := [], fallback := some fn }
+  !spec.functions.any (·.isInternal) &&
+    !(executeRaw spec fn [] 0).isOk &&
+    !(planRaw SolidityImport.Differential.oracle spec table [] tx Verity.defaultState).isOk &&
+    !(denoteRaw SolidityImport.Differential.oracle spec table [] tx Verity.defaultState).isOk
+
+#guard !rawBodyRefused [.stop]
+#guard !rawBodyRefused [.ite (.literal 1) [.stop] [.revertEmpty]]
+#guard rawBodyRefused [.internalCall "missing" []]
+#guard rawBodyRefused [.internalCallAssign ["x"] "missing" []]
+#guard rawBodyRefused [.letVar "x" (.add (.literal 1) (.internalCall "missing" [])), .stop]
+#guard rawBodyRefused [.ite (.literal 1) [.stop] [.internalCall "missing" []]]
+#guard rawBodyRefused [.forEach "i" (.literal 1) [.internalCallAssign ["x"] "missing" []]]
+#guard rawBodyRefused [.forEachSetBit "i" (.literal 1) [.internalCall "missing" []]]
+#guard rawBodyRefused [.forEachWhile "i" (.literal 1) (.literal 1) [.internalCall "missing" []]]
+#guard rawBodyRefused [.forEachWhile "i" (.literal 1) (.internalCall "missing" []) [], .stop]
+#guard rawBodyRefused [.unsafeBlock "nested" [.internalCall "missing" []]]
+
 -- The traced route must run the same frame: the tracer is what the runner compares against.
 private def tracedFallback (b : List UInt8) : Except String TracedFrameResult :=
   match planRaw SolidityImport.Differential.oracle model table b tx Verity.defaultState with

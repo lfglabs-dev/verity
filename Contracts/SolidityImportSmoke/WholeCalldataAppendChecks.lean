@@ -1,6 +1,7 @@
 import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.Transactions
+import Verity.Core.Model.DenoteRawDispatch
 
 namespace SolidityImportSmoke.WholeCalldataAppendChecks
 open Compiler.CompilationModel Denote SolidityImport ByteExternalCall
@@ -11,6 +12,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "WholeCallda
   contract WholeCalldataAppendFixture
   function forwardAtOffset()
   function fallback()
+  function declaredResult(bytes32, uint256)
 
 -- The fallback root is selected explicitly by declaration kind and stays payable.
 #guard match imported.model.functions.find? (·.name == "fallback") with
@@ -48,6 +50,13 @@ private def responder (input suffix : List UInt8) (ok : Bool) (ret : List UInt8)
     by_cases hs : (r.kind == .staticcall) = true
     · simp [responderResponse, hs, Response.valid]
     · by_cases ho : ok = true <;> simp [responderResponse, hs, ho, Response.valid]
+
+/-- The `declaredResult` callee: target 7 must receive exactly `calldata`. -/
+private def declaredResponder (calldata : List UInt8) (ok : Bool) :
+    Adversary Verity.ContractState Verity.StorageKey where
+  accepts r _ := r.kind == .delegatecall && r.target == 7 && r.calldata == calldata
+  respond _ w := if ok then .success w [0xaa] [] else .revert [0xaa] []
+  valid r w := by by_cases ho : ok = true <;> simp [ho, Response.valid]
 
 private def immutableValue (trailingLength : Nat) (w0 w1 w2 w3 : Nat)
     (name : String) : Verity.Core.Uint256 :=
@@ -122,10 +131,40 @@ private def observeForwardAtOffset (input : List UInt8) : Option (Bool × List U
 #guard observeFallback [0x01] 60 1 2 3 4 false [0xbe, 0xef, 0x00] ==
   some (false, [0xbe, 0xef, 0x00])
 
--- A stale trailing length past the initialized metadata bytes (128) reverts before delegating.
-#guard observeFallback [0x01] 129 1 2 3 4 true [] == some (false, [])
+-- The source guard `if gt(trailingLength_, 128) { revert(0, 0) }`: all 128 initialized metadata
+-- bytes are forwarded, one more reverts with empty data before delegating.
+#guard observeFallback [0x01] 128 1 2 3 4 true [0xaa] == some (true, [0xaa])
+#guard observeFallback [0x01] 129 1 2 3 4 true [0xaa] == some (false, [])
 
--- The runtime guard bounds the forwarded suffix by the initialized metadata bytes.
+/-- `declaredResult(a, n)` with `a = 0x11..11`: `let r := delegatecall(...)` binds the result. -/
+private def observeDeclaredResult (n : Nat) (ok : Bool) : Option (Bool × List UInt8) := do
+  let fn ← imported.model.functions.find? (·.name == "declaredResult")
+  let word := List.replicate 32 (0x11 : UInt8)
+  let input := [0, 0, 0, 0] ++ word ++ wordBytes n
+  let baseWorld : Verity.ContractState :=
+    { Verity.defaultState with
+        sender := 5
+        thisAddress := 3
+        msgValue := 7
+        calldataSize := Verity.Core.Uint256.ofNat input.length }
+  let bindings ← bindRaw 0 fn input
+  let st : DenoteState :=
+    { world := Transactions.enterFrame baseWorld
+      bindings
+      rawCalldata := some input
+      errors := imported.model.errors
+      selector := 0
+      byteCallGas := some 1000000
+      byteCallAdversary := some (declaredResponder (input ++ word.take n) ok) }
+  let result ← (Transactions.finishFrame (Transactions.beginTransaction baseWorld)
+    (execStmtList Differential.oracle imported.model.fields st fn.body)).toOption
+  return (result.success, result.data)
+
+#guard observeDeclaredResult 31 true == some (true, [0xaa])
+#guard observeDeclaredResult 32 false == some (false, [0xaa])
+#guard observeDeclaredResult 33 true == some (false, [])
+
+-- The emitted transport bounds its complete footprint.
 #guard Compiler.ECM.RawCalldataAppend.window? 0 3 4 ==
   some ⟨4, 131⟩
 #guard (Compiler.ECM.RawCalldataAppend.window? (2 ^ 32 - 131) 3 4).isSome
@@ -145,10 +184,11 @@ private def staleState : DenoteState :=
     (Compiler.ECM.RawCalldataAppend.module 1) 1 [.literal 0, .literal 1]).isOk == false
 
 
--- Fail-closed near-misses: non-consecutive metadata stores, a statement after the terminal
--- switch, and a trimmed error path never become a whole-calldata append transport.
+-- Fail-closed near-misses of `declaredResult`: non-consecutive metadata stores, a statement after
+-- the terminal switch, and a trimmed error path never become a whole-calldata append transport;
+-- a length the source does not bound by the metadata words is refused where it is used.
 /--
-error: WholeCalldataAppend.sol:78:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
+error: WholeCalldataAppend.sol:94:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
 closure: WholeCalldataAppendFixture.missingStoreRejected
 0
 -/
@@ -160,7 +200,7 @@ solidity_import missingStoreForm from "Contracts/SolidityImportSmoke"
   function missingStoreRejected(bytes32, bytes32, uint256)
 
 /--
-error: WholeCalldataAppend.sol:92:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
+error: WholeCalldataAppend.sol:109:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
 closure: WholeCalldataAppendFixture.continuationRejected
 0
 -/
@@ -172,7 +212,7 @@ solidity_import continuationForm from "Contracts/SolidityImportSmoke"
   function continuationRejected(bytes32, uint256)
 
 /--
-error: WholeCalldataAppend.sol:106:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
+error: WholeCalldataAppend.sol:124:29: YulLiteral: [solidity-import:unsupported] Yul calldatacopy source offset must be calldatasize()
 closure: WholeCalldataAppendFixture.trimmedReturnRejected
 0
 -/
@@ -182,5 +222,53 @@ solidity_import trimmedReturnForm from "Contracts/SolidityImportSmoke"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract WholeCalldataAppendFixture
   function trimmedReturnRejected(bytes32, uint256)
+
+/--
+error: WholeCalldataAppend.sol:139:52: YulIdentifier: [solidity-import:unsupported] delegatecall metadata length must be a literal of at most 32 or guarded by `if gt(length, bound) { revert(0, 0) }` with such a bound right before the calldatacopy
+closure: WholeCalldataAppendFixture.unguardedLengthRejected
+n
+-/
+#guard_msgs in
+solidity_import unguardedLengthForm from "Contracts/SolidityImportSmoke"
+  entry "WholeCalldataAppend.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract WholeCalldataAppendFixture
+  function unguardedLengthRejected(bytes32, uint256)
+
+/--
+error: WholeCalldataAppend.sol:152:52: YulLiteral: [solidity-import:unsupported] delegatecall metadata length must be a literal of at most 32 or guarded by `if gt(length, bound) { revert(0, 0) }` with such a bound right before the calldatacopy
+closure: WholeCalldataAppendFixture.overlongLiteralRejected
+33
+-/
+#guard_msgs in
+solidity_import overlongLiteralForm from "Contracts/SolidityImportSmoke"
+  entry "WholeCalldataAppend.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract WholeCalldataAppendFixture
+  function overlongLiteralRejected(bytes32)
+
+/--
+error: WholeCalldataAppend.sol:166:52: YulIdentifier: [solidity-import:unsupported] delegatecall metadata length must be a literal of at most 32 or guarded by `if gt(length, bound) { revert(0, 0) }` with such a bound right before the calldatacopy
+closure: WholeCalldataAppendFixture.looseGuardRejected
+n
+-/
+#guard_msgs in
+solidity_import looseGuardForm from "Contracts/SolidityImportSmoke"
+  entry "WholeCalldataAppend.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract WholeCalldataAppendFixture
+  function looseGuardRejected(bytes32, uint256)
+
+/--
+error: WholeCalldataAppend.sol:180:52: YulIdentifier: [solidity-import:unsupported] delegatecall metadata length must be a literal of at most 32 or guarded by `if gt(length, bound) { revert(0, 0) }` with such a bound right before the calldatacopy
+closure: WholeCalldataAppendFixture.otherGuardRejected
+n
+-/
+#guard_msgs in
+solidity_import otherGuardForm from "Contracts/SolidityImportSmoke"
+  entry "WholeCalldataAppend.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract WholeCalldataAppendFixture
+  function otherGuardRejected(bytes32, uint256, uint256)
 
 end SolidityImportSmoke.WholeCalldataAppendChecks

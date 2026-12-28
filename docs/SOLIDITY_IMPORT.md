@@ -1405,14 +1405,23 @@ the preceding beacon `staticcall` and `mload`). The copy-and-store tail lowers t
 ECM `RawCalldataAppend.module metaCount` (`executeRawCalldataAppend`), which copies the
 frame's physical calldata to `dst`, writes each metadata word at `dst + calldatasize() + 32*k`,
 halts with empty revert data when the complete footprint exceeds `rangeLimit = 2^32`, and is
-an instrumentation error on a missing raw frame or a calldata size mismatch. A runtime guard
-before the transport reverts with empty data when the requested forwarded suffix exceeds the
-`32 * metaCount` initialized metadata bytes. The terminal delegatecall is the existing closed
-`YulMemoryDelegateCall.module` over physical memory. Non-consecutive stores, a statement
-after the terminal switch, a trimmed return/revert path and a non-`calldatasize()` copy
-source stay rejected with a located diagnostic (`WholeCalldataAppendChecks`), which also
-checks a 60-byte partial final metadata word with nonzero unused suffix, changed destination
-offsets, stale lengths, exact success and revert bytes, and the raw-frame/mismatch refusals.
+an instrumentation error on a missing raw frame or a calldata size mismatch. The terminal
+delegatecall is the existing closed `YulMemoryDelegateCall.module` over physical memory.
+
+The source itself must bound `length` by the `32 * metaCount` initialized metadata bytes;
+the importer adds no check of its own. Two forms are admitted: a number literal
+`length ≤ 32 * metaCount`, or a variable guarded by the statement right before the
+`calldatacopy`, `if gt(length, bound) { revert(0, 0) }` with a literal
+`bound ≤ 32 * metaCount`. The guard lowers like any other source statement. Any other length
+(a constant or immutable read through a variable included) is rejected at import, at the
+length operand.
+
+Non-consecutive stores, a statement after the terminal switch, a trimmed return/revert path
+and a non-`calldatasize()` copy source stay rejected with a located diagnostic.
+`WholeCalldataAppendChecks` pins these rejections, the unguarded, loosely guarded and
+overlong lengths, both sides of the `128`-byte source guard, a 60-byte partial final metadata
+word with nonzero unused suffix, changed destination offsets, exact success and revert bytes,
+and the raw-frame/mismatch refusals.
 
 ### Fixed-size arrays of structs in storage structs
 

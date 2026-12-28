@@ -202,13 +202,33 @@ theorem push1_immediate_0x5b_not_jumpdest :
 
 open EvmYul.EVM.Proof
 
+/-- The byte array the EVM runs for the certificate code `bytecode`. -/
+def runtimeCode (bytecode : List UInt8) : ByteArray := ⟨bytecode.toArray⟩
+
+/-- The jump destinations `EvmYul.EVM.Ξ` passes to `X` when it runs `bytecode`. Certificates use
+    this value and cannot choose another table. -/
+def runtimeJumps (bytecode : List UInt8) : Array UInt256 := D_J (runtimeCode bytecode) ⟨0⟩
+
+/-- `s` executes `bytecode` and is about to run the instruction at offset `pc`. The offset is
+    compared as a `Nat`, so distinct offsets never coincide modulo `2^256`. -/
+structure AtPc (bytecode : List UInt8) (pc : Nat) (s : EvmYul.EVM.State) : Prop where
+  code_eq : s.executionEnv.code = runtimeCode bytecode
+  pc_eq : s.pc.toNat = pc
+
+/-- One state is at one offset only. -/
+theorem AtPc.pc_unique {bytecode : List UInt8} {pc pc' : Nat} {s : EvmYul.EVM.State}
+    (h : AtPc bytecode pc s) (h' : AtPc bytecode pc' s) : pc = pc' :=
+  h.pc_eq.symm.trans h'.pc_eq
+
 /-- A machine-checked basic-block simulation certificate grounded directly in
     `EvmYul.EVM.Proof.XReaches` (no opaque digest stubs).
 
-    Starting from any EVM state satisfying `pre`, with at least `minFuel` fuel,
-    the real EVM semantics `EvmYul.EVM.X` executes through the block to a state
-    satisfying `post` with remaining fuel `rem`, preserving `X fuel validJumps s₀ = X rem validJumps s₁`. -/
-structure XReachesBlockCert (validJumps : Array UInt256) where
+    Starting from any EVM state that runs `bytecode` at `entryPc` and satisfies `pre`, with at
+    least `minFuel` fuel, the real EVM semantics `EvmYul.EVM.X` executes through the block to a
+    state that runs `bytecode` at `exitPc` and satisfies `post`. The offsets are part of the
+    obligation, so `XReaches.refl` cannot discharge a block with `entryPc ≠ exitPc`
+    (`refl_not_block_witness`), and `preSatisfiable` rules out an empty precondition. -/
+structure XReachesBlockCert (bytecode : List UInt8) where
   blockId : String
   entryPc : Nat
   exitPc : Nat
@@ -216,33 +236,40 @@ structure XReachesBlockCert (validJumps : Array UInt256) where
   minFuel : Nat
   pre : EvmYul.EVM.State → Prop
   post : EvmYul.EVM.State → Prop
+  preSatisfiable : ∃ s₀, AtPc bytecode entryPc s₀ ∧ pre s₀
   reaches :
     ∀ (fuel : Nat) (s₀ : EvmYul.EVM.State),
-      pre s₀ → minFuel ≤ fuel →
-      ∃ rem s₁, post s₁ ∧ XReaches validJumps fuel s₀ rem s₁
+      AtPc bytecode entryPc s₀ → pre s₀ → minFuel ≤ fuel →
+      ∃ rem s₁, AtPc bytecode exitPc s₁ ∧ post s₁ ∧
+        XReaches (runtimeJumps bytecode) fuel s₀ rem s₁
 
-/-- Any `XReachesBlockCert` collapses `EvmYul.EVM.X` from entry to exit. -/
+/-- Any `XReachesBlockCert` collapses `EvmYul.EVM.X` from `entryPc` to `exitPc`. -/
 theorem XReachesBlockCert.X_eq
-    {validJumps : Array UInt256}
-    (cert : XReachesBlockCert validJumps)
+    {bytecode : List UInt8}
+    (cert : XReachesBlockCert bytecode)
     {fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hentry : AtPc bytecode cert.entryPc s₀)
     (hpre : cert.pre s₀)
     (hfuel : cert.minFuel ≤ fuel) :
-    ∃ rem s₁, cert.post s₁ ∧ X fuel validJumps s₀ = X rem validJumps s₁ := by
-  obtain ⟨rem, s₁, hpost, hreach⟩ := cert.reaches fuel s₀ hpre hfuel
-  exact ⟨rem, s₁, hpost, hreach.X_eq⟩
+    ∃ rem s₁, AtPc bytecode cert.exitPc s₁ ∧ cert.post s₁ ∧
+      X fuel (runtimeJumps bytecode) s₀ = X rem (runtimeJumps bytecode) s₁ := by
+  obtain ⟨rem, s₁, hexit, hpost, hreach⟩ := cert.reaches fuel s₀ hentry hpre hfuel
+  exact ⟨rem, s₁, hexit, hpost, hreach.X_eq⟩
 
-/-- Sequential composition of two `XReachesBlockCert`s when the first block's
-    postcondition implies the second block's precondition and preserves enough fuel. -/
+/-- Sequential composition of two `XReachesBlockCert`s when the second block starts where the
+    first one ends, the first block's postcondition implies the second block's precondition and
+    enough fuel is preserved. -/
 def XReachesBlockCert.comp
-    {validJumps : Array UInt256}
-    (c₁ c₂ : XReachesBlockCert validJumps)
+    {bytecode : List UInt8}
+    (c₁ c₂ : XReachesBlockCert bytecode)
+    (hpc : c₁.exitPc = c₂.entryPc)
     (hlink : ∀ s, c₁.post s → c₂.pre s)
     (hfuelStep :
       ∀ (fuel : Nat) (s₀ : EvmYul.EVM.State),
-        c₁.pre s₀ → c₁.minFuel + c₂.minFuel ≤ fuel →
-        ∃ rem s₁, c₁.post s₁ ∧ c₂.minFuel ≤ rem ∧ XReaches validJumps fuel s₀ rem s₁) :
-    XReachesBlockCert validJumps where
+        AtPc bytecode c₁.entryPc s₀ → c₁.pre s₀ → c₁.minFuel + c₂.minFuel ≤ fuel →
+        ∃ rem s₁, AtPc bytecode c₁.exitPc s₁ ∧ c₁.post s₁ ∧ c₂.minFuel ≤ rem ∧
+          XReaches (runtimeJumps bytecode) fuel s₀ rem s₁) :
+    XReachesBlockCert bytecode where
   blockId := c₁.blockId ++ " ; " ++ c₂.blockId
   entryPc := c₁.entryPc
   exitPc := c₂.exitPc
@@ -250,18 +277,20 @@ def XReachesBlockCert.comp
   minFuel := c₁.minFuel + c₂.minFuel
   pre := c₁.pre
   post := c₂.post
-  reaches := fun fuel s₀ hpre hfuel => by
-    obtain ⟨rem₁, s₁, hpost₁, hrem₁, hreach₁⟩ := hfuelStep fuel s₀ hpre hfuel
-    obtain ⟨rem₂, s₂, hpost₂, hreach₂⟩ := c₂.reaches rem₁ s₁ (hlink s₁ hpost₁) hrem₁
-    exact ⟨rem₂, s₂, hpost₂, hreach₁.trans hreach₂⟩
+  preSatisfiable := c₁.preSatisfiable
+  reaches := fun fuel s₀ hentry hpre hfuel => by
+    obtain ⟨rem₁, s₁, hexit₁, hpost₁, hrem₁, hreach₁⟩ := hfuelStep fuel s₀ hentry hpre hfuel
+    obtain ⟨rem₂, s₂, hexit₂, hpost₂, hreach₂⟩ :=
+      c₂.reaches rem₁ s₁ (hpc ▸ hexit₁) (hlink s₁ hpost₁) hrem₁
+    exact ⟨rem₂, s₂, hexit₂, hpost₂, hreach₁.trans hreach₂⟩
 
 /-- Whole-contract semantic bytecode translation certificate combining certified
-    `JUMPDEST` validation with `EvmYul.EVM.Proof.XReaches` block simulation. -/
+    `JUMPDEST` validation with `EvmYul.EVM.Proof.XReaches` block simulation. Every block is
+    about this certificate's own `bytecode` and its jump destinations. -/
 structure XReachesTranslationCertificate where
   contractName : String
   bytecode : List UInt8
-  validJumps : Array UInt256
-  blocks : List (XReachesBlockCert validJumps)
+  blocks : List (XReachesBlockCert bytecode)
   jumpdestsValid :
     ∀ blk ∈ blocks,
       blk.entryPc < blk.exitPc ∧
@@ -269,16 +298,84 @@ structure XReachesTranslationCertificate where
 
 /-- **Theorem D3 (Whole-Contract `XReaches` Soundness)**:
     Every block in a verified `XReachesTranslationCertificate` has a certified `JUMPDEST`
-    entry (when required) and collapses `EvmYul.EVM.X` across its entry/exit states. -/
+    entry (when required) and collapses `EvmYul.EVM.X` across its entry/exit states, which sit
+    at `entryPc` and `exitPc` of the certified bytecode. -/
 theorem XReachesTranslationCertificate.block_sound
     (cert : XReachesTranslationCertificate)
-    (blk : XReachesBlockCert cert.validJumps)
+    (blk : XReachesBlockCert cert.bytecode)
     (hmem : blk ∈ cert.blocks)
     {fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hentry : AtPc cert.bytecode blk.entryPc s₀)
     (hpre : blk.pre s₀)
     (hfuel : blk.minFuel ≤ fuel) :
     (blk.requiresJumpdestEntry = true → isValidJumpdestList cert.bytecode blk.entryPc = true) ∧
-    (∃ rem s₁, blk.post s₁ ∧ X fuel cert.validJumps s₀ = X rem cert.validJumps s₁) :=
-  ⟨(cert.jumpdestsValid blk hmem).2, blk.X_eq hpre hfuel⟩
+    (∃ rem s₁, AtPc cert.bytecode blk.exitPc s₁ ∧ blk.post s₁ ∧
+      X fuel (runtimeJumps cert.bytecode) s₀ = X rem (runtimeJumps cert.bytecode) s₁) :=
+  ⟨(cert.jumpdestsValid blk hmem).2, blk.X_eq hentry hpre hfuel⟩
+
+/-! ### Controls: `refl` is rejected, a real `JUMPDEST` step is accepted -/
+
+/-- **Negative control**: the witness `s₁ = s₀` of `XReaches.refl` never meets the exit
+    obligation of a block with `entryPc ≠ exitPc`, although `XReaches` itself holds. -/
+theorem refl_not_block_witness
+    {bytecode : List UInt8} {entryPc exitPc fuel : Nat} {s₀ : EvmYul.EVM.State}
+    (hne : entryPc ≠ exitPc) (hentry : AtPc bytecode entryPc s₀) :
+    XReaches (runtimeJumps bytecode) fuel s₀ fuel s₀ ∧ ¬ AtPc bytecode exitPc s₀ :=
+  ⟨.refl _ _ _, fun hexit => hne (hentry.pc_unique hexit)⟩
+
+/-- Every certificate with `entryPc < exitPc` proves a transition between distinct states, from
+    at least one actual entry state. -/
+theorem XReachesBlockCert.exists_progress
+    {bytecode : List UInt8} (cert : XReachesBlockCert bytecode)
+    (hlt : cert.entryPc < cert.exitPc) :
+    ∃ s₀ rem s₁, cert.pre s₀ ∧ cert.post s₁ ∧ s₁ ≠ s₀ ∧
+      XReaches (runtimeJumps bytecode) cert.minFuel s₀ rem s₁ := by
+  obtain ⟨s₀, hentry, hpre⟩ := cert.preSatisfiable
+  obtain ⟨rem, s₁, hexit, hpost, hreach⟩ := cert.reaches _ s₀ hentry hpre (Nat.le_refl _)
+  refine ⟨s₀, rem, s₁, hpre, hpost, ?_, hreach⟩
+  rintro rfl
+  exact (Nat.ne_of_lt hlt) (hentry.pc_unique hexit)
+
+/-- `JUMPDEST; STOP`. -/
+def jumpdestStopCode : List UInt8 := [0x5b, 0x00]
+
+/-- An entry state of `jumpdestStopCode` that can pay for the `JUMPDEST`. -/
+def jumpdestStopEntry : EvmYul.EVM.State :=
+  let s : EvmYul.EVM.State := default
+  { s with
+    pc := ⟨0⟩
+    stack := []
+    gasAvailable := ⟨1⟩
+    executionEnv := { s.executionEnv with code := runtimeCode jumpdestStopCode } }
+
+/-- **Positive control**: the strengthened obligation is provable for a real block, the single
+    `JUMPDEST` from offset `0` to offset `1`. -/
+def jumpdestStopBlock : XReachesBlockCert jumpdestStopCode where
+  blockId := "jumpdest"
+  entryPc := 0
+  exitPc := 1
+  minFuel := 2
+  pre := fun s =>
+    GasConstants.Gjumpdest ≤ (s.gasAvailable - UInt256.ofNat 0).toNat ∧ s.stack.length ≤ 1024
+  post := fun _ => True
+  preSatisfiable := ⟨jumpdestStopEntry, ⟨rfl, rfl⟩, by decide, by decide⟩
+  reaches := by
+    rintro fuel s₀ ⟨hcode, hpc⟩ ⟨hgas, hstack⟩ hfuel
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    have hzero : s₀.pc = ⟨0⟩ := by
+      cases h : s₀.pc with
+      | mk v =>
+        rw [h] at hpc
+        congr 1
+        apply BitVec.eq_of_toNat_eq
+        exact hpc
+    have hdec : decodeAt s₀ = (.JUMPDEST, none) := by
+      rw [decodeAt, hcode, hzero]; decide
+    have hstep := xReaches_one_JUMPDEST (validJumps := runtimeJumps jumpdestStopCode) (fuel := f)
+      hdec hgas hstack
+    refine ⟨f + 1, _, ?_, trivial, hstep⟩
+    refine ⟨hcode, ?_⟩
+    change (s₀.pc + UInt256.ofNat 1).toNat = 1
+    rw [hzero]; decide
 
 end Compiler.Proofs.YulGeneration.BytecodeTranslationValidation
