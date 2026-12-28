@@ -1,3 +1,5 @@
+module
+
 /-
   Correctness proofs for all safe arithmetic operations in the Math stdlib.
 
@@ -5,9 +7,11 @@
   the correct result when within bounds and returns none otherwise.
 -/
 
-import Verity.Core
-import Verity.Stdlib.Math
-import Verity.Proofs.Stdlib.MathImports
+public import Verity.Core
+public import Verity.Stdlib.Math
+public import Verity.Proofs.Stdlib.MathImports
+
+public section
 
 namespace Verity.Proofs.Stdlib.Math
 
@@ -3048,3 +3052,5 @@ Full-precision mulDiv512 helpers:
 -/
 
 end Verity.Proofs.Stdlib.Math
+
+end

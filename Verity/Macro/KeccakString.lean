@@ -1,3 +1,5 @@
+module
+
 /-
   Verity.Macro.KeccakString: macro-time Keccak-256 string-literal sugar (#1973)
 
@@ -34,10 +36,12 @@
   pure `Compiler.Keccak.Sponge` engine (shipped via #1416 / #1683).
 -/
 
-import Lean
-import Compiler.Keccak.Sponge
-import Verity.Core
-import Verity.Macro.Syntax
+public import Lean
+public meta import Compiler.Keccak.Sponge
+public import Verity.Core
+public import Verity.Macro.Syntax
+
+public meta section
 
 namespace Verity.Macro
 
@@ -54,3 +58,5 @@ def expandKeccakString : Macro := fun stx => do
   | _ => Macro.throwUnsupported
 
 end Verity.Macro
+
+end

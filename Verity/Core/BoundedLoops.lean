@@ -1,3 +1,5 @@
+module
+
 /-
   Verity 2.0 Structurally Bounded Loop Combinators (`BoundedLoops`)
 
@@ -6,7 +8,9 @@
   frame preservation.
 -/
 
-import Verity.Core
+public import Verity.Core
+
+public section
 
 namespace Verity.Core.BoundedLoops
 
@@ -38,7 +42,7 @@ theorem bind_run_eq_success_iff {α β : Type} (ma : Contract α) (f : α → Co
 /-! ## 1. `forEachRange` -/
 
 /-- Execute `body (start + k)` for `k = 0, ..., count - 1` sequentially in `Contract`. -/
-def forEachRange (start count : Nat) (body : Nat → Contract Unit) : Contract Unit :=
+@[expose] def forEachRange (start count : Nat) (body : Nat → Contract Unit) : Contract Unit :=
   match count with
   | 0 => Verity.pure ()
   | n + 1 => Verity.bind (body start) (fun _ => forEachRange (start + 1) n body)
@@ -69,7 +73,7 @@ theorem forEachRange_preserves_invariant
 /-! ## 2. `forEachSetBit` -/
 
 /-- Iterate over set bits of `word` (from MSB to LSB) with an explicit `fuel` budget. -/
-def forEachSetBit (word : Uint256) (fuel : Nat := 256) (body : Nat → Contract Unit) : Contract Unit :=
+@[expose] def forEachSetBit (word : Uint256) (fuel : Nat := 256) (body : Nat → Contract Unit) : Contract Unit :=
   match fuel with
   | 0 => Verity.pure ()
   | n + 1 =>
@@ -107,7 +111,7 @@ theorem forEachSetBit_preserves_invariant
 /-! ## 3. `binarySearchInterval` -/
 
 /-- Structurally bounded binary search over `[low, high)` with explicit `fuel`. -/
-def binarySearchInterval (low high : Nat) (fuel : Nat) (pred : Nat → Contract Bool) : Contract Nat :=
+@[expose] def binarySearchInterval (low high : Nat) (fuel : Nat) (pred : Nat → Contract Bool) : Contract Nat :=
   match fuel with
   | 0 => Verity.pure low
   | n + 1 =>
@@ -150,7 +154,7 @@ theorem binarySearchInterval_preserves_invariant
 /-! ## 4. `boundedWhile` -/
 
 /-- Execute `body` while `cond` returns `true`, up to `fuel` iterations. -/
-def boundedWhile (fuel : Nat) (cond : Contract Bool) (body : Contract Unit) : Contract Unit :=
+@[expose] def boundedWhile (fuel : Nat) (cond : Contract Bool) (body : Contract Unit) : Contract Unit :=
   match fuel with
   | 0 => Verity.pure ()
   | n + 1 =>
@@ -196,3 +200,5 @@ theorem boundedWhile_preserves_invariant
       exact ih s2 s' hRest (hBody s1 s2 hB hP1)
 
 end Verity.Core.BoundedLoops
+
+end

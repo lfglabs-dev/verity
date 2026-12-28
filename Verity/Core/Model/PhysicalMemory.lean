@@ -1,4 +1,6 @@
-import Verity.Core
+module
+
+public import Verity.Core
 import Verity.Core.Model.ByteMemoryRoundtrip
 
 /-! Physical byte-memory/world bridge. EDSL memory writes (`Contracts.mstore`, copies,
@@ -6,12 +8,14 @@ call output) go through these APIs; they do not admit raw Yul pointers, CREATE2 
 overlapping memory in the importer.
 The legacy word observation is recomputed from byte memory, never approximated.
 A caller preserving pre-existing word observations must supply Coherent. -/
+public section
+
 namespace Compiler.CompilationModel.PhysicalMemory
 
 open Verity.Core
 open DenoteMemory
 
-def Coherent (world : Verity.ContractState) : Prop :=
+@[expose] def Coherent (world : Verity.ContractState) : Prop :=
   ∀ offset, world.memory offset = wordValue (world.byteMemory.readWord offset)
 
 end Compiler.CompilationModel.PhysicalMemory
@@ -30,7 +34,7 @@ attempts first) is not repeated, field by field, at every write below. With
 `{ world with .. }` each field is a projection of the previous write and that
 comparison is exponential in the number of writes. `installPhysicalMemory_eq` states the
 record update. -/
-def installPhysicalMemory (world : ContractState) (memory : Memory) : ContractState :=
+@[expose] def installPhysicalMemory (world : ContractState) (memory : Memory) : ContractState :=
   match world with
   | current@(ContractState.mk ..) =>
     { current with
@@ -43,10 +47,10 @@ theorem installPhysicalMemory_eq (world : ContractState) (memory : Memory) :
         byteMemory := memory, memory := fun offset => wordValue (memory.readWord offset) } :=
   rfl
 
-def writePhysicalMemoryWord (world : ContractState) (offset : Nat) (word : Word) : ContractState :=
+@[expose] def writePhysicalMemoryWord (world : ContractState) (offset : Nat) (word : Word) : ContractState :=
   world.installPhysicalMemory (world.byteMemory.writeWord offset word)
 
-def writePhysicalMemoryValue (world : ContractState) (offset : Nat) (value : Verity.Core.Uint256) : ContractState :=
+@[expose] def writePhysicalMemoryValue (world : ContractState) (offset : Nat) (value : Verity.Core.Uint256) : ContractState :=
   world.writePhysicalMemoryWord offset (valueWord value)
 
 def writePhysicalMemoryByte (world : ContractState) (offset : Nat) (byte : Byte) : ContractState :=
@@ -56,7 +60,7 @@ def copyPhysicalMemory (world : ContractState) (source : Nat → Byte)
     (destOffset sourceOffset size : Nat) : ContractState :=
   world.installPhysicalMemory (world.byteMemory.copyFrom source destOffset sourceOffset size)
 
-def physicalByte (world : ContractState) (offset : Nat) : Byte :=
+@[expose] def physicalByte (world : ContractState) (offset : Nat) : Byte :=
   world.byteMemory.readByte offset
 
 end Verity.ContractState
@@ -273,3 +277,5 @@ theorem installPhysicalMemory_returndata_frame (world : Verity.ContractState) (m
     (world.installPhysicalMemory memory).returndata = world.returndata := rfl
 
 end Compiler.CompilationModel.PhysicalMemory
+
+end

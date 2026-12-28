@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from property_utils import scrub_lean_code
+from property_utils import LEAN_IMPORT_PREFIX, scrub_lean_code
 
 ROOT = Path(__file__).resolve().parents[1]
 PROOFS_DIR = ROOT / "Compiler" / "Proofs"
@@ -28,8 +28,12 @@ LEGACY_SYMBOL_FORBIDDEN_FILES = REQUIRED_ABSTRACTION_IMPORTS
 
 IR_INTERPRETER_FILE = PROOFS_DIR / "IRGeneration" / "IRInterpreter.lean"
 
-IMPORT_MAPPING_ENCODING_RE = re.compile(r"^\s*import\s+Compiler\.Proofs\.MappingEncoding\s*$", re.MULTILINE)
-IMPORT_MAPPING_SLOT_RE = re.compile(r"^\s*import\s+Compiler\.Proofs\.MappingSlot\s*$", re.MULTILINE)
+IMPORT_MAPPING_ENCODING_RE = re.compile(
+    rf"^\s*{LEAN_IMPORT_PREFIX}Compiler\.Proofs\.MappingEncoding\s*$", re.MULTILINE
+)
+IMPORT_MAPPING_SLOT_RE = re.compile(
+    rf"^\s*{LEAN_IMPORT_PREFIX}Compiler\.Proofs\.MappingSlot\s*$", re.MULTILINE
+)
 ABSTRACT_SLOT_REF_RE = re.compile(r"Compiler\.Proofs\.abstractMappingSlot")
 ABSTRACT_LOAD_REF_RE = re.compile(r"Compiler\.Proofs\.abstractLoadStorageOrMapping")
 ABSTRACT_STORE_REF_RE = re.compile(r"Compiler\.Proofs\.abstractStoreStorageOrMapping")

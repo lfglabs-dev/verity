@@ -44,7 +44,7 @@ instance : Membership α (FiniteSet α) where
   mem := mem
 
 /-- Insert an element into the set (maintains no duplicates) -/
-def insert [DecidableEq α] (a : α) (s : FiniteSet α) : FiniteSet α :=
+@[expose] def insert [DecidableEq α] (a : α) (s : FiniteSet α) : FiniteSet α :=
   if h : a ∈ s.elements then
     s
   else
@@ -219,7 +219,7 @@ instance : Membership Address FiniteAddressSet where
   mem := mem
 
 /-- Insert an address into the set -/
-def insert (addr : Address) (s : FiniteAddressSet) : FiniteAddressSet :=
+@[expose] def insert (addr : Address) (s : FiniteAddressSet) : FiniteAddressSet :=
   ⟨s.addresses.insert addr⟩
 
 /-- Remove an address from the set. -/

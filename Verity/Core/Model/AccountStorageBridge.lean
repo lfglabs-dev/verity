@@ -1,10 +1,14 @@
-import Verity.Core.Model.DenoteCreate2
+module
+
+public import Verity.Core.Model.DenoteCreate2
 
 /-! Exact flat persistent self-storage/account relation. Imported mappings and
 packed fields already use flat, word-normalized Solidity slots. Legacy shadow
 keys and transient storage are not falsely collapsed into persistent storage.
 Canonical flat persistent writes synchronize account storage without altering
 code, balance or transient/legacy shadow channels. -/
+public section
+
 namespace Compiler.CompilationModel.AccountStorageBridge
 
 open Verity.Core
@@ -13,7 +17,7 @@ def SelfCoherent (world : Verity.ContractState) : Prop :=
   ∀ slot, world.storageWords (.slot slot) = (world.accountWorld world.thisAddress).storageAt slot
 
 /-- Commit a physical persistent self slot through both representations. -/
-def writeSelfSlot (world : Verity.ContractState) (slot value : Uint256) : Verity.ContractState :=
+@[expose] def writeSelfSlot (world : Verity.ContractState) (slot value : Uint256) : Verity.ContractState :=
   world.writePhysicalSlot slot.val value
 
 theorem writeSelfSlot_account_same (world : Verity.ContractState) (slot value : Uint256) :
@@ -69,3 +73,5 @@ theorem commitRuntime_preserves_coherent (world : Verity.ContractState) (creator
          AccountWorld.write, Ne.symm other, AccountState.storageAt] using coherent query
 
 end Compiler.CompilationModel.AccountStorageBridge
+
+end

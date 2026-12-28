@@ -1,8 +1,13 @@
-import Verity.Core
-import Verity.Core.Address
-import Verity.Core.Uint256
-import Verity.Core.Semantics
-import Verity.Core.Free.IRStepAttr
+module
+
+public import Verity.Core
+public import Verity.Core.Address
+public import Verity.Core.Uint256
+public import Verity.Core.Semantics
+public import Verity.Core.Free.IRStepAttr
+
+public section
+
 namespace Verity.Core.Free
 
 /-- Type universe for typed IR values. -/
@@ -83,7 +88,7 @@ structure TBlock where
 /-- Runtime interpretation of type-level typed IR tags. Reducible so that `TVars.get`/`TVars.set` terms whose values are stated at the
 concrete runtime type (e.g. `Uint256`) stay type-correct at instance transparency,
 which Lean 4.36's `simp`/`rw` require to match `TVars.get_set_same`. -/
-@[reducible] def Ty.denote : Ty → Type
+@[expose, reducible] def Ty.denote : Ty → Type
   | .uint256 => Verity.Core.Uint256
   | .address => Verity.Core.Address
   | .bool => Bool
@@ -134,7 +139,7 @@ inductive TExecResult where
   deriving Inhabited
 
 /-- Evaluate a typed expression in the current execution state. -/
-def evalTExpr (s : TExecState) : TExpr ty → Ty.denote ty
+@[expose] def evalTExpr (s : TExecState) : TExpr ty → Ty.denote ty
   | .var v => s.vars.get v
   | .uintLit value => value
   | .addressLit value => value
@@ -302,7 +307,7 @@ def evalTStmts (s : TExecState) (stmts : List TStmt) : TExecResult :=
   evalTStmtsFuel defaultEvalFuel s stmts
 
 /-- Evaluate a full typed IR block body from an initial execution state. -/
-def evalTBlock (s : TExecState) (block : TBlock) : TExecResult :=
+@[expose] def evalTBlock (s : TExecState) (block : TBlock) : TExecResult :=
   evalTStmts s block.body
 
 @[simp, ir_step] theorem evalTExpr_var (s : TExecState) (v : TVar) :
@@ -360,3 +365,5 @@ def evalTBlock (s : TExecState) (block : TBlock) : TExecResult :=
       cases ty <;> simp [TVars.set, TVars.get]
 
 end Verity.Core.Free
+
+end

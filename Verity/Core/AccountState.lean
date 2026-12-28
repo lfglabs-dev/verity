@@ -18,7 +18,7 @@ structure AccountState where
 
 namespace AccountState
 
-def storageAt (account : AccountState) (slot : Nat) : Uint256 :=
+@[expose] def storageAt (account : AccountState) (slot : Nat) : Uint256 :=
   account.storage.getD slot 0
 
 def writeStorage (account : AccountState) (slot : Nat) (value : Uint256) : AccountState :=
@@ -94,7 +94,7 @@ abbrev AccountWorld := Address → AccountState
 namespace AccountWorld
 def empty : AccountWorld := fun _ => {}
 
-def write (world : AccountWorld) (address : Address) (account : AccountState) : AccountWorld :=
+@[expose] def write (world : AccountWorld) (address : Address) (account : AccountState) : AccountWorld :=
   fun query => if query = address then account else world query
 
 @[simp] theorem write_at (world : AccountWorld) (address : Address) (account : AccountState) :

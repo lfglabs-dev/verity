@@ -1029,7 +1029,7 @@ function detectSignals(file, hunk) {
   if (addedRiskCode.some(line => /\b(sorry|admit)\b/.test(line))) add('introduced sorry/admit', 80);
   if (addedRiskCode.some(line => /^\s*axiom\b/.test(line) || /\baxiom\b/.test(line))) add('introduced/changed axiom', 75);
   if (addedRiskCode.some(line => /\bunsafe\b/.test(line))) add('introduced unsafe', 55);
-  if (allChangedRiskCode.some(line => /^\s*import\s+/.test(line))) add('changed imports', 30);
+  if (allChangedRiskCode.some(line => /^\s*(?:public\s+)?(?:meta\s+)?import\s+/.test(line))) add('changed imports', 30);
   if (allChangedStatementText.some(line => publicDeclPattern().test(line))) add('public declaration/signature changed', 34);
   if (file.category === 'trust-doc') add('trust-boundary docs drift', 38);
   if (file.category === 'doc' && /(trust|axiom|audit|sound|semantic|proof)/i.test(file.path)) add('trust/proof docs drift', 25);

@@ -1,9 +1,13 @@
+module
+
 /-
 Copyright (c) 2026 Verity Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Verity Authors
 -/
-import Verity.Specs.Common
+public import Verity.Specs.Common
+
+public section
 
 set_option autoImplicit false
 
@@ -249,3 +253,5 @@ theorem sampleUniswapHelperCatalog_wellFounded :
   decide
 
 end Verity.Specs.AdversaryAndHelpers
+
+end

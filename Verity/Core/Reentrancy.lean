@@ -1,3 +1,5 @@
+module
+
 /-
   Reentrancy rely-guarantee framework for Verity (single-contract v1, with a
   forward-compatible multi-contract layer).
@@ -21,9 +23,11 @@
   `Contracts/ReentrancyRelyGuarantee/Contract.lean` for the worked example.
 -/
 
-import Verity.Core
-import Verity.Core.Semantics
-import Verity.Core.Invariant
+public import Verity.Core
+public import Verity.Core.Semantics
+public import Verity.Core.Invariant
+
+public section
 
 namespace Verity.Core.Reentrancy
 
@@ -37,7 +41,7 @@ open Verity.Core.Invariant
     `Contract Unit` so it threads through `bind`/do-notation like any effect.
     The rely condition (below) constrains `adv` to preserve the contract
     invariant; with `adv := id` this degenerates to the no-reentry case. -/
-def reentrantCall (adv : ContractState → ContractState) : Contract Unit :=
+@[expose] def reentrantCall (adv : ContractState → ContractState) : Contract Unit :=
   fun s => ContractResult.success () (adv s)
 
 @[simp] theorem reentrantCall_run (adv : ContractState → ContractState) (s : ContractState) :
@@ -160,3 +164,5 @@ theorem cross_contract_schedule_preserves (spec : ReentrancySpec) (inScope : Lis
   exact lift_preserves (spec.entrypoints_preserve p.2 (hsteps p hp))
 
 end Verity.Core.Reentrancy
+
+end

@@ -22,7 +22,7 @@ public section
 namespace Verity.Core.Invariant
 
 /-- A state transformer `c` *preserves* the invariant `Inv`. -/
-def Preserves {σ : Type} (Inv : σ → Prop) (c : σ → σ) : Prop :=
+@[expose] def Preserves {σ : Type} (Inv : σ → Prop) (c : σ → σ) : Prop :=
   ∀ s, Inv s → Inv (c s)
 
 namespace Preserves

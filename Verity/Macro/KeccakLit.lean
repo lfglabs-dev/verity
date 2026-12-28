@@ -1,3 +1,5 @@
+module
+
 /-
   Verity.Macro.KeccakLit: compile-time Keccak-256 literal sugar.
 
@@ -15,7 +17,12 @@
 -/
 
 import Compiler.Keccak.Sponge
-import Verity.Core
+public import Verity.Core
+-- The `#guard` vectors below run these at elaboration time.
+meta import Compiler.Keccak.Sponge
+meta import Verity.Core
+
+public section
 
 namespace Verity
 
@@ -54,3 +61,4 @@ modular reduction (the hash is always 256 bits). -/
 
 end Verity
 
+end

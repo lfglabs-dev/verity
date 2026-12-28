@@ -13,7 +13,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from property_utils import ROOT, report_errors, scrub_lean_code
+from property_utils import LEAN_IMPORT_PREFIX, ROOT, report_errors, scrub_lean_code
 
 PROOFS_DIR = ROOT / "Compiler" / "Proofs"
 DEFAULT_YUL_DIR = ROOT / "artifacts" / "yul"
@@ -22,7 +22,8 @@ RUNTIME_INTERPRETERS = [
 ]
 
 IMPORT_NATIVE_BUILTINS_RE = re.compile(
-    r"^\s*import\s+Compiler\.Proofs\.YulGeneration\.Backends\.EvmYulLeanBuiltinSemantics\s*$",
+    rf"^\s*{LEAN_IMPORT_PREFIX}"
+    r"Compiler\.Proofs\.YulGeneration\.Backends\.EvmYulLeanBuiltinSemantics\s*$",
     re.MULTILINE,
 )
 NATIVE_BUILTIN_CALL_RE = re.compile(

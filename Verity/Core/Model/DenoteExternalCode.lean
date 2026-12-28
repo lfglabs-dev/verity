@@ -1,4 +1,6 @@
-import Verity.Core
+module
+
+public import Verity.Core
 
 /-!
 Exact external-code observations over the account world. `EXTCODESIZE` and
@@ -15,6 +17,8 @@ leading byte (`STOP`, so the account can never be executed meaningfully). A
 pointer without code holds no payload; this is distinct from an empty payload.
 No Solidity construct is admitted by this module.
 -/
+public section
+
 namespace Compiler.CompilationModel.DenoteExternalCode
 
 /-- Runtime code of `target`, as bytes. -/
@@ -27,7 +31,7 @@ def extCodeSize (world : Verity.ContractState) (target : Verity.Address) : Nat :
 
 /-- EVM `EXTCODECOPY` source bytes: `size` bytes starting at `offset`, with bytes
 beyond the end of the code read as zero. -/
-def extCodeSlice (world : Verity.ContractState) (target : Verity.Address)
+@[expose] def extCodeSlice (world : Verity.ContractState) (target : Verity.Address)
     (offset size : Nat) : List UInt8 :=
   (List.range size).map fun index => (accountCode world target).getD (offset + index) 0
 
@@ -159,3 +163,5 @@ theorem sstore2Payload?_of_sstore2_layout (world : Verity.ContractState)
   sstore2Payload?_of_accountCode_cons world pointer 0x00 payload hcode
 
 end Compiler.CompilationModel.DenoteExternalCode
+
+end
