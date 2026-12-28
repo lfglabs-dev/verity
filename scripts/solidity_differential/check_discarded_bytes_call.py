@@ -211,7 +211,8 @@ def run_mode(*, root: Path, output: Path, solc_path: Path, via_ir: bool,
             },
             'settings': {
                 **settings,
-                'outputSelection': {'*': {'*': ['evm.bytecode.object', 'evm.methodIdentifiers']}},
+                'outputSelection': {'*': {'*': ['evm.bytecode.object', 'evm.deployedBytecode.object',
+                                                  'evm.methodIdentifiers']}},
             },
         },
         fixture.parent,
@@ -253,6 +254,11 @@ def run_mode(*, root: Path, output: Path, solc_path: Path, via_ir: bool,
     caller_a = '0x' + caller_evm['bytecode']['object']
     caller_c = '0x' + objects[0]['evm']['bytecode']['object']
     mock_bin = compiled[responder.name]['DiscardedBytesResponder']['evm']['bytecode']['object']
+    # Runtime code the EVM routes deploy at every responder account (no immutables, so
+    # identical for all of them): the model observes it through `extcodesize`, which solc
+    # checks before a void typed call such as `touch()`.
+    responder_evm = compiled[responder.name]['DiscardedBytesResponder']['evm']
+    mock_runtime = '0x' + responder_evm['deployedBytecode']['object']
 
     caller = address(0)
     accounts = [address(i + 1) for i in range(len(SPECS))]
@@ -277,7 +283,8 @@ def run_mode(*, root: Path, output: Path, solc_path: Path, via_ir: bool,
     adapters = {
         'source': EVMAdapter(output / 'A', [caller_a, *responder_bytecodes], initial),
         'model': DenoteAdapter(output / 'B', driver, caller, initial, identity=identity,
-                               byte_call_environment=environment),
+                               byte_call_environment=environment,
+                               account_code=[(acct, mock_runtime) for acct in accounts]),
         'compiled': EVMAdapter(output / 'C', [caller_c, *responder_bytecodes], initial),
     }
 
