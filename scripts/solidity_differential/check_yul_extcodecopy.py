@@ -17,7 +17,8 @@ RUNTIMES = [bytes.fromhex(h) for h in ('42', '1234', 'abcdef', '5f5ff300')] + [
     bytes((13 * i + 5) % 256 for i in range(n)) for n in (31, 32, 33, 70)]
 SIGS = [('selfMarkers', []), ('hasSelfMarker', []), ('copySlices', ['address']),
         ('copyWideAndMasked', ['address']), ('copyZeroHugeDirty', ['uint256']),
-        ('copyPreservesHeap', ['address', 'address']), ('recordPrefix', ['address']), ('revertSlice', ['address'])]
+        ('copyPreservesHeap', ['address', 'address']), ('copyDirtyHeap', ['address']),
+        ('recordPrefix', ['address']), ('revertSlice', ['address'])]
 TYPES = dict(SIGS)
 def mk_calls(specs, target, blk):
     return [{'id': str(i), 'function': fn, 'sender': SENDER, 'target': target, 'value': '0x0',
@@ -68,7 +69,7 @@ def main():
     specs = [('hasSelfMarker', []), ('copyPreservesHeap', [coded[-1], coded[0]]),
              ('copyPreservesHeap', [coded[-1], EMPTY]), ('recordPrefix', [coded[2]])]
     for a in [*coded, EMPTY, SENDER]:
-        specs += [(f, [a]) for f in ('copySlices', 'copyWideAndMasked', 'recordPrefix', 'revertSlice')]
+        specs += [(f, [a]) for f in ('copySlices', 'copyWideAndMasked', 'copyDirtyHeap', 'recordPrefix', 'revertSlice')]
         specs.append(('copyZeroHugeDirty', [(0xdeadbeef << 160) | int(a, 16)]))
     calls = mk_calls(specs, impl, len(inits) + 2)
     res = replay_three_routes(calls, {'source': EVM(out / 'A', [bc_a, *inits]), 'compiled': EVM(out / 'C', [bc_c, *inits]),
