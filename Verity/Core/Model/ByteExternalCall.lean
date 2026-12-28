@@ -1,3 +1,5 @@
+module
+
 import Init
 
 /-!
@@ -10,6 +12,8 @@ account and slot. The caller supplies those types when connecting this boundary
 to Denote. Failed calls cannot carry a committed world; their touched accesses
 and arbitrary-length revert bytes remain observable.
 -/
+public section
+
 namespace Compiler.CompilationModel.ByteExternalCall
 
 abbrev Bytes := List UInt8
@@ -40,14 +44,14 @@ def succeeded : Response World Access → Bool
   | .success .. => true
   | .revert .. | .exceptional .. => false
 
-def returndata : Response World Access → Bytes
+@[expose] def returndata : Response World Access → Bytes
   | .success _ data _ | .revert data _ => data
   | .exceptional _ => []
 
-def accesses : Response World Access → List Access
+@[expose] def accesses : Response World Access → List Access
   | .success _ _ touched | .revert _ touched | .exceptional touched => touched
 
-def commit (before : World) : Response World Access → World
+@[expose] def commit (before : World) : Response World Access → World
   | .success after _ _ => after
   | .revert .. | .exceptional .. => before
 
@@ -132,7 +136,7 @@ theorem execute_static_world (adversary : Adversary World Access)
 
 /-- Outer rollback restores the entry world but retains the accesses made by
 all child calls. Logs are part of `World`, so restoring it also cancels logs. -/
-def rollbackOuter (entry : World) (observed : Observation World Access) (data : Bytes) :
+@[expose] def rollbackOuter (entry : World) (observed : Observation World Access) (data : Bytes) :
     Observation World Access :=
   { observed with success := false, world := entry, returndata := data }
 
@@ -146,3 +150,5 @@ def rollbackOuter (entry : World) (observed : Observation World Access) (data : 
     (data : Bytes) : (rollbackOuter entry observed data).returndata = data := rfl
 
 end Compiler.CompilationModel.ByteExternalCall
+
+end

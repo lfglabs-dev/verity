@@ -89,7 +89,9 @@ class EvmYulLeanForkConformanceWorkflowTests(unittest.TestCase):
                     return True
             return False
 
-        import_re = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)", re.M)
+        import_re = re.compile(
+            r"^\s*(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?([A-Za-z0-9_.]+)", re.M
+        )
         seed_modules = [
             "Compiler.Proofs.YulGeneration.Backends.EvmYulLeanBridgeLemmas",
             "Compiler.Proofs.YulGeneration.Backends.EvmYulLeanBridgeTest",

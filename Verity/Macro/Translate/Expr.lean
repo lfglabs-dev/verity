@@ -848,21 +848,21 @@ partial def staticAbiLeafNames? : ValueType → Option (List String)
       let mut out : List String := []
       for idx in List.range size do
         for suffix in elemNames do
-          out := out ++ [if suffix == "" then toString idx else s!"{idx}_{suffix}"]
+          out := out ++ ([if suffix == "" then toString idx else s!"{idx}_{suffix}"] : List String)
       some out
   | .tuple elemTys => do
       let mut out : List String := []
       for (ty, idx) in elemTys.zipIdx do
         let elemNames ← staticAbiLeafNames? ty
         for suffix in elemNames do
-          out := out ++ [if suffix == "" then toString idx else s!"{idx}_{suffix}"]
+          out := out ++ ([if suffix == "" then toString idx else s!"{idx}_{suffix}"] : List String)
       some out
   | .struct _ fields => do
       let mut out : List String := []
       for (fieldName, fieldTy) in fields do
         let fieldNames ← staticAbiLeafNames? fieldTy
         for suffix in fieldNames do
-          out := out ++ [if suffix == "" then fieldName else s!"{fieldName}_{suffix}"]
+          out := out ++ ([if suffix == "" then fieldName else s!"{fieldName}_{suffix}"] : List String)
       some out
   | .newtype _ baseType => staticAbiLeafNames? baseType
   | .enum _ _ => some [""]
@@ -875,7 +875,7 @@ partial def staticStructDirectFieldLocals?
   for (fieldName, fieldTy) in fields do
     unless isSingleWordStaticValueType fieldTy do
       failure
-    out := out ++ [(fieldName, s!"{baseName}_{fieldName}")]
+    out := out ++ ([(fieldName, s!"{baseName}_{fieldName}")] : List (String × String))
   some out
 
 def flattenExternalResultNames
@@ -1098,7 +1098,7 @@ partial def structFieldPath?
       | .struct _ fields =>
           fields.zipIdx.findSome? fun (field, idx) =>
             if field.fst == fieldName then
-              structFieldPath? field.snd rest (indices ++ [idx])
+              structFieldPath? field.snd rest (indices ++ ([idx] : List Nat))
             else
               none
       | _ => none
@@ -5568,8 +5568,8 @@ def callResultBindStmt?
           let payloadVar := freshSyntheticLocalName s!"{resultName}_returndata" params usedAfterSuccess #[]
           resultVars := resultVars.push payloadVar
           resultVarTys := resultVarTys.push retTy
-          fieldLocals := fieldLocals ++ [("returndata", payloadVar)]
-          resultFields := resultFields ++ [("returndata", retTy)]
+          fieldLocals := fieldLocals ++ ([("returndata", payloadVar)] : List (String × String))
+          resultFields := resultFields ++ ([("returndata", retTy)] : List (String × ValueType))
       | retTys =>
           let mut indexedLocals := usedAfterSuccess
           for (retTy, idx) in retTys.zipIdx do
@@ -5578,8 +5578,8 @@ def callResultBindStmt?
             indexedLocals := indexedLocals.push (mkTypedLocal payloadVar retTy)
             resultVars := resultVars.push payloadVar
             resultVarTys := resultVarTys.push retTy
-            fieldLocals := fieldLocals ++ [(fieldName, payloadVar)]
-            resultFields := resultFields ++ [(fieldName, retTy)]
+            fieldLocals := fieldLocals ++ ([(fieldName, payloadVar)] : List (String × String))
+            resultFields := resultFields ++ ([(fieldName, retTy)] : List (String × ValueType))
       let resultVarTerms := resultVars.map strTerm
       let stmt ← `(Compiler.CompilationModel.Stmt.tryExternalCallBind
           $(strTerm successVar)

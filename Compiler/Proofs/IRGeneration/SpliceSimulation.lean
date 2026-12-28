@@ -767,7 +767,7 @@ private theorem execIRStmts_append_lockRelease_continue (slot : Nat)
     (hslot : slot < Compiler.Constants.evmModulus) (xs : List YulStmt) (F : Nat)
     (state s : IRState) (hpre : execIRStmts F state xs = .continue s)
     (hF : xs.length + 2 ≤ F) :
-    execIRStmts F state (xs ++ [lockReleaseStmt slot]) =
+    execIRStmts F state (xs ++ ([lockReleaseStmt slot] : List YulStmt)) =
       .continue (releaseState slot s) := by
   rw [execIRStmts_append_continue [lockReleaseStmt slot] _ F state s hpre]
   obtain ⟨k, hk⟩ : ∃ k, F - xs.length = k + 2 := ⟨F - xs.length - 2, by omega⟩
@@ -844,7 +844,7 @@ theorem execIRStmt_modeledHalt_no_continue (h : YulStmt) (hmh : ModeledHalt h)
 /-- A body ending in a modeled halt never continues. -/
 theorem execIRStmts_last_halt_no_continue (h : YulStmt) (hmh : ModeledHalt h) :
     ∀ (ys : List YulStmt) (fuel : Nat) (state : IRState) (s : IRState),
-      execIRStmts fuel state (ys ++ [h]) ≠ .continue s := by
+      execIRStmts fuel state (ys ++ ([h] : List YulStmt)) ≠ .continue s := by
   intro ys fuel state s hcontra
   cases hpre : execIRStmts fuel state ys with
   | «continue» s₁ =>
@@ -890,22 +890,22 @@ unreachable. -/
 theorem execIRStmts_applyLockReleaseOnExits_halting (slot : Nat)
     (hslot : slot < Compiler.Constants.evmModulus)
     (ys : List YulStmt) (h : YulStmt)
-    (hSS : SpliceSimList (ys ++ [h])) (hmh : ModeledHalt h)
+    (hSS : SpliceSimList (ys ++ ([h] : List YulStmt))) (hmh : ModeledHalt h)
     (F G : Nat) (state : IRState)
     (hF : stmtsFuelBound (spliceLockReleaseList (lockReleaseStmt slot)
-      (ys ++ [h])) ≤ F)
-    (hG : stmtsFuelBound (ys ++ [h]) ≤ G) :
+      (ys ++ ([h] : List YulStmt))) ≤ F)
+    (hG : stmtsFuelBound (ys ++ ([h] : List YulStmt)) ≤ G) :
     execIRStmts F state
-        (applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])) =
-      (match execIRStmts G state (ys ++ [h]) with
+        (applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))) =
+      (match execIRStmts G state (ys ++ ([h] : List YulStmt)) with
         | .continue s => .continue (releaseState slot s)
         | .return v s => .return v (releaseState slot s)
         | .stop s => .stop (releaseState slot s)
         | .revert s => .revert s) := by
   unfold applyLockReleaseOnExits
   rw [yulFrameHaltsList_append_halting h hmh.frameHalts ys, ite_eq_left rfl]
-  rw [execIRStmts_spliced slot hslot (ys ++ [h]) hSS F G state hF hG]
-  cases hres : execIRStmts G state (ys ++ [h]) with
+  rw [execIRStmts_spliced slot hslot (ys ++ ([h] : List YulStmt)) hSS F G state hF hG]
+  cases hres : execIRStmts G state (ys ++ ([h] : List YulStmt)) with
   | «continue» s =>
       exact absurd hres (execIRStmts_last_halt_no_continue h hmh ys G state s)
   | «return» v s => rfl
@@ -948,25 +948,25 @@ theorem execIRStmts_guardedUnit_fallthrough (slot : Nat)
 theorem execIRStmts_guardedUnit_halting (slot : Nat)
     (hslot : slot < Compiler.Constants.evmModulus)
     (ys : List YulStmt) (h : YulStmt)
-    (hSS : SpliceSimList (ys ++ [h])) (hmh : ModeledHalt h)
+    (hSS : SpliceSimList (ys ++ ([h] : List YulStmt))) (hmh : ModeledHalt h)
     (F G : Nat) (state : IRState)
     (hlock01 : state.transientStorage slot = 0 ∨ state.transientStorage slot = 1)
     (hF : stmtsFuelBound (spliceLockReleaseList (lockReleaseStmt slot)
-      (ys ++ [h])) + 2 ≤ F)
-    (hG : stmtsFuelBound (ys ++ [h]) ≤ G) :
+      (ys ++ ([h] : List YulStmt))) + 2 ≤ F)
+    (hG : stmtsFuelBound (ys ++ ([h] : List YulStmt)) ≤ G) :
     execIRStmts F state (guardPrologueStmts slot ++
-        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])) =
+        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))) =
       if state.transientStorage slot = 1 then .revert state
       else
         (match execIRStmts G { state with
             transientStorage := fun o => if o = slot then 1
-              else state.transientStorage o } (ys ++ [h]) with
+              else state.transientStorage o } (ys ++ ([h] : List YulStmt)) with
           | .continue s => .continue (releaseState slot s)
           | .return v s => .return v (releaseState slot s)
           | .stop s => .stop (releaseState slot s)
           | .revert s => .revert s) := by
   have hpos := stmtsFuelBound_pos
-    (spliceLockReleaseList (lockReleaseStmt slot) (ys ++ [h]))
+    (spliceLockReleaseList (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt)))
   rcases hlock01 with hfree | hlocked
   · rw [ite_eq_right (by rw [hfree]; decide)]
     rw [guardedBody_free_runs_suffix slot _ F state hslot hfree (by omega)]
@@ -1038,7 +1038,7 @@ theorem execIRStmts_guardedFunction_halting (slot : Nat)
     (hslot : slot < Compiler.Constants.evmModulus)
     (params : List Param) (bindings : List (String × Nat))
     (ys : List YulStmt) (h : YulStmt)
-    (hSS : SpliceSimList (ys ++ [h])) (hmh : ModeledHalt h)
+    (hSS : SpliceSimList (ys ++ ([h] : List YulStmt))) (hmh : ModeledHalt h)
     (extraFuel G : Nat) (state : IRState)
     (hsupported : ∀ param ∈ params, SupportedExternalScalarParamType param.ty)
     (hfits : 4 + state.calldata.length * 32 < Compiler.Constants.evmModulus)
@@ -1046,24 +1046,24 @@ theorem execIRStmts_guardedFunction_halting (slot : Nat)
       some bindings)
     (hlock01 : state.transientStorage slot = 0 ∨ state.transientStorage slot = 1)
     (hF : stmtsFuelBound (spliceLockReleaseList (lockReleaseStmt slot)
-      (ys ++ [h])) + 2 ≤
+      (ys ++ ([h] : List YulStmt))) + 2 ≤
       (guardPrologueStmts slot ++
-        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])).length +
+        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))).length +
         extraFuel + 1)
-    (hG : stmtsFuelBound (ys ++ [h]) ≤ G) :
+    (hG : stmtsFuelBound (ys ++ ([h] : List YulStmt)) ≤ G) :
     execIRStmts ((genParamLoads params).length +
         (guardPrologueStmts slot ++
-          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])).length +
+          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))).length +
         extraFuel + 1) state
       (genParamLoads params ++
         (guardPrologueStmts slot ++
-          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h]))) =
+          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt)))) =
       if state.transientStorage slot = 1 then
         .revert (ParamLoading.applyBindingsToIRState state bindings)
       else
         (match execIRStmts G { ParamLoading.applyBindingsToIRState state bindings with
             transientStorage := fun o => if o = slot then 1
-              else state.transientStorage o } (ys ++ [h]) with
+              else state.transientStorage o } (ys ++ ([h] : List YulStmt)) with
           | .continue s => .continue (releaseState slot s)
           | .return v s => .return v (releaseState slot s)
           | .stop s => .stop (releaseState slot s)
@@ -1140,30 +1140,30 @@ theorem attachNonReentrantGuard_exec_halting (fields : List Field)
     (hlock : spec.nonReentrantLock = some lockField)
     (hfield : findFieldWithResolvedSlot fields lockField = some (field, slot))
     (hguard : attachNonReentrantGuard fields spec irFn = .ok guardedFn)
-    (hbody : irFn.body = genParamLoads spec.bindingParams ++ (ys ++ [h]))
+    (hbody : irFn.body = genParamLoads spec.bindingParams ++ (ys ++ ([h] : List YulStmt)))
     (hslot : slot < Compiler.Constants.evmModulus)
-    (hSS : SpliceSimList (ys ++ [h])) (hmh : ModeledHalt h)
+    (hSS : SpliceSimList (ys ++ ([h] : List YulStmt))) (hmh : ModeledHalt h)
     (hsupported : ∀ param ∈ spec.bindingParams, SupportedExternalScalarParamType param.ty)
     (hfits : 4 + state.calldata.length * 32 < Compiler.Constants.evmModulus)
     (hbind : SourceSemantics.bindSupportedParams spec.bindingParams state.calldata =
       some bindings)
     (hlock01 : state.transientStorage slot = 0 ∨ state.transientStorage slot = 1)
     (hF : stmtsFuelBound (spliceLockReleaseList (lockReleaseStmt slot)
-      (ys ++ [h])) + 2 ≤
+      (ys ++ ([h] : List YulStmt))) + 2 ≤
       (guardPrologueStmts slot ++
-        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])).length +
+        applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))).length +
         extraFuel + 1)
-    (hG : stmtsFuelBound (ys ++ [h]) ≤ G) :
+    (hG : stmtsFuelBound (ys ++ ([h] : List YulStmt)) ≤ G) :
     execIRStmts ((genParamLoads spec.bindingParams).length +
         (guardPrologueStmts slot ++
-          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])).length +
+          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))).length +
         extraFuel + 1) state guardedFn.body =
       if state.transientStorage slot = 1 then
         .revert (ParamLoading.applyBindingsToIRState state bindings)
       else
         (match execIRStmts G { ParamLoading.applyBindingsToIRState state bindings with
             transientStorage := fun o => if o = slot then 1
-              else state.transientStorage o } (ys ++ [h]) with
+              else state.transientStorage o } (ys ++ ([h] : List YulStmt)) with
           | .continue s => .continue (releaseState slot s)
           | .return v s => .return v (releaseState slot s)
           | .stop s => .stop (releaseState slot s)
@@ -1174,7 +1174,7 @@ theorem attachNonReentrantGuard_exec_halting (fields : List Field)
   have hbodyEq : guardedFn.body =
       genParamLoads spec.bindingParams ++
         (guardPrologueStmts slot ++
-          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ [h])) := by
+          applyLockReleaseOnExits (lockReleaseStmt slot) (ys ++ ([h] : List YulStmt))) := by
     have := congrArg IRFunction.body (Except.ok.inj hshape)
     simpa [hbody, List.take_left, List.drop_left, List.append_assoc] using this
   rw [hbodyEq]

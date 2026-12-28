@@ -1,5 +1,9 @@
+module
+
 import Compiler.Yul.Ast
-import Verity.Core.Model.Types
+public import Verity.Core.Model.Types
+
+public section
 
 namespace Compiler.Yul.TempReuse
 
@@ -1635,3 +1639,5 @@ def reuseAndSpillTempsDispatchedObject
     runtimeCode := reuseAndSpillTempsDispatchedSection maxStackLocals obj.runtimeCode }
 
 end Compiler.Yul.TempReuse
+
+end

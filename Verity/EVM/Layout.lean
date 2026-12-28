@@ -1,4 +1,8 @@
-import Verity.EVM.MemoryModel
+module
+
+public import Verity.EVM.MemoryModel
+
+public section
 
 namespace Verity.EVM.Layout
 
@@ -103,3 +107,5 @@ theorem call_buffer_disjoint_from_heap_memmodel
   exact call_buffer_disjoint_from_heap L S
 
 end Verity.EVM.Layout
+
+end

@@ -1,4 +1,8 @@
+module
+
 import Init.Data.BitVec
+
+public section
 
 set_option autoImplicit false
 
@@ -150,3 +154,5 @@ def final_vstate : Array Nat := keccak_gen_result.fst
 def full_keccak_circuit : Array Instr := keccak_gen_result.snd
 
 end KeccakEngine
+
+end

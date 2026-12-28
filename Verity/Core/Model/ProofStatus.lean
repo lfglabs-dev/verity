@@ -1,10 +1,14 @@
+module
+
+public section
+
 namespace Compiler
 
 inductive ProofStatus
   | proved
   | assumed
   | unchecked
-  deriving Repr, BEq, DecidableEq, Inhabited
+  deriving Repr, @[expose] BEq, DecidableEq, Inhabited
 
 def ProofStatus.toJsonString : ProofStatus → String
   | .proved => "proved"
@@ -12,3 +16,5 @@ def ProofStatus.toJsonString : ProofStatus → String
   | .unchecked => "unchecked"
 
 end Compiler
+
+end

@@ -1,4 +1,8 @@
-import Compiler.Yul.PatchFramework
+module
+
+public import Compiler.Yul.PatchFramework
+
+public section
 
 namespace Compiler.Yul
 
@@ -759,3 +763,7 @@ def rewriteProofAllowlistForId (bundleId : String) : List Lean.Name :=
 /-- Activation-time proof allowlist for the shipped foundation patch packs. -/
 def foundationProofAllowlist : List Lean.Name :=
   rewriteBundleProofAllowlist foundationRewriteBundle
+
+end Compiler.Yul
+
+end

@@ -1,3 +1,5 @@
+module
+
 /-
   Compiler.Constants: Shared EVM numeric constants
 
@@ -6,6 +8,8 @@
   and the interpreter — centralising them avoids duplication and prevents
   silent divergence if a value is updated in one place but not another.
 -/
+
+public section
 
 namespace Compiler.Constants
 
@@ -40,3 +44,5 @@ def addressModulus : Nat := 2 ^ 160
 def freeMemoryPointer : Nat := 0x40
 
 end Compiler.Constants
+
+end

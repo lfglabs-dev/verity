@@ -1,5 +1,9 @@
+module
+
 import Compiler.Yul.Ast
-import Verity.Core.Model.Types
+public import Verity.Core.Model.Types
+
+public section
 
 namespace Compiler.Yul.StatementRegions
 
@@ -49,3 +53,5 @@ def wellFormed (stmts : List YulStmt) : Bool :=
   allStatementLists (balancedMarkers []) stmts
 
 end Compiler.Yul.StatementRegions
+
+end

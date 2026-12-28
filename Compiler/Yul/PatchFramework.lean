@@ -1,5 +1,9 @@
-import Compiler.Yul.Ast
+module
+
+public import Compiler.Yul.Ast
 import Lean
+
+public section
 
 namespace Compiler.Yul
 
@@ -1420,3 +1424,5 @@ theorem CertifiedPatchPack.append_apply_eq {α Sem : Type} {denote : α → Sem}
   CertifiedRuleFor.applyRules_append p₁.rules p₂.rules enabled x
 
 end Compiler.Yul
+
+end

@@ -78,6 +78,22 @@ class LakeDefaultCoverageTests(unittest.TestCase):
             """)
         self.assertEqual(missing, ["Verity.Commented"])
 
+    def test_module_system_import_forms_count(self) -> None:
+        # In a `module` file the import may be `public import`, `meta import` or `import all`.
+        lakefile = """
+            @[default_target]
+            lean_lib «Contracts» where
+              globs := #[.one `Contracts.A]
+            """
+        for form in ("public import", "meta import", "public meta import", "import all"):
+            with self.subTest(form=form), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _tree(root, lakefile, {
+                    "Contracts/A.lean": f"module\n\n{form} Contracts.B\n",
+                    "Contracts/B.lean": "",
+                })
+                self.assertEqual(check.uncovered_modules(root), [])
+
     def test_main_reports_and_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

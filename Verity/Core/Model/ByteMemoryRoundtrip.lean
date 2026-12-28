@@ -1,4 +1,8 @@
-import Verity.Core.ByteMemory
+module
+
+public import Verity.Core.ByteMemory
+
+public section
 
 namespace Compiler.CompilationModel.DenoteMemory
 
@@ -51,3 +55,5 @@ theorem wordValue_valueWord (value : Verity.Core.Uint256) :
       exact Nat.mod_eq_of_lt bound
 
 end Compiler.CompilationModel.DenoteMemory
+
+end

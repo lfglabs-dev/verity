@@ -1,3 +1,5 @@
+module
+
 /-
   EVM-Compatible Uint256 Operations
 
@@ -5,7 +7,9 @@
   to keep existing imports stable.
 -/
 
-import Verity.Core.Uint256
+public import Verity.Core.Uint256
+
+public section
 
 namespace Verity.EVM
 
@@ -50,3 +54,5 @@ theorem sub_add_cancel (a b : Verity.Core.Uint256) :
 end Uint256
 
 end Verity.EVM
+
+end

@@ -1,10 +1,14 @@
+module
+
 import Init.Data.List.OfFn
-import Verity.Core.Uint256
+public import Verity.Core.Uint256
 
 /-! Byte-memory data and pure operations, factored below ContractState so that
 canonical execution can own its physical memory without importing Denote.
 The historical namespace is retained to preserve existing theorem statements
 and clients; this module has no model, compiler or external-call dependency. -/
+public section
+
 namespace Compiler.CompilationModel.DenoteMemory
 
 abbrev Byte := Fin 256
@@ -59,7 +63,7 @@ def Memory.writeWord (memory : Memory) (offset : Nat) (value : Word) : Memory :=
       else
         memory.readByte address }
 
-def Memory.copyFrom (memory : Memory) (source : Nat → Byte)
+@[expose] def Memory.copyFrom (memory : Memory) (source : Nat → Byte)
     (destOffset sourceOffset size : Nat) : Memory :=
   if size = 0 then memory else
     let expanded := memory.expand (destOffset + size)
@@ -144,11 +148,11 @@ theorem Memory.copyFrom_at (memory : Memory) (source : Nat → Byte)
     exact False.elim (h ⟨by omega, by omega⟩)
 
 /-- A fixed-width big-endian word, normalized to the EVM word type. -/
-def wordValue (word : Word) : Verity.Core.Uint256 :=
+@[expose] def wordValue (word : Word) : Verity.Core.Uint256 :=
   Verity.Core.Uint256.ofNat ((List.ofFn word).foldl (fun acc byte => acc * 256 + byte.val) 0)
 
 /-- Big-endian bytes of an already bounded EVM word. -/
-def valueWord (value : Verity.Core.Uint256) : Word :=
+@[expose] def valueWord (value : Verity.Core.Uint256) : Word :=
   fun index => ⟨value.val / 256^(31 - index.val) % 256, Nat.mod_lt _ (by decide)⟩
 
 /-- Byte `index` of a buffer of big-endian 32-byte words, zero past the end:
@@ -197,3 +201,5 @@ theorem Memory.readWord_writeWord_outside (memory : Memory) (offset : Nat) (word
     (by have := index.isLt; omega)
 
 end Compiler.CompilationModel.DenoteMemory
+
+end
