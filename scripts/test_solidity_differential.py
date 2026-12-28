@@ -405,6 +405,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-byte-buffer-load",
     "fallback-root-rejections",
     "fallback-root",
+    "nonpayable-fallback",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",

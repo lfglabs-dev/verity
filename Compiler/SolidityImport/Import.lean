@@ -35500,7 +35500,7 @@ located diagnostic. -/
 private def selectRootWithAbi (entry contract functionName : String) (written : Array String) :
     M (Nat × String × Json × Array String × Array String) := do
   let env ← get
-  -- `fallback` names a declaration kind, not a function name: the parameterless payable
+  -- `fallback` names a declaration kind, not a function name: the parameterless
   -- `fallback()` has an empty name and no selector, so it is selected by `kind` and every
   -- ordinary function named `fallback` is a different declaration that must not be confused
   -- with it.
@@ -35547,13 +35547,12 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
         effective := insertEffectiveCandidate env effective cand
   -- The shape checks run on the effective (C3-resolved) declaration, not on every base
   -- declaration: an overridden base fallback must not reject before the derived one is chosen.
+  -- Payability is not a shape restriction: `stateMutability` becomes `FunctionSpec.isPayable`, so
+  -- a non-payable fallback keeps solc's `callvalue` guard in the model (`planRaw`), in the certified
+  -- surface (`CertifiedDispatch.fallbackPayable`) and in the compiled dispatcher (`dispatchBody`).
   if fallbackRequest then
     for cand in effective do
       let fn := cand.fn
-      unless optStr fn "stateMutability" == some "payable" do
-        let rootFile := env.nodeFile.find? cand.id |>.getD entry
-        modify fun e => { e with currentFile := rootFile }
-        failAt fn "fallback() must be payable for this dispatch path"
       unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
@@ -35652,10 +35651,6 @@ private def discoverContractRoots (entry contract : String) :
   -- overridden base fallback cannot reject before the derived one is chosen.
   for cand in effective do
     if optStr cand.fn "kind" == some "fallback" then
-      unless optStr cand.fn "stateMutability" == some "payable" do
-        let rootFile := env.nodeFile.find? cand.id |>.getD entry
-        modify fun e => { e with currentFile := rootFile }
-        failAt cand.fn "fallback() must be payable for this dispatch path"
       unless (← mArr (← mField (← mField cand.fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
