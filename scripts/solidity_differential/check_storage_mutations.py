@@ -1630,6 +1630,14 @@ MUTANTS.update({
         '        (failAt fn "payable self-delegatecall is outside this slice").run\' env\n',
         ''),
 })
+MUTANTS.update({
+    # A non-payable fallback reached by a raw payload keeps solc's value guard: the mutant hands
+    # raw mode a fallback marked payable, so a value-carrying call would run the body.
+    'raw-fallback-value-guard-dropped': (
+        '  return { entries := entries, fallback := modelFallback }\n',
+        '  return { entries := entries,'
+        ' fallback := modelFallback.map (fun fn => { fn with isPayable := true }) }\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1688,6 +1696,19 @@ def run(directory, output, name):
     for prefix, (module, transactions, seed) in TWO_ROUTE_MUTANT_CAMPAIGNS.items():
         if name.startswith(prefix):
             return run_two_route_campaign(directory, output, name, module, transactions, seed)
+    if name.startswith('raw-fallback-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_nonpayable_fallback',
+                '--fixture', 'NonpayableFallback', '--pipeline', 'via-ir',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
                 '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
@@ -3674,7 +3695,7 @@ solidity_import tested from "{target}" entry "Fixture.sol"
 
 
 def mutation_source(directory, name):
-    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-'))
+    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-', 'raw-fallback-'))
                                   else 'Compiler/SolidityImport/Transactions.lean' if name == 'payable-dispatch-credit-dropped'
                                   else 'Compiler/SolidityImport/TransactionAccess.lean' if name == 'payable-dispatch-rollback-keeps-credit'
                                   else 'Compiler/SolidityImport/SequenceRunner.lean' if name.startswith('payable-dispatch-')
