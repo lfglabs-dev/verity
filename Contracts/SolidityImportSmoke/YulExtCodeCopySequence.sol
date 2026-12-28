@@ -52,6 +52,14 @@ contract YulExtCodeCopyFixture {
         }
         h = keccak256(abi.encodePacked(kept, new bytes(33)));
     }
+    function copyDirtyHeap(address target) external view returns (bytes32 h, uint256 w0, uint256 w1) {
+        assembly {
+            let p := mload(0x40)
+            mstore(p, not(0)) mstore(add(p, 0x20), not(0)) mstore(add(p, 0x40), not(0))
+            h := keccak256(p, 0x60)
+        }
+        assembly { extcodecopy(target, 0, 0, 64) w0 := mload(0) w1 := mload(0x20) }
+    }
     function recordPrefix(address target) external returns (uint256 next) {
         uint256 prev = seen[target]; uint256 prefix;
         assembly { extcodecopy(target, 0, 0, SLICE_LEN) mcopy(0x20, 0, 3) prefix := shr(232, mload(0x20)) }

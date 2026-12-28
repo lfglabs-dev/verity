@@ -4755,8 +4755,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             for wo in wordOffs do
               let cw ← fresh
               let raw := Expr.mload (.add (.localVar array) (.literal (32 + wo)))
-              let drop := Expr.mul (.literal 8) (.sub (.literal (wo + 32)) (.localVar lenVar))
-              let masked := Stmt.ite (.lt (.localVar lenVar) (.literal (wo + 32)))
+              let rem := Expr.sub (.localVar lenVar) (.literal wo)
+              let drop := Expr.mul (.literal 8) (.sub (.literal 32) rem)
+              let masked := Stmt.ite (.lt rem (.literal 32))
                 [.assignVar cw (.shl drop (.shr drop (.localVar cw)))] []
               out := out ++ #[
                 .letVar cw (.literal 0),

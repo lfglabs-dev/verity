@@ -13,7 +13,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulExtCodeC
   function selfMarkers() function hasSelfMarker()
   function copySlices(address) function copyWideAndMasked(address)
   function copyZeroHugeDirty(uint256) function copyPreservesHeap(address,address)
-  function recordPrefix(address) function revertSlice(address)
+  function copyDirtyHeap(address) function recordPrefix(address) function revertSlice(address)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end SolidityImportSmoke.YulExtCodeCopySequenceModel

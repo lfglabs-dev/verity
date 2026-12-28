@@ -3139,10 +3139,44 @@ bytes), and marks `[dst, dst + size)` in `yulWrittenBytes` (updating
 closed while the free-memory pointer is dirtied or while an unbumped scratch-base
 pointer is active. A partially written `mload(0)` / `mload(0x20)` is also
 admitted when directly wrapped in a literal `shr`, `shl`, `byte`, or nonzero
-`and` mask that discards every byte absent from `yulWrittenBytes`. Self-code
-semantics, `selfCode` instantiation, and `proofStatus := .assumed` are identical
-to `address(this).code` above; validated by `YulExtCodeCopySequence`
-(`check_yul_extcodecopy.py`, via-IR and legacy).
+`and` mask that discards every byte absent from `yulWrittenBytes`.
+
+Trust boundary changes and caveats:
+- **Direct-call raw self-code bytes (`address()`):** Denote answers
+  `extcodecopy(address(), ...)` from `(accountWorld thisAddress).code` (`selfCode`
+  in `SequenceRunner`), matching the `address(this).code` precedent (#3107). In
+  EIP-7702 delegated EOAs (`0xef0100 || impl`), forwarding/clone proxies, and
+  construction (`empty`), `selfCode` agrees across routes; on a direct call to an
+  ordinary deployed contract, however, raw `extcodecopy(address(), ...)` bytes
+  observe the executing route's own runtime bytecode (which differs between `solc`
+  legacy, `solc` via-IR, and Verity-compiled deployments, though none starts with
+  `0xef` per EIP-3541). Cross-compiler differential equivalence therefore holds
+  for EIP-7702 designator, proxy/clone, construction, and EIP-3541 prefix checks
+  (and whenever Denote's `selfCode` is instantiated with the deployed runtime
+  code), not for arbitrary raw self-code bytes on a direct call. Inline-assembly
+  `extcodesize(address())` remains rejected because it always observes the
+  deployment-specific total bytecode length across routes (only the zero-emptiness
+  tests on `address(this).code.length` are route-independent), whereas bounded
+  `extcodecopy(address(), ...)` is required for fixed-prefix/delegation/clone
+  probes and shares the explicitly documented direct-call self-bytecode caveat
+  with `address(this).code`. Runtime-only aliases of `address(this)` remain
+  outside the validated domain, and post-`CALL` / self-`DELEGATECALL` adversaries
+  in Denote may commit any `(accountWorld thisAddress).code` unless framed.
+- **Not preserved — gas growth with target code size:** Because the lowering
+  reuses `SolidityExtCodeCopy.module`, it copies all `extcodesize(target)` bytes
+  into temporary memory above `0x40` and clears them afterward, whereas `solc`
+  copies only `size` bytes into scratch memory. Memory expansion and execution
+  gas therefore grow with the target's full runtime code size rather than `size`
+  alone, so `gas()` and out-of-gas behavior can differ from `solc` — notably in
+  gas-capped probes such as ERC-165-style `staticcall`s against large-code
+  targets (see §6 "EVM/Yul Semantics and Gas": gas is not modeled, matching the
+  memory-expansion caveat in §12 "Yul Stack Spill Pass").
+- **Validation and ECM status:** Compilation keeps `proofStatus := .assumed`
+  (no new axiom or ECM); agreement is differential evidence
+  (`YulExtCodeCopySequence` via `check_yul_extcodecopy.py` on `solc` 0.8.34,
+  via-IR and legacy, across direct, dirty-heap, delegated, minimal-clone, and
+  construction contexts, plus located rejections and mutation tests in
+  `check_self_code_length_{rejections,mutations}.py`), not a proof.
 
 ### ABI memory proof integration
 
