@@ -444,6 +444,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-byte-buffer-load",
     "yul-byte-store",
     "yul-constant-binding",
+    "yul-byte-pointer-reassign",
     "fallback-root-rejections",
     "fallback-root",
     "nonpayable-fallback",

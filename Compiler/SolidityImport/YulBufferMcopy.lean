@@ -57,6 +57,16 @@ structure ByteLoadSite where
   file : String
   stack : List Nat
 
+/-- Metadata for a lowered Yul `bytes memory` pointer reassignment awaiting exact-`Nat`
+sub-slice bounds proof (`32 ≤ ptrOff ∧ ptrOff + newLen ≤ srcSize`). -/
+structure BytePtrSite where
+  (srcPtrVar srcSizeVar newLenVar dstPtrVar : String)
+  (offVars : List String)
+  (litOff : Nat)
+  (node : Json)
+  (file : String)
+  (stack : List Nat)
+
 /-- Classification of why a lowered buffer `mcopy` site was rejected after whole-root analysis. -/
 inductive McopyFailureKind where
   | unprovedBounds
@@ -228,6 +238,17 @@ private def AtomFact.renameKey (oldKey newKey : VarKey) : AtomFact → AtomFact
   | .leq l r => .leq (l.renameKey oldKey newKey) (r.renameKey oldKey newKey)
   | .eq l r => .eq (l.renameKey oldKey newKey) (r.renameKey oldKey newKey)
 
+/-- Exact modulo-`2^256` affine address `(pos - neg) mod 2^256` with `min pos.const neg = 0`. -/
+private structure AddrKey where
+  pos : AffineNat
+  neg : Nat := 0
+  deriving DecidableEq, Repr
+private def AddrKey.norm (a : AddrKey) : AddrKey :=
+  let m := min a.pos.const a.neg; { pos := { a.pos with const := a.pos.const - m }, neg := a.neg - m }
+private def AddrKey.add (a b : AddrKey) : AddrKey := AddrKey.norm { pos := a.pos.add b.pos, neg := a.neg + b.neg }
+private def AddrKey.scale (k : Nat) (a : AddrKey) : AddrKey :=
+  let k' := k % 2 ^ 256; AddrKey.norm { pos := a.pos.scale k', neg := k' * a.neg }
+
 /-- Abstract domain state for forward `Stmt` bounds verification. -/
 private structure AbsState where
   unreachable : Bool := false
@@ -240,6 +261,8 @@ private structure AbsState where
   boolFalse : RBMap VarKey (List AtomFact) compare := RBMap.empty
   reserveEnds : RBMap String (String × Expr) compare := RBMap.empty
   extCodeArrays : Array String := #[]
+  addrDefs : RBMap VarKey AddrKey compare := RBMap.empty
+  memLoads : Array (AddrKey × VarKey) := #[]
 
 private def expandAff (st : AbsState) (a : AffineNat) : AffineNat :=
   a.terms.foldl
@@ -248,6 +271,12 @@ private def expandAff (st : AbsState) (a : AffineNat) : AffineNat :=
       | some d => acc.add (d.scale c)
       | none => acc.add (.ofVarScaled k c))
     (AffineNat.ofConst a.const)
+
+private def expandAddr (st : AbsState) (a : AddrKey) : AddrKey :=
+  a.pos.terms.foldl (init := AddrKey.norm { pos := .ofConst a.pos.const, neg := a.neg }) fun acc (k, c) =>
+    match st.addrDefs.find? k with
+    | some d => acc.add (d.scale c)
+    | none => acc.add { pos := match st.defs.find? k with | some d => d.scale c | none => .ofVarScaled k c }
 
 private def rewriteEqs (st : AbsState) (a : AffineNat) : AffineNat := Id.run do
   let mut cur := expandAff st a
@@ -273,6 +302,18 @@ private def rewriteEqs (st : AbsState) (a : AffineNat) : AffineNat := Id.run do
             changed := true
     unless changed do break
   return cur
+
+private def normAddr (st : AbsState) (a : AddrKey) : AddrKey :=
+  let e := expandAddr st a; AddrKey.norm { pos := rewriteEqs st e.pos, neg := e.neg }
+
+private partial def addrKey? (st : AbsState) : Expr → Option AddrKey
+  | .literal n => some { pos := .ofConst (n % 2 ^ 256) }
+  | .localVar v | .param v => some (expandAddr st { pos := .ofVar (.prog v) })
+  | .add a b => do return (← addrKey? st a).add (← addrKey? st b)
+  | .sub a (.literal k) => do
+      let ak ← addrKey? st a; return AddrKey.norm { ak with neg := ak.neg + k % 2 ^ 256 }
+  | .mul (.literal k) other | .mul other (.literal k) => do return (← addrKey? st other).scale k
+  | _ => none
 
 private def lookupKeyUpper (st : AbsState) (k : VarKey) : Nat :=
   st.upper.find? k |>.getD maxWordVal
@@ -402,6 +443,10 @@ private def ghostHavoc (name : String) (st : AbsState) : AbsState × VarKey :=
   let nextReserve := st.reserveEnds.fold (init := RBMap.empty) fun acc endVar (baseVar, sz) =>
     if endVar == name || baseVar == name || reserveBoundedSizeVar? sz == some name then acc
     else acc.insert endVar (baseVar, sz)
+  let nextAddrDefs := st.addrDefs.fold (init := RBMap.empty) fun acc k v =>
+    acc.insert (if k == oldKey then gKey else k) { v with pos := v.pos.renameKey oldKey gKey }
+  let nextMemLoads := st.memLoads.map fun (addr, valKey) =>
+    ({ addr with pos := addr.pos.renameKey oldKey gKey }, if valKey == oldKey then gKey else valKey)
   ( { st with
         nextGhost := st.nextGhost + 1
         defs := nextDefs
@@ -411,7 +456,9 @@ private def ghostHavoc (name : String) (st : AbsState) : AbsState × VarKey :=
         boolTrue := nextBoolTrue
         boolFalse := nextBoolFalse
         reserveEnds := nextReserve
-        extCodeArrays := st.extCodeArrays.filter (· != name) },
+        extCodeArrays := st.extCodeArrays.filter (· != name)
+        addrDefs := nextAddrDefs
+        memLoads := nextMemLoads },
     gKey )
 
 private def havocMany (names : List String) (st : AbsState) : AbsState :=
@@ -587,6 +634,24 @@ private def siteProvenAt (st : AbsState) (site : McopySite) : Bool :=
         proveLeq stPos (dstOffAff.add lenAff) dstSizeAff &&
         proveLeq stPos (srcOffAff.add lenAff) srcSizeAff
 
+/-- Whether `s` may mutate EVM memory (invalidating cached `mload` equalities in `memLoads`). -/
+private partial def stmtMayWriteMemory : Stmt → Bool
+  | .letVar _ _ | .assignVar _ _ | .require _ _ | .requireError _ _ _ | .tstore _ _ | .stop
+  | .setStorage _ _ | .setStorageAddr _ _ | .setMapping _ _ _ | .setMapping2 _ _ _ _
+  | .setMappingWord _ _ _ _ | .setMapping2Word _ _ _ _ _ | .setMappingUint _ _ _
+  | .setMappingChain _ _ _ | .setStructMember _ _ _ _ | .setStructMember2 _ _ _ _ _
+  | .storageArrayPush _ _ | .storageArrayPop _ | .setStorageArrayElement _ _ _
+  | .revertEmpty | .revertReturndata | .revertMemory _ _ | .revertError _ _ | .rawLog _ _ _
+  | .panicCode _ | .panic _ | .return _ | .returnValues _ | .returnArray _
+  | .returnBytes _ | .returnStorageWords _ | .returnCodeData _ | .returnReturndata => false
+  | .ite _ yes no => yes.any stmtMayWriteMemory || no.any stmtMayWriteMemory
+  | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b | .unsafeBlock _ b => b.any stmtMayWriteMemory
+  | .matchAdt _ _ bs => bs.any fun (_, _, b) => b.any stmtMayWriteMemory
+  | _ => true
+
+private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=
+  if dirty then { st with memLoads := #[] } else st
+
 /-- Verify `32 ≤ rawOff` and `rawOff + readEnd ≤ size + 32` in exact `Nat` with `size < 2^128`. -/
 private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
   if st.unreachable then true
@@ -599,9 +664,21 @@ private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
       proveLeq st (rawOff.add (.ofConst site.readEnd))
         ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))
 
+/-- Verify `32 ≤ ptrOff` and `ptrOff + newLen ≤ srcSize` in exact `Nat` with `srcSize < 2^128`. -/
+private def bytePtrProvenAt (st : AbsState) (site : BytePtrSite) : Bool :=
+  if st.unreachable then true
+  else
+    let ptrOff := site.offVars.foldl
+      (fun acc v => acc.add (expandAff st (.ofVar (.prog v)))) (.ofConst site.litOff)
+    let newLen := expandAff st (.ofVar (.prog site.newLenVar))
+    evalUpper st (.localVar site.srcSizeVar) < 2 ^ 128 &&
+      proveLeq st (.ofConst 32) ptrOff &&
+      proveLeq st (ptrOff.add newLen) (expandAff st (.ofVar (.prog site.srcSizeVar)))
+
 private inductive BufferSite where
   | mcopy (s : McopySite)
   | load (s : ByteLoadSite)
+  | ptr (s : BytePtrSite)
 
 /-- Structural equality on scalar `Expr` trees used in `checkedAdd`, `checkedSub`, `checkedMul`,
 and lowered short-circuit `&&` / `||` pattern matching. -/
@@ -640,55 +717,42 @@ private def checkedMulDest? : List Stmt → Option (String × Expr)
   | [.ite (.lt (.literal _) _) [.panicCode _] [.assignVar dest prod]] => some (dest, prod)
   | _ => none
 
+/-- Step a `.letVar` or `.assignVar` binding update, reusing `memLoads` across matching `mload`s. -/
+private def stepVarBind (st : AbsState) (name : String) (val : Expr) (trackReserve : Bool) : AbsState :=
+  let u0 := evalUpper st val; let aff0? := affExact? st val; let addr? := addrKey? st val
+  let (aff?, u, mKey?) : Option AffineNat × Nat × Option AddrKey := match val with
+    | .mload addrExpr => match (addrKey? st addrExpr).map (normAddr st) with
+      | some mk => match st.memLoads.find? (fun (k, _) => normAddr st k == mk) with
+        | some (_, pk) => (some (expandAff st (.ofVar pk)), min u0 (lookupKeyUpper st pk), none)
+        | none => (aff0?, u0, some mk)
+      | none => (aff0?, u0, none)
+    | _ => (aff0?, u0, none)
+  let (tFacts, fFacts) := (extractCond st true val, extractCond st false val)
+  let (st1, gKey) := ghostHavoc name st; let key := VarKey.prog name
+  { st1 with
+      upper := if u < maxWordVal then st1.upper.insert key u else st1.upper
+      defs := aff?.elim st1.defs fun a => st1.defs.insert key (a.renameKey key gKey)
+      addrDefs := addr?.elim st1.addrDefs fun ak => st1.addrDefs.insert key { ak with pos := ak.pos.renameKey key gKey }
+      memLoads := mKey?.elim st1.memLoads fun mk => st1.memLoads.push ({ mk with pos := mk.pos.renameKey key gKey }, key)
+      boolTrue := if tFacts.isEmpty then st1.boolTrue else st1.boolTrue.insert key (tFacts.map (AtomFact.renameKey key gKey))
+      boolFalse := if fFacts.isEmpty then st1.boolFalse else st1.boolFalse.insert key (fFacts.map (AtomFact.renameKey key gKey))
+      reserveEnds := if !trackReserve then st1.reserveEnds else match val with
+        | .add (.localVar b) sz => if b != name then st1.reserveEnds.insert name (b, sz) else st1.reserveEnds
+        | _ => st1.reserveEnds }
+
 mutual
   private partial def stepStmt (st : AbsState) (s : Stmt) (sites : Array BufferSite) :
       AbsState × Array BufferSite :=
     if st.unreachable then (st, #[]) else
     match s with
     | .letVar name val =>
-        let u := evalUpper st val
-        let aff? := affExact? st val
-        let tFacts := extractCond st true val
-        let fFacts := extractCond st false val
-        let (st1, gKey) := ghostHavoc name st
-        let key := VarKey.prog name
-        let st2 :=
-          { st1 with
-              upper := if u < maxWordVal then st1.upper.insert key u else st1.upper
-              defs := match aff? with
-                | some aff => st1.defs.insert key (aff.renameKey key gKey)
-                | none => st1.defs
-              boolTrue := if tFacts.isEmpty then st1.boolTrue
-                else st1.boolTrue.insert key (tFacts.map (·.renameKey key gKey))
-              boolFalse := if fFacts.isEmpty then st1.boolFalse
-                else st1.boolFalse.insert key (fFacts.map (·.renameKey key gKey))
-              reserveEnds := match val with
-                | .add (.localVar baseVar) sz =>
-                    if baseVar != name then st1.reserveEnds.insert name (baseVar, sz)
-                    else st1.reserveEnds
-                | _ => st1.reserveEnds }
+        let st2 := stepVarBind st name val true
         let failed := sites.filter fun
           | .mcopy site => site.srcSizeVar == name && !siteProvenAt st2 site
           | .load site => site.sizeVar == name && !byteLoadProvenAt st2 site
+          | .ptr site => site.newLenVar == name && !bytePtrProvenAt st2 site
         (st2, failed)
-    | .assignVar name val =>
-        let u := evalUpper st val
-        let aff? := affExact? st val
-        let tFacts := extractCond st true val
-        let fFacts := extractCond st false val
-        let (st1, gKey) := ghostHavoc name st
-        let key := VarKey.prog name
-        let st2 :=
-          { st1 with
-              upper := if u < maxWordVal then st1.upper.insert key u else st1.upper
-              defs := match aff? with
-                | some aff => st1.defs.insert key (aff.renameKey key gKey)
-                | none => st1.defs
-              boolTrue := if tFacts.isEmpty then st1.boolTrue
-                else st1.boolTrue.insert key (tFacts.map (·.renameKey key gKey))
-              boolFalse := if fFacts.isEmpty then st1.boolFalse
-                else st1.boolFalse.insert key (fFacts.map (·.renameKey key gKey)) }
-        (st2, #[])
+    | .assignVar name val => (stepVarBind st name val false, #[])
     | .require cond _ | .requireError cond _ _ =>
         (applyFacts st (extractCond st true cond), #[])
     | .revertEmpty | .revertReturndata | .revertMemory _ _ | .revertError _ _
@@ -701,7 +765,7 @@ mutual
             mod == Compiler.ECM.SolidityRevertMemory.module then
           ({ st with unreachable := true }, #[])
         else
-          let st1 := havocMany mod.resultVars st
+          let st1 := { havocMany mod.resultVars st with memLoads := #[] }
           let st2 := match mod.resultVars with
             | [r] =>
                 if mod == Compiler.ECM.SolidityExtCodeCopy.module r then
@@ -710,19 +774,20 @@ mutual
             | _ => st1
           (st2, #[])
     | .internalCallAssign names _ _ | .externalCallBind names _ _ =>
-        (havocMany names st, #[])
+        ({ havocMany names st with memLoads := #[] }, #[])
     | .tryExternalCallBind successVar resultVars _ _ =>
-        (havocMany (successVar :: resultVars) st, #[])
+        ({ havocMany (successVar :: resultVars) st with memLoads := #[] }, #[])
     | .forEach varName count body | .forEachWhile varName count _ body =>
         let countUpper := evalUpper st count
         let countAff? := affExact? st count
         let modVars := (varName :: body.flatMap stmtAssignedNames).eraseDups
-        let (stHavoced, countAffRenamed?) :=
+        let (stHavoced0, countAffRenamed?) :=
           modVars.foldl
             (fun (cur, cAff?) v =>
               let (nxt, gKey) := ghostHavoc v cur
               (nxt, cAff?.map (·.renameKey (.prog v) gKey)))
             (st, countAff?)
+        let stHavoced := clearMemIf (body.any stmtMayWriteMemory) stHavoced0
         let stBody0 :=
           if countUpper > 0 && countUpper ≤ maxWordVal then
             { stHavoced with upper := stHavoced.upper.insert (.prog varName) (countUpper - 1) }
@@ -740,7 +805,8 @@ mutual
         (stHavoced, failedBody)
     | .forEachSetBit varName _ body =>
         let modVars := (varName :: body.flatMap stmtAssignedNames).eraseDups
-        let stHavoced := havocMany modVars st
+        let stHavoced0 := havocMany modVars st
+        let stHavoced := clearMemIf (body.any stmtMayWriteMemory) stHavoced0
         let stBody := { stHavoced with upper := stHavoced.upper.insert (.prog varName) 255 }
         let (_, failedBody) := stepList stBody body sites
         (stHavoced, failedBody)
@@ -752,7 +818,9 @@ mutual
             let (_, fb) := stepList (havocMany vars st) body sites
             (accFailed ++ fb, accAssigned ++ vars ++ body.flatMap stmtAssignedNames))
           (#[], [])
-        (havocMany assigned.eraseDups st, allFailed)
+        let stOut := clearMemIf (branches.any fun (_, _, b) => b.any stmtMayWriteMemory)
+          (havocMany assigned.eraseDups st)
+        (stOut, allFailed)
     | .ite cond thenB elseB => Id.run do
         let stTrueIn := applyFacts st (extractCond st true cond)
         let stFalseIn := applyFacts st (extractCond st false cond)
@@ -860,8 +928,8 @@ mutual
                 if preOnly d0 then applyFact { acc1 with defs := acc1.defs.insert (.prog v) d0 }
                   (.leq d0 (.ofConst (min u maxWordVal))) else acc1
             | none => acc1
-          (stJoined, failed)
-    | _ => (st, #[])
+          (clearMemIf (thenB.any stmtMayWriteMemory || elseB.any stmtMayWriteMemory) stJoined, failed)
+    | other => (clearMemIf (stmtMayWriteMemory other) st, #[])
 
   /-- Match the exact two-statement short-circuit `&&` / `||` pair emitted by `Import.lean`:
   `.letVar dest lhsExpr :: .ite cond thenB elseB`, where `lhsExpr` and `cond` are structurally
@@ -888,6 +956,7 @@ mutual
               !factMentionsProgAny preLocals f
             let uRhs := evalUpper stThenPre rhsExpr
             let (st1, gKey) := ghostHavoc dest (havocMany preLocals st)
+            let st1 := clearMemIf (pre.any stmtMayWriteMemory) st1
             let key := VarKey.prog dest
             let combined := (lhsTrue ++ rhsTrue).map (·.renameKey key gKey)
             return some
@@ -914,6 +983,7 @@ mutual
               !factMentionsProgAny preLocals f
             let uJoin := max (evalUpper st lhsExpr) (evalUpper stElsePre rhsExpr)
             let (st1, gKey) := ghostHavoc dest (havocMany preLocals st)
+            let st1 := clearMemIf (pre.any stmtMayWriteMemory) st1
             let key := VarKey.prog dest
             let combined := (lhsFalse ++ rhsFalse).map (·.renameKey key gKey)
             return some
@@ -960,13 +1030,23 @@ def unprovedMcopySites (stmts : List Stmt) (sites : Array McopySite)
     (shortStringPtrVars : Array String := #[]) : Array (McopySite × McopyFailureKind) :=
   checkBufferSites stmts sites shortStringPtrVars
     (fun ts s => ts.contains s.dstPtrVar || ts.contains s.srcPtrVar)
-    .mcopy (fun | .mcopy s => some s | .load _ => none)
+    .mcopy (fun | .mcopy s => some s | _ => none)
 
 /-- Return all `ByteLoadSite`s touching `ShortStrings` or lacking a payload-bounds proof. -/
 def unprovedByteLoadSites (stmts : List Stmt) (sites : Array ByteLoadSite)
     (shortStringPtrVars : Array String := #[]) : Array (ByteLoadSite × McopyFailureKind) :=
   checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)
-    .load (fun | .load s => some s | .mcopy _ => none)
+    .load (fun | .load s => some s | _ => none)
+
+/-- Return all `BytePtrSite`s touching `ShortStrings` or lacking an exact-`Nat` sub-slice proof. -/
+def unprovedBytePtrSites (stmts : List Stmt) (sites : Array BytePtrSite)
+    (shortStringPtrVars : Array String := #[]) : Array (BytePtrSite × McopyFailureKind) :=
+  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.srcPtrVar)
+    .ptr (fun | .ptr s => some s | _ => none)
+
+/-- Whole-root forward pointer taint closure from `seeds` across assignments and expressions. -/
+def ptrTaintClosure (stmts : List Stmt) (seeds : Array String) : List String :=
+  computePtrTaint stmts seeds
 
 /-- Direct pointer-copy or constant-offset SSA origins of `Expr`, stopping before `mload`,
 `keccak256`, or non-constant arithmetic. Fuel-bounded (`fuel := 64`) so no `partial`
@@ -1031,5 +1111,17 @@ def clobberedCreate2Sites (stmts : List Stmt) (create2Sites : Array Create2Templ
     (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||
       (clobberPtrVars.any tainted.contains) ||
       (hasStructBytesElemWrite && storedHitFinal)
+
+/-- Return all `BytePtrSite`s whose source or repointed buffer may alias an in-place memory write
+(`mcopy` destination, `b[i] = x` / `delete b[i]` / Yul call output range, or struct-bytes write). -/
+def clobberedBytePtrSites (stmts : List Stmt) (ptrSites : Array BytePtrSite)
+    (mcopySites : Array McopySite) (clobberPtrVars : Array String := #[])
+    (hasStructBytesElemWrite : Bool := false) : Array BytePtrSite :=
+  if ptrSites.isEmpty ||
+      (mcopySites.isEmpty && clobberPtrVars.isEmpty && !hasStructBytesElemWrite) then #[] else
+  ptrSites.filter fun site =>
+    let tainted := computePtrTaint stmts (computePtrOrigins stmts #[site.srcPtrVar, site.dstPtrVar])
+    hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||
+      (clobberPtrVars.any tainted.contains)
 
 end Compiler.CompilationModel.SolidityImport
