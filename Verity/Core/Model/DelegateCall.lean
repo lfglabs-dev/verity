@@ -20,9 +20,12 @@ map is the caller's `storageWords`, and a target without an account succeeds wit
 (`DelegateTarget.empty`).
 
 Not modelled: gas, the 63/64 rule, the 1024 call depth and a static flag inherited from an outer
-`STATICCALL`. A payload the raw entry cannot decode, a failure without exact revert bytes and
-exhausted nesting fuel are outside the adversary's domain (`accepts = false`): none becomes a
-Solidity revert.
+`STATICCALL`.
+
+A payload the raw entry cannot decode, a failure without exact revert bytes and exhausted nesting
+fuel are outside the adversary's domain (`accepts = false`). `Denote` ends the calling frame of
+such a request as `StmtOutcome.revert`, a failure with no revert data: its marker for an outcome
+it did not compute. Such a run never succeeds and never carries invented bytes.
 -/
 
 namespace Compiler.CompilationModel.DelegateCall
