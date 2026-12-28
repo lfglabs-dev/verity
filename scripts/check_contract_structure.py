@@ -10,15 +10,18 @@ Contracts with non-standard structure (e.g., ReentrancyExample) are excluded.
 
 from __future__ import annotations
 
-import re
 import sys
 
-from property_utils import LEAN_IMPORT_PREFIX, ROOT, die
+from property_utils import ROOT, die, extract_lean_header_imports
 
-# A `Verity.*` / `Contracts.*` import line, in any Lean 4.37 import form.
-PROJECT_IMPORT_RE = re.compile(
-    rf"^\s*{LEAN_IMPORT_PREFIX}(?P<module>(?:Verity|Contracts)\.\S+)", re.MULTILINE
-)
+
+def _project_imports(text: str) -> list[str]:
+    """Return actual (comment-stripped) `Verity.*` / `Contracts.*` header imports."""
+    return [
+        mod
+        for mod in extract_lean_header_imports(text)
+        if mod.startswith(("Verity.", "Contracts."))
+    ]
 
 # Contracts that use non-standard structure (inline proofs, proof-only, etc.)
 EXCLUDED_CONTRACTS = {
@@ -99,7 +102,7 @@ def check_all_lean_imports(contracts: list[str]) -> list[str]:
     if not all_lean.exists():
         return [f"Contracts.lean not found"]
 
-    imported = set(PROJECT_IMPORT_RE.findall(all_lean.read_text()))
+    imported = set(_project_imports(all_lean.read_text(encoding="utf-8")))
     missing = []
     for name in contracts:
         if f"Contracts.{name}" not in imported:
@@ -120,7 +123,7 @@ def check_all_lean_imports_exist() -> list[str]:
         return ["Contracts.lean not found"]
 
     issues: list[str] = []
-    for module in PROJECT_IMPORT_RE.findall(all_lean.read_text()):
+    for module in _project_imports(all_lean.read_text(encoding="utf-8")):
         # "Contracts.Counter" → "Contracts/Counter.lean"
         file_path = ROOT / (module.replace(".", "/") + ".lean")
         if not file_path.exists():

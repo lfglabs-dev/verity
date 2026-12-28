@@ -124,6 +124,21 @@ class CheckContractStructureImportTests(unittest.TestCase):
                      "Contracts/Counter.lean does not exist"],
                 )
 
+    def test_block_commented_imports_are_ignored_and_trailing_comments_stripped(self) -> None:
+        (self.root / "Contracts.lean").write_text(
+            "module\n\n/-\npublic import Contracts.Counter -- example\n-/\n"
+            "public import Contracts.Vault -- trailing comment\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            check_contract_structure.check_all_lean_imports(["Counter", "Vault"]),
+            ["Contracts.lean missing: import Contracts.Counter"],
+        )
+        self.assertEqual(
+            check_contract_structure.check_all_lean_imports_exist(),
+            ["Contracts.lean imports Contracts.Vault but Contracts/Vault.lean does not exist"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
