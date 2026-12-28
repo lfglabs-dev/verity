@@ -52,6 +52,8 @@ structure EncodedBytes where
   as the leading component of `bytes.concat` / `abi.encodePacked`) and its declaration
   has never been reassigned. -/
   hasCreationCodePrefix : Bool := false
+  /-- True when this buffer may point at a sub-slice repointed in inline assembly. -/
+  repointed : Bool := false
 
 inductive SPath where
   | zero (field : String)

@@ -342,6 +342,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-byte-buffer-load', ['-m',
         'solidity_differential.check_yul_byte_buffer_load',
         '--output', str(output / 'yul-byte-buffer-load')]))
+    checks.append(('yul-byte-pointer-reassign', ['-m',
+        'solidity_differential.check_yul_byte_pointer_reassign',
+        '--output', str(output / 'yul-byte-pointer-reassign')]))
     checks.append(('fallback-root-rejections', ['-m',
         'solidity_differential.check_fallback_root_rejections',
         '--output', str(output / 'fallback-root-rejections')]))

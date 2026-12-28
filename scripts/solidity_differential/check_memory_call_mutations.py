@@ -88,6 +88,8 @@ SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
+BYTE_PTR = ('solidity_differential.check_yul_byte_pointer_reassign', '--pipeline', 'via-ir',
+            'Contracts.SolidityImportSmoke.YulBytePointerReassignModel')
 
 
 def rejection_case(case):
@@ -650,6 +652,13 @@ MUTANTS = {
     'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
+    'import-yul-byte-ptr-bounds-guard': (YUL_MCOPY, '      proveLeq st (ptrOff.add newLen) (expandAff st (.ofVar (.prog site.srcSizeVar)))', '      true', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'off-by-one-payload')),
+    'import-yul-byte-ptr-header-guard': (YUL_MCOPY, '      proveLeq st (.ofConst 32) ptrOff &&\n', '      proveLeq st (.ofConst 0) ptrOff &&\n', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'below-header-dynamic')),
+    'import-yul-byte-ptr-short-string-taint': (YUL_MCOPY, '  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.srcPtrVar)', '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'short-string-source')),
+    'import-yul-byte-ptr-clobber-guard': (YUL_MCOPY, '    hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||\n      (clobberPtrVars.any tainted.contains)', '    hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar)', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'mutated-source-buf')),
+    'import-yul-byte-ptr-memload-invalidation': (YUL_MCOPY, 'private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=\n  if dirty then { st with memLoads := #[] } else st', 'private def clearMemIf (_dirty : Bool) (st : AbsState) : AbsState :=\n  st', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'stale-memload-after-mstore')),
+    'import-yul-byte-ptr-offset-drop': (IMPORT, '    .letVar newDataVar (.add (.localVar hdrVar) (.literal 32))] ++ assignStmts)', '    .letVar newDataVar (.localVar hdrVar)] ++ assignStmts)', BYTE_PTR),
+    'import-yul-byte-ptr-unguarded-mload': (IMPORT, '      if !env.repointedBytePtrVars.isEmpty then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', '      if false then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'unguarded-mload-loop-backedge')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
