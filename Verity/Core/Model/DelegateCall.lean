@@ -394,4 +394,99 @@ theorem adversary_zero_rejects (oracle : DenoteOracle) (codeAt : Nat → Option 
     (adversary oracle codeAt base gas 0).accepts request world = false := by
   simp [adversary, known]
 
+/-! ## The `delegatecall` statement runs the target's code -/
+
+/-- The bytes a memory call sends: `inSize` bytes of the caller's memory at `inOffset`. -/
+def memoryPayload (world : Verity.ContractState) (inOffset inSize : Nat) : List UInt8 :=
+  (List.range inSize).map fun index => UInt8.ofNat (world.physicalByte (inOffset + index)).val
+
+/-- The request `Denote` builds for `delegatecall(gas(), target, inOffset, inSize, _, _)`. -/
+def delegateRequest (world : Verity.ContractState) (target inOffset inSize gas : Nat) : Request :=
+  { kind := .delegatecall
+    caller := world.sender.val
+    target := target % 2 ^ 160
+    value := world.msgValue.val
+    gas := gas
+    calldata := memoryPayload world inOffset inSize }
+
+theorem respond_code (oracle : DenoteOracle) (code : DelegateCode) (payload : List UInt8)
+    (caller post : Verity.ContractState) (env : ByteCallEnvironment) (ok : Bool)
+    (data : List UInt8) (h : run oracle code payload caller env = .ok (ok, post, data)) :
+    respond oracle (.code code) payload caller env =
+      .ok (if ok then .success post data [] else .revert data []) := by
+  cases ok <;> simp [respond, h]
+
+/-- `Denote`'s request is made from its own frame. -/
+theorem delegateRequest_inFrame (world : Verity.ContractState) (target inOffset inSize gas : Nat) :
+    inFrame (delegateRequest world target inOffset inSize gas) world = true := by
+  simp [inFrame, delegateRequest]
+
+theorem delegateRequest_delegated (codeAt : Nat → Option DelegateTarget)
+    (world : Verity.ContractState) (target inOffset inSize gas : Nat) :
+    delegated codeAt (delegateRequest world target inOffset inSize gas) =
+      codeAt (target % 2 ^ 160) := by
+  simp [delegated, delegateRequest]
+
+/-- The checked boundary observes exactly the delegated run. -/
+theorem adversary_executeChecked (oracle : DenoteOracle) (codeAt : Nat → Option DelegateTarget)
+    (base : Adversary Verity.ContractState Verity.StorageKey) (gas : Option Nat) (fuel : Nat)
+    (request : Request) (world : Verity.ContractState) (target : DelegateTarget)
+    (response : Response Verity.ContractState Verity.StorageKey)
+    (known : delegated codeAt request = some target)
+    (frame : inFrame request world = true)
+    (answer : respond oracle target request.calldata world
+      { adversary := some (adversary oracle codeAt base gas fuel), gas := gas } = .ok response) :
+    ByteExternalCall.executeChecked (adversary oracle codeAt base gas (fuel + 1)) request world =
+      .ok { success := response.succeeded
+            world := response.commit world
+            returndata := response.returndata
+            touched := response.accesses } := by
+  have both := adversary_respond_delegate oracle codeAt base gas fuel request world target
+    response known frame answer
+  rw [ByteExternalCall.executeChecked_agrees _ _ _ both.2]
+  simp [ByteExternalCall.execute, both.1]
+
+/-- Under `adversary`, `delegatecall(gas(), target, inOffset, inSize, outOffset, outSize)` to
+known code continues in the world the target's code left: `resultVar` is the success bit, the
+return data is installed and its first `min outSize returndatasize` bytes are copied out. -/
+theorem delegatecall_runs_target (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (codeAt : Nat → Option DelegateTarget)
+    (base : Adversary Verity.ContractState Verity.StorageKey) (gas fuel : Nat)
+    (resultVar : String) (args : List Expr) (target inOffset inSize outOffset outSize : Nat)
+    (code : DelegateCode) (ok : Bool) (post : Verity.ContractState) (data : List UInt8)
+    (adv : state.byteCallAdversary = some (adversary oracle codeAt base (some gas) (fuel + 1)))
+    (allowance : state.byteCallGas = some gas)
+    (evaluated : evalExprList oracle fields state args =
+      some [target, inOffset, inSize, outOffset, outSize])
+    (inRange : ((inSize != 0 && yulMemoryCallRangeLimit < inOffset + inSize) ||
+      (outSize != 0 && yulMemoryCallRangeLimit < outOffset + outSize)) = false)
+    (known : codeAt (target % 2 ^ 160) = some (.code code))
+    (ran : run oracle code (memoryPayload state.world inOffset inSize) state.world
+      { adversary := some (adversary oracle codeAt base (some gas) fuel), gas := some gas } =
+        .ok (ok, post, data)) :
+    executeByteYulMemoryCallWithKind oracle fields state .delegatecall resultVar args =
+      .ok (.continue { state with
+        world := { post.copyPhysicalMemory (rawPhysicalByte data) outOffset 0
+          (Nat.min outSize data.length) with rawReturndata := some data }
+        bindings := bindValue state.bindings resultVar (if ok then 1 else 0)
+        byteCallAccesses := state.byteCallAccesses ++ [] }, []) := by
+  have checked := adversary_executeChecked oracle codeAt base (some gas) fuel
+    (delegateRequest state.world target inOffset inSize gas) state.world (.code code) _
+    (by rw [delegateRequest_delegated, known]) (delegateRequest_inFrame _ _ _ _ _)
+    (respond_code oracle code _ state.world post _ ok data ran)
+  have unchanged : ok = false → post = state.world := fun failed =>
+    run_failure_world oracle code _ state.world post _ data (failed ▸ ran)
+  have same : (ByteExternalCall.Kind.delegatecall == ByteExternalCall.Kind.delegatecall) = true :=
+    rfl
+  unfold executeByteYulMemoryCallWithKind
+  simp only [adv, allowance, evaluated, inRange]
+  cases ok
+  · obtain rfl := unchanged rfl
+    simp [delegateRequest, memoryPayload, Response.succeeded, Response.commit,
+      Response.returndata, Response.accesses] at checked
+    simp [same, checked, Functor.map, Except.map]
+  · simp [delegateRequest, memoryPayload, Response.succeeded, Response.commit,
+      Response.returndata, Response.accesses] at checked
+    simp [same, checked, Functor.map, Except.map]
+
 end Compiler.CompilationModel.DelegateCall
