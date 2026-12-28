@@ -199,9 +199,11 @@ structure BytesStructEnv where
       length (or at `data` when empty) does not match solc's word-padded layout, such as
       `extract_returndata` of a low-level `staticcall` (`checkYulByteWordLoads`). -/
   unpaddedByteDataBindings : Array String := #[]
-  /-- `(pointer, mloadNode, file, stack)` of every inline-assembly word load from a
-      `bytes memory` buffer's payload (`yulByteBufferLoad?`), rechecked over the whole body. -/
-  yulByteWordLoadSites : Array (Expr × Json × String × List Nat) := #[]
+  /-- `(pointer, mloadNode, file, stack, provedNonEmpty)` of Yul `bytes memory` payload loads. -/
+  yulByteWordLoadSites : Array (Expr × Json × String × List Nat × Bool) := #[]
+  yulBytePtrSites : Array BytePtrSite := #[]
+  repointedBytePtrVars : Array String := #[]
+  repointedByteDecls : Array Nat := #[]
   /-- `(srcPtr, siteNode, file, stack, isLinkedCopy)` of every memory-to-memory
       `copyLinkedBytesBuffer` (`true`) or memory-backed byte-index read `b[i]` (`false`)
       in the current root, rechecked against `shortStringPtrVars`. -/
@@ -1599,7 +1601,7 @@ def checkYulByteWordLoads (body : Array Stmt) : M Unit := do
                      (fun acc b => if acc.contains b then acc else acc.push b)
                      e.unpaddedByteDataBindings }
       noteUnpaddedByteDataStmts body
-    for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
+    for (pointer, node, file, stack, _) in (← get).yulByteWordLoadSites do
       if exprMentionsBinding (← get).unpaddedByteDataBindings pointer then
         let savedFile := (← get).currentFile
         let savedStack := (← get).stack
@@ -1615,8 +1617,9 @@ def checkYulByteWordLoads (body : Array Stmt) : M Unit := do
                    (fun acc b => if acc.contains b then acc else acc.push b)
                    e.zeroSlotByteDataBindings }
     noteZeroSlotByteDataStmts body
-    for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
-      if exprMentionsBinding (← get).zeroSlotByteDataBindings pointer then
+    for (pointer, node, file, stack, provedNonEmpty) in (← get).yulByteWordLoadSites do
+      if (!provedNonEmpty || !(← get).bytesStructLoadedPtrs.isEmpty) &&
+          exprMentionsBinding (← get).zeroSlotByteDataBindings pointer then
         let savedFile := (← get).currentFile
         let savedStack := (← get).stack
         modify fun e => { e with currentFile := file, stack := stack }
@@ -1666,7 +1669,7 @@ def checkLinkedReturnByteWordLoads (body : Array Stmt) : M Unit := do
       if !tainted.contains binding && exprMentionsBinding tainted value then
         tainted := tainted.push binding
     if tainted.size == before then break
-  for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
+  for (pointer, node, file, stack, _) in (← get).yulByteWordLoadSites do
     if exprMentionsBinding tainted pointer then
       let savedFile := (← get).currentFile
       let savedStack := (← get).stack

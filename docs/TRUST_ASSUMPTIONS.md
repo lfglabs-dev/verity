@@ -2632,6 +2632,21 @@ wrapping offsets, and offsets below `0x20` fail closed with located diagnostics.
 differential evidence (`check_yul_byte_buffer_load`, `YulByteBufferLoad`, and the
 `import-yul-byte-load-*` / `import-bytes-memory-head-tail-zero` mutants), not a proof.
 
+### Imported bounded Yul `bytes memory` pointer reassignment
+
+`solidity_import` admits `p := rhs` on mutable, unshadowed `bytes memory` locals (incl. uninitialized), helper
+params, and root params (`lowerYulBytePtrAssign?`) for a modelled `bytes`/`string memory` buffer (`p := buf` /
+`add(buf, 0)`) or nested/commuted `add(buf, ...)`. For sub-slices, `unprovedBytePtrSites` proves
+`src.size < 2^128`, `32 ≤ ptrOff`, and `ptrOff + newLen ≤ src.size` in exact `Nat` over `abiGuards ++ body`,
+reusing `memLoads` only across read-only statements (cleared on `.mstore`, `.calldatacopy`, `.returndataCopy`,
+calls, non-halting `.ecm`, `.emit`, `.unsafeYul`, and writing branches/loops), and excludes `ShortStrings`.
+`clobberedBytePtrSites` rejects aliasing with in-place writes (`mcopy` dst, `b[i] = x`/`delete b[i]`, Yul call
+outputs, struct-bytes writes). `staticcall` returndata, linked-library returns, arbitrary/`0`/`mload(0x40)`
+repoints, raw escapes, `< 0x20` offsets, unproved/wrapping bounds, and unguarded `mload(add(p, ...))` (incl.
+loop back-edges via `repointedBytePtrVars`) fail closed; proved non-empty sites (`size ≥ 1`) cannot run on `0x60`
+defaults (`size = 0`). Agreement with `solc` 0.8.34 (via-IR/legacy) and Denote is differential evidence
+(`check_yul_byte_pointer_reassign`, `YulBytePointerReassign`, `import-yul-byte-ptr-*` mutants), not a proof.
+
 ### Imported typed external calls without return values
 
 `solidity_import` admits `I(a).f(args...)` as a whole expression statement when `f` is
