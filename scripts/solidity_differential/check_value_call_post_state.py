@@ -400,7 +400,8 @@ def cell_source(text, solc_binary):
     if solc_binary == 'solc-0.8.34':
         return text
     if text.count(PRAGMA_0834) == 1:
-        return text.replace(PRAGMA_0834, 'pragma solidity 0.8.38;')
+        # `solc-0.8.38` -> `pragma solidity 0.8.38;` (also 0.8.24 and 0.8.28 cells, #3265).
+        return text.replace(PRAGMA_0834, f'pragma solidity {solc_binary.removeprefix("solc-")};')
     if PRAGMA_0834 in text:
         raise HarnessError('ambiguous pragma')
     return text
