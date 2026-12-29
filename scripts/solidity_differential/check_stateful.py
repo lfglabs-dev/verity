@@ -1247,6 +1247,10 @@ def main():
         'approve(address,uint256)',
         'spend(address,uint256)',
         'allowance(address,address)',
+        'membersOf(uint256)',
+        'votersOf(uint256,bytes32)',
+        'marksOf(address)',
+        'nodeCount(uint256)',
         'scanLarge(uint256,uint256,uint32)',
         'countUntilBreak(uint256,uint256)',
         'packAndSlice(bytes,bytes,uint256)',
@@ -1404,6 +1408,15 @@ def main():
                           [('spend(address,uint256)', [o, 3]) for o in owners] +
                           [('spend(address,uint256)', [o, 50]) for o in owners] + [('read()', [])])
         calls.extend(two_key_prefix[:max(0, args.transactions - len(calls))])
+    if 'votersOf(uint256,bytes32)' in source['methodIdentifiers']:
+        # Whole-array returns of array-valued mapping members of a namespaced struct, for every
+        # key the `change` prefix writes, then the summary read.
+        ids = [1, 2, 1 << 255]
+        array_prefix = ([('membersOf(uint256)', [i]) for i in ids + [3]] +
+                        [('votersOf(uint256,bytes32)', [i, d]) for i in ids for d in (0, 1, 2)] +
+                        [('marksOf(address)', [0x1000 + k]) for k in range(4)] +
+                        [('nodeCount(uint256)', [i]) for i in ids] + [('read()', [])])
+        calls.extend(array_prefix[:max(0, args.transactions - len(calls))])
     if 'notDelegated()' in source['methodIdentifiers']:
         # Reads of address immutables: the constructor-argument ones and the address(this) one.
         immutable_prefix = [('isGuard()', []), ('notDelegated()', []), ('payeeCredit()', []),
@@ -2154,6 +2167,12 @@ def main():
         name = rng.choice(names)
         if name == names[0]:
             call_args = [rng.choice([0, 1, (1 << args.argument_bits) - 1, rng.getrandbits(args.argument_bits)])]
+        elif name in ('membersOf(uint256)', 'nodeCount(uint256)'):
+            call_args = [rng.choice([1, 2, 1 << 255, 0])]
+        elif name == 'votersOf(uint256,bytes32)':
+            call_args = [rng.choice([1, 2, 1 << 255]), rng.choice([0, 1, 2])]
+        elif name == 'marksOf(address)':
+            call_args = [0x1000 + rng.randrange(4)]
         elif name == 'redeemRewards(bytes)':
             call_args = rng.choice([[32, 0], [32, 5, 0x1122334455 << 216], [32, 32, (1 << 256) - 1], [32, 33, 1], [64, 0]])
         elif name == 'inspectBytes(bytes,uint256)':
