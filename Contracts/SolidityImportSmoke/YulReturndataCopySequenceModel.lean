@@ -47,7 +47,7 @@ private theorem respondEcho_valid (accounts : List Nat) (r : Request) (w : Verit
 private def oobHalts (n src len : Nat) (scratch : Bool) : Bool :=
   let args := [0xaa, 160, src, len, if scratch then 1 else 0, 96, 1, 0, n]
   let tx : DenoteTransaction := { sender := 1, thisAddress := 2, functionSelector := 0x25bd0764, args }
-  let adv : Adversary _ _ := ⟨fun _ _ => true, respondEcho [0xaa], respondEcho_valid [0xaa]⟩
+  let adv : Adversary _ _ := { respond := respondEcho [0xaa], valid := respondEcho_valid [0xaa] }
   match model.functions.find? (·.name == "windowRevert") with
   | some fn => match bindExternalParams 0 fn.bindingParams args with
       | some bs => match execStmtList oracle (effectiveFields model)
@@ -69,7 +69,7 @@ def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
   let ok (r : Request) (w : Verity.ContractState) := (r.kind == .call || r.kind == .staticcall || r.kind == .delegatecall) && r.value == 0 &&
     r.target != w.thisAddress.val && !reservedPrecompile r.target && r.target != caller &&
     (empty.contains r.target || (accounts.contains r.target && calldataWord r.calldata 64 ≤ 256))
-  pure { gas := some (← natOf (← cfg.getObjVal? "gas")), adversary := some ⟨ok, respondEcho accounts, respondEcho_valid accounts⟩ }
+  pure { gas := some (← natOf (← cfg.getObjVal? "gas")), adversary := some { accepts := ok, respond := respondEcho accounts, valid := respondEcho_valid accounts } }
 end SolidityImportSmoke.YulReturndataCopySequenceModel
 
 def main (args : List String) : IO UInt32 := do

@@ -169,6 +169,10 @@ inductive ByteTransport where
   the frame's physical memory (used for self-dispatch `address(this).delegatecall(...)`).
   The success flag is bound; nothing reverts by itself. -/
   | yulMemoryDelegateCall (resultVar : String)
+  /-- `resultVar := mload(offset)` of a scratch word the source's assembly block did not write.
+  The model binds an arbitrary word (`ByteExternalCall.Adversary.leftoverWord`): solc's own
+  scratch writes are not reproduced. -/
+  | scratchLeftover (resultVar : String)
   deriving DecidableEq, Repr
 
 /-- What a module's compiled Yul does when the callee fails. -/
@@ -1041,6 +1045,30 @@ def module (resultVar : String) : ExternalCallModule where
   targetArg := some 0
 
 end YulMemoryDelegateCall
+
+namespace YulScratchLeftover
+
+/-- `resultVar := mload(offset)`: the compiled contract uses its own leftover bytes, one of
+the words the model allows. -/
+def compile (resultVar : String) (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [offset] => pure [.let_ resultVar (.call "mload" [offset])]
+  | _ => throw "scratch leftover read expects one offset"
+
+/-- Reads a scratch word whose content the source model does not know. -/
+def module (resultVar : String) : ExternalCallModule where
+  name := "yulScratchLeftover"
+  numArgs := 1
+  resultVars := [resultVar]
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile resultVar args
+  byteTransport := some (.scratchLeftover resultVar)
+  axioms := []
+  proofStatus := .assumed
+
+end YulScratchLeftover
+
 namespace SolidityExtCodeCopy
 
 /-- Solidity's `Panic(0x41)` allocation failure. -/
@@ -1340,6 +1368,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == YulMemoryDelegateCall.module resultVar do
         throw "closed Yul memory delegatecall transport metadata differs"
       YulMemoryDelegateCall.compile resultVar args
+  | some (.scratchLeftover resultVar) =>
+      unless module == YulScratchLeftover.module resultVar do
+        throw "closed scratch leftover transport metadata differs"
+      YulScratchLeftover.compile resultVar args
 
 end ExternalCallModule
 

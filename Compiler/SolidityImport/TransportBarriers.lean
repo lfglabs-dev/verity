@@ -119,6 +119,12 @@ private def isClosedPaddedInput (mod : Compiler.ECM.ExternalCallModule) : Bool :
   | some (.paddedCalldataInput sizeVar) => mod == Compiler.ECM.PaddedCalldataInput.module sizeVar
   | _ => false
 
+/-- The closed read of a scratch word the source block did not write: frame-local. -/
+def isClosedScratchLeftover (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.scratchLeftover resultVar) => mod == Compiler.ECM.YulScratchLeftover.module resultVar
+  | _ => false
+
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -176,7 +182,8 @@ zero-initialised result binding, a log by an empty branch, a memory return by
 partial def eraseClosedTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
-          isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod then
+          isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod ||
+          isClosedScratchLeftover mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
@@ -202,7 +209,7 @@ memory returns) by call-free statements. Every other interaction, including a lo
 partial def eraseAccountPreservingTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
-          isClosedExtCodeCopy mod || isClosedPaddedInput mod then
+          isClosedExtCodeCopy mod || isClosedPaddedInput mod || isClosedScratchLeftover mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop

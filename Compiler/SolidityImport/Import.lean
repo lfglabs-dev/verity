@@ -1731,6 +1731,12 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
 `0x40` and the zero slot at `0x60`. Inline assembly may use fixed addresses below it. -/
 private def yulReservedMemoryEnd : Nat := 0x80
 
+/-- Bit of `yulWrittenBytes` (just past the bytes it tracks, so every save, restore and merge of
+that field covers it) set once an external call of the block copied its return data to
+`0x00`–`0x1f` over bytes the block did not write. The word is then the copied prefix followed by
+arbitrary bytes, and only `mload(0x00)` may read it. -/
+private def yulLeftoverWordBit : Nat := yulReservedMemoryEnd
+
 /-- The zero slot at `0x60`, which Solidity relies on being zero. -/
 private def yulZeroSlot : Nat := 0x60
 
@@ -1829,6 +1835,38 @@ private def checkYulCallRange (offNode sizeNode : Json) (off size : Expr) (limit
     let written := (← get).yulWrittenBytes
     if lo + n ≤ limit && (List.range n).all fun k => written.testBit (lo + k) then return
   failAt offNode message
+
+/-- `call(…, 0x00, 0x20)` in a block that wrote no byte of that word: a return of fewer than 32
+bytes leaves some of solc's own bytes there. Store an arbitrary word first
+(`YulScratchLeftover`, compiled to `mload(0x00)`, so the store changes nothing in the compiled
+contract), and let the call copy over it. `none` for every other output range. -/
+private def yulLeftoverCallOutput? (outNode : Json) (off size : Expr) :
+    M (Option (Array Stmt)) := do
+  let (.literal 0, .literal 32) := (off, size) | return none
+  let written := (← get).yulWrittenBytes
+  if (List.range 32).all written.testBit then return none
+  if written.testBit yulLeftoverWordBit then
+    failAt outNode "Yul call output shares scratch word 0x00 with an earlier call of this block"
+  if (List.range 32).any written.testBit then return none
+  let leftover ← fresh
+  modify fun e =>
+    { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes yulLeftoverWordBit 1 }
+  return some #[.ecm (Compiler.ECM.YulScratchLeftover.module leftover) [.literal 0],
+    .mstore (.literal 0) (.localVar leftover)]
+
+/-- `shr`, `shl`, `byte` or `and` of a literal and `mload(0x00)` while that word holds a call's
+output over leftover bytes (`yulLeftoverWordBit`). -/
+private def yulMasksLeftoverWord (env : Env) (fname : String) (args : Array Json) : Bool :=
+  let literal (node : Json) : Bool := optStr node "nodeType" == some "YulLiteral"
+  let word0 (node : Json) : Bool :=
+    optStr node "nodeType" == some "YulFunctionCall" &&
+      (field? node "functionName").bind (optStr · "name") == some "mload" &&
+      (match field? node "arguments" with
+       | some (.arr #[a]) => ((optStr a "value").bind fun raw =>
+           Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0
+       | _ => false)
+  !env.yulScratch0 && env.yulWrittenBytes.testBit yulLeftoverWordBit &&
+    ["shr", "shl", "byte", "and"].contains fname && args.any literal && args.any word0
 
 /-- The aligned scratch words, `0x00` and `0x20`. -/
 private def yulScratchWords : List Nat := [0, 32]
@@ -2268,6 +2306,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
               if addr.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd then
                 let env ← get
                 unless (off == 0 && env.yulScratch0) || (off == 32 && env.yulScratch32) ||
+                    (off == 0 && env.yulWrittenBytes.testBit yulLeftoverWordBit) ||
                     off == yulZeroSlot do
                   failAt j "Yul mload below 0x80 must read a scratch word this block wrote or the zero slot"
                 return { pre := #[], expr := .mload (.literal off) }
@@ -2363,8 +2402,11 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         let x (i : Nat) : Expr := xs.getD i (.literal 0)
         checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
           s!"Yul {fname} input must be a bytes memory payload or bytes this block wrote below 0x80"
-        checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
-          s!"Yul {fname} output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
+        let leftover? ← if isStatic || valueArg?.isSome then pure none
+          else yulLeftoverCallOutput? operands[3]! (x 3) (x 4)
+        if leftover?.isNone then
+          checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
+            s!"Yul {fname} output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
         if !(x 4 matches .literal 0) then
           if let some (outDeclId, outPtrVar) ← yulBytePayloadTarget? operands[3]! then
             modify fun e =>
@@ -2381,6 +2423,10 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           -- and failure refund match EVM semantics.
           return { pre := #[.ecm (Compiler.ECM.YulMemoryValueCall.module result)
                              [x 0, value.expr, x 1, x 2, x 3, x 4]],
+                   expr := .bitAnd (.localVar result) (.literal 1) }
+        if let some leftover := leftover? then
+          return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)
+                     xs.toList),
                    expr := .bitAnd (.localVar result) (.literal 1) }
         -- CALL and STATICCALL produce a success bit, not the first returndata word.
         -- Expose that bound to the ordinary narrow-assignment checker.
@@ -2451,6 +2497,9 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         failAt j s!"unsupported Yul builtin {fname}"
       if let some masked := yulMaskedScratchMload? (← get) fname args then
         return { pre := #[], expr := masked }
+      if yulMasksLeftoverWord (← get) fname args then
+        failAt j ("Yul read of part of a scratch word holding call output over leftover bytes; " ++
+          "read the whole word with mload(0x00)")
       if fname == "keccak256" && args.size == 2 then
         if let some (sliceOff, sliceSize) ← yulMemoryArrayPayloadSlice? args[0]! args[1]! then
           return { pre := #[], expr := .keccak256 sliceOff sliceSize }

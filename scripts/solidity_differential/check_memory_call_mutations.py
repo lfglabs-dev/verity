@@ -95,6 +95,7 @@ SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 
+SCRATCH_OUTPUT = 'Contracts/SolidityImportSmoke/ScratchOutputCallChecks.lean'
 
 CALL_ASSIGN_RETURN = '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n'
 
@@ -148,6 +149,33 @@ MUTANTS = {
     'import-yul-call-kind': (IMPORT,
         'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module isStatic result) xs.toList],',
         'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module true result) xs.toList],', YUL),
+    # Call output over a scratch word the block did not write. A model that fixes the leftover
+    # bytes to zero, one that drops the returned prefix and one that takes the word of a complete
+    # return as arbitrary each fail a check of `ScratchOutputCallChecks.lean`; the admission
+    # guards fail their located rejection.
+    'import-scratch-leftover-zero': (IMPORT,
+        'return some #[.ecm (Compiler.ECM.YulScratchLeftover.module leftover) [.literal 0],',
+        'return some #[.letVar leftover (.literal 0),',
+        guard_check_case(SCRATCH_OUTPUT, 'strict (returning (zeros 31)) one == some true')),
+    'import-scratch-leftover-prefix': (IMPORT,
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList),',
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     (xs.set! 4 (.literal 0)).toList),',
+        guard_check_case(SCRATCH_OUTPUT, 'raw (returning [17]) junk')),
+    'import-scratch-leftover-complete-return': (IMPORT,
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList),',
+        'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList] ++ leftover,',
+        guard_check_case(SCRATCH_OUTPUT, 'strict (returning (Denote.wordBytes 0)) w')),
+    'import-scratch-leftover-shared-guard': (IMPORT,
+        '  if written.testBit yulLeftoverWordBit then\n', '  if false then\n',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-two-calls')),
+    'import-scratch-leftover-part-guard': (IMPORT,
+        '      if yulMasksLeftoverWord (← get) fname args then\n', '      if false then\n',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections',
+         'leftover-shifted-read')),
     'import-yul-returndata-bubble': (IMPORT,
         'out := out.push .revertReturndata', 'out := out.push .revertEmpty', YUL),
     'import-yul-returndata-revert-prefix-len': (IMPORT, 'let revSize : Expr := if prefixLen == 0 then .localVar lenVar else .add (.localVar lenVar) (.literal prefixLen)', 'let revSize : Expr := .localVar lenVar', RETURNDATA_COPY),

@@ -733,6 +733,11 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-memory-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--transactions', str(max(64, min(transactions, 96))), '--seed', str(seed),
         '--output', str(output / 'yul-memory-call')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'scratch-output-call{suffix}', [
+            '-m', 'solidity_differential.check_scratch_output_call', *extra,
+            '--transactions', str(max(128, transactions)), '--seed', str(seed),
+            '--output', str(output / f'scratch-output-call{suffix}')]))
     checks.append(('yul-memory-value-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--variant', 'value', '--transactions', str(max(96, min(transactions, 128))),
         '--seed', str(seed), '--output', str(output / 'yul-memory-value-call')]))
