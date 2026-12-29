@@ -247,14 +247,20 @@ private def solcReleases : Array SolcRelease := #[
       "byzantium", "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := false }]
 
-private def resolveSolcRelease (profile : Profile) : MetaM SolcRelease := do
+/-- The pinned release `profile` names, if it supports the profile's EVM version and pipeline. -/
+private def solcReleaseFor? (profile : Profile) : Except String SolcRelease := do
   let some release := solcReleases.find? (·.longVersion == profile.solc)
-    | throwError "this importer is pinned to solc {String.intercalate " or " (solcReleases.map (·.longVersion)).toList}, not {profile.solc}"
+    | throw s!"this importer is pinned to solc {String.intercalate " or " (solcReleases.map (·.longVersion)).toList}, not {profile.solc}"
   unless release.supportedEvmVersions.contains profile.evmVersion do
-    throwError "evmVersion {profile.evmVersion} is not supported for solc {release.longVersion}"
+    throw s!"evmVersion {profile.evmVersion} is not supported for solc {release.longVersion}"
   if profile.viaIR && !release.supportsViaIR then
-    throwError "viaIR is not supported for solc {release.longVersion}"
+    throw s!"viaIR is not supported for solc {release.longVersion}"
   pure release
+
+private def resolveSolcRelease (profile : Profile) : MetaM SolcRelease := do
+  match solcReleaseFor? profile with
+  | .ok release => pure release
+  | .error e => throwError e
 
 /-- The `evmVersion` spelling this release's `--standard-json` accepts. Pinned
 aliases keep the importer's vocabulary independent of a compiler build that
@@ -263,6 +269,21 @@ private def solcEvmVersion (release : SolcRelease) (evmVersion : String) : Strin
   match release.evmNameAliases.find? (fun entry => entry.1 == evmVersion) with
   | some entry => entry.2
   | none => evmVersion
+
+/-- The compiler settings `importSlice` passes solc for `profile`, other than `outputSelection`
+and `remappings`, in the same order: EVM version (with this release's spelling), metadata hash,
+optimizer, pipeline (when the release has one) and the experimental flag a fork name needs.
+`verity-import-check` discovers contracts with them, so discovery compiles what the import
+compiles (#3265 B09). Fails as `resolveSolcRelease` does on an unpinned release or setting. -/
+def profileSolcSettings (profile : Profile) : Except String (List (String × Json)) := do
+  let release ← solcReleaseFor? profile
+  let solcEvm := solcEvmVersion release profile.evmVersion
+  pure <| [("evmVersion", Json.str solcEvm),
+    ("metadata", Json.mkObj [("bytecodeHash", Json.str profile.bytecodeHash)]),
+    ("optimizer", Json.mkObj [("enabled", Json.bool profile.optimizerRuns.isSome),
+      ("runs", profile.optimizerRuns.getD 200)])] ++
+    (if release.supportsViaIR then [("viaIR", Json.bool profile.viaIR)] else []) ++
+    (if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else [])
 
 private def buildField (types item : Json) (isTransient : Bool := false) : M FieldInfo := do
   let name ← mStr (← mField item "label")

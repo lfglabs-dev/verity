@@ -44,6 +44,9 @@ structure DiscoveredContract where
   entry : String
   name : String
   roots : Array (String × Array String)
+  /-- Auto mode (no `--function`): import the whole contract, as `solidity_import` without
+  `function` clauses does, with `roots` only naming what that import covers. -/
+  whole : Bool := false
   deriving Repr
 
 structure ContractSurveyResult where
@@ -70,7 +73,9 @@ private def usageText : String :=
     "OPTIONS:",
     "  --entry <rel-path.sol>           Entry Solidity file relative to project dir",
     "  --contract <Name>                Contract name to check (repeatable; default: auto-discover)",
-    "  --function <sig>                 Function root e.g. transfer(address,uint256) (repeatable)",
+    "  --function <sig>                 Function root e.g. transfer(address,uint256) (repeatable;",
+    "                                   default: import each contract whole, as solidity_import",
+    "                                   without function clauses, fallback and receive included)",
     "  --root <sig>                     Alias for --function",
     "  --solc <version>                 Pinned solc release (default: 0.8.34+commit.80d5c536)",
     "  --evm-version <name>             EVM version (default: osaka)",
@@ -333,6 +338,13 @@ private partial def publicGetterParamTypes (typeNode : Json) : Array String :=
     #["uint256"] ++ rest
   | _ => #[]
 
+/-- Whether a `FunctionDefinition` node is implemented (has a body). -/
+private def implFlag? (fn : Json) : Bool :=
+  (fn.getObjValAs? Bool "implemented").toOption.getD false &&
+    match (fn.getObjVal? "body").toOption with
+    | some b => !b.isNull
+    | none => false
+
 private def discoverContractsFromSources (entry : String) (sources : Json) :
     Option (Array DiscoveredContract) := do
   let entryUnit ← (sources.getObjVal? entry).toOption
@@ -370,7 +382,17 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
         for sub in subNodes do
           let nodeType := (sub.getObjValAs? String "nodeType").toOption.getD ""
           if nodeType == "FunctionDefinition" then
-            if (sub.getObjValAs? String "kind").toOption != some "function" then continue
+            let kind := (sub.getObjValAs? String "kind").toOption.getD ""
+            -- `fallback` and `receive` are entry points without a selector: they are roots of a
+            -- whole-contract import too, which decides whether it admits them (#3265 B56).
+            if kind == "fallback" || kind == "receive" then
+              match candidates.findIdx? (·.1 == kind) with
+              | none => candidates := candidates.push (kind, #[], implFlag? sub)
+              | some idx =>
+                if !candidates[idx]!.2.2 && implFlag? sub then
+                  candidates := candidates.set! idx (kind, #[], true)
+              continue
+            if kind != "function" then continue
             let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
             if vis != "public" && vis != "external" then continue
             let some fnName := (sub.getObjValAs? String "name").toOption | continue
@@ -455,6 +477,17 @@ private def inferProjectRootForSolFile (verityRoot solPath : FilePath) : IO (Fil
     | none => break
   return (defaultParent, defaultName)
 
+/-- The import profile the CLI options select. -/
+private def cliProfile (opts : CliOptions) : Profile := {
+  solc := opts.solc
+  evmVersion := opts.evmVersion
+  viaIR := opts.viaIR
+  optimizerRuns := opts.optimizerRuns
+  bytecodeHash := opts.bytecodeHash
+  collectUnsupported := opts.collectUnsupported
+  linkedLibrariesMatchSource := opts.linkedLibrariesMatchSource
+}
+
 /-- Use `solc --standard-json` to discover contracts and their public/external functions
 in `projectRoot / entry`. -/
 private def discoverContracts (verityRoot projectRoot : FilePath) (entry : String)
@@ -488,12 +521,18 @@ private def discoverContracts (verityRoot projectRoot : FilePath) (entry : Strin
   let content ←
     try IO.FS.readFile entryPath
     catch e => return .error s!"failed to read {entryPath}: {e}"
-  let settingsObj := Json.mkObj [
+  -- The import's own compiler settings: a source that compiles only for the requested EVM
+  -- version or pipeline must be discovered with them (#3265 B09).
+  let compilerSettings ←
+    match profileSolcSettings (cliProfile opts) with
+    | .ok s => pure s
+    | .error e => return .error e
+  let settingsObj := Json.mkObj (compilerSettings ++ [
     ("remappings", toJson remaps),
     ("outputSelection", Json.mkObj [
       ("*", Json.mkObj [("", toJson #["ast"])])
     ])
-  ]
+  ])
   let inputJson := Json.mkObj [
     ("language", Json.str "Solidity"),
     ("sources", Json.mkObj [(entry, Json.mkObj [("content", Json.str content)])]),
@@ -530,33 +569,14 @@ private def discoverContracts (verityRoot projectRoot : FilePath) (entry : Strin
 where
   drop {α : Type} (_ : α) : IO Unit := pure ()
 
-/-- Partition roots into minimal collision-free slices so overloaded functions
-(`foo(uint256)` and `foo(uint256,uint256)`) never collide inside one `importSlice` call. -/
-private def partitionOverloadBatches (roots : Array (String × Array String)) :
-    Array (Array (String × Array String)) := Id.run do
-  let mut batches : Array (Array (String × Array String)) := #[]
-  for (fn, tys) in roots do
-    match batches.findIdx? (fun b => !b.any (fun (existing, _) => existing == fn)) with
-    | some idx =>
-      batches := batches.set! idx (batches[idx]!.push (fn, tys))
-    | none =>
-      batches := batches.push #[(fn, tys)]
-  return batches
-
+/-- Import `roots` of `contract`, or, when `whole`, the whole contract as `solidity_import`
+without `function` clauses does; `roots` then only names the roots that import covers. -/
 private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePath)
     (entry contract : String) (roots : Array (String × Array String))
-    (opts : CliOptions) : IO ContractSurveyResult := do
+    (opts : CliOptions) (whole : Bool := false) : IO ContractSurveyResult := do
   let t0 ← IO.monoMsNow
   let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
-  let profile : Profile := {
-    solc := opts.solc
-    evmVersion := opts.evmVersion
-    viaIR := opts.viaIR
-    optimizerRuns := opts.optimizerRuns
-    bytecodeHash := opts.bytecodeHash
-    collectUnsupported := opts.collectUnsupported
-    linkedLibrariesMatchSource := opts.linkedLibrariesMatchSource
-  }
+  let profile := cliProfile opts
   let ctx : Command.Context := {
     fileName := (verityRoot / "lakefile.lean").toString
     fileMap := FileMap.ofString ""
@@ -565,7 +585,8 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
   }
   let st : Command.State := Command.mkState env {} {}
   let action : CommandElabM (Compiler.CompilationModel.CompilationModel × ImportReport) :=
-    liftTermElabM <| importSlice verityRoot projectRoot entry contract roots profile
+    liftTermElabM <| importSlice verityRoot projectRoot entry contract
+      (if whole then #[] else roots) profile
   let outcome ← (action.run ctx).run st |>.toIO'
   let elapsedMs := (← IO.monoMsNow) - t0
   match outcome with
@@ -629,40 +650,11 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
 
 private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePath)
     (entry contract : String) (roots : Array (String × Array String))
-    (opts : CliOptions) (partitionOverloads : Bool) : IO ContractSurveyResult := do
-  let batches :=
-    if partitionOverloads then partitionOverloadBatches roots
-    else #[roots]
-  if batches.size ≤ 1 then
-    runSingleSlice env verityRoot projectRoot entry contract roots opts
-  else
-    let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
-    let mut sup := 0
-    let mut unsup := 0
-    let mut elapsed := 0
-    let mut sawError := false
-    let mut msgs : Array String := #[]
-    let mut deployment : Array String := #[]
-    for batch in batches do
-      let bRes ← runSingleSlice env verityRoot projectRoot entry contract batch opts
-      sup := sup + bRes.supportedRoots
-      unsup := unsup + bRes.unsupportedRoots
-      elapsed := elapsed + bRes.elapsedMs
-      if bRes.status == "error" then sawError := true
-      -- Deployment sites are contract-wide: every batch reports the same ones.
-      msgs := msgs ++ bRes.messages.filter (!·.startsWith "deployment not modelled:") ++
-        (if deployment.isEmpty then
-          bRes.messages.filter (·.startsWith "deployment not modelled:") else #[])
-      if deployment.isEmpty then deployment := bRes.unmodelledDeployment
-    let status :=
-      if sawError then "error"
-      else if unsup > 0 then "unsupported"
-      else "supported"
-    return {
-      entry, contract, roots := rootSigs, status,
-      supportedRoots := sup, unsupportedRoots := unsup,
-      messages := msgs, elapsedMs := elapsed, unmodelledDeployment := deployment
-    }
+    (opts : CliOptions) (whole : Bool) : IO ContractSurveyResult :=
+  -- Auto mode is one whole-contract import, so it accepts and rejects exactly what
+  -- `solidity_import` without `function` clauses does (#3265 B56); explicit roots are one
+  -- import of those roots.
+  runSingleSlice env verityRoot projectRoot entry contract roots opts whole
 
 private def resultToJson (r : ContractSurveyResult) : Json :=
   Json.mkObj [
@@ -863,7 +855,7 @@ def runCli (args : List String) : IO UInt32 := do
         for dc in found do
           if !opts.contracts.isEmpty && !opts.contracts.contains dc.name then continue
           let roots := if explicitRoots.isEmpty then dc.roots else explicitRoots
-          targets := targets.push { dc with roots }
+          targets := targets.push { dc with roots, whole := explicitRoots.isEmpty }
   if targets.isEmpty then
     return ← emitCliError opts.jsonOutput "no matching contracts with public/external functions found"
   let surveyOutcome ← withImporterEnv verityRoot fun env => do
@@ -871,7 +863,7 @@ def runCli (args : List String) : IO UInt32 := do
     let mut results : Array ContractSurveyResult := #[]
     let mut allSupported := true
     for t in targets do
-      let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots opts explicitRoots.isEmpty
+      let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots opts t.whole
       if r.status != "supported" then allSupported := false
       results := results.push r
     let totalMs := (← IO.monoMsNow) - totalStart

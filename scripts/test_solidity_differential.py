@@ -410,6 +410,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "fallback-root-rejections",
     "fallback-root",
     "nonpayable-fallback",
+    "import-check-cli",
     "yul-array-length-shrink",
     "yul-array-length-shrink-negative",
     "yul-array-length-shrink-rejections",
