@@ -115,6 +115,16 @@ solidity_import initializers from "Contracts/SolidityImportSmoke" entry "Unmodel
 #guard sites initializers.report ==
   [("UnmodelledDeployment.sol", 104, 5, "VariableDeclaration", "Initializers")]
 
+-- The string literals `"0"` and `"false"` are not zero.
+solidity_import textInitializers from "Contracts/SolidityImportSmoke"
+  entry "UnmodelledDeployment.sol"
+  using unmodelledDeployment
+  contract TextInitializers
+  deployment_not_modelled
+#guard sites textInitializers.report ==
+  [("UnmodelledDeployment.sol", 160, 5, "VariableDeclaration", "TextInitializers"),
+   ("UnmodelledDeployment.sol", 161, 5, "VariableDeclaration", "TextInitializers")]
+
 -- A bound immutable whose computation also writes storage.
 solidity_import immutableWithEffect from "Contracts/SolidityImportSmoke"
   entry "UnmodelledDeployment.sol"

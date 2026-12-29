@@ -59,8 +59,9 @@ structure ContractSurveyResult where
   messages : Array String
   elapsedMs : Nat
   /-- Located deployment code whose effects the model's constructor does not perform
-  (`ImportReport.unmodelledDeployment`), one line per site. -/
-  unmodelledDeployment : Array String := #[]
+  (`ImportReport.unmodelledDeployment`), one line per site. `none` when the import failed before
+  it produced a report: nothing is known about the deployment then. -/
+  unmodelledDeployment : Option (Array String) := none
   deriving Repr
 
 private def usageText : String :=
@@ -609,7 +610,7 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
       return {
         entry, contract, roots := rootSigs, status := "error",
         supportedRoots := 0, unsupportedRoots := roots.size,
-        messages := msgs, elapsedMs
+        messages := msgs, elapsedMs, unmodelledDeployment := deployment
       }
     else if report.hasUnsupported then
       let unsupported := report.functions.filter (!·.unsupported.isEmpty)
@@ -632,14 +633,14 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
             entry, contract, roots := rootSigs, status := "error",
             supportedRoots := 0, unsupportedRoots := roots.size,
             messages := msgs.push s!"imported function {fn.name} collides with the generated {fn.name}",
-            elapsedMs
+            elapsedMs, unmodelledDeployment := deployment
           }
       unless modelImportCovered model do
         return {
           entry, contract, roots := rootSigs, status := "error",
           supportedRoots := 0, unsupportedRoots := roots.size,
           messages := msgs.push "imported model failed modelImportCovered check",
-          elapsedMs
+          elapsedMs, unmodelledDeployment := deployment
         }
       return {
         entry, contract, roots := rootSigs, status := "supported",
@@ -665,7 +666,7 @@ private def resultToJson (r : ContractSurveyResult) : Json :=
     ("supportedRoots", toJson r.supportedRoots),
     ("unsupportedRoots", toJson r.unsupportedRoots),
     ("elapsedMs", toJson r.elapsedMs),
-    ("deploymentModelled", toJson r.unmodelledDeployment.isEmpty),
+    ("deploymentModelled", toJson (r.unmodelledDeployment.map (·.isEmpty))),
     ("unmodelledDeployment", toJson r.unmodelledDeployment),
     ("messages", toJson r.messages)
   ]
@@ -884,8 +885,9 @@ def runCli (args : List String) : IO UInt32 := do
     IO.println payload.pretty
   else
     for r in results do
-      let deployment := if r.unmodelledDeployment.isEmpty then "" else
-        s!" [deployment not modelled: {r.unmodelledDeployment.size} site(s)]"
+      let sites := r.unmodelledDeployment.getD #[]
+      let deployment := if sites.isEmpty then "" else
+        s!" [deployment not modelled: {sites.size} site(s)]"
       IO.println s!"[{r.status}] {r.entry} :: {r.contract} ({r.supportedRoots}/{r.roots.size} roots supported, {r.elapsedMs}ms){deployment}"
       for m in r.messages do
         IO.println m
