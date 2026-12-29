@@ -66,6 +66,9 @@ NONVIEW = ('solidity_differential.check_nonview_typed_call', '--case', 'word',
 EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'order',
               '--cell', '0.8.28-legacy', '--transactions', '271', '--seed', '3265',
               'Compiler.SolidityImport.ReentrantCallResponderMocks')
+CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', 'assign',
+               '--cell', '0.8.28-legacy', '--transactions', '211', '--seed', '3265',
+               'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -586,6 +589,23 @@ MUTANTS = {
         '                      else\n'
         '                        pure v.expr\n'
         '                  | .literal n => pure (.literal n)\n', EVAL_ORDER),
+    # A typed call's result assigned to an element or a member (#3265). 1. The right-hand side is
+    # no longer bound first: the target's key prelude runs before the call (`compoundMapping`
+    # reads `index` and writes `trace` before the re-entrant `poke`).
+    'import-call-assign-target-first': (IMPORT,
+        '      | some rhs => lowerHoistedAssignment statement rhs\n',
+        '      | some _ => lowerEffectCore statement\n', CALL_ASSIGN),
+    # 2. Every target statement but the final store runs before the call: the index, the bounds
+    # check and the packed slot read see the state before `poke` (`storageElement` after a pop,
+    # `packedNamespaced` loses the neighbour `poke` wrote).
+    'import-call-assign-read-before-call': (IMPORT,
+        '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n',
+        '  return rest.pop ++ converted.pre.push (.letVar binding converted.expr) |>.push rest.back!\n',
+        CALL_ASSIGN),
+    # 3. The write is dropped: the call runs, the element or member keeps its old word.
+    'import-call-assign-drop-write': (IMPORT,
+        '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n',
+        '  return converted.pre.push (.letVar binding converted.expr)\n', CALL_ASSIGN),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
