@@ -7,9 +7,17 @@ the fixture's implementation slot, one another word), and every transaction goes
 B runs the model in the proxy's account (`address(this)` is the proxy, the `self_` immutable is
 the implementation) against `delegate-target-responder-v1`, which computes what the target's code
 does in the caller's frame: store any word in the caller's storage (counter, a free slot, the
-implementation slot itself), record `CALLER` / `CALLVALUE`, revert with no data or with 4, 33 or
-100 bytes, return 1, 5, 31 or 33 bytes, halt exceptionally, or answer its view selector. An
-account without code and the sender EOA are also delegate targets.
+implementation slot itself), record `CALLER` / `CALLVALUE`, emit a log in the caller's name,
+revert with no data or with 4, 33 or 100 bytes, return 1, 5, 31 or 33 bytes, halt exceptionally,
+or answer its view selector. An account without code and the sender EOA are also delegate
+targets, and so is the executing account itself (the proxy, passed as a parameter): its code
+forwards back to the implementation, which B runs as the model's own self-dispatch, with calls to
+the fixture's own roots (views, writes under the outer sender, a nested delegate, reverts with and
+without data, an unknown selector).
+
+Not expressible here: a delegate that writes transient storage. The barrier keeps the transport
+trailing-only, so nothing in the transaction reads the slot after the call, transient storage is
+gone at the end of the transaction, and no route observes it.
 
 The upgrade root covers the proxy-only and admin checks, the `try` view call and its two
 failures, the code-length check, the implementation-slot write and its event before the call,
@@ -49,6 +57,9 @@ IMPLEMENTATION_SLOT = int.from_bytes(keccak(text='verity.smoke.delegatecall.impl
                                      'big') - 1
 OTHER_WORD = 0xbad
 VIEW_SELECTOR = keccak(text='upgradeSlot()')[:4]
+# A delegate's log (operation 5) is recorded under this model event's name; its topics are raw.
+LOG_EVENT = 'Upgraded'
+UPGRADED_TOPIC = int.from_bytes(keccak(text='Upgraded(address)'), 'big')
 SIGNATURES = [
     'implementation()', 'install()', 'restore()', 'upgradeAndCall(address,bytes)',
     'forward(address,bytes)', 'delegated(address,bytes)', 'probe(address,bytes)',
@@ -78,7 +89,26 @@ def op(code, a=0, b=0):
 
 
 # The deterministic prefix (every target, behaviour and upgrade shape) plus a short random tail.
-MINIMUM_TRANSACTIONS = 128
+MINIMUM_TRANSACTIONS = 152
+
+
+def self_call(signature, args=()):
+    """Calldata of the fixture's own root `signature`, for a delegate to the executing account."""
+    return keccak(text=signature)[:4] + (encode(TYPES[signature], list(args)) if args else b'')
+
+
+def self_payloads():
+    """Fixture calls a self-delegate runs: views, writes, a nested delegate, every failure."""
+    return [
+        self_call('counter()'), self_call('admin()'), self_call('implementation()'),
+        self_call('install()'),                                   # AlreadyInstalled: 4 bytes
+        self_call('restore()'),                                   # admin-only: outer sender
+        self_call('forward(address,bytes)', [GOOD, op(1, 0, 9)]),  # nested delegate writes
+        self_call('status(address,bytes)', [GOOD, op(2, 33)]),     # nested failure kept
+        self_call('delegated(address,bytes)', [GOOD, op(2, 4)]),   # nested bubble, 4 bytes
+        b'',                                                      # no fallback: empty revert
+        bytes.fromhex('deadbeef'),                                # unknown selector
+    ]
 
 
 def deterministic_prefix():
@@ -122,9 +152,12 @@ def deterministic_prefix():
         ('restore()', [], SENDER, 0),
         (upgrade, [GOOD, op(1, 7, 2 ** 256 - 1)], SENDER, 0),  # a free slot, all bits set
         ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, op(5, UPGRADED_TOPIC, 0xabc)], SENDER, 0),  # delegate's log after ours
+        ('restore()', [], SENDER, 0),
     ]
     behaviours = [b'', op(0), op(1, 7, 9), op(1, 0, 3), op(2, 0), op(2, 4), op(2, 33),
-                  op(3, 1), op(3, 31), op(3, 33), op(4), op(7), VIEW_SELECTOR, b'\x01']
+                  op(3, 1), op(3, 31), op(3, 33), op(4), op(5, UPGRADED_TOPIC, 7), op(7),
+                  VIEW_SELECTOR, b'\x01']
     for function in ('forward(address,bytes)', 'delegated(address,bytes)',
                      'probe(address,bytes)', 'status(address,bytes)'):
         for data in behaviours:
@@ -132,7 +165,17 @@ def deterministic_prefix():
         for target in (BAD, EMPTY, SENDER):
             rows.append((function, [target, VIEW_SELECTOR], SENDER, 0))
             rows.append((function, [target, b''], SENDER, 0))
-    rows += [('counter()', [], SENDER, 0), ('lastWord()', [], SENDER, 0)]
+    # The executing account as the delegate target: each fixture call once through `forward`
+    # or `probe`, the status-only and library forms on a write and a failure, and a write from
+    # a sender that is not the admin.
+    for index, data in enumerate(self_payloads()):
+        function = 'forward(address,bytes)' if index % 2 == 0 else 'probe(address,bytes)'
+        rows.append((function, [PROXY_ADDRESS, data], SENDER, 0))
+    rows += [
+        ('status(address,bytes)', [PROXY_ADDRESS, self_call('restore()')], OTHER, 0),
+        ('delegated(address,bytes)', [PROXY_ADDRESS, self_call('install()')], SENDER, 0),
+        ('counter()', [], SENDER, 0), ('lastWord()', [], SENDER, 0),
+    ]
     return rows
 
 
@@ -142,9 +185,13 @@ def random_rows(count, seed):
     keys = [0, 2, 3, 5, 7]
     rows = []
     while len(rows) < count:
-        target = rng.choice([GOOD, GOOD, GOOD, BAD, EMPTY, SENDER])
-        choice = rng.randrange(6)
-        if choice == 0:
+        target = rng.choice([GOOD, GOOD, GOOD, BAD, EMPTY, SENDER, PROXY_ADDRESS])
+        choice = rng.randrange(7)
+        if target == PROXY_ADDRESS:
+            data = rng.choice(self_payloads())
+        elif choice == 6:
+            data = op(5, rng.choice([UPGRADED_TOPIC, rng.getrandbits(256)]), rng.getrandbits(160))
+        elif choice == 0:
             data = op(1, rng.choice(keys), rng.choice([0, 1, rng.getrandbits(256)]))
         elif choice == 1:
             data = op(1, IMPLEMENTATION_SLOT, rng.choice([impl, int(GOOD, 16), 0]))
@@ -154,10 +201,13 @@ def random_rows(count, seed):
             data = rng.choice([b'', op(0), op(4), op(7), VIEW_SELECTOR])
         else:
             data = bytes(rng.getrandbits(8) for _ in range(rng.choice([1, 3, 36])))
-        function = rng.choice(['upgradeAndCall(address,bytes)', 'forward(address,bytes)',
-                               'delegated(address,bytes)', 'probe(address,bytes)',
-                               'status(address,bytes)', 'restore()', 'counter()',
-                               'implementation()'])
+        functions = ['forward(address,bytes)', 'delegated(address,bytes)',
+                     'probe(address,bytes)', 'status(address,bytes)', 'restore()', 'counter()',
+                     'implementation()']
+        # The upgrade's `try` view call to the executing account is outside the responder.
+        if target != PROXY_ADDRESS:
+            functions.append('upgradeAndCall(address,bytes)')
+        function = rng.choice(functions)
         args = [target, data] if TYPES[function] else []
         value = rng.choice([0, 0, 0, 2]) if function == 'upgradeAndCall(address,bytes)' else 0
         rows.append((function, args, SENDER, value))
@@ -250,6 +300,7 @@ def campaign(directory, routes, transactions, seed, shrink_attempts):
                     {'account': str(int(BAD, 16)), 'word': str(OTHER_WORD)}],
         'emptyAccounts': [str(int(EMPTY, 16)), str(int(SENDER, 16))],
         'viewSelector': str(int.from_bytes(VIEW_SELECTOR, 'big')),
+        'logEvent': LOG_EVENT,
     }
     tail = [routes['proxy'], routes['good'], routes['bad']]
     adapters = {
@@ -283,6 +334,17 @@ def campaign(directory, routes, transactions, seed, shrink_attempts):
                and len(row['data']) == 2 + 2 * 100]
     if not bubbled:
         raise HarnessError('no upgrade bubbled the 100-byte revert data')
+    self_rows = [(call, row) for call, row in zip(calls, observed, strict=True)
+                 if call['args'] and call['args'][0] == int(PROXY_ADDRESS, 16)]
+    if {row['status'] for _, row in self_rows} != {'ok', 'revert'}:
+        raise HarnessError('delegates to the executing account must both succeed and fail')
+    probes = [row for call, row in self_rows if call['function'] == 'probe']
+    if not probes:
+        raise HarnessError('no probe delegated to the executing account')
+    logged = [row for call, row in zip(calls, observed, strict=True)
+              if call['function'] != 'upgradeAndCall' and row['status'] == 'ok' and row['events']]
+    if not logged:
+        raise HarnessError('no delegate emitted a log in the caller\'s name')
     return 0, result
 
 
