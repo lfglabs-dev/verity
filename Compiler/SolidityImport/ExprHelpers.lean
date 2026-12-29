@@ -943,9 +943,15 @@ def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     return (checks, { descriptor with calldataLocation := false, originAbiStem := originStem })
   failAt at_ "struct reference has no supported complete ABI schema"
 
+/-- An expression that `atom` leaves unbound and a consumer may place later than its source
+position: a literal, a binding, or a constant of the transaction. A read of state that a call can
+change is not, `address(this).balance` (`Expr.selfBalance`) included, since a callee can pay the
+contract: `atom` binds it to a temporary at its own position, as it binds a storage read, so a
+later sibling's call (a multi-value `return` component, an inlined helper's body reading the
+parameter) cannot move the read past the payment. -/
 def isAtom : Expr → Bool
   | .literal _ | .localVar _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
-  | .caller | .contractAddress | .chainid | .selfBalance | .txOrigin | .baseFee | .gasPrice => true
+  | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
   | _ => false
 
 partial def targetAssignedIds (t : Json) : List Nat :=
@@ -1171,9 +1177,11 @@ mutual
               !isPureOrView || !noMods || !hasBody || jsonHasCustomRevert env (fnId :: seen) body
 end
 
+/-- An expression whose value no sibling can change: a literal, a parameter, an immutable or a
+constant of the transaction. Not `address(this).balance`, which a call can change (`isAtom`). -/
 def isOrderIndependentSibling : Expr → Bool
   | .literal _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
-  | .caller | .contractAddress | .chainid | .selfBalance | .txOrigin | .baseFee | .gasPrice => true
+  | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
   | _ => false
 
 partial def evalConstExpr? (env : RBMap String Nat compare) : Expr → Option Nat
@@ -5277,6 +5285,9 @@ theorem address_not_fullWordYulScalar : isFullWordYulScalar .address = false := 
 
 theorem witness_isAtom_caller :
     isAtom .caller = true := by decide
+
+theorem witness_isAtom_selfBalance_false :
+    isAtom .selfBalance = false := by decide
 
 theorem witness_isAtom_add_false :
     isAtom (.add (.literal 1) (.literal 2)) = false := by decide
