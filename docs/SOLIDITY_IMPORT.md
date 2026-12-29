@@ -39,6 +39,13 @@ LAKE_CONFIG=./lake-cache.toml lake build verity-importer-check
 .lake/build/bin/verity-import-check Contracts/SolidityImportSmoke/AbiCanonicality.sol --json
 ```
 
+Without `--function`, the CLI imports each contract it discovers whole, exactly as
+`solidity_import` without `function` clauses does: `fallback()` and `receive()` are roots too,
+and the contract is accepted or rejected (a `receive()`, for instance, with the same located
+diagnostic) as that import is. Discovery compiles with the requested `--solc`,
+`--evm-version`, pipeline, optimizer and metadata settings (`profileSolcSettings`, the
+import's own), so a source that needs them is not skipped. `check_import_check_cli` pins both.
+
 `verity-import-check` embeds its build Git SHA (printed by `--version`) and
 warns on `stderr` if local `Compiler/SolidityImport` or
 `Compiler/CompilationModel` sources differ from the commit that built the
