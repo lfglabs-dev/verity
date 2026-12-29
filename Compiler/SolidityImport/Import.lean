@@ -6834,25 +6834,79 @@ private def isStructMappingElementTarget (env : Env) (j : Json) : Bool :=
       !valTy.contains "[" && !valTy.startsWith "bytes " && !valTy.startsWith "string " &&
       isStructMappingBase env base
 
-/-- solc evaluates an assignment's right-hand side before the target's index keys and
-bounds checks on both pipelines, while the lowering evaluates the target first. A
-typed-interface call can revert, so an assignment statement that makes one, directly or
-through an internal callee, is admitted only when its target cannot revert
-(`revertFreeAssignmentTarget`), or for a plain `=` to a scalar storage-struct mapping
-element whose lowering evaluates the right-hand side first (still rejecting calls in the
-target's own keys). -/
-private def checkInterfaceCallAssignmentOrder (statement : Json) : M Unit := do
-  let some expression := field? statement "expression" | return
-  unless optStr expression "nodeType" == some "Assignment" do return
-  let some target := field? expression "leftHandSide" | return
-  if revertFreeAssignmentTarget target then return
+/-- The kind of an assignment target, with its article, as diagnostics name it. -/
+private def assignmentTargetKind (target : Json) : String :=
+  let target := unparenJson target
+  match optStr target "nodeType" with
+  | some "IndexAccess" =>
+      if ((field? ((field? target "baseExpression").getD .null) "typeDescriptions").bind
+          (optStr · "typeString")).any (·.startsWith "mapping(") then "a mapping value"
+      else "an array element"
+  | some "MemberAccess" => "a struct member"
+  | some "TupleExpression" => "a tuple"
+  | some "Identifier" => "a variable"
+  | some "IndexRangeAccess" => "an array slice"
+  | some "FunctionCall" => "a function call result"
+  | some kind => s!"a {kind}"
+  | none => "an expression"
+
+/-- The kind of call `interfaceCallIn?` found, as diagnostics name it: a typed interface
+`STATICCALL` (`view`/`pure` callee), a typed interface `CALL`, or an internal call, a linked
+library call or a modifier whose body makes one. -/
+private def interfaceCallKind (call : Json) : M String := do
+  if ← isInterfaceExternalCall call then
+    let id ← refInt ((field? call "expression").getD .null)
+    let mutability := ((← get).funs.find? id.toNat).bind (optStr · "stateMutability")
+    if mutability == some "view" || mutability == some "pure" then
+      return "typed interface staticcall"
+    return "typed interface call"
+  if optStr call "nodeType" == some "ModifierInvocation" then
+    return "modifier that makes a typed interface call"
+  if isLibraryDelegateCall call then
+    return "linked library call that makes a typed interface call"
+  return "internal call that makes a typed interface call"
+
+/-- solc evaluates an assignment's whole right-hand side before the target's base, index
+keys, bounds checks and packed-slot reads, on both pipelines (0.8.24, 0.8.27, 0.8.28 and
+0.8.34: a re-entrant callee that shrinks the array, changes the index's storage source or
+writes a packed neighbour is observed by the target, and a reverting callee wins over an
+out-of-bounds index), while the lowering may evaluate the target first. A typed-interface
+call can revert or re-enter, so an assignment statement that makes one, directly or through
+an internal callee, is lowered as written only when its target cannot revert
+(`revertFreeAssignmentTarget`), or for a plain `=` to a scalar storage-struct mapping element
+whose lowering evaluates the right-hand side first (still rejecting calls in the target's own
+keys); `none` then. Otherwise it returns the right-hand side, which `lowerEffect` binds to a
+temporary first, when the call is only there, the target is not a tuple, the right-hand side
+holds no assignment and has a scalar value type; every other shape fails at the call with a
+message naming the call, the target and the reason. -/
+private def interfaceCallAssignmentHoist? (statement : Json) : M (Option Json) := do
+  let some expression := field? statement "expression" | return none
+  unless optStr expression "nodeType" == some "Assignment" do return none
+  let some target := field? expression "leftHandSide" | return none
+  if revertFreeAssignmentTarget target then return none
   let inspected :=
     if optStr expression "operator" == some "=" && isStructMappingElementTarget (← get) target then
       target
     else expression
-  if let some call ← interfaceCallIn? (← IO.mkRef #[]) inspected then
-    failAt call ("typed interface staticcall in an assignment to an array element or " ++
-      "computed key is unsupported: solc evaluates the right-hand side first")
+  let some call ← interfaceCallIn? (← IO.mkRef #[]) inspected | return none
+  let found := s!"{← interfaceCallKind call} in an assignment to {assignmentTargetKind target}"
+  let reject (why : String) : M (Option Json) :=
+    failAt call (found ++ " is unsupported: solc evaluates the right-hand side first, and " ++ why)
+  if (← interfaceCallIn? (← IO.mkRef #[]) target).isSome then
+    return ← reject "this call is in the assignment target"
+  if optStr (unparenJson target) "nodeType" == some "TupleExpression" then
+    return ← reject "tuple assignments are outside this slice"
+  let some rhs := field? expression "rightHandSide" | return none
+  if assignmentIn rhs then
+    return ← reject "a chained assignment or an assignment inside the right-hand side is outside this slice"
+  let rhsTy ← mType rhs
+  if (localParamType rhsTy).isNone || rhsTy.startsWith "enum " then
+    return ← reject s!"its right-hand side type {rhsTy} is not a non-enum scalar value type"
+  return some rhs
+
+/-- Declaration ids of the temporaries `lowerHoistedAssignment` binds: the right-hand side's
+own AST id above this offset, which no solc AST id reaches. -/
+private def hoistedValueIdBase : Nat := 2 ^ 60
 
 /-- The declaration called by a typed external call `I(a).f(...)` when `f` has no
 return values and is `nonpayable` or `payable`; such a call lowers only as a
@@ -28966,11 +29020,38 @@ private partial def mutableStoragePtrReassign (ptr : MutableStoragePtr) (path : 
       pure (snaps, #[.assignVar slot value])
   | _, _ => failAt at_ "storage pointer reassignment requires the same storage root"
 
+/-- Lower an assignment statement whose right-hand side `rhs` makes a typed-interface call
+(`interfaceCallAssignmentHoist?`) in solc's order: first the whole right-hand side, admitted
+and converted as a scalar local initializer is (`lowerLocalCore`), into a fresh temporary of
+its own type; then the assignment, `=` or compound, with that temporary as its right-hand
+side. The target's base, keys, bounds checks and packed-slot reads therefore all run after
+the call, against the state it committed, and the write follows them. -/
+private partial def lowerHoistedAssignment (statement rhs : Json) : M (Array Stmt) := do
+  let expression ← mField statement "expression"
+  let rhsTy ← mType rhs
+  let some scalarType := localParamType rhsTy
+    | failAt rhs s!"unsupported scalar right-hand side type {rhsTy}"
+  let value ← withAdmittedInterfaceCall (some rhs) (lowerExprAs rhsTy rhs)
+  let converted ← convert rhsTy rhsTy value rhs
+  let binding ← fresh
+  let tempId := hoistedValueIdBase + (← mNat (← mField rhs "id"))
+  modify fun e => { e with values := e.values.insert tempId (.localVar binding),
+                           scalarTy := e.scalarTy.insert tempId scalarType }
+  let temp := Json.mkObj [("nodeType", "Identifier"), ("id", toJson tempId),
+    ("name", binding), ("referencedDeclaration", toJson tempId),
+    ("overloadedDeclarations", Json.arr #[]), ("src", (field? rhs "src").getD .null),
+    ("typeDescriptions", (field? rhs "typeDescriptions").getD .null)]
+  let assignment := statement.setObjVal! "expression" (expression.setObjVal! "rightHandSide" temp)
+  let rest ← lowerEffectCore assignment
+  modify fun e => { e with values := e.values.erase tempId, scalarTy := e.scalarTy.erase tempId }
+  return converted.pre.push (.letVar binding converted.expr) ++ rest
+
 /-- An expression statement admits its own typed-interface call, or the right-hand
 side of a plain `=` to an unindexed identifier; `lowerBinary` relaxes its sibling
 order check for a `==`/`!=` operand that is an admitted call. An assignment to a
-target that can revert rejects any typed-interface call
-(`checkInterfaceCallAssignmentOrder`). -/
+target that can revert makes a typed-interface call only in its right-hand side,
+which `lowerHoistedAssignment` evaluates first; any other shape rejects
+(`interfaceCallAssignmentHoist?`). -/
 private partial def lowerEffect (statement : Json) : M (Array Stmt) := do
   let admitted := (field? statement "expression").bind fun expression =>
     if optStr expression "nodeType" == some "Assignment" then
@@ -28980,8 +29061,9 @@ private partial def lowerEffect (statement : Json) : M (Array Stmt) := do
       else none
     else some expression
   recoverAt statement #[] <| withAdmittedInterfaceCall admitted do
-    checkInterfaceCallAssignmentOrder statement
-    let out ← lowerEffectCore statement
+    let out ← match ← interfaceCallAssignmentHoist? statement with
+      | some rhs => lowerHoistedAssignment statement rhs
+      | none => lowerEffectCore statement
     if let some expression := field? statement "expression" then
       if optStr expression "nodeType" == some "UnaryOperation" &&
           optStr expression "operator" == some "delete" then

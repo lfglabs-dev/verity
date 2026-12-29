@@ -37,9 +37,10 @@ MUTANTS = {
         'if !observed.success then return (.revertWithData observed.returndata, observed.touched)',
         'if !observed.success then return (.revertWithData [], observed.touched)',
         'runtime', None),
+    # Every assignment skips the order rule: a call in the target's key is lowered target-first.
     'import-interface-static-assignment-order-guard': (IMPORT,
-        '  if revertFreeAssignmentTarget target then return\n',
-        '  if true then return\n', 'admission', 'computed-key-target'),
+        '  if revertFreeAssignmentTarget target then return none\n',
+        '  if true then return none\n', 'admission', 'call-key-target'),
     'import-interface-static-view-guard': (IMPORT,
         'unless optStr decl "stateMutability" == some "view" do',
         'unless true do', 'admission', 'pure'),
