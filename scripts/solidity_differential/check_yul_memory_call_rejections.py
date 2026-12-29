@@ -30,8 +30,6 @@ MESSAGES = {
     'leftover-shared': 'Yul call output shares scratch word 0x00 with an earlier call of this block',
     'leftover-part': 'Yul read of part of a scratch word holding call output over leftover bytes; '
                      'read the whole word with mload(0x00)',
-    'leftover-byte-write': 'Yul call output covers scratch word 0x00 after an mstore8 that may '
-                           'write part of it',
     'leftover-hash': 'keccak256 requires scratch-space words 0x00..0x3f to be written in the same '
                      'Yul block',
     'leftover-return': 'Yul return of a memory slice requires a preceding scratch write covering '
@@ -149,7 +147,7 @@ BLOCK_CASES = [
      ('0, 0x20)', 'output', 'YulLiteral')),
     ('leftover-byte-write', 'bytes memory data = abi.encode(amount);',
      ['mstore8(0, 7)', 'ok := call(gas(), token, 0, add(data, 0x20), mload(data), 0, 0x20)', 'ok := eq(mload(0), 1)'],
-     ('0, 0x20)', 'leftover-byte-write', 'YulLiteral')),
+     ('0, 0x20)', 'output', 'YulLiteral')),
     # Written in one branch only: arbitrary, as documented.
     ('leftover-branch-write', 'bytes memory data = abi.encode(amount);',
      ['if amount { mstore(0, 5) }', 'ok := call(gas(), token, 0, add(data, 0x20), mload(data), 0, 0x20)', 'ok := eq(mload(0), 1)'],

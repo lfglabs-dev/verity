@@ -13,6 +13,7 @@ import Compiler.SolidityImport.TypesAndRecords
 import Compiler.SolidityImport.TransportBarriers
 import Compiler.SolidityImport.LibraryCallGuard
 import Compiler.SolidityImport.YulBufferMcopy
+import Compiler.SolidityImport.YulByteStore
 
 open Lean Meta Elab Command
 
@@ -97,6 +98,7 @@ inductive YulArenaSiteKind where
   | freePointerWrite (operand : Expr)
   | computedMload (operand : Expr)
   | computedMstore (operand : Expr)
+  | computedMstore8 (operand : Expr)
   | zeroFillCalldatacopy (dstOperand : Expr) (srcOperand : Expr) (lenOperand : Expr) (srcNode : Json)
 
 /-- Recorded inline-assembly scratch-arena site awaiting whole-root provenance and isolation checks. -/
@@ -121,6 +123,8 @@ structure YulScratchBase where
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
 structure YulArenaRootState where
   sites : Array YulArenaSite := #[]
+  /-- `mstore8` writes into byte buffers awaiting `unprovedByteStoreSites`. -/
+  byteStores : Array ByteStoreSite := #[]
   /-- Per-root scalarized `Struct memory` allocations `(startBinding, memberBindings)`,
       never cleared on block or helper scope exit. -/
   flatStructAllocs : Array (String × Array String) := #[]
@@ -438,10 +442,9 @@ structure Env extends BytesStructEnv where
   yulScratch0 : Bool := false
   yulScratch32 : Bool := false
   /-- Bytes below `0x80` that the current inline-assembly block wrote unconditionally
-      (bit `i` is byte `i`), by fixed-address `mstore`s outside any `if` body. Bit `0x80`
+      (bit `i` is byte `i`), by fixed-address `mstore`s and `mstore8`s outside any `if` body. Bit `0x80`
       (`yulLeftoverWordBit`) says instead that an external call copied its return data over
-      arbitrary leftover bytes at word `0x00`, and bit `0x81` (`yulByteWriteBit`) that an
-      `mstore8` may have written a byte of that word. -/
+      arbitrary leftover bytes at word `0x00`. -/
   yulWrittenBytes : Nat := 0
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/
@@ -4018,6 +4021,9 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
       | .computedMstore op =>
           unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
             failAt site.node "Yul mstore requires a fixed address below 0x80"
+      | .computedMstore8 op =>
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
+            failAt site.node "Yul mstore8 at a computed address must stay inside memory the model tracks"
       | .zeroFillCalldatacopy dstOp srcOp lenOp srcNode =>
           let validSrc := match srcOp with
             | .calldatasize => true

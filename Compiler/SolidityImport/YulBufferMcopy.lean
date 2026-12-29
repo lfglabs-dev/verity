@@ -500,7 +500,7 @@ private partial def extractCond (st : AbsState) (truth : Bool) : Expr → List A
   | _ => []
 
 /-- Variables assigned anywhere inside `s` (used to havoc loop-carried and merged branch writes). -/
-private partial def stmtAssignedNames : Stmt → List String
+partial def stmtAssignedNames : Stmt → List String
   | .letVar name _ | .assignVar name _ => [name]
   | .ite _ yes no => yes.flatMap stmtAssignedNames ++ no.flatMap stmtAssignedNames
   | .forEach varName _ body | .forEachSetBit varName _ body
@@ -605,7 +605,7 @@ private inductive BufferSite where
 
 /-- Structural equality on scalar `Expr` trees used in `checkedAdd`, `checkedSub`, `checkedMul`,
 and lowered short-circuit `&&` / `||` pattern matching. -/
-private partial def exprStructEq : Expr → Expr → Bool
+partial def exprStructEq : Expr → Expr → Bool
   | .literal a, .literal b => a == b
   | .localVar a, .localVar b | .param a, .param b | .immutable a, .immutable b
   | .storage a, .storage b | .arrayLength a, .arrayLength b
