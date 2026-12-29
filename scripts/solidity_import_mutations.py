@@ -32,6 +32,7 @@ from solidity_differential.check_extcodehash_mutations import MUTANTS as EXTCODE
 from solidity_differential.check_self_code_length_mutations import MUTANTS as SELF_CODE_LENGTH_MUTANTS
 from solidity_differential.check_batch_permit_approval_mutations import MUTANTS as BATCH_PERMIT_APPROVAL_MUTANTS
 from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_CALL_MUTANTS
+from solidity_differential.check_contract_constant_mutations import MUTANTS as CONTRACT_CONSTANT_MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
 SOLC = ROOT / ".lake/solidity-import/solc-0.8.34"
@@ -1119,6 +1120,16 @@ def remap_mutants() -> None:
         print(f"pass {name}", flush=True)
 
 
+def contract_constant_mutant(mutant: str) -> None:
+    result = module_campaign("check_contract_constant_mutations", mutant,
+                             2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"contract constant mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
 def tasks(update_golden: bool) -> list:
     """Independent work items, most expensive first (each runs in its own snapshot).
 
@@ -1173,6 +1184,7 @@ def tasks(update_golden: bool) -> list:
     items += [(m, 2, (lambda m=m: self_code_length_mutant(m))) for m in SELF_CODE_LENGTH_MUTANTS]
     items += [(m, 2, (lambda m=m: batch_permit_approval_mutant(m))) for m in BATCH_PERMIT_APPROVAL_MUTANTS]
     items += [(m, 2, (lambda m=m: memory_call_mutant(m))) for m in MEMORY_CALL_MUTANTS]
+    items += [(m, 2, (lambda m=m: contract_constant_mutant(m))) for m in CONTRACT_CONSTANT_MUTANTS]
     return items
 
 

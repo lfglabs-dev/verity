@@ -279,6 +279,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('interface-word-static-call-rejections', ['-m',
         'solidity_differential.check_interface_word_static_call_rejections',
         '--output', str(output / 'interface-word-static-call-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'contract-constant{suffix}', ['-m', 'solidity_differential.check_contract_constant',
+            *flags, '--transactions', str(max(48, min(transactions, 96))), '--seed', str(seed),
+            '--output', str(output / f'contract-constant{suffix}')]))
     checks.append(('low-level-staticcall', [
         '-m', 'solidity_differential.check_low_level_staticcall',
         '--transactions', str(max(168, transactions)), '--seed', str(seed),
