@@ -14381,6 +14381,11 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
       if (field? j "referencedDeclaration").isNone &&
           (optStr j "memberName" == some "interfaceId" ||
            optStr j "memberName" == some "selector") then pure ()
+      else if (optStr j "memberName" == some "max" || optStr j "memberName" == some "min") &&
+          isTypeCallExpr (← mField j "expression") then
+        -- `type(T).max` / `type(T).min` is a compile-time constant (`lowerTypeBound`): no
+        -- read and no effect, at any position (#3265).
+        pure ()
       else
         let base ← mField j "expression"
         -- solc checks a storage `enum` ordinal only while ABI-encoding, after all arguments
