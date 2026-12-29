@@ -150,6 +150,13 @@ def campaign_failure_case(module, options, expected, *extra_modules):
     return ('campaign_failure', module, options, expected, extra_modules)
 
 
+def encoded_call_campaign(*entries):
+    """The A/B/C campaign of #3265's encoded view calls, restricted to `entries`."""
+    return ('solidity_differential.check_encoded_call_argument', '--cell', '0.8.34-via-ir',
+            *(option for entry in entries for option in ('--only', entry)),
+            '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
 def guard_check_case(lean_file, expected_expr):
     """A Lean `#guard` classifier check: `lean_file` must elaborate unmodified and fail on a
     `#guard` assertion mentioning `expected_expr` when mutated."""
@@ -691,6 +698,41 @@ MUTANTS = {
     # 3. The write is dropped: the call runs, the element or member keeps its old word.
     'import-call-assign-drop-write': (IMPORT, CALL_ASSIGN_RETURN,
         '  return converted.pre.push (.letVar binding converted.expr)\n', CALL_ASSIGN),
+    # Typed view calls inside encoded arguments (#3265). An `abi.encodeCall` argument's call runs
+    # after the arguments on its right: the wrong failure wins.
+    'import-encoded-call-after-sibling': (IMPORT,
+        '        pre := pre ++ value.pre ++ snapPre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n',
+        '        pre := value.pre ++ snapPre ++ pre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n', encoded_call_campaign('encodeCallData')),
+    # The same in an outer typed call's argument list.
+    'import-encoded-call-after-typed-sibling': (IMPORT,
+        '      let value ← atom raw\n      pre := pre ++ value.pre\n'
+        '      let word := cleanHelperResultExpr targetTy value\n      if ordered',
+        '      let value ← atom raw\n      pre := value.pre ++ pre\n'
+        '      let word := cleanHelperResultExpr targetTy value\n      if ordered', encoded_call_campaign('putCallThenGuard')),
+    # The inner call still runs, but its result is dropped from the encoded words.
+    'import-encoded-call-result-dropped': (IMPORT,
+        '        pre := pre ++ value.pre ++ snapPre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n',
+        '        pre := pre ++ value.pre ++ snapPre\n'
+        '        words := words ++ [if value.pre.isEmpty then snapped else .literal 0]\n'
+        '  return (pre, words)\n', encoded_call_campaign('encodeCallData')),
+    # The encoding buffer's head is allocated before the arguments' calls, not after them.
+    'import-encoded-call-buffer-first': (IMPORT,
+        '    pre := pre ++ (AbiEncoding.reserve pointer headFinish '
+        '(.literal (32 * headWords.size))).toArray\n',
+        '    pre := (AbiEncoding.reserve pointer headFinish '
+        '(.literal (32 * headWords.size))).toArray ++ pre\n', encoded_call_campaign('encodeCallBytes')),
+    # A `nonpayable` inner call is admitted as if it were `view`; a call in an index is admitted.
+    'import-encoded-call-view-guard': (IMPORT,
+        '  return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env\n',
+        '  return isView || !assignmentIn j\n',
+        ('rejection', 'solidity_differential.check_encoded_call_argument_rejections',
+         'nonview-encode-call')),
+    'import-encoded-call-index-guard': (IMPORT,
+        '  rejectEncodedInterfaceCall index\n', '',
+        ('rejection', 'solidity_differential.check_encoded_call_argument_rejections', 'index')),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
