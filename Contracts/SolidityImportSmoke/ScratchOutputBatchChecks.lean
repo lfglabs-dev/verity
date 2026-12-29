@@ -3,6 +3,7 @@ import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.ModelResponders
 import Verity.Core.Model.DenoteLowLevelCall
 import Verity.Core.Model.DenoteRawDispatch
+import Verity.Core.Model.DenoteFunctionCalls
 
 /-!
 Leftover scratch words of several frames under one adversary (`ScratchOutputBatchSequence.sol`):
@@ -72,6 +73,14 @@ theorem leftover_without_entry_fails (oracle : Denote.DenoteOracle) (fields : Li
         simp [Denote.executeByteScratchLeftover,
           DenoteLowLevelCall.yulScratchLeftover_module_beq_self, hadv, h, Denote.evalExprList,
           Denote.evalExpr]; rfl⟩
+
+/-- The widened call fragment refuses the read in every state, a recorded entry included: it never
+turns it into a call that the adversary answers. -/
+theorem leftover_refused_with_calls (env : DenoteFunctionCalls.CallEnv) (fields : List Field)
+    (state : Denote.DenoteState) (resultVar : String) (args : List Expr) :
+    DenoteFunctionCalls.execStmtWithCalls env fields state
+      (.ecm (Compiler.ECM.YulScratchLeftover.module resultVar) args) = .revert := by
+  simp [DenoteFunctionCalls.execStmtWithCalls, Compiler.ECM.YulScratchLeftover.module]
 
 /-- A raw frame records its exact calldata bytes, which its world does not hold. -/
 theorem rawFrame_entry_rawCalldata (state : Denote.DenoteState) (bytes : List UInt8) :
@@ -220,6 +229,25 @@ private def probeSequence (traced : Bool) (model : CompilationModel)
   return (slot first.world hitsSlot, slot third.world hitsSlot)
 
 #guard runners.all fun (traced, model) => probeSequence traced model lastKey == some (0, 1)
+
+/-- `probe(callee)` in the widened call fragment, every call answered with one word. -/
+private def probeWithCalls (model : CompilationModel) : Option (Bool × Nat × Nat) := do
+  let fn ← model.functions.find? (·.name == "probe")
+  let env : DenoteFunctionCalls.CallEnv :=
+    { oracle := Differential.oracle
+      adversary :=
+        { stateTransition := fun _ world => world
+          result := fun _ _ => .success [1]
+          gasUsed := fun _ _ => 0 }
+      resolve := fun _ => none }
+  let execution := DenoteFunctionCalls.executeFunctionWithCalls env model fn
+    { sender := 0x1111, thisAddress := 0xc0ffee, functionSelector := selectorOf fn,
+      args := [callee] } world0
+  return (execution.result matches .success _, execution.world.calls.length,
+    slot execution.world hitsSlot)
+
+-- Refused: no success, no journaled call to address 0, no effect.
+#guard [viaIr.model, legacy.model].all fun model => probeWithCalls model == some (false, 0, 0)
 
 /-! ## Raw frames -/
 

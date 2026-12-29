@@ -2496,7 +2496,10 @@ Trust boundary changes:
     `Transactions.executeBody` and the self-delegate handlers report an error. `execStmt`, and
     `denoteFunction` and the raw entry `denoteRaw` above it, give a payload-free `.revert`, as for
     the transports' other instrumentation errors. So a theorem over a fixed adversary that does
-    not set the word says nothing about the call, "it reverted" included.
+    not set the word says nothing about the call, "it reverted" included. The widened fragment
+    `DenoteFunctionCalls` (`executeFunctionWithCalls`, `denoteFunctionWithCalls`) has no leftover
+    word: it refuses every such read with the same payload-free `.revert`
+    (`leftover_refused_with_calls`), so a theorem about it says nothing about this call either.
   - No existing source of arbitrary values fits. The world a callee commits covers successful
     non-static calls only, and the true hypothesis that a callee cannot change its caller's
     memory would fix the bytes. `externalCallReturnValues` is absent from
@@ -2509,8 +2512,10 @@ Trust boundary changes:
     the word that contract really held, and claims no agreement between the two there.
   - Any other output range over unwritten bytes, a `staticcall` or value call, a partly written
     word (also after an `mstore8` that may have written a byte of it), a second such call in the
-    block and a read of part of the word reject. A word written only in a branch or loop body of
-    the block counts as unwritten: the model allows every word, which includes the written one.
+    block and a read of part of the word reject. Only a write that is a statement of the block
+    itself counts. A word written in a branch, a loop body, a nested block or a Yul function the
+    block calls counts as unwritten, even if that write always runs: the model allows every word,
+    which includes the written one.
 - A non-static call opens a cross-function reentrancy window and is classified with the
   closed low-level calls (`isClosedLowLevelCall`); a `staticcall` with the closed static
   calls (`isClosedStaticCall`).

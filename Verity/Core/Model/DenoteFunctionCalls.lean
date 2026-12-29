@@ -16,6 +16,10 @@ target / value / siteId for a named external. ETH is debited from
 the caller `selfBalance` only on a successful `call`. Failure and
 revert keep the pre-call balance (journal still records the
 attempt). No keccak injectivity, no new axiom.
+
+The read of a leftover scratch word (`YulScratchLeftover`) is not a call and is refused with a
+payload-free `.revert`: use the runners of `Denote` or `Transactions`, which record the frame entry
+that chooses the word.
 -/
 
 namespace Compiler.CompilationModel.DenoteFunctionCalls
@@ -467,6 +471,11 @@ mutual
     | state, .tryExternalCallBind successVar resultVars name args =>
         execTryExternalCallBind env fields state successVar resultVars name args
     | state, .ecm mod args =>
+        match mod.byteTransport with
+        -- Not a call, and this fragment has neither a leftover word nor a recorded frame entry:
+        -- refuse it before it can be journaled as a call to address 0.
+        | some (.scratchLeftover _) => .revert
+        | _ =>
         match evalExprCallList env fields state args with
         | some (argWords, post) =>
             let kind :=
