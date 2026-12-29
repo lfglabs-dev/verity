@@ -2084,6 +2084,14 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
+        # The `string memory` form with plain string literals. A/B/C on this exact fixture,
+        # solc 0.8.34 legacy and via-IR: x = 0, 1, 2, 3, 7, 2^255, 2^256-1, after the storage
+        # write, agree (and with both strings' bytes and lengths hashed into the result).
+        ('multi-return-string-conditional-literal-return-accepted',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pick(uint256 x) internal pure returns (bool, string memory) {\n    return x > 1 ? (true, \"a\") : (false, \"bc\");\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, string memory r) = pick(x);\n    return ok ? bytes(r).length : 0;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
         ('multi-return-bytes-conditional-literal-stateful-branch-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function touch() internal returns (bytes memory) {\n    stored = stored + 1;\n    return bytes(\"bc\");\n  }\n  function pick(uint256 x) internal returns (bool, bytes memory) {\n    return x > 1 ? (true, bytes(\"a\")) : (false, touch());\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, bytes memory r) = pick(x);\n    return ok ? r.length : 0;\n  }\n}\n",
          None,
