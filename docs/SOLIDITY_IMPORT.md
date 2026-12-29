@@ -564,6 +564,32 @@ runs behind a `DELEGATECALL` to a linked library is chosen at deployment and is
 not inlined (`check_library_call_rejections`), unless the profile sets
 `linkedLibrariesMatchSource` (below).
 
+### Deployment code
+
+The model's constructor (`model.constructor`) only installs the immutables the importer
+binds (*Immutables of value types* above). Every other effect of the deployment code of the
+target's C3 chain is not modelled, and the import says so, located, instead of dropping it:
+`report.unmodelledDeployment` lists, base contracts first, every top-level constructor
+statement with an effect, every constructor modifier, base-constructor and
+inheritance-specifier arguments with an effect, each state variable initializer other than
+`0` or `false`, and the initializer of an unbound immutable or one with an effect
+(`UnmodelledDeployment` sites, also in `report.toText` as `deployment not modelled …`). An
+effect is a write to anything but a bound immutable, a call other than a hashing or recovery
+precompile, environment read, ABI encoding, concatenation, `type(…)` or memory allocation
+(`require`, `revert`, `assert`, internal, library and external calls included), an event, a
+`try` or inline assembly. A write to a bound immutable computed without other effects is
+modelled and is not listed. A contract whose constructor does nothing but such writes, or
+that has no constructor and no initializers, lists nothing.
+
+An import with such sites warns, naming each one, unless the `solidity_import` clause carries
+`deployment_not_modelled` right after `contract C`; that clause fails on a contract whose
+deployment is fully modelled, so it cannot outlive the code it acknowledges, and it does not
+remove the sites from the report. `verity-import-check` prints the same sites under the
+contract's status line (`[deployment not modelled: N site(s)]`) and in `--json`
+(`deploymentModelled`, `unmodelledDeployment`). A property proved from the model's initial
+state is not a property of a deployed contract with such sites. `UnmodelledDeploymentChecks`
+pins the sites, the warning and the stale-clause error.
+
 ### Linked library calls
 
 `linkedLibrariesMatchSource := true` in the profile states a trust assumption:

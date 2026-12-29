@@ -182,7 +182,10 @@ missing observations still fail. This replaces no
 compiler return-shape check. Helpers with storage writes are rejected because
 the importer does not yet validate solc's nested expression evaluation order.
 Constructor execution and state-variable initialization remain outside the
-runtime-slice claim.
+runtime-slice claim. The import reports, located, every part of the deployment code whose
+effect the model's constructor does not perform (`ImportReport.unmodelledDeployment`, a
+warning unless the import says `deployment_not_modelled`; `docs/SOLIDITY_IMPORT.md`,
+*Deployment code*), so this exclusion is visible on each import it affects.
 
 Scalar mappings reuse the model's mapping-to-struct representation with one
 internal member at word zero. The importer trusts solc's mapping key types and

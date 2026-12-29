@@ -23,6 +23,7 @@ solidity_profile libraryHelperName where
 solidity_import named from "Contracts/SolidityImportSmoke" entry "LibraryHelperNameIndependence.sol"
   using libraryHelperName
   contract LibraryHelperNameIndependence
+  deployment_not_modelled
   function viaCurrencyName(address, address, uint256)
   function viaOtherName(address, address, uint256)
 
@@ -60,6 +61,7 @@ amount
 solidity_import lowLevel from "Contracts/SolidityImportSmoke" entry "LibraryLowLevelTransfer.sol"
   using libraryHelperName
   contract LibraryLowLevelTransfer
+  deployment_not_modelled
   function pay(address, address, uint256)
 
 end SolidityImportSmoke.LibraryHelperNameIndependenceChecks

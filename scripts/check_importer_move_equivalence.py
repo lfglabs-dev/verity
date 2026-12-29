@@ -402,6 +402,7 @@ MUTANT_TABLES = {
     "check_stateful_comparison_and_struct_map_rhs": "path",
     "check_storage_mutations": "router",
     "check_struct_abi_mutations": "path",
+    "check_unmodelled_deployment_mutations": "import",
     "mutations": "path",
 }
 # Scripts whose MUTANTS table is not an anchor table, with the reason.

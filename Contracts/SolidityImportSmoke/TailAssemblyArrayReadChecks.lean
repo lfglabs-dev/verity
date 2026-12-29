@@ -21,6 +21,7 @@ solidity_profile tailAssemblyArrayRead where
 solidity_import batchReads from "Contracts/SolidityImportSmoke" entry "TailAssemblyArrayRead.sol"
   using tailAssemblyArrayRead
   contract TailAssemblyArrayRead
+  deployment_not_modelled
   function loadSlots(«bytes32[]»)
   function loadTransientSlots(«bytes32[]»)
   function readFirst()
@@ -58,6 +59,7 @@ assembly ("memory-safe") {
 solidity_import echoForm from "Contracts/SolidityImportSmoke" entry "TailAssemblyArrayRead.sol"
   using tailAssemblyArrayRead
   contract TailAssemblyArrayRead
+  deployment_not_modelled
   function echoSlots(«bytes32[]»)
 
 end SolidityImportSmoke.TailAssemblyArrayReadChecks

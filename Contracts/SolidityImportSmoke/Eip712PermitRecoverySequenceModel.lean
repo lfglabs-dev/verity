@@ -11,6 +11,7 @@ open Compiler.CompilationModel
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "Eip712PermitRecoverySequence.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract PermitRecoveryFixture
+  deployment_not_modelled
   function DOMAIN_TYPEHASH()
   function PERMIT_TYPEHASH()
   function nonces(address)
