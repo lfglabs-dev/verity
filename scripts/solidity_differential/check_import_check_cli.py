@@ -7,7 +7,9 @@ runs the built CLI on a fixture of its own and asserts its `--json` result exact
 - `fallback-root`: a contract whose entry points are a getter and a payable `fallback()`: both are
   roots and both import (the CLI used to drop the fallback, and skipped a contract with only one).
 - `receive-root`: `receive()` is a root and whole-contract import rejects it, located, as
-  `solidity_import` does (the CLI used to report the contract `[supported]`).
+  `solidity_import` does (the CLI used to report the contract `[supported]`). Its constructor
+  writes storage, and a rejected import must not claim that the deployment is modelled: both
+  deployment fields are `null`.
 - `deployment`: constructor writes are listed as deployment code the model does not run, in
   `--json` and on the text status line.
 - `discovery-settings`: a solc 0.8.24 source using `tstore` compiles only for `--evm-version
@@ -34,6 +36,10 @@ FALLBACK = '''contract FallbackRoot {
 
 RECEIVE = '''contract ReceiveRoot {
     uint256 public version;
+
+    constructor() {
+        version = 1;
+    }
 
     function setVersion(uint256 v) external {
         version = v;
@@ -136,9 +142,11 @@ def main():
         expect(f'receive-root-{label}', code == 1 and result['status'] == 'error'
                and result['roots'] == ['version()', 'setVersion(uint256)', 'receive()']
                and result['supportedRoots'] == 0
-               and 'ReceiveRoot.sol:11:5: FunctionDefinition: [solidity-import:unsupported] '
+               and 'ReceiveRoot.sol:15:5: FunctionDefinition: [solidity-import:unsupported] '
                    'whole-contract import of ReceiveRoot does not support receive entrypoints'
-               in message, result)
+               in message
+               and result['deploymentModelled'] is None
+               and result['unmodelledDeployment'] is None, result)
         print(f'pass receive-root-{label}', flush=True)
 
         directory, entry = project('DeploymentWrites', '0.8.34', DEPLOYMENT)
