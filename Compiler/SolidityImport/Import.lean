@@ -36440,7 +36440,8 @@ def importSlice
       env := { env with duplicateLayoutLabels := env.duplicateLayoutLabels.push label }
     let tagged := item.setObjVal! transientLayoutKey (.bool true)
     env := { env with layoutItems := env.layoutItems.insert label tagged }
-  -- The importer never asks solc for the target's bytecode, so a release that lays out
+  -- The importer never asks solc for the target's bytecode (only for that of contracts it
+  -- creates with `new`, where solc reports the gap itself), so a release that lays out
   -- `transient` state variables without generating code for them is rejected here, at the
   -- first such declaration of the target contract, whichever root is selected.
   unless release.generatesTransientStateVars do
