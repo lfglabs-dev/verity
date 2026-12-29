@@ -44,6 +44,11 @@ structure DiscoveredContract where
   entry : String
   name : String
   roots : Array (String × Array String)
+  /-- Runtime special entrypoints (such as `receive()`, typed `fallback(bytes)`, or
+  return-bearing `fallback()`) that whole-contract `solidity_import` rejects. Kept in
+  discovery so `verity-import-check` counts them as unsupported instead of silently dropping
+  them and reporting `allSupported: true`. -/
+  unsupportedSpecialRoots : Array (String × String) := #[]
   deriving Repr
 
 structure ContractSurveyResult where
@@ -330,7 +335,7 @@ private partial def publicGetterParamTypes (typeNode : Json) : Array String :=
     #["uint256"] ++ rest
   | _ => #[]
 
-private def discoverContractsFromSources (entry : String) (sources : Json) :
+def discoverContractsFromSources (entry : String) (sources : Json) :
     Option (Array DiscoveredContract) := do
   let entryUnit ← (sources.getObjVal? entry).toOption
   let entryAst ← (entryUnit.getObjVal? "ast").toOption
@@ -360,6 +365,9 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
         | none => selfId.toArray
       -- Walk C3 linearized bases (most-derived first) across all source units
       let mut candidates : Array (String × Array String × Bool) := #[]
+      let mut unsupportedSpecial : Array (String × String) := #[]
+      let mut sawFallback := false
+      let mut sawReceive := false
       for cid in baseIds do
         let cdef? := if selfId == some cid then some node else lookupDef cid
         let some cdef := cdef? | continue
@@ -368,9 +376,14 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
           let nodeType := (sub.getObjValAs? String "nodeType").toOption.getD ""
           if nodeType == "FunctionDefinition" then
             let fnKind := (sub.getObjValAs? String "kind").toOption.getD ""
-            if fnKind != "function" && fnKind != "fallback" then continue
-            let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
-            if vis != "public" && vis != "external" then continue
+            -- Constructors are deployment initcode, not runtime dispatch entrypoints.
+            if fnKind == "constructor" then continue
+            let implFlag := (sub.getObjValAs? Bool "implemented").toOption.getD false
+            let hasBody :=
+              match (sub.getObjVal? "body").toOption with
+              | some b => !b.isNull
+              | none => false
+            let isImpl := implFlag && hasBody
             let paramNodes :=
               match (sub.getObjVal? "parameters").toOption >>= fun p =>
                   (p.getObjValAs? (Array Json) "parameters").toOption with
@@ -381,21 +394,35 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
                   (p.getObjValAs? (Array Json) "parameters").toOption with
               | some ps => ps
               | none => #[]
-            let mut fnName := ""
-            if fnKind == "fallback" then
-              if !paramNodes.isEmpty || !retNodes.isEmpty then continue
-              fnName := "fallback"
-            else
-              let some n := (sub.getObjValAs? String "name").toOption | continue
-              if n.isEmpty then continue
-              fnName := n
-            let implFlag := (sub.getObjValAs? Bool "implemented").toOption.getD false
-            let hasBody :=
-              match (sub.getObjVal? "body").toOption with
-              | some b => !b.isNull
-              | none => false
-            let isImpl := implFlag && hasBody
             let tys := paramNodes.map canonicalParamType
+            if fnKind == "receive" then
+              if isImpl && !sawReceive then
+                sawReceive := true
+                unsupportedSpecial := unsupportedSpecial.push
+                  ("receive()", "receive() entrypoints are outside this slice")
+              continue
+            if fnKind == "fallback" then
+              if !isImpl || sawFallback then continue
+              sawFallback := true
+              if !paramNodes.isEmpty then
+                unsupportedSpecial := unsupportedSpecial.push
+                  (formatRootSig "fallback" tys, "only a parameterless fallback() is supported")
+              else if !retNodes.isEmpty then
+                unsupportedSpecial := unsupportedSpecial.push
+                  ("fallback()", "a fallback() with declared returns is outside this slice")
+              else
+                candidates := candidates.push ("fallback", #[], true)
+              continue
+            if fnKind != "function" then
+              let sig := s!"{fnKind}()"
+              if isImpl && !unsupportedSpecial.any (·.1 == sig) then
+                unsupportedSpecial := unsupportedSpecial.push
+                  (sig, s!"{fnKind} entrypoints are outside this slice")
+              continue
+            let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
+            if vis != "public" && vis != "external" then continue
+            let some fnName := (sub.getObjValAs? String "name").toOption | continue
+            if fnName.isEmpty then continue
             match candidates.findIdx? (fun (n, ts, _) => n == fnName && ts == tys) with
             | none => candidates := candidates.push (fnName, tys, isImpl)
             | some idx =>
@@ -417,8 +444,9 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
                 candidates := candidates.set! idx (varName, tys, true)
       let roots := candidates.filterMap fun (n, ts, isImpl) =>
         if isImpl then some (n, ts) else none
-      if !roots.isEmpty then
-        result := result.push { entry, name := contractName, roots }
+      if !roots.isEmpty || !unsupportedSpecial.isEmpty then
+        result := result.push
+          { entry, name := contractName, roots, unsupportedSpecialRoots := unsupportedSpecial }
     return result
 
 private def splitRemappingPair? (line : String) : Option (String × String) :=
@@ -633,37 +661,59 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
         messages := msgs, elapsedMs
       }
 
+def mergeUnsupportedSpecialRoots (r : ContractSurveyResult)
+    (special : Array (String × String)) : ContractSurveyResult :=
+  if special.isEmpty then r
+  else
+    let extraSigs := special.map (·.1)
+    let extraMsgs := special.map fun (sig, reason) =>
+      s!"status {sig} unsupported: {reason}"
+    let status := if r.status == "error" then "error" else "unsupported"
+    { r with
+      roots := r.roots ++ extraSigs
+      status
+      unsupportedRoots := r.unsupportedRoots + special.size
+      messages := r.messages ++ extraMsgs }
+
 private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePath)
     (entry contract : String) (roots : Array (String × Array String))
+    (unsupportedSpecial : Array (String × String))
     (opts : CliOptions) (partitionOverloads : Bool) : IO ContractSurveyResult := do
+  if roots.isEmpty && !unsupportedSpecial.isEmpty then
+    return mergeUnsupportedSpecialRoots
+      { entry, contract, roots := #[], status := "unsupported",
+        supportedRoots := 0, unsupportedRoots := 0, messages := #[], elapsedMs := 0 }
+      unsupportedSpecial
   let batches :=
     if partitionOverloads then partitionOverloadBatches roots
     else #[roots]
-  if batches.size ≤ 1 then
-    runSingleSlice env verityRoot projectRoot entry contract roots opts
-  else
-    let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
-    let mut sup := 0
-    let mut unsup := 0
-    let mut elapsed := 0
-    let mut sawError := false
-    let mut msgs : Array String := #[]
-    for batch in batches do
-      let bRes ← runSingleSlice env verityRoot projectRoot entry contract batch opts
-      sup := sup + bRes.supportedRoots
-      unsup := unsup + bRes.unsupportedRoots
-      elapsed := elapsed + bRes.elapsedMs
-      if bRes.status == "error" then sawError := true
-      msgs := msgs ++ bRes.messages
-    let status :=
-      if sawError then "error"
-      else if unsup > 0 then "unsupported"
-      else "supported"
-    return {
-      entry, contract, roots := rootSigs, status,
-      supportedRoots := sup, unsupportedRoots := unsup,
-      messages := msgs, elapsedMs := elapsed
-    }
+  let base ←
+    if batches.size ≤ 1 then
+      runSingleSlice env verityRoot projectRoot entry contract roots opts
+    else do
+      let rootSigs := roots.map fun (f, ts) => formatRootSig f ts
+      let mut sup := 0
+      let mut unsup := 0
+      let mut elapsed := 0
+      let mut sawError := false
+      let mut msgs : Array String := #[]
+      for batch in batches do
+        let bRes ← runSingleSlice env verityRoot projectRoot entry contract batch opts
+        sup := sup + bRes.supportedRoots
+        unsup := unsup + bRes.unsupportedRoots
+        elapsed := elapsed + bRes.elapsedMs
+        if bRes.status == "error" then sawError := true
+        msgs := msgs ++ bRes.messages
+      let status :=
+        if sawError then "error"
+        else if unsup > 0 then "unsupported"
+        else "supported"
+      pure {
+        entry, contract, roots := rootSigs, status,
+        supportedRoots := sup, unsupportedRoots := unsup,
+        messages := msgs, elapsedMs := elapsed
+      }
+  return mergeUnsupportedSpecialRoots base unsupportedSpecial
 
 private def resultToJson (r : ContractSurveyResult) : Json :=
   Json.mkObj [
@@ -862,7 +912,8 @@ def runCli (args : List String) : IO UInt32 := do
         for dc in found do
           if !opts.contracts.isEmpty && !opts.contracts.contains dc.name then continue
           let roots := if explicitRoots.isEmpty then dc.roots else explicitRoots
-          targets := targets.push { dc with roots }
+          let special := if explicitRoots.isEmpty then dc.unsupportedSpecialRoots else #[]
+          targets := targets.push { dc with roots, unsupportedSpecialRoots := special }
   if targets.isEmpty then
     return ← emitCliError opts.jsonOutput "no matching contracts with public/external functions found"
   let surveyOutcome ← withImporterEnv verityRoot fun env => do
@@ -870,7 +921,8 @@ def runCli (args : List String) : IO UInt32 := do
     let mut results : Array ContractSurveyResult := #[]
     let mut allSupported := true
     for t in targets do
-      let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots opts explicitRoots.isEmpty
+      let r ← runSingleSurvey env verityRoot projectRoot t.entry t.name t.roots
+        t.unsupportedSpecialRoots opts explicitRoots.isEmpty
       if r.status != "supported" then allSupported := false
       results := results.push r
     let totalMs := (← IO.monoMsNow) - totalStart
