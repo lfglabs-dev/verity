@@ -70,7 +70,7 @@ EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'or
               '--cell', '0.8.28-legacy', '--transactions', '271', '--seed', '3265',
               'Compiler.SolidityImport.ReentrantCallResponderMocks')
 CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', 'assign',
-               '--cell', '0.8.28-legacy', '--transactions', '256', '--seed', '3265',
+               '--cell', '0.8.28-legacy', '--transactions', '288', '--seed', '3265',
                'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
