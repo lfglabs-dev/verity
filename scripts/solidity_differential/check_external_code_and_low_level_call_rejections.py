@@ -163,8 +163,16 @@ CASES = [
     ('external-flag-argument', FLAG_INTERFACES, FLAG_MEMBERS, 'sinkCall(token, to);', None),
     ('staticcall', '', '',
      sequence(call='token.staticcall(abi.encodeCall(IToken.transfer, (to, amount)))'), None),
+    # The low-level `delegatecall` declaration imports since #3265 (closed
+    # `YulMemoryDelegateCall` transport, `check_low_level_delegatecall.py`). A `gas` option,
+    # the bare statement form and a storage write after it keep located rejections.
     ('delegatecall', '', '',
-     sequence(call='token.delegatecall(abi.encodeCall(IToken.transfer, (to, amount)))'),
+     sequence(call='token.delegatecall(abi.encodeCall(IToken.transfer, (to, amount)))'), None),
+    ('delegatecall-gas', '', '',
+     sequence(call='token.delegatecall{gas: 50000}(abi.encodeCall(IToken.transfer, (to, amount)))'),
+     ('token.delegatecall{gas: 50000}', 0, 'FunctionCallOptions', 'external')),
+    ('delegatecall-statement', '', '',
+     'token.delegatecall(abi.encodeCall(IToken.transfer, (to, amount)));',
      ('token.delegatecall', 0, 'MemberAccess', 'external')),
     # A zero test of the executing contract's code length is admitted (check_self_code_length);
     # the length itself differs between the source and compiled routes.

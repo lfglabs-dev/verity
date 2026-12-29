@@ -1,0 +1,330 @@
+"""Imported low-level `target.delegatecall(data)` (#3265) through source EVM, Denote and compiled
+model, run behind a delegating proxy, on one solc release and pipeline per run.
+
+Routes: A deploys `LowLevelDelegatecallFixture` (solc), C the compiled model; both then deploy
+`LowLevelDelegatecallProxy(implementation)` and two `LowLevelDelegatecallTarget`s (one answering
+the fixture's implementation slot, one another word), and every transaction goes to the proxy.
+B runs the model in the proxy's account (`address(this)` is the proxy, the `self_` immutable is
+the implementation) against `delegate-target-responder-v1`, which computes what the target's code
+does in the caller's frame: store any word in the caller's storage (counter, a free slot, the
+implementation slot itself), record `CALLER` / `CALLVALUE`, revert with no data or with 4, 33 or
+100 bytes, return 1, 5, 31 or 33 bytes, halt exceptionally, or answer its view selector. An
+account without code and the sender EOA are also delegate targets.
+
+The upgrade root covers the proxy-only and admin checks, the `try` view call and its two
+failures, the code-length check, the implementation-slot write and its event before the call,
+the empty-data `msg.value` branch and a delegate that changes the slot it was installed in.
+`--negative-control` changes the model's no-code test only, so the routes must diverge.
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import random
+import sys
+import tempfile
+
+from eth_abi import encode
+from eth_utils import keccak
+import rlp
+
+from .anvil import SequenceAdapter as EVM
+from .denote import SequenceAdapter as Denote
+from .engine import ROOT, HarnessError, command, solc_compile, source_compiler, write_json
+from .stateful import replay_three_routes, shrink_sequence
+
+FIXTURE = Path('Contracts/SolidityImportSmoke/LowLevelDelegatecallSequence.sol')
+DRIVER = Path('Contracts/SolidityImportSmoke/LowLevelDelegatecallSequenceModel.lean')
+CONTRACT = 'LowLevelDelegatecallFixture'
+TARGET = 'LowLevelDelegatecallTarget'
+PROXY = 'LowLevelDelegatecallProxy'
+ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "LowLevelDelegatecallSequence.sol"'
+PROFILE = ('using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 200, '
+           'bytecodeHash := "none" }')
+COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
+SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
+# A second unlocked Anvil account: an upgrade from it is not the admin's.
+OTHER = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8'
+EMPTY = '0x' + '00' * 19 + '77'
+IMPLEMENTATION_SLOT = int.from_bytes(keccak(text='verity.smoke.delegatecall.implementation'),
+                                     'big') - 1
+OTHER_WORD = 0xbad
+VIEW_SELECTOR = keccak(text='upgradeSlot()')[:4]
+SIGNATURES = [
+    'implementation()', 'install()', 'restore()', 'upgradeAndCall(address,bytes)',
+    'forward(address,bytes)', 'delegated(address,bytes)', 'probe(address,bytes)',
+    'status(address,bytes)', 'counter()', 'admin()', 'lastWord()', 'lastValue()',
+]
+TYPES = {signature: ['address', 'bytes'] if '(address,bytes)' in signature else []
+         for signature in SIGNATURES}
+NEGATIVE_SWAP = ('if (ret.length == 0 && target.code.length == 0) revert NoCode(target);',
+                 'if (ret.length == 0 && target.code.length == 1) revert NoCode(target);')
+GAS = 9_000_000
+
+
+def create_address(nonce):
+    return '0x' + keccak(rlp.encode([bytes.fromhex(SENDER[2:]), nonce]))[-20:].hex()
+
+
+IMPLEMENTATION = create_address(0)
+PROXY_ADDRESS = create_address(1)
+GOOD = create_address(2)
+BAD = create_address(3)
+DEPLOYMENTS = 4
+
+
+def op(code, a=0, b=0):
+    """Delegate-target calldata: the operation byte, then two words."""
+    return bytes([code]) + a.to_bytes(32, 'big') + b.to_bytes(32, 'big')
+
+
+# The deterministic prefix (every target, behaviour and upgrade shape) plus a short random tail.
+MINIMUM_TRANSACTIONS = 128
+
+
+def deterministic_prefix():
+    """Every upgrade branch in order, then every direct form against every target behaviour."""
+    impl = int(IMPLEMENTATION, 16)
+    upgrade = 'upgradeAndCall(address,bytes)'
+    rows = [
+        ('implementation()', [], SENDER, 0),
+        (upgrade, [GOOD, b''], SENDER, 0),                     # not installed: not delegated
+        ('restore()', [], SENDER, 0),                            # no admin yet
+        ('install()', [], SENDER, 0),
+        ('install()', [], SENDER, 0),                            # already installed
+        ('implementation()', [], SENDER, 0),
+        ('admin()', [], SENDER, 0),
+        (upgrade, [GOOD, b''], OTHER, 0),                      # not the admin
+        (upgrade, [BAD, b''], SENDER, 0),                      # unsupported slot answer
+        (upgrade, [EMPTY, b''], SENDER, 0),                    # view call to no code
+        (upgrade, [SENDER, op(1, 0, 5)], SENDER, 0),           # view call to an EOA
+        (upgrade, [GOOD, b''], SENDER, 1),                     # value without a call
+        (upgrade, [GOOD, op(1, 0, 41)], SENDER, 0),            # delegate writes the counter
+        ('counter()', [], SENDER, 0),
+        ('implementation()', [], SENDER, 0),
+        (upgrade, [GOOD, b''], SENDER, 0),                     # slot moved: not delegated
+        ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, op(1, IMPLEMENTATION_SLOT, impl)], SENDER, 0),  # delegate restores slot
+        ('implementation()', [], SENDER, 0),
+        (upgrade, [GOOD, op(2, 0)], SENDER, 0),                # empty revert: DelegateFailed
+        (upgrade, [GOOD, op(2, 4)], SENDER, 0),                # 4-byte revert bubbled
+        (upgrade, [GOOD, op(2, 100)], SENDER, 0),              # 100-byte revert bubbled
+        (upgrade, [GOOD, op(7)], SENDER, 0),                   # exceptional halt
+        ('implementation()', [], SENDER, 0),
+        (upgrade, [GOOD, op(3, 5)], SENDER, 0),                # returned data ignored
+        ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, op(4)], SENDER, 7),                   # CALLER / CALLVALUE kept
+        ('lastWord()', [], SENDER, 0),
+        ('lastValue()', [], SENDER, 0),
+        ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, VIEW_SELECTOR], SENDER, 0),           # view function in the frame
+        ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, VIEW_SELECTOR], SENDER, 3),           # non-payable view with value
+        ('restore()', [], SENDER, 0),
+        (upgrade, [GOOD, op(1, 7, 2 ** 256 - 1)], SENDER, 0),  # a free slot, all bits set
+        ('restore()', [], SENDER, 0),
+    ]
+    behaviours = [b'', op(0), op(1, 7, 9), op(1, 0, 3), op(2, 0), op(2, 4), op(2, 33),
+                  op(3, 1), op(3, 31), op(3, 33), op(4), op(7), VIEW_SELECTOR, b'\x01']
+    for function in ('forward(address,bytes)', 'delegated(address,bytes)',
+                     'probe(address,bytes)', 'status(address,bytes)'):
+        for data in behaviours:
+            rows.append((function, [GOOD, data], SENDER, 0))
+        for target in (BAD, EMPTY, SENDER):
+            rows.append((function, [target, VIEW_SELECTOR], SENDER, 0))
+            rows.append((function, [target, b''], SENDER, 0))
+    rows += [('counter()', [], SENDER, 0), ('lastWord()', [], SENDER, 0)]
+    return rows
+
+
+def random_rows(count, seed):
+    rng = random.Random(seed)
+    impl = int(IMPLEMENTATION, 16)
+    keys = [0, 2, 3, 5, 7]
+    rows = []
+    while len(rows) < count:
+        target = rng.choice([GOOD, GOOD, GOOD, BAD, EMPTY, SENDER])
+        choice = rng.randrange(6)
+        if choice == 0:
+            data = op(1, rng.choice(keys), rng.choice([0, 1, rng.getrandbits(256)]))
+        elif choice == 1:
+            data = op(1, IMPLEMENTATION_SLOT, rng.choice([impl, int(GOOD, 16), 0]))
+        elif choice == 2:
+            data = op(rng.choice([2, 3]), rng.choice([0, 1, 4, 31, 32, 33, 64]))
+        elif choice == 3:
+            data = rng.choice([b'', op(0), op(4), op(7), VIEW_SELECTOR])
+        else:
+            data = bytes(rng.getrandbits(8) for _ in range(rng.choice([1, 3, 36])))
+        function = rng.choice(['upgradeAndCall(address,bytes)', 'forward(address,bytes)',
+                               'delegated(address,bytes)', 'probe(address,bytes)',
+                               'status(address,bytes)', 'restore()', 'counter()',
+                               'implementation()'])
+        args = [target, data] if TYPES[function] else []
+        value = rng.choice([0, 0, 0, 2]) if function == 'upgradeAndCall(address,bytes)' else 0
+        rows.append((function, args, SENDER, value))
+    return rows
+
+
+def calls_for(rows):
+    calls = []
+    for index, (signature, args, sender, value) in enumerate(rows):
+        encoded = encode(TYPES[signature], args) if TYPES[signature] else b''
+        calls.append({
+            'id': str(index),
+            'function': signature[:signature.index('(')],
+            'args': [int.from_bytes(encoded[i:i + 32], 'big') for i in range(0, len(encoded), 32)],
+            'sender': sender,
+            'target': PROXY_ADDRESS,
+            'data': '0x' + keccak(text=signature)[:4].hex() + encoded.hex(),
+            'value': hex(value),
+            'timestamp': 1000000100 + index,
+            'blockNumber': DEPLOYMENTS + 1 + index,
+        })
+    return calls
+
+
+def compile_routes(directory, source, template, solc_version, legacy, negative_control):
+    _, solc = source_compiler({'solc': COMPILERS[solc_version]})
+    evm_version = 'cancun' if solc_version == '0.8.28' else 'osaka'
+    model_source = source
+    if negative_control:
+        before, after = NEGATIVE_SWAP
+        if model_source.count(before) != 1:
+            raise HarnessError('nonunique negative control anchor')
+        model_source = model_source.replace(before, after)
+    (directory / 'Sequence.sol').write_text(model_source)
+    if template.count(ANCHOR) != 1 or template.count(PROFILE) != 1:
+        raise HarnessError('nonunique delegatecall driver anchor or profile')
+    solc_field = f'solc := "{COMPILERS[solc_version]}", ' if solc_version != '0.8.34' else ''
+    profile = (f'using {{ {solc_field}evmVersion := "{evm_version}", '
+               f'viaIR := {"false" if legacy else "true"}, optimizerRuns := some 200, '
+               'bytecodeHash := "none" }')
+    driver = directory / 'Driver.lean'
+    driver.write_text(template.replace(ANCHOR, f'from "{directory}" entry "Sequence.sol"')
+                      .replace(PROFILE, profile).replace('.osaka)', f'.{evm_version})'))
+    settings = {
+        'evmVersion': evm_version, 'viaIR': not legacy,
+        'optimizer': {'enabled': True, 'runs': 200}, 'metadata': {'bytecodeHash': 'none'},
+        'outputSelection': {'*': {'*': [
+            'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}},
+    }
+    compiled = solc_compile({'language': 'Solidity',
+                             'sources': {'Sequence.sol': {'content': source}},
+                             'settings': settings},
+                            directory, directory / 'solc', solc=solc)['contracts']['Sequence.sol']
+    identifiers = compiled[CONTRACT]['evm']['methodIdentifiers']
+    write_json(directory / 'selectors.json', [int(identifiers[s], 16) for s in SIGNATURES])
+    command(['lake', 'env', 'lean', '--run', driver, 'compile', directory / 'selectors.json',
+             directory / 'model.yul'], timeout=1200, log=directory / 'compile.log')
+    generated = solc_compile({
+        'language': 'Yul',
+        'sources': {'Model.yul': {'content': (directory / 'model.yul').read_text()}},
+        'settings': {'evmVersion': evm_version, 'optimizer': {'enabled': True, 'runs': 200},
+                     'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
+    }, directory, directory / 'compiled-solc', solc=solc)['contracts']['Model.yul']
+    if len(generated) != 1:
+        raise HarnessError('expected exactly one compiled model object')
+    code = {name: '0x' + compiled[name]['evm']['bytecode']['object'] for name in (TARGET, PROXY)}
+    runtime = {name: '0x' + compiled[name]['evm']['deployedBytecode']['object']
+               for name in (TARGET, PROXY)}
+    return {
+        'driver': driver,
+        'source': '0x' + compiled[CONTRACT]['evm']['bytecode']['object'],
+        'compiled': '0x' + next(iter(generated.values()))['evm']['bytecode']['object'],
+        'proxy': code[PROXY] + encode(['address'], [IMPLEMENTATION]).hex(),
+        'good': code[TARGET] + IMPLEMENTATION_SLOT.to_bytes(32, 'big').hex(),
+        'bad': code[TARGET] + OTHER_WORD.to_bytes(32, 'big').hex(),
+        'proxyRuntime': runtime[PROXY],
+        'targetRuntime': runtime[TARGET],
+    }
+
+
+def campaign(directory, routes, transactions, seed, shrink_attempts):
+    prefix = deterministic_prefix()
+    rows = prefix + random_rows(max(0, transactions - len(prefix)), seed)
+    calls = calls_for(rows)
+    write_json(directory / 'transactions.json', calls)
+    environment = {
+        'program': 'delegate-target-responder-v1',
+        'gas': str(GAS),
+        'targets': [{'account': str(int(GOOD, 16)), 'word': str(IMPLEMENTATION_SLOT)},
+                    {'account': str(int(BAD, 16)), 'word': str(OTHER_WORD)}],
+        'emptyAccounts': [str(int(EMPTY, 16)), str(int(SENDER, 16))],
+        'viewSelector': str(int.from_bytes(VIEW_SELECTOR, 'big')),
+    }
+    tail = [routes['proxy'], routes['good'], routes['bad']]
+    adapters = {
+        'source': EVM(directory / 'A', [routes['source'], *tail]),
+        'model': Denote(directory / 'B', routes['driver'], PROXY_ADDRESS,
+                        byte_call_environment=environment,
+                        account_code=[(GOOD, routes['targetRuntime']),
+                                      (BAD, routes['targetRuntime'])],
+                        immutables=[('self_', int(IMPLEMENTATION, 16))],
+                        self_code=routes['proxyRuntime'], timeout=1200),
+        'compiled': EVM(directory / 'C', [routes['compiled'], *tail]),
+    }
+    result = replay_three_routes(calls, adapters)
+    write_json(directory / 'campaign.json', {'transactions': calls, **result})
+    if result['divergences']:
+        reduced = shrink_sequence(
+            calls, lambda txs: replay_three_routes(txs, adapters)['divergences'],
+            max_attempts=shrink_attempts)
+        write_json(directory / 'reduced.json', reduced)
+        return 1, result
+    observed = result['observations']['source']
+    statuses = {row['status'] for row in observed}
+    if statuses != {'ok', 'revert'}:
+        raise HarnessError(f'campaign must exercise successful and reverting calls: {statuses}')
+    upgrades = [row for call, row in zip(calls, observed, strict=True)
+                if call['function'] == 'upgradeAndCall' and row['status'] == 'ok']
+    if not any(row['events'] for row in upgrades):
+        raise HarnessError('no successful upgrade emitted its event')
+    bubbled = [row for call, row in zip(calls[:len(prefix)], observed, strict=False)
+               if call['function'] == 'upgradeAndCall' and row['status'] == 'revert'
+               and len(row['data']) == 2 + 2 * 100]
+    if not bubbled:
+        raise HarnessError('no upgrade bubbled the 100-byte revert data')
+    return 0, result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--transactions', type=int, default=160)
+    parser.add_argument('--seed', type=int, default=3265)
+    parser.add_argument('--shrink-attempts', type=int, default=60)
+    parser.add_argument('--solc', choices=sorted(COMPILERS), default='0.8.34')
+    parser.add_argument('--legacy', action='store_true')
+    parser.add_argument('--negative-control', action='store_true')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    if args.transactions < MINIMUM_TRANSACTIONS:
+        parser.error(f'at least {MINIMUM_TRANSACTIONS} transactions cover the deterministic prefix')
+    if len(deterministic_prefix()) >= MINIMUM_TRANSACTIONS:
+        raise SystemExit('the deterministic prefix leaves no random tail at the minimum')
+    output = (args.output.resolve() if args.output else
+              Path(tempfile.mkdtemp(prefix='low-level-delegatecall-', dir=ROOT / '.lake')).resolve())
+    output.mkdir(parents=True, exist_ok=True)
+    source = (ROOT / FIXTURE).read_text()
+    routes = compile_routes(output, source, (ROOT / DRIVER).read_text(), args.solc, args.legacy,
+                            args.negative_control)
+    code, _ = campaign(output, routes, args.transactions, args.seed, args.shrink_attempts)
+    pipeline = 'legacy' if args.legacy else 'via-IR'
+    if args.negative_control:
+        if not code:
+            raise SystemExit(f'low-level delegatecall negative control did not diverge: {output}')
+        print(f'low-level delegatecall negative control diverges ({args.solc}, {pipeline}): {output}')
+        return 0
+    if code:
+        raise SystemExit(f'low-level delegatecall divergence ({args.solc}, {pipeline}): {output}')
+    write_json(output / 'summary.json', {
+        'passed': True, 'transactions': args.transactions, 'seed': args.seed,
+        'solc': args.solc, 'pipeline': pipeline,
+        'sourceSha256': hashlib.sha256(source.encode()).hexdigest(),
+        'scope': 'low-level target.delegatecall behind a delegating proxy: '
+                 'source EVM / Denote / compiled model',
+    })
+    print(f'low-level delegatecall A/B/C agree ({args.solc}, {pipeline}): {output}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

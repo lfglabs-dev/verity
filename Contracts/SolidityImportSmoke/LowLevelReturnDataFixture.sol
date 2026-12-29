@@ -137,7 +137,7 @@ contract LowLevelReturnDataFixture {
     }
 }
 
-/// Negative control: delegatecall via Address must stay rejected.
+/// A low-level delegatecall through a library helper: the closed delegatecall transport (#3265).
 library DelegateCallLib {
     function functionDelegateCall(address target, bytes memory data) internal returns (bytes memory) {
         (bool ok, bytes memory ret) = target.delegatecall(data);
@@ -146,7 +146,7 @@ library DelegateCallLib {
     }
 }
 
-contract LowLevelDelegateCallRejected {
+contract LowLevelDelegateCallForward {
     function exec(address target, bytes calldata payload) external returns (bytes memory) {
         return DelegateCallLib.functionDelegateCall(target, payload);
     }

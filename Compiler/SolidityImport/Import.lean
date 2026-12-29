@@ -2714,6 +2714,25 @@ private def yulForwardedBytes? (args : Array Json) : M (Option EncodedBytes) := 
   let some (lengthId, _) ← yulBytesLocal? only | return none
   return if lengthId == declId then some buffer else none
 
+/-- A complete Yul block of exactly `let n := mload(b)` and `revert(add(b, 0x20), n)` (either
+`add` operand order) over the unshadowed `bytes memory` local `b`: the forwarding revert
+`revert(add(b, 0x20), mload(b))` with the length read into a block-local name first. Nothing
+runs between the read and the revert, and both operands are effect free, so the reverted bytes
+are exactly `b`'s. Any other block, including one that reassigns `n`, keeps its own path. -/
+private def yulBoundLengthRevert? (stmts : Array Json) : M (Option EncodedBytes) := do
+  let #[decl, stmt] := stmts | return none
+  unless (← mKind decl) == "YulVariableDeclaration" do return none
+  let #[var] ← mArr (← mField decl "variables") | return none
+  let name ← mStr (← mField var "name")
+  let some value := (field? decl "value").filter (!·.isNull) | return none
+  unless (← mKind stmt) == "YulExpressionStatement" do return none
+  let call ← mField stmt "expression"
+  unless (← mKind call) == "YulFunctionCall" do return none
+  unless (← mStr (← mField (← mField call "functionName") "name")) == "revert" do return none
+  let #[offset, size] ← mArr (← mField call "arguments") | return none
+  unless (← mKind size) == "YulIdentifier" && optStr size "name" == some name do return none
+  yulForwardedBytes? #[offset, value]
+
 /-- `mload(buffer)`: the length word of the `bytes memory` local `declId`. -/
 private def yulBytesLength? (node : Json) (declId : Nat) : M Bool := do
   unless (← mKind node) == "YulFunctionCall" do return false
@@ -5857,6 +5876,8 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
       .ite (.localVar result)
         [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 64, .sub .returndataSize (.literal 64)]]
         [.revertReturndata]]
+  if let some buffer ← yulBoundLengthRevert? stmts then
+    return buffer.pre.push (.revertMemory buffer.pointer buffer.size)
   let savedScratch0 := (← get).yulScratch0
   let savedScratch32 := (← get).yulScratch32
   let savedWritten := (← get).yulWrittenBytes
@@ -7069,6 +7090,24 @@ private def selfDelegateCallArg? (call : Json) : M (Option Json) := do
   let args ← mArr (← mField call "arguments")
   unless args.size == 1 do return none
   return some args[0]!
+
+/-- The `delegatecall` member of a low-level `target.delegatecall(payload)` on an
+`address`-typed receiver, or `none`. The syntactic self-dispatch `address(this).delegatecall`
+keeps its own path (`selfDelegateCallArg?`), and call options (`{gas: g}`) are not matched, so
+they keep their located rejection in `resolveCallTargetAndArgs`. -/
+private def lowLevelDelegatecallMember? (call : Json) : M (Option Json) := do
+  unless optStr call "nodeType" == some "FunctionCall" && optStr call "kind" == some "functionCall" do
+    return none
+  if (← selfDelegateCallArg? call).isSome then return none
+  let some calleeRaw := field? call "expression" | return none
+  let callee := unparenJson calleeRaw
+  unless optStr callee "nodeType" == some "MemberAccess" &&
+      optStr callee "memberName" == some "delegatecall" &&
+      (field? callee "referencedDeclaration").isNone do
+    return none
+  let some base := field? callee "expression" | return none
+  let ty ← mType base
+  return if ty == "address" || ty == "address payable" then some callee else none
 
 /-- `<account>.code` on an `address`-typed account. Total on every node. -/
 private def isAddressCodeAccess (node : Json) : M Bool := do
@@ -20296,9 +20335,18 @@ materializes the complete return (or revert) data as solc's `extract_returndata`
 (`bindReturndataLocal`). Nothing reverts by itself: `success` is an ordinary `bool`
 local and the caller decides what a failure means, so a 2-statement forwarding and
 optional-bool validation that follow, and every other use of either local, lower as
-ordinary statements. Effectful operands reject (evaluation order). -/
+ordinary statements. Effectful operands reject (evaluation order).
+
+With `delegate := true` the same sequence lowers `target.delegatecall(data)` (solc emits
+`delegatecall(gas(), target, p, len, 0, 0)` on both pipelines, with no `extcodesize` check)
+through the closed `YulMemoryDelegateCall` transport: the callee runs with the caller's
+storage, balance, `msg.sender` and `msg.value`, and Denote sends the request to the explicit
+byte-call adversary with the whole pre-world, so a success may commit any world (any storage
+or transient slot, balances, logs) and a failure keeps the pre-world with its exact revert
+data. That transport stays trailing-only (`TransportBarriers`). -/
 private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
-    (mode : CallResultBinding) (init member : Json) : M (Array Stmt) := do
+    (mode : CallResultBinding) (init member : Json) (delegate : Bool := false) :
+    M (Array Stmt) := do
   let args ← mArr (← mField init "arguments")
   unless args.size == 1 do failAt init "low-level call takes exactly one bytes argument"
   let dataNode := args[0]!
@@ -20321,9 +20369,10 @@ private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
   let payloadSize ← atom { pre := #[], expr := payload.size }
   let result ← fresh
   modify fun e => { e with encodingMemory := true }
+  let module := if delegate then Compiler.ECM.YulMemoryDelegateCall.module result
+    else Compiler.ECM.YulMemoryCall.module false result
   let mut out := target.pre ++ payloadPtr.pre ++ payloadSize.pre |>.push
-    (.ecm (Compiler.ECM.YulMemoryCall.module false result)
-      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
+    (.ecm module [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
   unless data.isNull do
     out := out ++ (← bindCallReturndata mode data)
   unless success.isNull do
@@ -20581,9 +20630,9 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
-declared earlier, for the four admitted call forms: value-free `target.call(payload)`,
-value-carrying `target.call{value: v}(payload)`, `target.staticcall(payload)` and
-`address(this).delegatecall(payload)`. Either component may be omitted; a named component
+declared earlier, for the five admitted call forms: value-free `target.call(payload)`,
+value-carrying `target.call{value: v}(payload)`, `target.staticcall(payload)`,
+`target.delegatecall(payload)` and `address(this).delegatecall(payload)`. Either component may be omitted; a named component
 must be a declared writable `bool` / `bytes memory` local. `none` when the statement is not
 one of these shapes, so every other tuple assignment keeps its own path. -/
 private partial def lowerLowLevelCallAssignment? (s : Json) : M (Option (Array Stmt)) := do
@@ -20606,6 +20655,8 @@ private partial def lowerLowLevelCallAssignment? (s : Json) : M (Option (Array S
     return some (← lowerValueFreeCallInto s components .assign rhs member)
   if let some member ← lowLevelStaticcallMember? rhs then
     return some (← lowerStaticcallInto s components .assign rhs member)
+  if let some member ← lowLevelDelegatecallMember? rhs then
+    return some (← lowerValueFreeCallInto s components .assign rhs member (delegate := true))
   if let some payload ← selfDelegateCallArg? rhs then
     return some (← lowerSelfDelegatecallInto s components .assign payload)
   return none
@@ -31644,6 +31695,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     let initCall := unparenJson init
     if let some member ← lowLevelStaticcallMember? initCall then
       return ← lowerStaticcallInto s decls .declare initCall member
+    if let some member ← lowLevelDelegatecallMember? initCall then
+      return ← lowerValueFreeCallInto s decls .declare initCall member (delegate := true)
     -- A forwarded tuple call tree lowers its own (Scalar, bytes memory) calls (`lowerMultiCall`).
     unless (← get).forwardingBytesTuple do
       if let some (call, options?) ← boolBytesReturnCall? initCall then
