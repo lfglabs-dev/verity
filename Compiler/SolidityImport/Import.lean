@@ -4646,9 +4646,91 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               out := out ++ valAtom.pre ++ offAtom.pre |>.push (.mstore offAtom.expr valAtom.expr)
         else if fname == "mstore8" then
           unless args.size == 2 do failAt expr "mstore8 expects 2 arguments"
+          -- The byte at `addr`, written through the word that starts there. The other 31 bytes
+          -- keep their value, so only the byte's own address needs a bound (#3290).
+          let storeAt (addr value : Expr) : M (Array Stmt) := do
+            let word ← fresh
+            pure #[.letVar word (.mload addr),
+              .mstore addr (.bitOr (.shl (.literal 248) (.bitAnd value (.literal 0xff)))
+                (.bitAnd (.localVar word) (.literal (2 ^ 248 - 1))))]
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                unless off + 32 ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch mstore8 at offset {off} exceeds static bound {yulScratchBaseMaxBytes}"
+                if envNow.arenaState.yulFreePointerDirty then
+                  failAt expr "Yul scratch mstore8 cannot use a dirtied free-memory pointer"
+                let valVal ← atom (← lowerYul args[1]! hook)
+                let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+                let stored ← storeAt addrExpr valVal.expr
+                modify fun e =>
+                  match e.arenaState.yulScratchBase with
+                  | some cur =>
+                      let nextWritten := Nat.lor cur.writtenBytes (Nat.shiftLeft 1 off)
+                      { e with encodingMemory := true,
+                               arenaState := { e.arenaState with yulScratchBase := some { cur with writtenBytes := nextWritten } } }
+                  | none => e
+                out := out ++ valVal.pre ++ stored
+                continue
+            | .notBase => pure ()
           let addrVal ← atom (← lowerYul args[0]! hook)
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
+          if let .literal off := addrVal.expr then
+            -- Unlike `mstore`, one byte can neither save nor restore the free-memory pointer or
+            -- the zero slot, so only the scratch words are open to it.
+            if off < 0x40 then
+              modify fun e =>
+                let written := markYulWrittenBytes e.yulWrittenBytes off 1
+                { e with yulWrittenBytes := written,
+                         yulScratch0 := e.yulScratch0 || (List.range 32).all written.testBit,
+                         yulScratch32 := e.yulScratch32 ||
+                           (List.range 32).all fun k => written.testBit (32 + k) }
+            else
+              -- No buffer can hold it, so the root is refused once it is lowered.
+              let site : ByteStoreSite :=
+                { wordAddr := addrVal.expr, addr := addrVal.expr, buffers := [],
+                  node := expr, file := (← get).currentFile, stack := (← get).stack }
+              modify fun e =>
+                { e with arenaState :=
+                    { e.arenaState with byteStores := e.arenaState.byteStores.push site } }
+          else
+            let env ← get
+            let buffers := (env.byteBuffers.toList ++ env.stringBuffers.toList).filterMap
+              fun (id, buf) =>
+                if buf.pre.isEmpty && !buf.shortStringAlloc && !env.shortStringBuffers.contains id
+                then some (id, buf) else none
+            if buffers.isEmpty then
+              unless exprCouldBeArenaPtr addrVal.expr do
+                failAt expr "Yul mstore8 at a computed address must stay inside memory the model tracks"
+              let site : YulArenaSite :=
+                { kind := .computedMstore8 addrVal.expr, node := expr,
+                  file := env.currentFile, stack := env.stack }
+              modify fun e =>
+                { e with encodingMemory := true,
+                         arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+              out := out ++ addrVal.pre ++ valVal.pre ++ (← storeAt addrVal.expr valVal.expr)
+              continue
+            -- The address must be proved inside one of these buffers once the whole root is
+            -- lowered (`unprovedByteStoreSites`).
+            let site : ByteStoreSite :=
+              { wordAddr := AbiEncoding.byteWordOffset addrVal.expr, addr := addrVal.expr,
+                buffers := buffers.map fun (_, buf) => (buf.pointer, buf.size),
+                node := expr, file := env.currentFile, stack := env.stack }
+            modify fun e =>
+              { e with
+                arenaState := { e.arenaState with byteStores := e.arenaState.byteStores.push site }
+                byteBuffers := buffers.foldl (init := e.byteBuffers) fun acc (id, _) =>
+                  match acc.find? id with
+                  | some buf => acc.insert id { buf with hasCreationCodePrefix := false }
+                  | none => acc
+                initcodeTemplates := e.initcodeTemplates.filter
+                  fun id => !buffers.any (·.1 == id)
+                clobberPtrVars := match addrVal.expr with
+                  | .localVar ptrVar => e.clobberPtrVars.push ptrVar
+                  | _ => e.clobberPtrVars }
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)
@@ -36601,6 +36683,11 @@ def importSlice
           | .shortStringBuffer => "ShortStrings byte buffer"
           | .unprovedBounds => "byte-buffer read range is not proved within the payload"
         (recoverAt bad.node () (failAt bad.node s!"unsupported Yul builtin mload: {detail}")).run'
+          { env with currentFile := bad.file, stack := bad.stack }
+      for bad in unprovedByteStoreSites body.toList env.arenaState.byteStores do
+        let msg := if bad.buffers.isEmpty then "Yul mstore8 requires a fixed address below 0x40"
+          else "Yul mstore8 at a computed address must be proved inside a byte buffer's payload"
+        (recoverAt bad.node () (failAt bad.node msg)).run'
           { env with currentFile := bad.file, stack := bad.stack }
       let storedPtrExprs := env.bytesStructStoredSites.map (·.1)
       for badC2 in clobberedCreate2Sites body.toList env.create2Sites env.mcopySites

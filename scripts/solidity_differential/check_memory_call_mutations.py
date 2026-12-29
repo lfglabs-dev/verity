@@ -23,6 +23,7 @@ from solidity_differential.mutations import release, snapshot
 IMPORT = 'Compiler/SolidityImport/Import.lean'
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
+YUL_BYTE_STORE = 'Compiler/SolidityImport/YulByteStore.lean'
 ABI_LOWERING = 'Compiler/SolidityImport/AbiLowering.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
 DENOTE = 'Verity/Core/Model/Denote.lean'
@@ -656,6 +657,22 @@ MUTANTS = {
     'import-yul-constant-declaration-key': (IMPORT,
         '  s!"{name}@{id}"\n\n/-- The `yulNames` key of a `<p>.offset` reference',
         '  let _ := id; name\n\n/-- The `yulNames` key of a `<p>.offset` reference', YUL_CONSTANT),
+    # `mstore8` outside the memory the model tracks (#3290).
+    'import-yul-mstore8-fixed-address-guard': (IMPORT,
+        '            if off < 0x40 then\n              modify fun e =>\n'
+        '                let written := markYulWrittenBytes',
+        '            if off < 0x60 then\n              modify fun e =>\n'
+        '                let written := markYulWrittenBytes',
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'free-pointer-first-byte')),
+    # The arena flow check still refuses this root, with another diagnostic at another place.
+    'import-yul-mstore8-computed-address-guard': (EXPR_HELPERS,
+        '      | .computedMstore8 op =>\n          unless !flow.exhausted &&',
+        '      | .computedMstore8 op =>\n          unless true || !flow.exhausted &&',
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'arena-argument-offset')),
+    'import-yul-mstore8-payload-bound': (YUL_BYTE_STORE,
+        "          s == s' && (k + (wordMod - k')) % wordMod < min (st3.range n).1 (2 ^ 64)",
+        "          s == s' && (k + (wordMod - k')) % wordMod ≤ min (st3.range n).1 (2 ^ 64)",
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'payload-past-end')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

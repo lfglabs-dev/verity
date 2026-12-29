@@ -2305,8 +2305,9 @@ Trust boundary changes:
   gas consumed before the opcode (parent or child out-of-gas, deposit-gas
   failure) are outside the validated domain. Memory size, and so expansion
   cost, follows Denote's physical memory, which `mload` does not expand.
-- The importer's template check inspects the initializer literal only; later
-  Yul `mstore8` writes into the buffer are not tracked. Denote rechecks the
+- The importer's template check inspects the initializer literal only; a Yul
+  `mstore8` lowered before the `create2` drops the template of every buffer it
+  may write, and one that runs later is not tracked. Denote rechecks the
   actual initcode bytes at execution; the compiled model executes whatever
   initcode is in its memory.
 - Verity's CEI checker counts every ECM as an interaction barrier, and a

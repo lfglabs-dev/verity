@@ -105,6 +105,7 @@ lean_lib «Compiler» where
     .one `Compiler.SolidityImport.TransportBarriers,
     .one `Compiler.SolidityImport.TypesAndRecords,
     .one `Compiler.SolidityImport.YulBufferMcopy,
+    .one `Compiler.SolidityImport.YulByteStore,
     .andSubmodules `Compiler.Yul
   ]
   -- `Compiler/SolidityImport/Import.c` is ~64 MB; clang/gcc `-O3`/`-O1` exceeds 60m

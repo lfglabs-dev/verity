@@ -345,6 +345,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-constant-binding', ['-m',
         'solidity_differential.check_yul_constant_binding',
         '--output', str(output / 'yul-constant-binding')]))
+    checks.append(('yul-byte-store', ['-m', 'solidity_differential.check_yul_byte_store',
+        '--output', str(output / 'yul-byte-store')]))
     checks.append(('fallback-root-rejections', ['-m',
         'solidity_differential.check_fallback_root_rejections',
         '--output', str(output / 'fallback-root-rejections')]))

@@ -405,6 +405,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "byte-exact-return",
     "byte-exact-return-rejections",
     "yul-byte-buffer-load",
+    "yul-byte-store",
     "yul-constant-binding",
     "fallback-root-rejections",
     "fallback-root",
