@@ -415,6 +415,13 @@ MUTANTS = {
                          '!onlyClosedCallStateWindows')),
     # 3. Dropping the no-persistent-write-or-log guard in `onlySelfDelegatePostCheckWindows`
     #    causes the classifier `#guard` on `[selfDelegateStmt, persistentWrite]` to fail.
+    # A raw storage-array read (an array-valued mapping member of a namespaced struct) after a
+    # typed call that the post-call classifiers no longer see: the open window loses its flags.
+    'transport-post-call-raw-array-read': (TRANSPORT,
+        '| .storageArrayLength _\n    | .storageArrayElement _ _ | .tload _',
+        '| .storageArrayLength _\n    | .tload _',
+        guard_check_case('Contracts/SolidityImportSmoke/NamespacedMappingArrayChecks.lean',
+                         'flags ir "pingThenLast"')),
     'transport-self-delegate-post-persistent-write': (TRANSPORT,
         'noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&',
         'true &&',

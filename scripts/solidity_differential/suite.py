@@ -62,6 +62,12 @@ STORAGE_FIXTURES = (
     'for-loop-stride',
 )
 
+
+# `NamespacedMappingArraySequence.change(x)`: x = c + 10 * k + 30 * v. Every case for every key
+# with v = 1 and v = 4 (pushes before the reads, pops and deletes), then the out-of-range ones.
+NAMESPACED_MAPPING_ARRAY_PREFIX = ([c + 10 * k + 30 * v for v in (1, 4) for c in range(10) for k in range(3)] +
+                                   [4 + 30 * 3, 5 + 10 * 2 + 30 * 7, 8 + 30 * 70000, 2 ** 256 - 1])
+
 def campaign_minimum(module):
     """`MINIMUM_TRANSACTIONS` of a campaign module, the fewest transactions it accepts. The module
     is imported only here (it needs the differential virtualenv), so a registration can never pass
@@ -569,6 +575,17 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
             '--change-prefix', *map(str, [0, 10, 20, 40, 120, 140, 41, 122, 43, 4, 24, 84, 5, 40005, 6, 6,
                                            47, 57, 48, 9, 19, 160, 170, 2 ** 256 - 1]),
+            '--output', str(output / name)]))
+    # Array-valued mapping members of a namespaced storage struct (via-IR and legacy):
+    # x = c + 10 * k + 30 * v runs case c with key k and value v.
+    for name, driver, extra in (
+            ('namespaced-mapping-array', 'NamespacedMappingArraySequenceModel', []),
+            ('namespaced-mapping-array-legacy', 'NamespacedMappingArrayLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/NamespacedMappingArraySequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(110, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX),
             '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.

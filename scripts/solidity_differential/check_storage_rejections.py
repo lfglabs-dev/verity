@@ -35,6 +35,18 @@ STORAGE_WORD_STRING_BUMP = (
 STRING_MEMBER_BOX = 'struct Box { uint128 bitmap; string label; uint64 tail; } mapping(uint8 => Box) private boxes;'
 
 
+# A namespaced (raw-slot) struct with array-valued mapping members: scalar elements, a struct
+# element with a `string` member (`.length` only), a nested array, three keys and `bytes`.
+NAMESPACED_ARRAY_MAPPINGS = (
+    'struct N { address owner; string label; } '
+    'struct L { mapping(uint256 => address[]) members; mapping(uint256 => N[]) nodes; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) deep; '
+    'mapping(uint256 => bytes) blobs; mapping(uint256 => address[][]) nested; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _len(mapping(uint256 => address[]) storage m, uint256 k) internal view returns (uint256) '
+    '{ return m[k].length; }')
+
+
 # Root ABI parameter controls: the `function` line of each case's import.
 ROOT_PARAM_SIGNATURES = {
     'encoding-calldata-array-before-storage-string-rejected': 'checked(«uint8[]»)',
@@ -561,6 +573,35 @@ def main():
          'effectful ABI encoding argument is unsupported'),
         ('storage-array-key-encode', STORAGE_ARRAY_KEY_BUMP, 'return uint256(keccak256(abi.encode(total, _s[_bump()].list)));', 'uint256',
          'effectful ABI encoding argument is unsupported'),
+        # Array-valued mapping members of a namespaced struct (#3265 B10).
+        ('namespaced-array-mapping-length-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().members[x].length;', 'uint256', None),
+        ('namespaced-array-mapping-length-only-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().nodes[x].length + _l().nested[x].length;', 'uint256', None),
+        ('namespaced-array-mapping-length-only-element-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return uint160(_l().nodes[x][0].owner);', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-array-mapping-nested-element-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().nested[x][0].length;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-array-mapping-length-only-push-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         '_l().nodes[x].push(); return 0;', 'uint256',
+         'mapping value is outside this slice except for .length'),
+        ('namespaced-array-mapping-length-only-delete-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'delete _l().nodes[x]; return 0;', 'uint256',
+         'mapping value is outside this slice except for .length'),
+        ('namespaced-array-mapping-whole-assign-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'address[] memory a = new address[](1); _l().members[x] = a; return 0;', 'uint256',
+         'whole dynamic storage array assignment is unsupported'),
+        ('namespaced-array-mapping-helper-argument-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _len(_l().members, x);', 'uint256',
+         'dynamic array mapping storage arguments are outside this slice'),
+        ('namespaced-three-key-mapping-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().deep[x][x][x];', 'uint256',
+         'deep of L has a storage type outside this slice'),
+        ('namespaced-bytes-mapping-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().blobs[x].length;', 'uint256',
+         'blobs of L has a storage type outside this slice'),
     ]
     for name, fields, body, returns, expected in cases:
         if next(ordinal) % parts != part:

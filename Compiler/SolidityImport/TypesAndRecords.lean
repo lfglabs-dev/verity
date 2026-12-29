@@ -84,6 +84,18 @@ structure StructFixedArrayInfo where
   per-element layout of a top-level struct's `uintN[N]` member. -/
   elemType : String := ""
 
+structure StructDynamicArrayInfo where
+  member : String
+  solcType : String
+  wordOffset : Nat
+  elemType : String
+  modelElemType : ParamType
+  abiKind : SolidityAbi.ScalarKind
+  elemStructId : Option Nat := none
+  /-- The element type is outside this slice (a struct with `string`/`bytes` members, ...):
+  only `.length` reads the array; every element, `push`, copy and `delete` rejects. -/
+  lengthOnly : Bool := false
+
 structure StructMappingInfo where
   member : String
   solcType : String
@@ -95,15 +107,10 @@ structure StructMappingInfo where
   /-- For `mapping(K1 => mapping(K2 => V))`, the key type of the inner mapping: indexing the
   member once yields the inner mapping, whose slot is that of a member at offset 0. -/
   innerKeyType : Option MappingKeyType := none
-
-structure StructDynamicArrayInfo where
-  member : String
-  solcType : String
-  wordOffset : Nat
-  elemType : String
-  modelElemType : ParamType
-  abiKind : SolidityAbi.ScalarKind
-  elemStructId : Option Nat := none
+  /-- For a raw-slot struct member `mapping(K => T[])` (or `mapping(K1 => mapping(K2 => T[]))`):
+  the value is a dynamic storage array whose length word is at the leaf slot
+  `keccak256(key . mapSlot)`, so indexing the last key yields that array. -/
+  valueDynamicArray : Option StructDynamicArrayInfo := none
 
 structure RawStructSubStructInfo where
   member : String
