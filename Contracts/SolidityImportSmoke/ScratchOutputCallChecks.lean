@@ -42,12 +42,14 @@ solidity_import legacy from "Contracts/SolidityImportSmoke" entry "ScratchOutput
 
 /-! ## The word is arbitrary, and only bytes the callee did not return depend on it -/
 
-/-- Every word is allowed: whatever the callee answers, some adversary with the same answers makes
+/-- One read, every word: whatever the callee answers, some adversary with the same answers makes
 the read bind `word`. In particular the word the compiled `mload(0x00)` reads is allowed, and a
-statement about every adversary cannot rely on one value. -/
+statement about every adversary cannot rely on one value. How the words of several reads and
+frames relate is `ScratchOutputBatchChecks.lean`. -/
 theorem scratch_leftover_binds_any_word (oracle : Denote.DenoteOracle) (fields : List Field)
     (state : Denote.DenoteState) (resultVar : String)
-    (adversary : Adversary Verity.ContractState Verity.StorageKey) (word : Nat) :
+    (adversary : Adversary Verity.ContractState Verity.StorageKey) (word : Nat)
+    (entry : FrameEntry Verity.ContractState) (hentry : state.frameEntry = some entry) :
     ∃ other : Adversary Verity.ContractState Verity.StorageKey,
       other.respond = adversary.respond ∧ other.accepts = adversary.accepts ∧
       Denote.execStmt oracle fields { state with byteCallAdversary := some other }
@@ -58,7 +60,8 @@ theorem scratch_leftover_binds_any_word (oracle : Denote.DenoteOracle) (fields :
           externalCallIndex := state.externalCallIndex + 1 } := by
   refine ⟨{ adversary with leftoverWord := fun _ _ => some word }, rfl, rfl, ?_⟩
   rw [execStmt_ecm_scratchLeftover_arm,
-    DenoteLowLevelCall.executeByteScratchLeftover_eq oracle fields _ resultVar 0 word _ rfl rfl]
+    DenoteLowLevelCall.executeByteScratchLeftover_eq oracle fields _ resultVar 0 word _ rfl
+      entry (by exact hentry) rfl]
 
 /-- Byte `index` of word `0x00` after the call: a returned byte, else a leftover byte. -/
 theorem read_byte_copy_over_leftover (memory : Memory) (leftover : Word) (source : Nat → Byte)
@@ -108,7 +111,7 @@ private def env (answer : Answer) (leftover : Nat → Option Nat) : Denote.ByteC
           · simp only [h, ite_true]
             cases answer request world <;> simp [Response.valid, h]
           · simp [h, Response.valid]
-        leftoverWord := fun index _ => leftover index } }
+        leftoverWord := fun _ index => leftover index } }
 
 private def frame (model : CompilationModel) (name : String) (args : List Nat)
     (world : Verity.ContractState) (calls : Denote.ByteCallEnvironment) :
@@ -182,7 +185,8 @@ private def junk : Nat := 0xaabb * 2 ^ 240 + 0xccdd
   (fun _ _ => .revert [0xde, 0xad] []) (fun _ => some w) == some (false, [0xde, 0xad])
 #guard [one, junk].all fun w => outcome viaIr.model "lenientCall" callee
   (fun _ _ => .revert (Denote.wordBytes 1) []) (fun _ => some w) == words [0]
--- Without a configured word the frame is an instrumentation error, never a run on zero.
+-- Without a configured word, or in a frame that did not record what it started from, the frame is
+-- an instrumentation error, never a run on zero.
 #guard (outcome viaIr.model "strictCall" callee (returning (Denote.wordBytes 1))
   fun _ => none).isNone
 #guard (outcome viaIr.model "rawCall" callee (returning []) fun _ => none).isNone

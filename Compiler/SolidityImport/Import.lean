@@ -1737,6 +1737,10 @@ that field covers it) set once an external call of the block copied its return d
 arbitrary bytes, and only `mload(0x00)` may read it. -/
 private def yulLeftoverWordBit : Nat := yulReservedMemoryEnd
 
+/-- Bit of `yulWrittenBytes` set once an `mstore8` of the block may have written a byte of word
+`0x00`. That byte is known, so the word is not leftover. -/
+private def yulByteWriteBit : Nat := yulLeftoverWordBit + 1
+
 /-- The zero slot at `0x60`, which Solidity relies on being zero. -/
 private def yulZeroSlot : Nat := 0x60
 
@@ -1848,6 +1852,9 @@ private def yulLeftoverCallOutput? (outNode : Json) (off size : Expr) :
   if written.testBit yulLeftoverWordBit then
     failAt outNode "Yul call output shares scratch word 0x00 with an earlier call of this block"
   if (List.range 32).any written.testBit then return none
+  if written.testBit yulByteWriteBit then
+    failAt outNode
+      "Yul call output covers scratch word 0x00 after an mstore8 that may write part of it"
   let leftover ← fresh
   modify fun e =>
     { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes yulLeftoverWordBit 1 }
@@ -4778,6 +4785,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let addrVal ← atom (← lowerYul args[0]! hook)
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
+          unless (match addrVal.expr with | .literal off => decide (32 ≤ off) | _ => false) do
+            modify fun e =>
+              { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes yulByteWriteBit 1 }
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)

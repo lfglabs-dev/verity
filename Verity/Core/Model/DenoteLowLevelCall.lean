@@ -236,19 +236,20 @@ theorem yulScratchLeftover_module_beq_self (resultVar : String) :
     | rfl
     | exact beq_self_eq_true _
 
-/-- The leftover read binds exactly the word the adversary chose for this occurrence, and
+/-- The leftover read binds exactly the word the adversary chose for this frame and occurrence, and
 advances the occurrence counter. -/
 theorem executeByteScratchLeftover_eq (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (resultVar : String) (offset word : Nat)
     (adversary : Adversary Verity.ContractState Verity.StorageKey)
     (hadv : state.byteCallAdversary = some adversary)
-    (hword : adversary.leftoverWord state.externalCallIndex state.world = some word) :
+    (entry : FrameEntry Verity.ContractState) (hentry : state.frameEntry = some entry)
+    (hword : adversary.leftoverWord entry state.externalCallIndex = some word) :
     executeByteScratchLeftover oracle fields state
         (Compiler.ECM.YulScratchLeftover.module resultVar) resultVar [.literal offset] =
       .ok (.continue { state with
         bindings := bindValue state.bindings resultVar (wordNormalize word)
         externalCallIndex := state.externalCallIndex + 1 }) := by
-  simp [executeByteScratchLeftover, yulScratchLeftover_module_beq_self, hadv, hword,
+  simp [executeByteScratchLeftover, yulScratchLeftover_module_beq_self, hadv, hentry, hword,
     evalExprList, evalExpr]
   rfl
 

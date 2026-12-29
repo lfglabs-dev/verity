@@ -440,7 +440,8 @@ structure Env extends BytesStructEnv where
   /-- Bytes below `0x80` that the current inline-assembly block wrote unconditionally
       (bit `i` is byte `i`), by fixed-address `mstore`s outside any `if` body. Bit `0x80`
       (`yulLeftoverWordBit`) says instead that an external call copied its return data over
-      arbitrary leftover bytes at word `0x00`. -/
+      arbitrary leftover bytes at word `0x00`, and bit `0x81` (`yulByteWriteBit`) that an
+      `mstore8` may have written a byte of that word. -/
   yulWrittenBytes : Nat := 0
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/

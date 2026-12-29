@@ -342,6 +342,21 @@ structure DenoteState where
   observedStop : Bool := false
   /-- Declarations needed for exact custom-error ABI encoding. -/
   errors : List ErrorDef := []
+  /-- What this frame started from, recorded once by `DenoteState.enter` and never changed by a
+      statement. `none` makes a leftover scratch read an instrumentation error, so a frame
+      constructor that does not record its entry fails closed. -/
+  frameEntry : Option (ByteExternalCall.FrameEntry Verity.ContractState) := none
+
+/-- Start a frame in `state`: record its complete input as the frame's entry. Every constructor of
+an executable frame applies it to the state its body starts in. -/
+@[reducible] def DenoteState.enter (state : DenoteState) : DenoteState :=
+  { state with
+    frameEntry := some
+      { world := state.world
+        selector := state.selector
+        rawCalldata := state.rawCalldata
+        bindings := state.bindings
+        immutable := fun name => (state.immutable name).val } }
 
 /-- Mirrors `SourceSemantics.StmtResult`. -/
 inductive StmtOutcome where
@@ -1879,9 +1894,10 @@ def executeByteExtCodeHash (oracle : DenoteOracle) (fields : List Field)
   return .continue { state with bindings := bindValue state.bindings resultVar hash }
 
 /-- The closed read of a scratch word the source block did not write. The word is the byte-call
-adversary's `leftoverWord` for this occurrence, so a statement about every adversary holds for
-every word; without one the read is an instrumentation error. The occurrence counter advances,
-so two reads of one frame, such as two iterations of a loop, are unrelated. -/
+adversary's `leftoverWord` for the frame's entry and this occurrence, so a statement about every
+adversary holds for every word; without a word or a recorded entry the read is an instrumentation
+error. The occurrence counter advances, so two reads of one frame, such as two iterations of a
+loop, are unrelated. Two frames are unrelated as soon as their entries differ. -/
 def executeByteScratchLeftover (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (resultVar : String)
     (args : List Expr) : Except String StmtOutcome := do
@@ -1890,7 +1906,8 @@ def executeByteScratchLeftover (oracle : DenoteOracle) (fields : List Field)
   let some adversary := state.byteCallAdversary | throw "scratch leftover adversary missing"
   let some [_offset] := evalExprList oracle fields state args
     | throw "scratch leftover argument evaluation unsupported"
-  let some word := adversary.leftoverWord state.externalCallIndex state.world
+  let some entry := state.frameEntry | throw "scratch leftover frame entry missing"
+  let some word := adversary.leftoverWord entry state.externalCallIndex
     | throw "scratch leftover word is not configured"
   return .continue { state with
     bindings := bindValue state.bindings resultVar (wordNormalize word)
@@ -2836,9 +2853,10 @@ def bindExternalParams (selector : Nat) (params : List Param) (calldata : List N
 
 /-- Enter a frame through the raw byte path: the transaction's exact bytes drive `calldatasize()`
 and every `calldataload`, and the selector word is `none` below four bytes. The word-shaped
-`calldata` list is left empty: the raw view is the single source of truth for this frame. -/
+`calldata` list is left empty: the raw view is the single source of truth for this frame. The
+bytes are part of the recorded frame entry, since the world holds only their number. -/
 def withRawFrame (state : DenoteState) (bytes : List UInt8) : DenoteState :=
-  { state with
+  DenoteState.enter { state with
     rawCalldata := some bytes
     selector := if bytes.length < 4 then 0 else
       ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 32
@@ -2984,7 +3002,7 @@ def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
                     let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
                     let childHandler := buildSelfDelegateHandler oracle spec dispatchTable
                       hasFallbackOrReceive immutables byteCalls fuel
-                    let childState : DenoteState :=
+                    let childState : DenoteState := .enter
                       { world := childWorld
                         immutable := immutables
                         bindings := bindings
@@ -3016,15 +3034,16 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
   | none => revertedResult oracle spec worldWithTx
   | some bindings =>
       match execStmtList oracle fields
-          { world := worldWithTx, bindings := bindings, selector := tx.functionSelector,
-            errors := spec.errors, immutable := immutables,
-            externalCallSucceeded := externalCallSucceeded,
-            externalCallReturnValues := externalCallReturnValues,
-            externalCallPostWorld := externalCallPostWorld,
-            externalCallRevertData := externalCallRevertData,
-            byteCallAdversary := byteCalls.adversary,
-            byteCallGas := byteCalls.gas,
-            selfDelegate := byteCalls.selfDelegate }
+          (.enter
+            { world := worldWithTx, bindings := bindings, selector := tx.functionSelector,
+              errors := spec.errors, immutable := immutables,
+              externalCallSucceeded := externalCallSucceeded,
+              externalCallReturnValues := externalCallReturnValues,
+              externalCallPostWorld := externalCallPostWorld,
+              externalCallRevertData := externalCallRevertData,
+              byteCallAdversary := byteCalls.adversary,
+              byteCallGas := byteCalls.gas,
+              selfDelegate := byteCalls.selfDelegate })
           fn.body with
       | .continue state => successResult oracle spec state.world none
       | .stop state =>

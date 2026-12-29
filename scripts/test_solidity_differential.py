@@ -277,6 +277,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "scalar-mapping-helper",
     "scalar-mapping-helper-legacy",
     "scoped",
+    "scratch-output-batch",
+    "scratch-output-batch-legacy",
     "scratch-output-call",
     "scratch-output-call-legacy",
     "selector-responder",

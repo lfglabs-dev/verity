@@ -96,6 +96,11 @@ SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 
 SCRATCH_OUTPUT = 'Contracts/SolidityImportSmoke/ScratchOutputCallChecks.lean'
+SCRATCH_BATCH = 'Contracts/SolidityImportSmoke/ScratchOutputBatchChecks.lean'
+# The leftover word asked for by the world at the read instead of the frame's entry world.
+SCRATCH_CURRENT_WORLD = (DENOTE,
+    '  let some word := adversary.leftoverWord entry state.externalCallIndex\n',
+    '  let some word := adversary.leftoverWord { entry with world := state.world } state.externalCallIndex\n')
 
 CALL_ASSIGN_RETURN = '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n'
 
@@ -136,6 +141,12 @@ def positive_case(module, case, expected_diagnostic):
     return ('positive_control', module, case, expected_diagnostic)
 
 
+def campaign_failure_case(module, options, expected, *extra_modules):
+    """A mutant that a campaign without a divergence report must fail: the campaign must pass
+    unmodified and fail mutated with `expected` in its output."""
+    return ('campaign_failure', module, options, expected, extra_modules)
+
+
 def guard_check_case(lean_file, expected_expr):
     """A Lean `#guard` classifier check: `lean_file` must elaborate unmodified and fail on a
     `#guard` assertion mentioning `expected_expr` when mutated."""
@@ -172,6 +183,17 @@ MUTANTS = {
     'import-scratch-leftover-shared-guard': (IMPORT,
         '  if written.testBit yulLeftoverWordBit then\n', '  if false then\n',
         ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-two-calls')),
+    'import-scratch-leftover-byte-write-guard': (IMPORT,
+        '  if written.testBit yulByteWriteBit then\n', '  if false then\n',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-byte-write')),
+    # Two frames of a batch reach the read in equal worlds with different words on the EVM.
+    'denote-scratch-leftover-current-world': (*SCRATCH_CURRENT_WORLD,
+        guard_check_case(SCRATCH_BATCH, 'probeBatch traced model lastKey == some (true, 1)')),
+    'denote-scratch-leftover-current-world-campaign': (*SCRATCH_CURRENT_WORLD,
+        campaign_failure_case('solidity_differential.check_scratch_output_call',
+            ('--batch',),
+            'model differs from an EVM route given its own leftover words',
+            'Contracts.SolidityImportSmoke.ScratchLeftoverWords')),
     'import-scratch-leftover-part-guard': (IMPORT,
         '      if yulMasksLeftoverWord (← get) fname args then\n', '      if false then\n',
         ('rejection', 'solidity_differential.check_yul_memory_call_rejections',
@@ -767,7 +789,11 @@ MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differenti
            'Compiler.SolidityImport.CallResponderMocks',
            'Compiler.SolidityImport.ReentrantCallResponderMocks',
            'Compiler.SolidityImport.StaticOracleMocks',
+           'Compiler.SolidityImport.ModelResponders',
            'Compiler.Codegen', 'Compiler.Yul.PrettyPrint']
+
+
+KINDS = ('rejection', 'positive_control', 'guard_check', 'campaign_failure')
 
 
 def environment(directory):
@@ -809,6 +835,16 @@ def guard_check(directory, campaign, output):
     return result.returncode, log
 
 
+def campaign_failure(directory, campaign, output):
+    _, module, options, _, _ = campaign
+    result = subprocess.run([sys.executable, '-m', module, *options, '--output', str(output)],
+                            cwd=directory, env=environment(directory), text=True,
+                            capture_output=True, timeout=10800)
+    log = result.stdout + result.stderr
+    output.with_suffix('.log').write_text(log)
+    return result.returncode, log
+
+
 def mutation_campaign(output, selected=None):
     root = Path.cwd()
     for name in selected or MUTANTS:
@@ -820,8 +856,9 @@ def mutation_campaign(output, selected=None):
     reports = []
     for name in selected or MUTANTS:
         relative, before, after, campaign = MUTANTS[name]
-        kind = campaign[0] if campaign[0] in ('rejection', 'positive_control', 'guard_check') else 'runtime'
-        modules = MODULES if kind != 'runtime' else [*MODULES, campaign[-1]]
+        kind = campaign[0] if campaign[0] in KINDS else 'runtime'
+        extra = campaign[-1] if kind == 'campaign_failure' else [campaign[-1]] if kind == 'runtime' else []
+        modules = [*MODULES, *extra]
         directory = output / name
         snapshot(directory)
         try:
@@ -834,6 +871,10 @@ def mutation_campaign(output, selected=None):
                 code, log = guard_check(directory, campaign, directory / '.lake/baseline-guard')
                 if code:
                     raise HarnessError(f'{name}: unmodified classifier guard failed\n{log[-2000:]}')
+            elif kind == 'campaign_failure':
+                code, log = campaign_failure(directory, campaign, directory / '.lake/baseline-campaign')
+                if code:
+                    raise HarnessError(f'{name}: unmodified campaign failed\n{log[-2000:]}')
             else:
                 code, baseline = runtime(directory, campaign, directory / '.lake/baseline')
                 if code or baseline['divergences'] or not baseline['transactions']:
@@ -862,6 +903,11 @@ def mutation_campaign(output, selected=None):
                 if code == 0 or 'did not evaluate to `true`' not in log or expected_expr not in log:
                     raise HarnessError(f'{name}: classifier guard did not detect mutation\n{log[-2000:]}')
                 entry = {'kind': 'classifier-guard', 'file': campaign[1]}
+            elif kind == 'campaign_failure':
+                code, log = campaign_failure(directory, campaign, directory / '.lake/mutated-campaign')
+                if code == 0 or campaign[3] not in log:
+                    raise HarnessError(f'{name}: campaign did not detect the mutation\n{log[-2000:]}')
+                entry = {'kind': 'campaign-failure', 'expected': campaign[3]}
             else:
                 mutated = directory / '.lake/mutated'
                 code, report = runtime(directory, campaign, mutated)

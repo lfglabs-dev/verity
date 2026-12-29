@@ -86,10 +86,11 @@ def executeBody (oracle : DenoteOracle) (fields : List Field)
     Except String FrameResult :=
   let initial := beginTransaction world
   finishFrame initial (execStmtList oracle fields
-    { world := enterFrame world, bindings, errors, immutable := immutables,
-      selector := initial.selector,
-      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
-      selfDelegate := byteCalls.selfDelegate } body)
+    (.enter
+      { world := enterFrame world, bindings, errors, immutable := immutables,
+        selector := initial.selector,
+        byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
+        selfDelegate := byteCalls.selfDelegate }) body)
 
 @[simp] theorem enterFrame_storage (world : Verity.ContractState) (key : Verity.StorageKey) :
     (enterFrame world).storageWords key = (beginTransaction world).storageWords key := rfl
