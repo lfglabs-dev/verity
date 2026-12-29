@@ -135,7 +135,8 @@ def wordsBytes (words : List Nat) (length : Nat) : Bytes :=
 
 /-- `RecordingReplyResponder` in `Contracts/SolidityImportSmoke/RecordingReplyResponder.sol`:
 slot 0 holds the flags (bit 0: the answer reverts; bit 1: a view answer, given without
-recording, so a `staticcall` gets it too), slot 1 the reply length `≤ 256`, slots 2..9 the
+recording, so a `staticcall` gets it too; bit 2: a request of exactly four calldata bytes gets a
+view answer holding the counter as one word), slot 1 the reply length `≤ 256`, slots 2..9 the
 reply words; a recording answer increments the counter in slot 10 and records the calldata
 size, the first four calldata words and `callvalue()` in slots 11..16. -/
 def recordReply (world : Verity.ContractState) (account : Nat) (value : Nat) (calldata : Bytes) :
@@ -154,7 +155,9 @@ def respondWithReply (accounts : List Nat) (request : Request) (world : Verity.C
     let slot := fun index => (world.storageWords (.contractSlot request.target index)).val
     let touched := (List.range 17).map (Verity.StorageKey.contractSlot request.target)
     let data := wordsBytes ((List.range 8).map fun word => slot (2 + word)) (slot 1)
-    if slot 0 / 2 % 2 == 1 then
+    if slot 0 / 4 % 2 == 1 && request.calldata.length == 4 then
+      .success world (wordsBytes [slot 10] 32) touched
+    else if slot 0 / 2 % 2 == 1 then
       if slot 0 % 2 == 1 then .revert data touched else .success world data touched
     else if request.kind != .call then .exceptional touched
     else if slot 0 % 2 == 1 then .revert data touched
@@ -169,9 +172,11 @@ theorem respondWithReply_staticcall_valid (accounts : List Nat) (request : Reque
   by_cases haccount : request.target ∈ accounts
   · simp only [haccount, List.contains_iff_mem, ite_true]
     split
-    · split <;> simp [Response.valid]
-    · split <;> (try split) <;>
-        simp_all [Response.valid, show (Kind.staticcall != Kind.call) = true from rfl]
+    · simp [Response.valid]
+    · split
+      · split <;> simp [Response.valid]
+      · split <;> (try split) <;>
+          simp_all [Response.valid, show (Kind.staticcall != Kind.call) = true from rfl]
   · simp [haccount, Response.valid]
 
 /-- Every configured reply responder holds a reply of at most 256 bytes and an unsaturated
