@@ -180,7 +180,7 @@ contract LowLevelDelegatecallFixture {
 }
 
 /// The delegate target. Its code runs in the caller's frame: the stores below write the caller's
-/// storage, and `caller()` / `callvalue()` are the caller's. Operation byte `0` of the calldata;
+/// storage, the log is the caller's, and `caller()` / `callvalue()` are the caller's. Operation byte `0` of the calldata;
 /// words at byte offsets `1` and `33`.
 contract LowLevelDelegatecallTarget {
     bytes32 private immutable answer;
@@ -210,6 +210,7 @@ contract LowLevelDelegatecallTarget {
                 return(0, a)
             }
             case 4 { sstore(2, caller()) sstore(3, callvalue()) stop() }
+            case 5 { log2(0, 0, a, b) stop() }
             case 7 { invalid() }
             default { stop() }
         }

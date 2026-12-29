@@ -674,6 +674,13 @@ MUTANTS = {
         '    world := { world with rawReturndata := Option.some (if kind == .delegatecall &&'
         ' !observed.success then [] else observed.returndata) }',
         DELEGATE),
+    # The bound-length forwarding revert `let size := mload(ret) revert(add(32, ret), size)`
+    # (`yulBoundLengthRevert?`): reverting one byte short in that branch alone must diverge on
+    # the 4- and 100-byte bubbles of `upgradeAndCall`.
+    'import-bound-length-revert-size': (IMPORT,
+        '    return buffer.pre.push (.revertMemory buffer.pointer buffer.size)\n',
+        '    return buffer.pre.push (.revertMemory buffer.pointer (.sub buffer.size (.literal 1)))\n',
+        DELEGATE),
     'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
