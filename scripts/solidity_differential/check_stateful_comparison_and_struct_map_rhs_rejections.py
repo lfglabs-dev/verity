@@ -58,18 +58,15 @@ CASES = [
      'comparisonWithPureMemoryWriteHazard(uint256)', PROFILE,
      ('arr[0] == _writeMemPure(arr)', 'BinaryOperation',
       'memory-writing helper operands require explicit evaluation-order support')),
+    # A typed call on the right-hand side is bound first since #3265; one in the key stays out.
     ('flat-mapping-computed-key-interface-rhs', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
      'flatMappingComputedKeyInterfaceRhs(address,address,bytes4)', PROFILE,
-     ('INearMissOracle(oracle).peekUint()', 'FunctionCall',
-      'typed interface staticcall in an assignment to an array element or computed key is unsupported: '
-      'solc evaluates the right-hand side first')),
+     None),
     ('struct-mapping-compound-interface-rhs', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
      'structMappingCompoundInterfaceRhs(address,bytes32,address,bytes4)', PROFILE,
-     ('INearMissOracle(oracle).peekUint()', 'FunctionCall',
-      'typed interface staticcall in an assignment to an array element or computed key is unsupported: '
-      'solc evaluates the right-hand side first')),
+     None),
     ('struct-mapping-compound-stateful-rhs', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
      'structMappingCompoundStatefulRhs(bytes32,address,bytes4)', PROFILE,
@@ -79,8 +76,8 @@ CASES = [
      'StatefulComparisonStructMapRhsRejections',
      'structMappingInterfaceCallInKey(address,bytes32)', PROFILE,
      ('INearMissOracle(oracle).peekBytes32()', 'FunctionCall',
-      'typed interface staticcall in an assignment to an array element or computed key is unsupported: '
-      'solc evaluates the right-hand side first')),
+      'typed interface staticcall in an assignment to a mapping value is unsupported: '
+      'solc evaluates the right-hand side first, and this call is in the assignment target')),
     ('struct-mapping-assignment-in-rhs', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
      'structMappingAssignmentInRhs(bytes32,address,bytes4)', PROFILE,
@@ -94,9 +91,7 @@ CASES = [
     ('struct-fixed-array-interface-rhs', FIXTURE,
      'StatefulComparisonStructMapRhsRejections',
      'structFixedArrayInterfaceRhs(address,bytes32)', PROFILE,
-     ('INearMissOracle(oracle).peekUint()', 'FunctionCall',
-      'typed interface staticcall in an assignment to an array element or computed key is unsupported: '
-      'solc evaluates the right-hand side first')),
+     None),
     # Admitted since #2997; this exact function is checked against re-entering, reverting,
     # gas-exhausting and code-less callees in four solc/pipeline cells
     # (`check_value_call_post_state.py`).

@@ -94,10 +94,15 @@ CASES = [
     ('flag-off-interface-call-in-body',
      '    function h(uint256 a) external view returns (uint256) { return I(address(uint160(a))).g(a); }\n',
      'm[b + 1] = S.h(a);', '', 'S.h', 'external library calls are outside this slice'),
+    # The right-hand side is bound before the computed key (#3265); in the key it stays out.
     ('interface-call-in-body-computed-key',
      '    function h(uint256 a) external view returns (uint256) { return I(address(uint160(a))).g(a); }\n',
-     'm[b + 1] = S.h(a);', '', 'S.h',
-     'solc evaluates the right-hand side first'),
+     'm[b + 1] = S.h(a);', '', None, None),
+    ('interface-call-in-body-key',
+     '    function h(uint256 a) external view returns (uint256) { return I(address(uint160(a))).g(a); }\n',
+     'm[S.h(a)] = b;', '', 'S.h',
+     'linked library call that makes a typed interface call in an assignment to a mapping value is '
+     'unsupported: solc evaluates the right-hand side first, and this call is in the assignment target'),
     ('returndatasize-after-call',
      '    function h(uint256 a) external pure returns (uint256) { return a + 1; }\n',
      'uint256 r = S.h(a);\n        uint256 z;\n        assembly { z := returndatasize() }\n'
