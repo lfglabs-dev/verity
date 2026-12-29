@@ -36515,8 +36515,8 @@ def importSlice
         !fn.isInternal && fn.name == "fallback"
       let rootSignatures := modelOrdinary.map fun fn => (fn.name, functionSignature fn)
       -- Certify a bijection only: one ABI function, one method identifier and one ordinary model
-      -- entrypoint per entry, with distinct model names and selectors, each canonical signature
-      -- present verbatim. A projected or flattened struct parameter, an overloaded root or any
+      -- entrypoint per entry, with distinct canonical signatures and distinct selectors, each
+      -- canonical signature present verbatim. A projected or flattened struct parameter or any
       -- other lossy mapping fails this test; the import stays usable without a certificate and
       -- raw dispatch keeps failing closed, instead of the whole import being rejected.
       let payabilityMatches := abiSpellable && modelOrdinary.all fun fn =>
@@ -36524,7 +36524,7 @@ def importSlice
         | some (_, payable) => fn.isPayable == payable
         | none => false
       let bijective := abiFunctions == methods.length && methods.length == modelOrdinary.length &&
-        (rootSignatures.map (·.1)).eraseDups.length == rootSignatures.length &&
+        (rootSignatures.map (·.2)).eraseDups.length == rootSignatures.length &&
         (rootSignatures.map (fun entry => (KeccakEngine.keccak256_selector entry.2).toNat)).eraseDups.length
           == rootSignatures.length &&
         rootSignatures.all (fun entry => methods.any (fun method => method.1 == entry.2)) &&
@@ -36541,7 +36541,8 @@ def importSlice
             throwError s!"{contract}: solc selector for {signature} differs from the model's"
           let some (_, payable) := abiPayability.find? (fun entry => entry.1 == signature)
             | throwError s!"{contract}: solc's ABI has no payability for {signature}"
-          ordinary := ordinary ++ [{ name := name, selector := computed, isPayable := payable }]
+          ordinary := ordinary ++
+            [{ name := name, signature := some signature, selector := computed, isPayable := payable }]
         unless fallbackPayable == modelFallback.map (·.isPayable) do
           throwError s!"{contract}: the ABI fallback's payability differs from the model's"
         pure (some ({ ordinary := ordinary, fallbackPayable := fallbackPayable } : CertifiedDispatch))

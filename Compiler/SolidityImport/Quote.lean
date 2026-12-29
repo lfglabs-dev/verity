@@ -393,8 +393,11 @@ def quoteReport (r : ImportReport) : m Term := do
          ignoredMembers := $(← strings p.ignoredMembers) } :
         Compiler.CompilationModel.SolidityImport.ParamProjection))
   let cert (c : CertifiedDispatch) : m Term := do
-    let pairs ← c.ordinary.mapM fun (entry : CertifiedEntry) =>
-      `(({ name := $(quote entry.name), selector := $(quote entry.selector),
+    let pairs ← c.ordinary.mapM fun (entry : CertifiedEntry) => do
+      let sig ← match entry.signature with
+        | some s => `(some $(quote s))
+        | none => `(none)
+      `(({ name := $(quote entry.name), signature := $sig, selector := $(quote entry.selector),
            isPayable := $(quote entry.isPayable) } :
           Compiler.CompilationModel.SolidityImport.CertifiedEntry))
     let pay ← match c.fallbackPayable with

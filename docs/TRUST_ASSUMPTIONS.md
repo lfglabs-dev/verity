@@ -2690,10 +2690,11 @@ shorter payload reaches the fallback, or reverts with exactly `0x` when there is
 ABI head, and `denoteSelected` executes the selected body on the payload's own frame. Raw mode
 runs only against a `CertifiedDispatch` — a surface certified from solc's own
 `evm.methodIdentifiers` and ABI on the same pinned compilation, re-checked against the model by
-`SequenceRunner.certifiedSourceDispatch` (name resolution, selector equality, payability
-equality, no duplicate selectors) — so a partial import, a survey, a projected or overloaded
+`SequenceRunner.certifiedSourceDispatch` (unique name and canonical signature resolution, selector
+equality, payability equality, no duplicate selectors) — so a partial import, a survey, a projected
 surface, and a contract with a `receive` entrypoint carry no certificate and are refused, while
-ordinary payable roots certify when their `isPayable` flag matches solc's ABI.
+overloaded and payable ordinary roots certify when their canonical signatures, selectors, and
+`isPayable` flags match solc's ABI.
 
 Incoming value: `denoteRawWithWorld` credits `tx.msgValue` to the executing account
 (`creditIncomingValue`, which fails closed with `incoming transaction value overflows uint256
