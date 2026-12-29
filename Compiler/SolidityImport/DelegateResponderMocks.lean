@@ -92,9 +92,16 @@ def appendLogs (name : String) (world : Verity.ContractState) (logs : List (List
     { current with events := current.events ++
         [{ name, args := [], indexedArgs := topics.map Verity.Core.Uint256.ofNat }] }) world
 
-/-- Response of the configured accounts; unconfigured accounts are outside `accepts`. -/
+/-- Response of the configured accounts; unconfigured accounts are outside `accepts`.
+
+A request to the executing account itself never reaches this responder from a correct model: a
+`delegatecall` to it runs the model's own self-dispatch first, and the campaigns send it no `call`
+or `staticcall`. Its code is not part of this deployment model, so such a request halts
+exceptionally: a model that wrongly turns the self-delegate into a `call` then diverges from the
+EVM instead of stopping the harness. -/
 def respond (config : Config) (request : Request) (world : Verity.ContractState) :
     Response Verity.ContractState Verity.StorageKey :=
+  if request.target == world.thisAddress.val then .exceptional [] else
   if config.emptyAccounts.contains request.target then .success world [] [] else
   match config.targets.find? (·.account == request.target) with
   | none => .success world [] []
@@ -123,6 +130,8 @@ theorem respond_valid (config : Config) (request : Request) (world : Verity.Cont
     Response.valid request world (respond config request world) := by
   unfold respond
   split
+  · trivial
+  split
   · exact fun _ => rfl
   · split
     · exact fun _ => rfl
@@ -138,15 +147,15 @@ theorem respond_valid (config : Config) (request : Request) (world : Verity.Cont
       · trivial
 
 /-- Requests whose reply stays within a campaign's range: a pattern reply of at most 4096
-bytes, to a configured account other than the executing one. -/
+bytes, to a configured account or to the executing one (which halts, see `respond`). -/
 def accepts (config : Config) (request : Request) (world : Verity.ContractState) : Bool :=
   let calldata := request.calldata
   let patterned := operation calldata == 2 || operation calldata == 3
   let logs := operation calldata == 5
   (request.kind == .delegatecall || request.kind == .staticcall || request.kind == .call) &&
     (!logs || request.kind != .call) &&
-    request.target != world.thisAddress.val && !reservedPrecompile request.target &&
-    (config.emptyAccounts.contains request.target ||
+    !reservedPrecompile request.target &&
+    (request.target == world.thisAddress.val || config.emptyAccounts.contains request.target ||
       config.targets.any (·.account == request.target)) &&
     (!patterned || calldataWord calldata 1 ≤ 4096)
 
