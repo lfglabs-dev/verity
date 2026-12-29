@@ -113,4 +113,24 @@ contract YulByteStore {
     function decimalOffset(uint256 a) external pure returns (string memory) {
         return string.concat(DigitText.decimal((a & 0xffffffff) + 17), "/", DigitText.decimal(a >> 9));
     }
+
+    /// The neighbours of `a`, wrapping at both ends of the word range.
+    function decimalNeighbours(uint256 a) external pure returns (string memory) {
+        unchecked {
+            return string.concat(DigitText.decimal(a - 1), "<", DigitText.decimal(a + 1));
+        }
+    }
+
+    function decimalNext(uint256 a) external pure returns (string memory) {
+        return DigitText.decimal(a + 1);
+    }
+
+    /// Three unrelated digit counts.
+    function decimalList(uint256 a) external pure returns (string memory) {
+        unchecked {
+            string memory x = DigitText.decimal(a);
+            string memory y = DigitText.decimal(a * 3);
+            return string.concat(x, ",", y, ",", DigitText.decimal(a ^ 0xffff));
+        }
+    }
 }

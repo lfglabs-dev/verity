@@ -13,14 +13,15 @@ abstract words:
 
 * a word is a known constant or `⌊((s + k) mod 2^256) / d⌋` for a word `s` of known range;
 * a comparison of such a word with a constant splits the state and narrows the range of `s` on each
-  side when `s + k` cannot wrap, so the length chosen by a digit-counting ladder and the number of
+  side, after separating the values of `s` for which `s + k` wraps from the others, so the length chosen by a digit-counting ladder and the number of
   divisions its writing loop performs stay related to the same `s`;
 * a loop with a known count runs iteration by iteration, any other loop runs once from a state
   that forgets everything it assigns.
 
 Every other statement forgets what it assigns, and an unknown word is a fresh `s` of full range.
 Dropping facts is always sound; a site that is not reached, or not proved in one reachable state,
-is reported.
+is reported. Each site is proved for one buffer at a time, so the lengths of unrelated buffers never
+multiply the states: a function may format any number of independent values.
 -/
 
 namespace Compiler.CompilationModel.SolidityImport
@@ -70,15 +71,21 @@ private def paramKey (name : String) : String := "param " ++ name
 private def PathState.symRange (st : PathState) (s : Nat) : Nat × Nat :=
   st.ranges.find? s |>.getD (0, wordMod - 1)
 
+/-- What `s + k` exceeds its value modulo `2^256` by, when that is the same over the whole range of
+`s`: 0 if no sum wraps, `2^256` if all do. Offsets are below `2^256`, so a sum wraps once at most. -/
+private def PathState.wrap? (st : PathState) (s k : Nat) : Option Nat :=
+  let (lo, hi) := st.symRange s
+  if hi + k < wordMod then some 0
+  else if wordMod ≤ lo + k then some wordMod
+  else none
+
 private def PathState.range (st : PathState) : AbsWord → Nat × Nat
   | .const n => (n, n)
   | .scaled s k d =>
       let (lo, hi) := st.symRange s
-      if hi + k < wordMod then ((lo + k) / d, (hi + k) / d) else (0, (wordMod - 1) / d)
-
-/-- Whether `s + k` stays below `2^256` over the whole range of `s`. -/
-private def PathState.exactSum (st : PathState) (s k : Nat) : Bool :=
-  (st.symRange s).2 + k < wordMod
+      match st.wrap? s k with
+      | some w => ((lo + k - w) / d, (hi + k - w) / d)
+      | none => (0, (wordMod - 1) / d)
 
 /-- A word known only to lie in `[lo, hi]`. -/
 private def PathState.unknown (st : PathState) (hi : Nat := wordMod - 1) : PathState × AbsWord :=
@@ -106,24 +113,44 @@ private def PathState.narrow (st : PathState) (s lo hi : Nat) : Option PathState
   let hi := min hi hi0
   if lo ≤ hi then some { st with ranges := st.ranges.insert s (lo, hi) } else none
 
-/-- The states where `a < b` holds and where it fails. `none`: not decided on that state. -/
-private def splitLt (st : PathState) (a b : AbsWord) : List (PathState × Option Bool) :=
+/-- The states where `a < b` holds and where it fails, when no sum in `a` or `b` wraps for some
+values only. `none`: not decided on that state. -/
+private def splitLtUniform (st : PathState) (a b : AbsWord) : List (PathState × Option Bool) :=
   let (aLo, aHi) := st.range a
   let (bLo, bHi) := st.range b
   if aHi < bLo then [(st, some true)]
   else if bHi ≤ aLo then [(st, some false)]
   else match a, b with
-    -- `⌊(s + k) / d⌋ < c ↔ s < c * d - k`; undecided, so `lo + k < c * d` and `0 < c * d - k`.
+    -- `⌊(s + k - w) / d⌋ < c ↔ s < c * d + w - k`; undecided, so `lo + k - w < c * d`.
     | .scaled s k d, .const c =>
-        if !st.exactSum s k then [(st, none)] else
-        ((st.narrow s 0 (c * d - k - 1)).toList.map (·, some true)) ++
-          ((st.narrow s (c * d - k) (wordMod - 1)).toList.map (·, some false))
-    -- `c < ⌊(s + k) / d⌋ ↔ (c + 1) * d - k ≤ s`; undecided, so `lo + k < (c + 1) * d`.
+        match st.wrap? s k with
+        | none => [(st, none)]
+        | some w =>
+            ((st.narrow s 0 (c * d + w - k - 1)).toList.map (·, some true)) ++
+              ((st.narrow s (c * d + w - k) (wordMod - 1)).toList.map (·, some false))
+    -- `c < ⌊(s + k - w) / d⌋ ↔ (c + 1) * d + w - k ≤ s`; undecided, so `lo + k - w < (c + 1) * d`.
     | .const c, .scaled s k d =>
-        if !st.exactSum s k then [(st, none)] else
-        ((st.narrow s ((c + 1) * d - k) (wordMod - 1)).toList.map (·, some true)) ++
-          ((st.narrow s 0 ((c + 1) * d - k - 1)).toList.map (·, some false))
+        match st.wrap? s k with
+        | none => [(st, none)]
+        | some w =>
+            ((st.narrow s ((c + 1) * d + w - k) (wordMod - 1)).toList.map (·, some true)) ++
+              ((st.narrow s 0 ((c + 1) * d + w - k - 1)).toList.map (·, some false))
     | _, _ => [(st, none)]
+
+/-- The values of `s` for which the word's sum does not wrap, and those for which it does. -/
+private def splitWrap (st : PathState) : AbsWord → List PathState
+  | .const _ => [st]
+  | .scaled s k _ =>
+      if (st.wrap? s k).isSome then [st] else
+      (st.narrow s 0 (wordMod - k - 1)).toList ++ (st.narrow s (wordMod - k) (wordMod - 1)).toList
+
+/-- The states where `a < b` holds and where it fails. `none`: not decided on that state. Only a
+comparison with a constant is worth separating the wrapping values. -/
+private def splitLt (st : PathState) (a b : AbsWord) : List (PathState × Option Bool) :=
+  match a, b with
+  | .scaled .., .const _ => (splitWrap st a).flatMap (splitLtUniform · a b)
+  | .const _, .scaled .. => (splitWrap st b).flatMap (splitLtUniform · a b)
+  | _, _ => splitLtUniform st a b
 
 private def boolResult : PathState × Option Bool → PathState × AbsWord
   | (st, some b) => (st, .const (if b then 1 else 0))
@@ -273,6 +300,9 @@ mutual
         head := addNames head entry.toList
         (steps, entry) := annotateList sites head body
       let inner := steps.flatMap Step.sites
+      -- A loop that no site depends on needs nothing, its count included.
+      if inner.isEmpty && !assigned.any live.contains then
+        return .mk s [] assigned live live [[.mk s [] [] {} {} []], steps]
       let index := if entry.contains v || guard.contains v then [v] else []
       return .mk s inner assigned (addNames (head.erase v) count) live
         [[.mk s [] index head head []], steps]
@@ -432,16 +462,19 @@ mutual
     return (mergePaths keep out, failed)
 end
 
+/-- Whether every reachable `mstore8` of `site` is proved to lie in this one buffer. Only what this
+address and this buffer depend on is tracked. -/
+private def staysInBuffer (stmts : List Stmt) (site : ByteStoreSite) (buffer : Expr × Expr) :
+    Bool :=
+  let sites := #[{ site with buffers := [buffer] }]
+  let (steps, _) := annotateList sites {} stmts
+  !(steps.flatMap Step.sites).isEmpty && (runSteps sites [{}] steps).2.isEmpty
+
 /-- The `mstore8` sites whose byte is not proved to lie in one of their buffers, over the root's
-complete lowered body. -/
+complete lowered body. The buffer must be the same on every path. The latest one is tried first: it
+is usually the one being written. -/
 def unprovedByteStoreSites (stmts : List Stmt) (sites : Array ByteStoreSite) :
     Array ByteStoreSite :=
-  if sites.isEmpty then #[] else
-  let (steps, _) := annotateList sites {} stmts
-  let reached := steps.flatMap Step.sites
-  let failed := (runSteps sites [{}] steps).2
-  (Array.range sites.size).filterMap fun i =>
-    if failed.contains i || !reached.contains i || sites[i]!.buffers.isEmpty then sites[i]?
-    else none
+  sites.filter fun site => !site.buffers.reverse.any (staysInBuffer stmts site)
 
 end Compiler.CompilationModel.SolidityImport

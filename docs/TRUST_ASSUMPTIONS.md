@@ -2331,7 +2331,9 @@ Trust boundary changes:
   cost, follows Denote's physical memory, which `mload` does not expand.
 - The importer's template check inspects the initializer literal only; a Yul
   `mstore8` lowered before the `create2` drops the template of every buffer it
-  may write, and one that runs later is not tracked. Denote rechecks the
+  may write. When its address is a local variable, that variable is also
+  checked against every `create2` of the root, whatever their order; any other
+  write that runs later is not tracked. Denote rechecks the
   actual initcode bytes at execution; the compiled model executes whatever
   initcode is in its memory.
 - Verity's CEI checker counts every ECM as an interaction barrier, and a
