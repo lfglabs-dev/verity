@@ -464,6 +464,16 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('eval-order-typed-call-rejections', ['-m',
         'solidity_differential.check_eval_order_typed_call_rejections',
         '--output', str(output / 'eval-order-typed-call-rejections')]))
+    # A typed call's result assigned to an element or a member (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'call-result-assignment-{cell}', ['-m',
+            'solidity_differential.check_call_result_assignment', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_call_result_assignment'))),
+            '--seed', str(seed), '--output', str(output / f'call-result-assignment-{cell}')]))
+    checks.append(('call-result-assignment-rejections', ['-m',
+        'solidity_differential.check_call_result_assignment_rejections',
+        '--output', str(output / 'call-result-assignment-rejections')]))
     # Typed non-static interface calls discarding a `bytes memory` result: scalar
     # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
     for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
