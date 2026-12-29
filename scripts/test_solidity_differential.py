@@ -277,6 +277,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "scalar-mapping-helper",
     "scalar-mapping-helper-legacy",
     "scoped",
+    "scratch-output-call",
+    "scratch-output-call-legacy",
     "selector-responder",
     "self-balance-order-0.8.34-legacy",
     "self-balance-order-0.8.34-via-ir",

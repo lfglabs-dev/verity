@@ -1878,6 +1878,24 @@ def executeByteExtCodeHash (oracle : DenoteOracle) (fields : List Field)
     (Verity.Core.Address.ofNat target)
   return .continue { state with bindings := bindValue state.bindings resultVar hash }
 
+/-- The closed read of a scratch word the source block did not write. The word is the byte-call
+adversary's `leftoverWord` for this occurrence, so a statement about every adversary holds for
+every word; without one the read is an instrumentation error. The occurrence counter advances,
+so two reads of one frame, such as two iterations of a loop, are unrelated. -/
+def executeByteScratchLeftover (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (resultVar : String)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.YulScratchLeftover.module resultVar do
+    throw "closed scratch leftover metadata differs"
+  let some adversary := state.byteCallAdversary | throw "scratch leftover adversary missing"
+  let some [_offset] := evalExprList oracle fields state args
+    | throw "scratch leftover argument evaluation unsupported"
+  let some word := adversary.leftoverWord state.externalCallIndex state.world
+    | throw "scratch leftover word is not configured"
+  return .continue { state with
+    bindings := bindValue state.bindings resultVar (wordNormalize word)
+    externalCallIndex := state.externalCallIndex + 1 }
+
 /-- Byte ranges a Yul memory call may name. A nonempty range ending past it exhausts any gas
 allowance in memory expansion, so the call is an exceptional halt with empty return data. An
 empty range expands no memory on the EVM, whatever its offset. -/
@@ -2656,6 +2674,10 @@ mutual
         | some (.yulMemoryDelegateCall resultVar) =>
             match executeByteYulMemoryDelegateCall oracle fields state mod resultVar args with
             | .ok (outcome, _) => outcome
+            | .error _ => .revert
+        | some (.scratchLeftover resultVar) =>
+            match executeByteScratchLeftover oracle fields state mod resultVar args with
+            | .ok outcome => outcome
             | .error _ => .revert
         | none =>
             match evalExprList oracle fields state args with

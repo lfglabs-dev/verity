@@ -213,6 +213,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
   | some (.yulMemoryDelegateCall resultVar) =>
       mod == Compiler.ECM.YulMemoryDelegateCall.module resultVar && args.length == 5 &&
         exprListCovered args
+  | some (.scratchLeftover resultVar) =>
+      mod == Compiler.ECM.YulScratchLeftover.module resultVar && args.length == 1 &&
+        exprListCovered args
   | none => false
 
 /- Executable coverage includes writes; `stmtCovered` retains its read-only
@@ -532,6 +535,17 @@ theorem execStmt_ecm_yulMemoryDelegateCall_arm (oracle : DenoteOracle) (fields :
           (Compiler.ECM.YulMemoryDelegateCall.module resultVar) resultVar args with
        | .ok (outcome, _) => outcome
        | .error _ => .revert) := rfl
+
+/-- The closed scratch-leftover arm binds the adversary's word; an instrumentation error is a
+payload-free `.revert`. -/
+theorem execStmt_ecm_scratchLeftover_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.YulScratchLeftover.module resultVar) args) =
+      (match executeByteScratchLeftover oracle fields state
+          (Compiler.ECM.YulScratchLeftover.module resultVar) resultVar args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
 theorem execStmt_ecm_extCodeSize_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (resultVar : String) (args : List Expr) :
     execStmt oracle fields state (.ecm (Compiler.ECM.SolidityExtCodeSize.module resultVar) args) =

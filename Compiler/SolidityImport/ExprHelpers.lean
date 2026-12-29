@@ -438,7 +438,9 @@ structure Env extends BytesStructEnv where
   yulScratch0 : Bool := false
   yulScratch32 : Bool := false
   /-- Bytes below `0x80` that the current inline-assembly block wrote unconditionally
-      (bit `i` is byte `i`), by fixed-address `mstore`s outside any `if` body. -/
+      (bit `i` is byte `i`), by fixed-address `mstore`s outside any `if` body. Bit `0x80`
+      (`yulLeftoverWordBit`) says instead that an external call copied its return data over
+      arbitrary leftover bytes at word `0x00`. -/
   yulWrittenBytes : Nat := 0
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/

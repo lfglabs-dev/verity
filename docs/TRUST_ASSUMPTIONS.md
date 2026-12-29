@@ -2450,6 +2450,33 @@ Trust boundary changes:
   call never writes the free-memory pointer or the zero slot. Writes inside an `if` body do
   not count after it. `add(buf, 0x20)` is admitted only as a call operand: the model's
   allocation addresses are not solc's.
+- One output range may be a word the block did not write: `call(gas(), t, 0, in, inSize,
+  0x00, 0x20)` followed by `mload(0x00)`. A return (or revert) of fewer than 32 bytes leaves
+  the end of that word as solc's code generator left it, usually the last mapping key or array
+  slot it hashed. Those bytes are arbitrary in the model: `YulScratchLeftover.module` binds
+  `ByteExternalCall.Adversary.leftoverWord index world`, which is stored at `0x00` before the
+  unchanged `YulMemoryCall` copies the returned prefix over it. The first
+  `min(32, returndatasize())` bytes are exact, so a return of 32 bytes or more does not depend
+  on the word. No axiom and no assumption about the callee is involved.
+  - `leftoverWord` is a new field, not a new axiom: a word chosen freely for every such call of
+    the frame (`index` is the frame's `externalCallIndex`, which the read advances). A theorem
+    over every adversary therefore holds for every word, and one that needs a value is false
+    (`scratch_leftover_binds_any_word`). A hypothesis on `respond` does not constrain it. Its
+    default `none` never stands for zero: `execStmt` gives a payload-free `.revert`, as for the
+    transports' other instrumentation errors, and `Transactions.executeBody` reports an error,
+    so a theorem over a fixed adversary that does not set it says nothing about the call.
+  - No existing source of arbitrary values fits. The world a callee commits covers successful
+    non-static calls only, and the true hypothesis that a callee cannot change its caller's
+    memory would fix the bytes. `externalCallReturnValues` is absent from
+    `ByteCallEnvironment`, so every such call would revert and theorems would hold vacuously.
+    The model's own memory holds determinate bytes that differ from solc's.
+  - The compiled contract reads its own `mload(0x00)` there, one of the allowed words, and
+    storing it back changes nothing. It need not be solc's word, so for a return of 1 to 31
+    bytes, all zero, source and compiled contract may accept or reject differently; both are
+    allowed by the model. `check_scratch_output_call.py` checks each against the model run with
+    the word that contract really held, and claims no agreement between the two there.
+  - Any other output range over unwritten bytes, a `staticcall` or value call, a partly written
+    word, a second such call in the block and a read of part of the word reject.
 - A non-static call opens a cross-function reentrancy window and is classified with the
   closed low-level calls (`isClosedLowLevelCall`); a `staticcall` with the closed static
   calls (`isClosedStaticCall`).

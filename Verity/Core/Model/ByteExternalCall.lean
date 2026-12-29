@@ -95,6 +95,12 @@ structure Adversary (World Access : Type) where
   accepts : Request → World → Bool := fun _ _ => true
   respond : Request → World → Response World Access
   valid : ∀ request before, (respond request before).valid request before
+  /-- The memory word solc's code generator left at the output address of the `index`-th
+      inline-assembly call of the frame whose block did not write that word, read just before
+      the call in `World`. Nothing constrains it, and it is no answer of the callee: a
+      hypothesis on `respond` says nothing about it. `none` (the default) rejects the read as an
+      instrumentation error, so a configured program never fixes the word silently. -/
+  leftoverWord : Nat → World → Option Nat := fun _ _ => none
 
 structure Observation (World Access : Type) where
   success : Bool

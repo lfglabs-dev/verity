@@ -225,4 +225,31 @@ theorem executeByteYulMemoryCallWithKind_call_of_outOfRange (oracle : DenoteOrac
       .ok (.revertWithData [], []) := by
   simp [executeByteYulMemoryCallWithKind, hadv, hgas, hargs, hrange] <;> rfl
 
+/-! ## Leftover bytes of a scratch word -/
+
+theorem yulScratchLeftover_module_beq_self (resultVar : String) :
+    (Compiler.ECM.YulScratchLeftover.module resultVar ==
+      Compiler.ECM.YulScratchLeftover.module resultVar) = true := by
+  simp [BEq.beq, Compiler.ECM.YulScratchLeftover.module, List.beq]
+  repeat' apply And.intro
+  all_goals first
+    | rfl
+    | exact beq_self_eq_true _
+
+/-- The leftover read binds exactly the word the adversary chose for this occurrence, and
+advances the occurrence counter. -/
+theorem executeByteScratchLeftover_eq (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (offset word : Nat)
+    (adversary : Adversary Verity.ContractState Verity.StorageKey)
+    (hadv : state.byteCallAdversary = some adversary)
+    (hword : adversary.leftoverWord state.externalCallIndex state.world = some word) :
+    executeByteScratchLeftover oracle fields state
+        (Compiler.ECM.YulScratchLeftover.module resultVar) resultVar [.literal offset] =
+      .ok (.continue { state with
+        bindings := bindValue state.bindings resultVar (wordNormalize word)
+        externalCallIndex := state.externalCallIndex + 1 }) := by
+  simp [executeByteScratchLeftover, yulScratchLeftover_module_beq_self, hadv, hword,
+    evalExprList, evalExpr]
+  rfl
+
 end Compiler.CompilationModel.DenoteLowLevelCall
