@@ -77,6 +77,10 @@ THIS_VALUE = (
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
 BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
              'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
+SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
+                '--transactions', '216', '--seed', '3281',
+                'Compiler.SolidityImport.ReentrantCallResponderMocks')
+EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 
 
 def rejection_case(case):
@@ -129,6 +133,16 @@ MUTANTS = {
     'reentrant-callback-commit-world': (REENTRANT_MOCK,
         'else .success (commitCallback counted result.world) (returnBytes world account) touched',
         'else .success counted (returnBytes world account) touched', REENTRANT_WRITE),
+    # `atom` leaves `address(this).balance` unbound again, so a multi-value `return` reads it
+    # after the next component's call, past the callee's payment (`tupleBalanceThenCall`). The
+    # mutant is in `atom`: `isAtom .selfBalance = false` is pinned by a `decide` witness.
+    'import-self-balance-unbound': (EXPR_HELPERS,
+        '  if v.pre.isEmpty && isAtom v.expr then',
+        '  if v.pre.isEmpty && (isAtom v.expr || v.expr matches .selfBalance) then', SELF_BALANCE),
+    # The paying responder credits nothing in Denote: the model's balances fall behind.
+    'reentrant-value-pay-caller': (REENTRANT_MOCK,
+        '      let counted := answeredWorld world account valueCalls',
+        '      let counted := countCall world account', SELF_BALANCE),
     'ecm-yul-call-value': (ECM,
         'YulExpr.call "call" [gas, target, .lit 0, inOffset, inSize, outOffset, outSize]',
         'YulExpr.call "call" [gas, target, .lit 1, inOffset, inSize, outOffset, outSize]', YUL),

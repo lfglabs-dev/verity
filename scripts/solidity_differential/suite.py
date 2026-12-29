@@ -407,6 +407,12 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('stateful-binary-call-args-rejections', ['-m',
         'solidity_differential.check_stateful_binary_and_call_args_rejections',
         '--output', str(output / 'stateful-binary-call-args-rejections')]))
+    # `address(this).balance` beside a call that pays the contract: four solc/pipeline cells.
+    for cell in ('0.8.34-via-ir', '0.8.34-legacy', '0.8.38-via-ir', '0.8.38-legacy'):
+        checks.append((f'self-balance-order-{cell}', ['-m',
+            'solidity_differential.check_self_balance_order', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_self_balance_order'))),
+            '--seed', str(seed), '--output', str(output / f'self-balance-order-{cell}')]))
     # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
     for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
                  'call-value-then-foreach-storage-read-observed', 'call-value-then-value-loop', 'value-call-then-write',

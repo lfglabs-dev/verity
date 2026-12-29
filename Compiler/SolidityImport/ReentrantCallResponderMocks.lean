@@ -49,8 +49,13 @@ Solidity outcome that a `try` could catch. Transient-storage branches are modell
 answered like a value-free one (the callback itself carries no value; the caller's debit and the
 refund of a failed call are Denote's), and flag bit 3 (`8`) is a callee that consumes all the
 gas it is given: an exceptional halt with empty return data that commits nothing
-(`check_value_call_post_state.py`). `reentrant-callback-v1` keeps refusing value and ignores
-bit 3. Answers, writes and accesses
+(`check_value_call_post_state.py`). Flag bit 7 (`128`, value responder only) is a callee that
+pays its caller: after counting a `CALL` it credits the caller's balance with the amount in slot
+7, as the hook's payment to the caller's `receive` does, before calling back or answering
+inertly (`check_self_balance_order.py`). It assumes that the hook holds the amount and that the
+caller's `receive` accepts it and does nothing else: the harness funds the hook, and a fixture
+with any other `receive` is outside this instrument. `reentrant-callback-v1` keeps refusing
+value and ignores bits 3 and 7. Answers, writes and accesses
 are computed from the current world and request, never copied from an EVM trace.
 
 This is a test-only instrument. It admits nothing in the importer, adds no trust assumption, and
@@ -83,6 +88,18 @@ def isPureWord (world : Verity.ContractState) (account : Nat) : Bool :=
 /-- Flag bit 3 (value responder only): a callee that consumes all its gas. -/
 def isExhausting (world : Verity.ContractState) (account : Nat) : Bool :=
   (slotValue world account 5 / 8) % 2 == 1
+
+/-- Flag bit 7 (value responder only): a callee that pays its caller slot 7 wei. -/
+def isPaying (world : Verity.ContractState) (account : Nat) : Bool :=
+  (slotValue world account 5 / 128) % 2 == 1
+
+/-- The caller's world after a paying callee (`isPaying`) sent it slot 7 wei. -/
+def payCaller (world : Verity.ContractState) (account : Nat) : Verity.ContractState :=
+  { world with
+    selfBalance := world.selfBalance + Verity.Core.Uint256.ofNat (slotValue world account 7) }
+
+@[simp] theorem payCaller_storageWords (world : Verity.ContractState) (account : Nat) :
+    (payCaller world account).storageWords = world.storageWords := rfl
 
 /-- Flag bit 4: the success return data, `(flags >> 8) % 256` bytes whose `i`-th word is
 `(flags >> 16) + i`, shifted left by 128 bits with bit 6 and then complemented with bit 5;
@@ -212,6 +229,13 @@ def countCall (world : Verity.ContractState) (account : Nat) : Verity.ContractSt
       Verity.Core.Uint256.ofNat ((slotValue world account 6 + 1) % 2 ^ 256)
     else world.storageWords key
 
+/-- The caller's world once `account` answered a `CALL`: the call counted and, for a paying
+value responder (`isPaying`), the caller paid. -/
+def answeredWorld (world : Verity.ContractState) (account : Nat) (valueCalls : Bool) :
+    Verity.ContractState :=
+  if valueCalls && isPaying world account then payCaller (countCall world account) account
+  else countCall world account
+
 /-- Slots a call reads or writes: the configuration and the counter. -/
 def touchedSlots (account : Nat) : List Verity.StorageKey :=
   (List.range 7).map (.contractSlot account)
@@ -236,7 +260,9 @@ def respondWith (model : CompilationModel) (oracle : DenoteOracle) (accounts : L
     else if request.kind != .call then .exceptional touched
     else if valueCalls && isExhausting world account then .exceptional touched
     else
-      let counted := countCall world account
+      let touched := if valueCalls && isPaying world account then
+          touched ++ [.contractSlot account 7] else touched
+      let counted := answeredWorld world account valueCalls
       if isNoCallback world account then
         if isRevertAfter world account then .revert [] touched
         else .success counted (returnBytes world account) touched
@@ -307,7 +333,8 @@ def environmentAt (model : CompilationModel) (oracle : DenoteOracle) (accounts :
                 (accounts.contains request.target && wellFormed world request.target &&
                   (isPureWord world request.target || isNoCallback world request.target ||
                     request.kind != .call ||
-                    (runCallback model oracle (countCall world request.target) request.target
+                    (runCallback model oracle (answeredWorld world request.target valueCalls)
+                      request.target
                       (payload world request.target) nested).isSome)))
             valid := by
               intro request world

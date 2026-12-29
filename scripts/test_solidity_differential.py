@@ -245,6 +245,10 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "scalar-mapping-helper-legacy",
     "scoped",
     "selector-responder",
+    "self-balance-order-0.8.34-legacy",
+    "self-balance-order-0.8.34-via-ir",
+    "self-balance-order-0.8.38-legacy",
+    "self-balance-order-0.8.38-via-ir",
     "self-code-length",
     "self-code-length-rejections",
     "self-code-7702",
@@ -838,6 +842,7 @@ class SolidityDifferentialTests(unittest.TestCase):
             "check_struct_array_bytes_arg",
             "check_payable_dispatch",
             "check_payable_root",
+            "check_self_balance_order",
         }
         for transactions in (64, 3):
             checked = set()
