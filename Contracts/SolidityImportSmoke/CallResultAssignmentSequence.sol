@@ -38,6 +38,7 @@ contract CallResultAssignmentSequence {
     uint256 public trace;
     uint256 public seen;
     Data public plain;
+    mapping(uint256 => Packed) public records;
 
     function _data() private pure returns (Data storage $) {
         assembly {
@@ -72,7 +73,11 @@ contract CallResultAssignmentSequence {
         _packed().hi = uint128(value);
         _data().zero = value + 1;
         _data().one = value;
+        entries[1] = value + 3;
         entries[2] = value;
+        records[0].hi = uint128(value + 4);
+        records[1].lo = uint128(value + 5);
+        records[1].hi = uint128(value + 6);
         trace = trace * 10 + 9;
     }
 
@@ -142,5 +147,22 @@ contract CallResultAssignmentSequence {
     function narrowElement(address target) external {
         _seed();
         values[0] = ICallResultTarget(target).narrow();
+    }
+
+    // A target that cannot revert, but whose key `index` the callee moves from 0 to 1.
+    function stateKey(address target) external {
+        index = 0;
+        entries[index] = ICallResultTarget(target).next();
+    }
+
+    function packedCompound(address target) external {
+        packed.lo += uint128(ICallResultTarget(target).next());
+    }
+
+    // A pointer bound before the call keeps the slot it had then.
+    function pointerMember(address target) external {
+        index = 0;
+        Packed storage record = records[index];
+        record.lo = uint128(ICallResultTarget(target).next());
     }
 }

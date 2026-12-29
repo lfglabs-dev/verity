@@ -11,9 +11,9 @@ evaluates the right-hand side first, so the importer binds it to a temporary bef
 
 The neighbouring shapes stay rejected with an exact `Fixture.sol:line:column` diagnostic that
 names the call, the target and the reason: a call in the target's own index, a tuple target, a
-chained assignment, a `bytes memory` or `enum` right-hand side; a call with options is rejected
-by itself, and a right-hand side or an assignment used as a value that the importer rejects
-elsewhere keeps that rejection.
+chained assignment, a `bytes memory` or `enum` right-hand side. A mapping target keyed by a state
+variable under a compound update or a member write, a call with options, and a right-hand side or
+an assignment used as a value that the importer rejects elsewhere keep their own rejection.
 """
 import argparse
 import hashlib
@@ -65,6 +65,15 @@ CASES = [
     ('call-beside-operand', 'values[value] = ITarget(target).next() + value;',
      ('ITarget(target).next() + value', 'BinaryOperation',
       'stateful helper operands require explicit evaluation-order support')),
+    # Targets that cannot revert, keyed by a state variable the callee can move: the key would be
+    # read before the call, so the existing key-prelude guards keep them out.
+    ('state-key-compound', 'counts[last] += ITarget(target).next();',
+     ('counts[last]', 'IndexAccess',
+      'compound mapping write key prelude with stateful RHS is unsupported')),
+    ('state-key-member', 'halves[last].lo = uint128(ITarget(target).next());',
+     ('halves[last].lo', 'MemberAccess', 'member write key prelude is unsupported')),
+    ('state-key-member-compound', 'halves[last].lo += uint128(ITarget(target).next());',
+     ('halves[last].lo', 'MemberAccess', 'member write key prelude is unsupported')),
     ('call-options', 'values[value] = ITarget(target).pay{value: 1}();',
      ('ITarget(target).pay{value: 1}', 'FunctionCallOptions', CALL_OPTIONS)),
     ('assignment-as-value', 'last = (values[value] = ITarget(target).next());',
@@ -97,6 +106,8 @@ contract C {
     Pair[] private pairs;
     Mode[] private modes;
     bytes[] private blobs;
+    mapping(uint256 => uint256) private counts;
+    mapping(uint256 => Halves) private halves;
 
     function _data() private pure returns (Pair storage $) {
         assembly {

@@ -5,13 +5,16 @@ EVM, Denote and compiled model.
 (constant and storage-read index), a storage array element, a mapping value with a computed key,
 a struct member reached through a storage slot helper (a whole word, a packed half and a compound
 update), plain and packed storage struct members, compound element and mapping updates, a `view`
-callee's word and a state-changing callee's narrow `uint8` word (dirty words revert). solc evaluates the whole right-hand side first, then the
+callee's word and a state-changing callee's narrow `uint8` word (dirty words revert), a mapping value
+keyed by the state variable the callee moves, a compound packed member and a member of a storage
+pointer bound before the call. solc evaluates the whole right-hand side first, then the
 target's base, index or key, the bounds check and the packed slot read, then writes. The
-re-entering hook's `poke(77)` pops `values` and sets `index = 1` (an even `poke` resets it), so a bounds check made after
-the call fails where one made before it passes, and writes the packed neighbours and the target
-words, so a slot read before the call or a dropped write leaves different storage. Reverting
-hooks (`Refused(9)` bubbled, an empty revert, short data) must win over an out-of-bounds index
-that a previous `poke` left; `reset` moves `index` back to 0 before `memoryIndexed`.
+re-entering hook's `poke(77)` pops `values` and sets `index = 1` (an even `poke` resets it), so a
+bounds check made after the call fails where one made before it passes; it also writes the packed
+neighbours and the target words, so a slot read before the call or a dropped write leaves
+different storage. Reverting hooks (`Refused(9)` bubbled, an empty revert, short data) must win
+over an out-of-bounds index that a previous `poke` left; `reset` moves `index` back to 0 before
+`memoryIndexed`.
 
 Cells: solc 0.8.24 and 0.8.28 (EVM `cancun`) and 0.8.34 (`osaka`), each via-IR and legacy.
 Callees, campaign and negative control are those of `check_nonview_typed_call.py`
@@ -63,6 +66,9 @@ CASES = {
             target_entry('compoundNamespaced(address)'),
             target_entry('viewElement(address)'),
             target_entry('narrowElement(address)'),
+            target_entry('stateKey(address)'),
+            target_entry('packedCompound(address)'),
+            target_entry('pointerMember(address)'),
         ],
         'callbacks': [nonview.POKE, nonview.REFUSE], 'hooks': nonview.WORD_HOOKS, 'poke': True,
         'witness': nonview.slot_check((NAMESPACED_SLOT, 5), (NAMESPACED_SLOT + 1, POKED)),
