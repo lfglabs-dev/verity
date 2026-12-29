@@ -52,6 +52,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "calldata-slice-selector-arg-solc0834",
     "checked-arguments",
     "checked-oracle-mock",
+    "contract-constant",
+    "contract-constant-legacy",
     "create2-parent-opcode",
     "create2-struct-emit",
     "create2-struct-emit-rejections",
