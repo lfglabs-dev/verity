@@ -35735,15 +35735,18 @@ private partial def index (file : String) (contract? : Option (Nat × String)) (
 solc's own AST: `compiler` parses the unit alone and stops there (`stopAfter: parsing` loads no
 import), so every form solc accepts is found, string escapes decoded, and nothing in a comment,
 a string, an identifier or inline assembly counts. A unit solc cannot parse fails with solc's
-located message. -/
+located message. `evmSettings` are the profile's EVM settings: the parser needs them, because
+the set of Yul builtin names depends on the EVM version (before London a contract may define
+its own Yul `basefee`). -/
 private def importSpecs (compiler : System.FilePath) (solcArgs : Array String)
-    (logical text : String) : MetaM (Array String) := do
+    (evmSettings : List (String × Json)) (logical text : String) : MetaM (Array String) := do
   let input := Json.mkObj [
     ("language", Json.str "Solidity"),
     ("sources", Json.mkObj [(logical, Json.mkObj [("content", Json.str text)])]),
-    ("settings", Json.mkObj [
+    ("settings", Json.mkObj ([
       ("stopAfter", Json.str "parsing"),
-      ("outputSelection", Json.mkObj [("*", Json.mkObj [("", Json.arr #[Json.str "ast"])])])])]
+      ("outputSelection", Json.mkObj [("*", Json.mkObj [("", Json.arr #[Json.str "ast"])])])] ++
+      evmSettings))]
   let output ← IO.Process.output { cmd := compiler.toString, args := solcArgs } (some input.compress)
   unless output.exitCode == 0 do throwError "solc failed parsing {logical}: {output.stderr}"
   let parsed ← match Json.parse output.stdout with
@@ -35835,18 +35838,18 @@ private structure CollectedSources where
 
 /-- The sources reachable from `logical` (see `CollectedSources`). -/
 private partial def collectSources (compiler : System.FilePath) (solcArgs : Array String)
-    (root : System.FilePath) (logical : String) (reads : IO.Ref RemapReads)
-    (acc : CollectedSources) : MetaM CollectedSources := do
+    (evmSettings : List (String × Json)) (root : System.FilePath) (logical : String)
+    (reads : IO.Ref RemapReads) (acc : CollectedSources) : MetaM CollectedSources := do
   if acc.sources.contains logical then return acc
   let path := root / logical
   unless ← path.pathExists do throwError "missing Solidity source {logical}"
   let text ← IO.FS.readFile path
   let mut acc := { acc with sources := acc.sources.insert logical text }
-  for spec in ← importSpecs compiler solcArgs logical text do
+  for spec in ← importSpecs compiler solcArgs evmSettings logical text do
     let (next, used) ← resolveLazily reads logical spec
     if let some r := used then
       unless acc.inferred.contains r do acc := { acc with inferred := acc.inferred.push r }
-    acc ← collectSources compiler solcArgs root next reads acc
+    acc ← collectSources compiler solcArgs evmSettings root next reads acc
   pure acc
 
 /-- Why the pinned solc binary at `path` cannot be used, if it cannot: it is not
@@ -36339,7 +36342,12 @@ def importSlice
   let written ← readRemappings projectRoot
   let stage0 := remapStage0 (← readRemapRootShallow projectRoot) written
   let reads ← IO.mkRef ({ root := projectRoot, written, stage0 } : RemapReads)
-  let collected ← collectSources compiler solcArgs projectRoot entry reads {}
+  let solcEvm := solcEvmVersion release profile.evmVersion
+  -- Experimental fork names such as `@future` are gated behind this flag.
+  let experimentalSettings : List (String × Json) :=
+    if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else []
+  let evmSettings := ("evmVersion", Json.str solcEvm) :: experimentalSettings
+  let collected ← collectSources compiler solcArgs evmSettings projectRoot entry reads {}
   let sources := collected.sources
   let usedInferred := collected.inferred
   let reads ← reads.get
@@ -36356,10 +36364,6 @@ def importSlice
   for (logical, text) in sources do
     fileBytes := fileBytes.insert logical (text.toUTF8)
     sourceObj := sourceObj.push (logical, Json.mkObj [("content", Json.str text)])
-  let solcEvm := solcEvmVersion release profile.evmVersion
-  -- Experimental fork names such as `@future` are gated behind this flag.
-  let experimentalSettings : List (String × Json) :=
-    if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else []
   let baseSettings : List (String × Json) := [
     ("evmVersion", Json.str solcEvm),
     ("metadata", Json.mkObj [("bytecodeHash", Json.str profile.bytecodeHash)]),
