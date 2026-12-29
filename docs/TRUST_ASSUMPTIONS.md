@@ -2454,17 +2454,49 @@ Trust boundary changes:
   0x00, 0x20)` followed by `mload(0x00)`. A return (or revert) of fewer than 32 bytes leaves
   the end of that word as solc's code generator left it, usually the last mapping key or array
   slot it hashed. Those bytes are arbitrary in the model: `YulScratchLeftover.module` binds
-  `ByteExternalCall.Adversary.leftoverWord index world`, which is stored at `0x00` before the
+  `ByteExternalCall.Adversary.leftoverWord entry index`, which is stored at `0x00` before the
   unchanged `YulMemoryCall` copies the returned prefix over it. The first
   `min(32, returndatasize())` bytes are exact, so a return of 32 bytes or more does not depend
   on the word. No axiom and no assumption about the callee is involved.
-  - `leftoverWord` is a new field, not a new axiom: a word chosen freely for every such call of
-    the frame (`index` is the frame's `externalCallIndex`, which the read advances). A theorem
-    over every adversary therefore holds for every word, and one that needs a value is false
-    (`scratch_leftover_binds_any_word`). A hypothesis on `respond` does not constrain it. Its
-    default `none` never stands for zero: `execStmt` gives a payload-free `.revert`, as for the
-    transports' other instrumentation errors, and `Transactions.executeBody` reports an error,
-    so a theorem over a fixed adversary that does not set it says nothing about the call.
+  - `leftoverWord` is a new field, not a new axiom. `entry` is everything the frame started from
+    (`FrameEntry`: the world at entry, the selector, the exact raw calldata if any, the decoded
+    parameters and the immutables), recorded once by `DenoteState.enter`; `index` is the frame's
+    `externalCallIndex`, which every read advances and nothing resets inside a frame. The
+    adversary may give any word to any `(entry, index)` (`leftover_words_free`). A hypothesis on
+    `respond` does not constrain it.
+  - Why the real words are among them: for each real execution there is an adversary whose run
+    gives the same words. The adversary is a function, so two reads with equal arguments must
+    really hold equal words. Two frames of one contract with equal entries run the same code on
+    the same inputs, and the adversary answers their calls alike, so they run the same way up to
+    the same read. The world at the read would not do: a frame may have overwritten the storage
+    from which it computed the word. The argument uses two assumptions already made for every
+    byte call. Gas is not modelled: a frame or callee that behaves differently only because of
+    its remaining gas is outside the domain. And a callee's answer is a function of the request
+    and the world, which holds every account's storage. One statement concerns one deployed
+    contract, whose selector and calldata pick the entry point, with each frame's selector and
+    calldata set as in the call; two contracts or two compilations are two adversaries. Imported
+    code reads no other frame input: `Denote`'s index-based call results (`externalCallSucceeded`
+    and the like) are unreachable from it, so a hand-written model that uses them with this read
+    is outside the argument when runs that share an adversary differ in them.
+  - What a theorem over every adversary covers, for a property it proves of every run, under the
+    model's other assumptions. For the source contract: one frame, with a word per call,
+    loops and inlined helpers included; a transaction whose frames are entered by
+    self-delegation, such as a batch; several transactions run under one environment, or under
+    one environment per step (`CalleeEntryPointSequence`); and re-entered frames, whether they
+    share the outer frame's adversary or have their own (`ReentrantEntryPointSequence`). For the
+    compiled contract: the same statements, with the words its own `mload(0x00)` reads, so by
+    another adversary. It does not cover a statement that relates the source's words to the
+    compiled contract's, or a theorem about one fixed adversary.
+    `scratch_leftover_binds_any_word` proves the freedom of one read,
+    `leftover_words_of_distinct_entry_worlds` that of two frames. That a real run's words are a
+    function of `(entry, index)` is the argument above, not a theorem;
+    `check_scratch_output_call.py` fails if two traced frames with equal entries hold
+    different words.
+  - The default `none` never stands for zero, and neither does a frame without a recorded entry.
+    `Transactions.executeBody` and the self-delegate handlers report an error. `execStmt`, and
+    `denoteFunction` and the raw entry `denoteRaw` above it, give a payload-free `.revert`, as for
+    the transports' other instrumentation errors. So a theorem over a fixed adversary that does
+    not set the word says nothing about the call, "it reverted" included.
   - No existing source of arbitrary values fits. The world a callee commits covers successful
     non-static calls only, and the true hypothesis that a callee cannot change its caller's
     memory would fix the bytes. `externalCallReturnValues` is absent from
@@ -2476,7 +2508,9 @@ Trust boundary changes:
     allowed by the model. `check_scratch_output_call.py` checks each against the model run with
     the word that contract really held, and claims no agreement between the two there.
   - Any other output range over unwritten bytes, a `staticcall` or value call, a partly written
-    word, a second such call in the block and a read of part of the word reject.
+    word (also after an `mstore8` that may have written a byte of it), a second such call in the
+    block and a read of part of the word reject. A word written only in a branch or loop body of
+    the block counts as unwritten: the model allows every word, which includes the written one.
 - A non-static call opens a cross-function reentrancy window and is classified with the
   closed low-level calls (`isClosedLowLevelCall`); a `staticcall` with the closed static
   calls (`isClosedStaticCall`).

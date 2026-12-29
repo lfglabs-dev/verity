@@ -392,7 +392,7 @@ def buildTracedSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationMo
                     let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
                     let childHandler := buildTracedSelfDelegateHandler oracle spec dispatchTable
                       hasFallbackOrReceive immutables byteCalls fuel
-                    let childState : DenoteState :=
+                    let childState : DenoteState := .enter
                       { world := childWorld
                         immutable := immutables
                         bindings := bindings
@@ -418,9 +418,10 @@ def executeTracedBody (oracle : DenoteOracle) (fields : List Field)
     Except String TracedFrameResult := do
   let initial := beginTransaction world
   let traced ← traceStraightLine oracle fields
-    { world := enterFrame world, bindings, errors, selector, immutable := immutables,
-      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
-      selfDelegate := byteCalls.selfDelegate } body events
+    (.enter
+      { world := enterFrame world, bindings, errors, selector, immutable := immutables,
+        byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
+        selfDelegate := byteCalls.selfDelegate }) body events
   let frame ← finishFrame initial traced.outcome
   return ⟨frame, traced.touched⟩
 

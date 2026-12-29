@@ -214,16 +214,18 @@ theorem denoteFunction_eq
       simp only [toSourceResult_revertedResult]
   | some bindings =>
       have hexec := execStmtList_eq (SourceSemantics.effectiveFields spec)
-        { world := SourceSemantics.withTransactionContext initialWorld tx,
-          immutable := fun _ => 0, bindings := bindings,
-          selector := tx.functionSelector, errors := spec.errors } fn.body hbyteFree
+        (Denote.DenoteState.enter
+          { world := SourceSemantics.withTransactionContext initialWorld tx,
+            immutable := fun _ => 0, bindings := bindings,
+            selector := tx.functionSelector, errors := spec.errors }) fn.body hbyteFree
       simp only [toRuntimeState] at hexec
       simp only
       rw [← hexec]
       cases Denote.execStmtList sourceOracle (SourceSemantics.effectiveFields spec)
-          { world := SourceSemantics.withTransactionContext initialWorld tx,
-            immutable := fun _ => 0, bindings := bindings,
-            selector := tx.functionSelector, errors := spec.errors } fn.body <;>
+          (Denote.DenoteState.enter
+            { world := SourceSemantics.withTransactionContext initialWorld tx,
+              immutable := fun _ => 0, bindings := bindings,
+              selector := tx.functionSelector, errors := spec.errors }) fn.body <;>
         simp [toStmtResult, toRuntimeState, toSourceResult_revertData]
 
 end DenoteAgreement

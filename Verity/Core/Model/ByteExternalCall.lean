@@ -86,6 +86,17 @@ theorem valid_static_preserves_world (request : Request) (before : World)
 
 end Response
 
+/-- Everything an execution frame of the contract is given when it starts: the world at entry
+(calldata words, sender, value, block, storage, transient storage, balance and accounts live in
+it) and the inputs that `Denote` keeps beside the world. `immutable` holds the deployed values. -/
+structure FrameEntry (World : Type) where
+  world : World
+  selector : Nat := 0
+  /-- The exact calldata of a frame entered through the raw byte path. -/
+  rawCalldata : Option Bytes := none
+  bindings : List (String × Nat) := []
+  immutable : String → Nat := fun _ => 0
+
 /-- Every request is passed to the adversary together with the full pre-world.
 Validity is a proof obligation of the model, not a project axiom. -/
 structure Adversary (World Access : Type) where
@@ -95,12 +106,20 @@ structure Adversary (World Access : Type) where
   accepts : Request → World → Bool := fun _ _ => true
   respond : Request → World → Response World Access
   valid : ∀ request before, (respond request before).valid request before
-  /-- The memory word solc's code generator left at the output address of the `index`-th
-      inline-assembly call of the frame whose block did not write that word, read just before
-      the call in `World`. Nothing constrains it, and it is no answer of the callee: a
-      hypothesis on `respond` says nothing about it. `none` (the default) rejects the read as an
-      instrumentation error, so a configured program never fixes the word silently. -/
-  leftoverWord : Nat → World → Option Nat := fun _ _ => none
+  /-- The memory word solc's code generator left at the output address of an inline-assembly
+      call whose block did not write that word. `leftoverWord entry index` is the word read at
+      index `index` of the frame that started from `entry`; the index only grows in a frame.
+      Nothing constrains it, and it is no answer of the callee: a hypothesis on `respond` says
+      nothing about it. `none` (the default) rejects the read as an instrumentation error, so a
+      configured program never fixes the word silently.
+
+      Why these arguments suffice: for each real execution some adversary gives the same words.
+      The adversary is a function, so this needs two reads with equal arguments to hold equal
+      words. Two frames with equal entries run the same code on the same inputs, and `respond`
+      answers their calls alike, so they run the same way up to the same read. The world at the
+      read is not enough: it forgets what the frame has overwritten, and the word can still
+      hold it. `docs/TRUST_ASSUMPTIONS.md` lists what the argument assumes. -/
+  leftoverWord : FrameEntry World → Nat → Option Nat := fun _ _ => none
 
 structure Observation (World Access : Type) where
   success : Bool

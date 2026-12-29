@@ -156,8 +156,9 @@ def executeReentrantBody (oracle : DenoteOracle) (fields : List Field)
     Except String FrameResult :=
   let initial := beginReentrantFrame world
   finishFrame initial (execStmtList oracle fields
-    { world := initial, bindings, errors, immutable := immutables, selector := initial.selector,
-      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas } body)
+    (.enter
+      { world := initial, bindings, errors, immutable := immutables, selector := initial.selector,
+        byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas }) body)
 
 /-- `CalleeEntryPointSequence` for calls back into the contract within one transaction: every
 step runs through `executeReentrantBody`, so transient storage flows from the caller into the
