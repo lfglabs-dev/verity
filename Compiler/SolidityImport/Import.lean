@@ -35054,18 +35054,33 @@ private partial def index (file : String) (contract? : Option (Nat × String)) (
         index file contract? child
   | _ => pure ()
 
-private def importSpecs (text : String) : Array String := Id.run do
+/-- The import paths of the source unit `logical` (content `text`), in source order, read from
+solc's own AST: `compiler` parses the unit alone and stops there (`stopAfter: parsing` loads no
+import), so every form solc accepts is found, string escapes decoded, and nothing in a comment,
+a string, an identifier or inline assembly counts. A unit solc cannot parse fails with solc's
+located message. -/
+private def importSpecs (compiler : System.FilePath) (solcArgs : Array String)
+    (logical text : String) : MetaM (Array String) := do
+  let input := Json.mkObj [
+    ("language", Json.str "Solidity"),
+    ("sources", Json.mkObj [(logical, Json.mkObj [("content", Json.str text)])]),
+    ("settings", Json.mkObj [
+      ("stopAfter", Json.str "parsing"),
+      ("outputSelection", Json.mkObj [("*", Json.mkObj [("", Json.arr #[Json.str "ast"])])])])]
+  let output ← IO.Process.output { cmd := compiler.toString, args := solcArgs } (some input.compress)
+  unless output.exitCode == 0 do throwError "solc failed parsing {logical}: {output.stderr}"
+  let parsed ← match Json.parse output.stdout with
+    | .ok v => pure v
+    | .error e => throwError "solc output is not JSON: {e}"
+  if let some errors := field? parsed "errors" then
+    for err in ← arr errors do
+      if optStr err "severity" == some "error" then
+        throwError "solc: {optStr err "formattedMessage" |>.getD "error"}"
+  let ast ← field (← field (← field parsed "sources") logical) "ast"
   let mut out : Array String := #[]
-  for line in text.splitOn "\n" do
-    let t := line.trimAscii.toString
-    if t.startsWith "import" || t.startsWith "} from " then
-      let parts := t.splitOn "\""
-      if parts.length ≥ 2 then
-        out := out.push parts[1]!
-      else
-        let singleParts := t.splitOn "'"
-        if singleParts.length ≥ 2 then
-          out := out.push singleParts[1]!
+  for node in ← arr (← field ast "nodes") do
+    if optStr node "nodeType" == some "ImportDirective" then
+      out := out.push (← str (← field node "file"))
   pure out
 
 private def readRemappings (root : System.FilePath) : IO (Array (String × String)) := do
@@ -35135,22 +35150,26 @@ private def resolveLazily (reads : IO.Ref RemapReads) (origin spec : String) :
       let (t, u) ← lift (remapDecideB st.stage0 full path)
       finish t u
 
-/-- The sources reachable from `logical`, and the Foundry-inferred remappings their imports
-use (in first-use order). -/
-private partial def collectSources
+/-- What `collectSources` gathers: the source units by name, and the Foundry-inferred
+remappings their imports use (in first-use order). -/
+private structure CollectedSources where
+  sources : RBMap String String compare := RBMap.empty
+  inferred : Array InferredRemapping := #[]
+
+/-- The sources reachable from `logical` (see `CollectedSources`). -/
+private partial def collectSources (compiler : System.FilePath) (solcArgs : Array String)
     (root : System.FilePath) (logical : String) (reads : IO.Ref RemapReads)
-    (acc : RBMap String String compare × Array InferredRemapping) :
-    MetaM (RBMap String String compare × Array InferredRemapping) := do
-  if acc.1.contains logical then return acc
+    (acc : CollectedSources) : MetaM CollectedSources := do
+  if acc.sources.contains logical then return acc
   let path := root / logical
   unless ← path.pathExists do throwError "missing Solidity source {logical}"
   let text ← IO.FS.readFile path
-  let mut acc := (acc.1.insert logical text, acc.2)
-  for spec in importSpecs text do
+  let mut acc := { acc with sources := acc.sources.insert logical text }
+  for spec in ← importSpecs compiler solcArgs logical text do
     let (next, used) ← resolveLazily reads logical spec
     if let some r := used then
-      unless acc.2.contains r do acc := (acc.1, acc.2.push r)
-    acc ← collectSources root next reads acc
+      unless acc.inferred.contains r do acc := { acc with inferred := acc.inferred.push r }
+    acc ← collectSources compiler solcArgs root next reads acc
   pure acc
 
 /-- Why the pinned solc binary at `path` cannot be used, if it cannot: it is not
@@ -35641,10 +35660,16 @@ def importSlice
       release.banners.contains versionOut.stdout.trimAscii.toString do
     throwError "compiler version mismatch"
   unless (← verifyCompiler release compiler) == solcSha do throwError "compiler changed during import"
+  let solcArgs := if release.hasNoImportCallbackFlag then
+    #["--standard-json", "--no-import-callback"]
+  else
+    #["--standard-json"]
   let written ← readRemappings projectRoot
   let stage0 := remapStage0 (← readRemapRootShallow projectRoot) written
   let reads ← IO.mkRef ({ root := projectRoot, written, stage0 } : RemapReads)
-  let (sources, usedInferred) ← collectSources projectRoot entry reads (RBMap.empty, #[])
+  let collected ← collectSources compiler solcArgs projectRoot entry reads {}
+  let sources := collected.sources
+  let usedInferred := collected.inferred
   let reads ← reads.get
   -- solc sees the written remappings `forge build` keeps and, in Foundry's order, the inferred
   -- ones in use.
@@ -35680,10 +35705,6 @@ def importSlice
     ("language", Json.str "Solidity"),
     ("settings", settings),
     ("sources", Json.mkObj sourceObj.toList)]
-  let solcArgs := if release.hasNoImportCallbackFlag then
-    #["--standard-json", "--no-import-callback"]
-  else
-    #["--standard-json"]
   let output ← IO.Process.output
     { cmd := compiler.toString, args := solcArgs }
     (some input.compress)

@@ -115,6 +115,18 @@ solidity_import example from "Contracts/SolidityImportSmoke" entry "Slice.sol" u
   an inferred one whose name nests with it is dropped. The inferred
   remappings in use go to solc and appear as `inferred remapping` lines in
   `report.toText`.
+- Each source's imports are read from solc's own parse of that file
+  (`stopAfter: parsing`, which loads no import), so every form solc accepts is
+  found: a path on the line after `from`, comments between the tokens,
+  aliases, string escapes. A file solc cannot parse fails with solc's located
+  message (#3265, `ImportResolutionChecks`).
+- Written context remappings (`context:name=target`) resolve as solc resolves
+  them: among those whose context is a prefix of the importing source unit's
+  name (its remapped name for a file reached through a remapping) and whose
+  name is a prefix of the import path, the longest context wins, then the
+  longest name, then the last given; any of them beats every remapping without
+  a context. Of nested names in one context `forge build` keeps the first
+  (#3265, `FoundryRemappingsTest`).
 - Migration from earlier importers: written remappings now follow
   `forge build` (the `remappings` of `forge config`, not the longer list
   `forge remappings` prints). A remapping named after the project's `src`,
@@ -136,8 +148,10 @@ solidity_import example from "Contracts/SolidityImportSmoke" entry "Slice.sol" u
   project's `test` and `script`), or that a configuration's remapping could
   match.
 - The importer refuses, saying why:
-  - an import a context remapping (`context:name=…`) or a library's file
-    remapping (`….sol=…`) can reach (not modeled);
+  - an import a library configuration's context remapping (`context:name=…`)
+    or a library's file remapping (`….sol=…`) can reach (not modeled);
+  - every import, when a written remapping has an empty name or target
+    (`forge build` stops on it);
   - every import, when a library's `foundry.toml` has a line or key it cannot
     check, uses `extends` or sets the default profile as an inline table, a
     library directory or configuration file is a symlink (Foundry reads through
@@ -1112,7 +1126,7 @@ prerequisite for CREATE2 key-derivation helpers, not an implementation of code d
 | Supported profile / source form | Lowering and provenance boundary |
 | --- | --- |
 | `Profile.solc := "0.8.10+commit.fc410830"` | Verified against `.lake/solidity-import/solc-0.8.10` SHA-256 pins (Linux and macOS) before and after invocation; requires `viaIR := false` and `evmVersion` up to `"london"`. |
-| Single-quoted and double-quoted `import` paths | `importSpecs` extracts both `'...'` and `"..."` import specifiers; after compilation, every key in `parsed["sources"]` must belong to the explicitly collected `sources` map so `solc 0.8.10` cannot silently load uncollected host files without `--no-import-callback`. |
+| Single-quoted and double-quoted `import` paths | `importSpecs` reads the import paths from solc's parse of each file (`stopAfter: parsing`), whatever the quotes or layout; after compilation, every key in `parsed["sources"]` must belong to the explicitly collected `sources` map so `solc 0.8.10` cannot silently load uncollected host files without `--no-import-callback`. |
 
 ### Development slice: C3 inheritance, virtual helper dispatch, and `super` / base-qualified calls
 
