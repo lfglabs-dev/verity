@@ -38,16 +38,11 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "LowLevelRet
 #guard imported.report.functions.length == 9
 #guard imported.report.functions.all (·.denoteCovered)
 
--- Delegatecall must remain rejected.
-/--
-error: LowLevelReturnDataFixture.sol:143:39: MemberAccess: [solidity-import:unsupported] external contract calls are outside this slice
-closure: LowLevelDelegateCallRejected.exec -> DelegateCallLib.functionDelegateCall
-target.delegatecall
--/
-#guard_msgs in
-solidity_import rejectedDelegateCall from "Contracts/SolidityImportSmoke" entry "LowLevelReturnDataFixture.sol"
+-- A low-level delegatecall in a library helper imports since #3265 (closed
+-- `YulMemoryDelegateCall` transport; `LowLevelDelegatecallChecks` pins its near misses).
+solidity_import forwardedDelegateCall from "Contracts/SolidityImportSmoke" entry "LowLevelReturnDataFixture.sol"
   using r7Profile
-  contract LowLevelDelegateCallRejected
+  contract LowLevelDelegateCallForward
   function exec(address,bytes)
 
 private def selfAddr : Nat := 0xc0de

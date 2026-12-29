@@ -102,8 +102,8 @@ contract SelfDelegateAndRawSlotEip712Fixture {
         return result;
     }
 
-    // Fail-closed control: external `target.delegatecall` must stay rejected.
-    function externalDelegateRejected(address target, bytes calldata payload) external returns (bool) {
+    // External `target.delegatecall` (status only): the closed delegatecall transport (#3265).
+    function externalDelegateStatus(address target, bytes calldata payload) external returns (bool) {
         (bool success, ) = target.delegatecall(payload);
         return success;
     }

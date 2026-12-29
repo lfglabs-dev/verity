@@ -1699,7 +1699,9 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
          'bytecodeHash := "none" }',
          None),
-        ('low-level-call-rejected',
+        # A status-only low-level `delegatecall` imports since #3265 (closed
+        # `YulMemoryDelegateCall` transport); a `gas` option beside it keeps its rejection.
+        ('low-level-delegatecall-positive',
          'pragma solidity 0.8.34;\ncontract C {\n'
          '  function checked(uint256 x) external returns (uint256) {\n'
          '    address target = address(uint160(x));\n'
@@ -1708,7 +1710,17 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
          'bytecodeHash := "none" }',
-         'MemberAccess: [solidity-import:unsupported] '
+         None),
+        ('low-level-delegatecall-gas-rejected',
+         'pragma solidity 0.8.34;\ncontract C {\n'
+         '  function checked(uint256 x) external returns (uint256) {\n'
+         '    address target = address(uint160(x));\n'
+         '    (bool ok, ) = target.delegatecall{gas: 1000}("");\n'
+         '    return ok ? 1 : 0;\n  }\n}\n',
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
+         'bytecodeHash := "none" }',
+         'FunctionCallOptions: [solidity-import:unsupported] '
          'external contract calls are outside this slice'),
         # Yul `basefee()` / `gasprice()` never imported: c4e34760d (#2567) added their lowerYul
         # arms but not their arity, so `unsupported Yul builtin` rejects them first, and this case

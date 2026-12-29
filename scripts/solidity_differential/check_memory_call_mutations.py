@@ -56,6 +56,9 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
                    '--transactions', '64', '--seed', '2911',
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
 
+DELEGATE = ('solidity_differential.check_low_level_delegatecall', '--transactions', '160', '--seed', '3265',
+            'Contracts.SolidityImportSmoke.LowLevelDelegatecallSequenceModel')
+
 NONVIEW = ('solidity_differential.check_nonview_typed_call', '--case', 'word',
            '--cell', '0.8.34-via-ir', '--transactions', '144', '--seed', '2842',
            'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -471,12 +474,12 @@ MUTANTS = {
     # the two-statement optional-bool sequence makes an empty answer pass, and dropping the
     # reassigned-returndata guard turns its located rejection into a successful import.
     'import-value-free-call-kind': (IMPORT,
-        '    (.ecm (Compiler.ECM.YulMemoryCall.module false result)',
-        '    (.ecm (Compiler.ECM.YulMemoryCall.module true result)', VALUE_FREE),
+        '    else Compiler.ECM.YulMemoryCall.module false result',
+        '    else Compiler.ECM.YulMemoryCall.module true result', VALUE_FREE),
     'import-value-free-call-payload-size': (IMPORT,
-        '      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
-        '      [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)), .literal 0,'
-        ' .literal 0])', VALUE_FREE),
+        '    (.ecm module [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
+        '    (.ecm module [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)),'
+        ' .literal 0, .literal 0])', VALUE_FREE),
     'import-value-free-call-returndata-size': (IMPORT,
         '  return #[\n    bindValue size .returndataSize,\n    bindValue pointer (.literal 0x80),',
         '  return #[\n    bindValue size (.add .returndataSize (.literal 1)),\n'
@@ -588,6 +591,30 @@ MUTANTS = {
     'import-yul-byte-load-offset-drop': (IMPORT,
         '    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))',
         '    else Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr litSum offVars)', BYTE_LOAD),
+    # Low-level `address.delegatecall(data)`: lowering it as a CALL, keeping the caller's
+    # storage after a successful delegatecall, or dropping the revert data of a failed one
+    # must each diverge against the A/B/C delegatecall campaign.
+    'import-delegatecall-as-call': (IMPORT,
+        '  let module := if delegate then Compiler.ECM.YulMemoryDelegateCall.module result\n',
+        '  let module := if delegate then Compiler.ECM.YulMemoryCall.module false result\n',
+        DELEGATE),
+    'denote-delegatecall-caller-storage-kept': (DENOTE,
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied',
+        'let world := (if kind == .delegatecall then state.world else observed.world).copyPhysicalMemory\n'
+        '    (rawPhysicalByte observed.returndata) outOffset 0 copied',
+        DELEGATE),
+    'denote-delegatecall-revert-data-dropped': (DENOTE,
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied\n'
+        '  return (.continue { state with\n'
+        '    world := { world with rawReturndata := Option.some observed.returndata }',
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied\n'
+        '  return (.continue { state with\n'
+        '    world := { world with rawReturndata := Option.some (if kind == .delegatecall &&'
+        ' !observed.success then [] else observed.returndata) }',
+        DELEGATE),
     'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
