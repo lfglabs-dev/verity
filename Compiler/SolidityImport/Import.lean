@@ -2691,6 +2691,53 @@ private def yulNonInternalCallIn : Nat → Json → Bool
         found || ((child matches .obj _ | .arr _) && yulNonInternalCallIn fuel child)) false
   | _, _ => false
 
+/-- Strip redundant parentheses (single-component, non-inline tuples). -/
+private partial def unparenJson (j : Json) : Json :=
+  if optStr j "nodeType" == some "TupleExpression" &&
+      (field? j "isInlineArray").bind (·.getBool?.toOption) == some false then
+    match field? j "components" with
+    | some (.arr #[only]) => if only.isNull then j else unparenJson only
+    | _ => j
+  else j
+
+/-- Whether declaration `id` is one whose member call the typed interface-call routes lower: a
+function of an interface, a public state variable's getter, or a `virtual` or `nonpayable`
+contract function with at most one result. -/
+private def interfaceCallDecl (env : Env) (id : Nat) : Bool :=
+  match env.funContractId.find? id with
+  | some cid =>
+      if env.contractKinds.find? cid == some "interface" then
+        true
+      else if env.contractKinds.find? cid == some "contract" then
+        if let some vdecl := env.stateVars.find? id then
+          optStr vdecl "visibility" == some "public" && (optStr vdecl "functionSelector").isSome
+        else if let some fdecl := env.funs.find? id then
+          let isVirt := (field? fdecl "virtual").bind (·.getBool?.toOption) == some true
+          let isNonpayable := optStr fdecl "stateMutability" == some "nonpayable"
+          match (field? fdecl "returnParameters").bind (field? · "parameters") with
+          | some (.arr rets) => (isVirt || isNonpayable) && rets.size ≤ 1
+          | _ => false
+        else
+          false
+      else
+        false
+  | none => false
+
+/-- A call `I(a).f(...)` of `interfaceCallDecl` on a contract-typed receiver other than `this`:
+the calls `isInterfaceExternalCall` admits. `this.f()`, a call through a function-typed member
+and a library call are not. -/
+private def typedInterfaceCallee (env : Env) (callee : Json) : Bool :=
+  optStr callee "nodeType" == some "MemberAccess" &&
+    match field? callee "expression" with
+    | some baseRaw =>
+        let base := unparenJson baseRaw
+        !(optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this") &&
+          ((field? base "typeDescriptions").bind (optStr · "typeString")).any
+            (·.startsWith "contract ") &&
+          ((field? callee "referencedDeclaration").bind (·.getNat?.toOption)).any
+            (interfaceCallDecl env)
+    | none => false
+
 /-- Fuel-bounded check for external, linked-library `DELEGATECALL`, bare low-level, or
 contract-creation calls inside `j` or transitively inside any internal function or modifier
 reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers. -/
@@ -2731,7 +2778,7 @@ private def nonInternalCallInAux (typedOk : Bool) : Nat → Json → Env → Lis
           let tyId := (field? callee "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
           if calleeKind == some "NewExpression" || calleeKind == some "FunctionCallOptions" ||
               (tyId.startsWith "t_function_external_" &&
-                !(typedOk && calleeKind == some "MemberAccess")) ||
+                !(typedOk && typedInterfaceCallee env callee)) ||
               tyId.startsWith "t_function_delegatecall_" ||
               tyId.startsWith "t_function_bare" ||
               tyId.startsWith "t_function_creation_" ||
@@ -6196,15 +6243,6 @@ private def withAdmittedInterfaceCall (node? : Option Json) (k : M α) : M α :=
     modify fun e => { e with admittedInterfaceCalls := saved }
     throw error
 
-/-- Strip redundant parentheses (single-component, non-inline tuples). -/
-private partial def unparenJson (j : Json) : Json :=
-  if optStr j "nodeType" == some "TupleExpression" &&
-      (field? j "isInlineArray").bind (·.getBool?.toOption) == some false then
-    match field? j "components" with
-    | some (.arr #[only]) => if only.isNull then j else unparenJson only
-    | _ => j
-  else j
-
 /-- Sibling expressions (internal-call arguments, multi-value `return` components) whose
 order is observable only through state-changing calls, which the lowering can therefore order
 by binding each sibling's value to a temporary at its own position, in source order: more than
@@ -6241,25 +6279,7 @@ private def isInterfaceExternalCall (j : Json) : M Bool := do
   unless (← mType base).startsWith "contract " do return false
   let id ← refInt callee
   unless id ≥ 0 do return false
-  let env ← get
-  match env.funContractId.find? id.toNat with
-  | some cid =>
-      if env.contractKinds.find? cid == some "interface" then
-        return true
-      else if env.contractKinds.find? cid == some "contract" then
-        if let some vdecl := env.stateVars.find? id.toNat then
-          return optStr vdecl "visibility" == some "public" &&
-            (optStr vdecl "functionSelector").isSome
-        else if let some fdecl := env.funs.find? id.toNat then
-          let rets ← mArr (← mField (← mField fdecl "returnParameters") "parameters")
-          let isVirt := (field? fdecl "virtual").bind (·.getBool?.toOption) == some true
-          let isNonpayable := optStr fdecl "stateMutability" == some "nonpayable"
-          return (isVirt || isNonpayable) && rets.size ≤ 1
-        else
-          return false
-      else
-        return false
-  | none => return false
+  return interfaceCallDecl (← get) id.toNat
 
 /-- A `bytes[] calldata` value or parameter. solc spells its type string `bytes calldata[]
 calldata` on references and `bytes[]` on declarations, so the type identifier is matched. -/

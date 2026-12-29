@@ -544,13 +544,19 @@ MUTANTS = {
     'import-msgdata-buffer-words': (IMPORT,
         'let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)',
         'let wordCount := Expr.literal 1', MSG_DATA),
-    # Sibling evaluation order beside a typed call (#3265). 1. An ordered helper argument is no
-    # longer bound at its position, so a storage sibling on the call's left is read after the
-    # call and its re-entrant `poke` (`argsReadThenCall`).
+    # Sibling evaluation order beside a typed call (#3265). 1. The value of an ordered helper
+    # argument is no longer bound at its position: the result of an internal helper on the call's
+    # left (`_bump()`, which returns `total`) is read after the call and its re-entrant `poke`
+    # (`argsBumpThenCall`).
     'import-eval-order-call-args-read-late': (IMPORT,
         '      else if orderedStatefulArgs && !(val.pre.isEmpty && (val.expr matches .literal _)) then',
         '      else if false && orderedStatefulArgs then', EVAL_ORDER),
-    # 2. A multi-value helper `return` runs its components right to left (`tupleReadThenCall`).
+    # 2. The argument preludes run right to left: an internal helper on the call's right
+    # (`_bump()`) runs before the call and its re-entrant `poke` (`argsCallThenBump`).
+    'import-eval-order-call-args-swap-order': (IMPORT,
+        '        (fun acc v => match v with | .scalar s => acc ++ s.pre | _ => acc) #[]',
+        '        (fun acc v => match v with | .scalar s => s.pre ++ acc | _ => acc) #[]', EVAL_ORDER),
+    # 3. A multi-value helper `return` runs its components right to left (`tupleReadThenCall`).
     'import-eval-order-tuple-swap-order': (IMPORT,
         '                pre := pre ++ v.pre\n                let finalExpr ← match v.expr with\n'
         '                  | .localVar name => do\n'
