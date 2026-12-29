@@ -652,4 +652,59 @@ theorem forwarder_runs_target (oracle : DenoteOracle) (fields : List Field)
     simp [execStmt, execStmtList, evalExpr, lookupValue_bindValue, boolWord, wordNormalize,
       afterCall, afterCopy]
 
+/-- `forwarder` with the copy written as the `calldatacopy` statement. -/
+def calldatacopyForwarder (resultVar : String) (target : Expr) : List Stmt :=
+  [ .calldatacopy (.literal 0) (.literal 0) .calldatasize,
+    .ecm (Compiler.ECM.YulMemoryDelegateCall.module resultVar)
+      [target, .literal 0, .calldatasize, .literal 0, .literal 0],
+    .ite (.logicalNot (.eq (.localVar resultVar) (.literal 0)))
+      [.returnReturndata] [.revertReturndata],
+    .stop ]
+
+/-- In a raw frame, `calldatacopy(0, 0, calldatasize())` puts the frame's exact bytes in memory. -/
+theorem calldatacopy_stmt (oracle : DenoteOracle) (fields : List Field) (state : DenoteState)
+    (bytes : List UInt8) (raw : state.rawCalldata = some bytes)
+    (size : state.world.calldataSize.val = bytes.length) :
+    execStmt oracle fields state (.calldatacopy (.literal 0) (.literal 0) .calldatasize) =
+      .continue (afterCopy state bytes) := by
+  simp [execStmt, evalExpr, wordNormalize, raw, size, afterCopy]
+
+/-- `forwarder_runs_target` for the body that copies with the `calldatacopy` statement. -/
+theorem calldatacopyForwarder_runs_target (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (codeAt : Nat → Option DelegateTarget)
+    (base : Adversary Verity.ContractState Verity.StorageKey) (gas fuel : Nat)
+    (resultVar : String) (targetExpr : Expr) (bytes : List UInt8) (target : Nat)
+    (code : DelegateCode) (ok : Bool) (post : Verity.ContractState) (data : List UInt8)
+    (adv : state.byteCallAdversary = some (adversary oracle codeAt base (some gas) (fuel + 1)))
+    (allowance : state.byteCallGas = some gas)
+    (raw : state.rawCalldata = some bytes)
+    (size : state.world.calldataSize.val = bytes.length)
+    (small : bytes.length ≤ yulMemoryCallRangeLimit)
+    (targetValue : evalExpr oracle fields (afterCopy state bytes) targetExpr = some target)
+    (other : (target % 2 ^ 160 == state.world.thisAddress.val) = false)
+    (known : codeAt (target % 2 ^ 160) = some (.code code))
+    (ran : run oracle code bytes (afterCopy state bytes).world
+      { adversary := some (adversary oracle codeAt base (some gas) fuel), gas := some gas } =
+        .ok (ok, post, data)) :
+    execStmtList oracle fields state (calldatacopyForwarder resultVar targetExpr) =
+      if ok then
+        .stop { afterCall state bytes resultVar ok post data with
+          observedReturnBytes := some data, observedStop := false }
+      else .revertWithData data := by
+  have copy := calldatacopy_stmt oracle fields state bytes raw size
+  have evaluated : evalExprList oracle fields (afterCopy state bytes)
+      [targetExpr, .literal 0, .calldatasize, .literal 0, .literal 0] =
+        some [target, 0, bytes.length, 0, 0] := by
+    simp [evalExprList, evalExpr, targetValue, wordNormalize]
+    exact size
+  have call := delegatecall_stmt_runs_target oracle fields (afterCopy state bytes) codeAt base
+    gas fuel resultVar _ target 0 bytes.length 0 0 code ok post data adv allowance evaluated
+    (Or.inr (by simpa using small)) (Or.inl rfl) other known
+    (by rw [show (afterCopy state bytes).world = state.world.copyPhysicalMemory
+      (rawPhysicalByte bytes) 0 0 bytes.length from rfl, memoryPayload_copy]; exact ran)
+  simp only [calldatacopyForwarder, execStmtList, copy, call]
+  cases ok <;>
+    simp [execStmt, execStmtList, evalExpr, lookupValue_bindValue, boolWord, wordNormalize,
+      afterCall, afterCopy]
+
 end Compiler.CompilationModel.DelegateCall

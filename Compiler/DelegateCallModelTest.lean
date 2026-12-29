@@ -29,6 +29,10 @@ private def nobody : Adversary Verity.ContractState Verity.StorageKey where
 private def forwardTo (target : Nat) : List Stmt :=
   forwarder "ok" (.literal target)
 
+/-- The same body with the copy written as the `calldatacopy` statement. -/
+private def copyForwardTo (target : Nat) : List Stmt :=
+  calldatacopyForwarder "ok" (.literal target)
+
 private def proxy : CompilationModel :=
   { name := "Proxy", fields := [{ name := "admin", ty := .uint256 }], constructor := none
     functions := [] }
@@ -75,19 +79,19 @@ private def words (bytes : List UInt8) : List Nat :=
   (List.range (bytes.length / 32)).map fun index =>
     ((bytes.drop (32 * index)).take 32).foldl (fun acc byte => acc * 256 + byte.toNat) 0
 
-private def forwarding (target : Nat) : SourceDispatch :=
+private def forwarding (target : Nat) (statement : Bool := false) : SourceDispatch :=
   { entries := []
     fallback := some
       { name := "fallback", params := [], returnType := none, isPayable := true
-        body := forwardTo target } }
+        body := if statement then copyForwardTo target else forwardTo target } }
 
 /-- Call the proxy from account 5. Reports success, the exact return or revert data as words
 (`none` when the model has no exact payload), and the proxy's slot 0. -/
 private def observed (payload : List UInt8) (value : Nat := 0) (fuel : Nat := 2)
-    (target : Nat := 17) : Option (Bool × Option (List Nat) × Nat) :=
+    (target : Nat := 17) (statement : Bool := false) : Option (Bool × Option (List Nat) × Nat) :=
   let tx : DenoteTransaction :=
     { sender := 5, msgValue := value, thisAddress := 3, functionSelector := 0, args := [] }
-  match denoteRawWithWorld oracle proxy (forwarding target) payload tx initial
+  match denoteRawWithWorld oracle proxy (forwarding target statement) payload tx initial
       (environment oracle codeAt nobody 90000 fuel) with
   | .ok (result, world) =>
       some (result.success,
@@ -110,6 +114,10 @@ private def observed (payload : List UInt8) (value : Nat := 0) (fuel : Nat := 2)
 #guard observed [] == some (false, some [], 41)
 -- The implementation delegates again: the library still runs on the proxy.
 #guard observed (call 5 []) == some (true, some [5, 3], 1041)
+-- The body that copies with the `calldatacopy` statement behaves the same.
+#guard observed (call 1 [5]) (statement := true) == some (true, some [], 46)
+#guard observed (call 2 []) (value := 7) (statement := true) == some (true, some [5, 3, 7], 41)
+#guard observed (call 3 []) (statement := true) == some (false, some [], 41)
 -- A target without code succeeds and changes nothing.
 #guard observed (call 1 [5]) (target := 19) == some (true, some [], 41)
 -- Outside the domain the run has no exact outcome: an unknown target that the base adversary
