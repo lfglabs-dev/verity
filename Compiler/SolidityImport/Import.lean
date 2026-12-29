@@ -14931,7 +14931,41 @@ private partial def checkEncodingIndexedTarget (j : Json) : M Unit := do
     | failAt j "effectful ABI encoding argument is unsupported"
   unless (← mKind base) == "Identifier" do
     checkEncodingIndexedTarget base
+  rejectEncodedInterfaceCall index
   checkEncodingScalar index
+
+/-- Whether `j` is a typed external call `I(a).f(...)` without call options to a `view` function
+or a public state variable's getter, lowered in place by `lowerInterfaceStaticCall` (a
+`STATICCALL`), whose receiver and arguments neither write state or memory nor assign. As a scalar
+encoding argument it commits nothing, so it is ordered against its siblings only by its revert:
+it runs at the argument's position on solc 0.8.24, 0.8.28 and 0.8.34, legacy and via-IR, before
+the encoding buffer is allocated and before solc validates or reads any calldata or storage
+reference sibling (#3265). -/
+private partial def encodedInterfaceViewCall (j : Json) : M Bool := do
+  unless ← isInterfaceExternalCall j do return false
+  let env ← get
+  let callee ← mField j "expression"
+  let some id := (field? callee "referencedDeclaration").bind (·.getNat?.toOption) | return false
+  let isView := env.stateVars.contains id ||
+    (env.funs.find? id).any (optStr · "stateMutability" == some "view")
+  return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env
+
+/-- Rejects a typed external call inside `j`, where the enclosing encoding position (an index, an
+assigned value, a struct constructor component, a computed receiver) is not one whose order beside
+the call is established. A hashed buffer is left to its own encoding rules. -/
+private partial def rejectEncodedInterfaceCall (j : Json) : M Unit := do
+  match j with
+  | .arr xs => xs.forM rejectEncodedInterfaceCall
+  | .obj o =>
+      if optStr j "nodeType" == some "FunctionCall" then
+        let callee := (field? j "expression").getD .null
+        if (field? callee "referencedDeclaration").bind (·.getInt?.toOption) == some (-8) then
+          return
+        if ← isInterfaceExternalCall j then
+          failAt j "effectful ABI encoding argument is unsupported"
+      for (_, child) in o.toList do
+        if child matches .obj _ | .arr _ then rejectEncodedInterfaceCall child
+  | _ => pure ()
 
 /-- Some `abi.encode(...)` call inside `j` has a state-changing argument. Such an encoding
 is admitted (`lowerAbiEncodeArgs` with `orderedEffects`) and runs its effects in place, so
@@ -15030,6 +15064,7 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
         failAt j "effectful ABI encoding argument is unsupported"
       unless (← mKind (← mField j "leftHandSide")) == "Identifier" do
         failAt j "effectful ABI encoding argument is unsupported"
+      rejectEncodedInterfaceCall (← mField j "rightHandSide")
       checkEncodingScalar (← mField j "rightHandSide") ordered
   | "MemberAccess" =>
       if (field? j "referencedDeclaration").isNone &&
@@ -15109,6 +15144,9 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
       else if optStr j "kind" == some "functionCall" then
         unless (← mArr (← mField j "names")).isEmpty do
           failAt j "effectful ABI encoding argument is unsupported"
+        -- A view call runs at its own position in every encoding caller; its receiver and
+        -- arguments are checked by `lowerInterfaceStaticCall`, which lowers them there.
+        if ← encodedInterfaceViewCall j then return
         let callee ← mField j "expression"
         if (← mKind callee) == "Identifier" || (← mKind callee) == "MemberAccess" then
           let refId := (field? callee "referencedDeclaration").bind (fun v => v.getInt?.toOption)
@@ -15159,6 +15197,10 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
               let base ← mField callee "expression"
               let baseTy ← mType base
               unless baseTy.startsWith "type(library " do
+                -- Legacy evaluates a using-for receiver after the arguments, via-IR before.
+                rejectEncodedInterfaceCall base
+                unless (← mKind base) == "Identifier" || (← mKind base) == "Literal" do
+                  for arg in args do rejectEncodedInterfaceCall arg
                 if baseTy.startsWith "struct " then
                   checkEncodingStructRef base
                 else
@@ -15246,6 +15288,7 @@ private partial def checkExternalCallArgScalar (arg : Json) : M Unit := do
 private partial def checkEncodingStructArg (j : Json) : M Unit := do
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
     for arg in (← mArr (← mField j "arguments")) do
+      rejectEncodedInterfaceCall arg
       checkEncodingScalar arg
   else
     checkEncodingStructRef j

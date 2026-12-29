@@ -393,17 +393,24 @@ solidity_import rejAssignmentArg from "Contracts/SolidityImportSmoke"
   contract InterfaceMultiReturnArgRejections
   function assignmentArg(address,uint256)
 
-/--
-error: InterfaceMultiReturnArgRejections.sol:46:42: FunctionCall: [solidity-import:unsupported] effectful ABI encoding argument is unsupported
-closure: InterfaceMultiReturnArgRejections.nestedExternalArg
-IScalarProbe(probe).one(x)
--/
-#guard_msgs in
-solidity_import rejNestedExternalArg from "Contracts/SolidityImportSmoke"
+-- A `view` call nested in another call's argument is admitted (#3265).
+solidity_import nestedExternalArg from "Contracts/SolidityImportSmoke"
   entry "InterfaceMultiReturnArgRejections.sol"
   using callProfile
   contract InterfaceMultiReturnArgRejections
   function nestedExternalArg(address,address,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:96:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.nestedNonviewArg
+IScalarCommit(probe).next()
+-/
+#guard_msgs in
+solidity_import rejNestedNonviewArg from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function nestedNonviewArg(address,address,uint256)
 
 /--
 error: InterfaceMultiReturnArgRejections.sol:54:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
