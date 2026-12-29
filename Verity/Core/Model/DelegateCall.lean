@@ -19,8 +19,9 @@ The mapping onto the native interpreter (`EvmYul.Yul.prepareChildCallEnv .Delega
 map is the caller's `storageWords`, and a target without an account succeeds with no data
 (`DelegateTarget.empty`).
 
-Not modelled: gas, the 63/64 rule, the 1024 call depth and a static flag inherited from an outer
-`STATICCALL`.
+Not modelled: gas, the 63/64 rule and the 1024 call depth. The enclosing frame is assumed
+non-static: `ContractState` has no static flag, so a delegated frame entered under an outer
+`STATICCALL` is not represented.
 
 A payload the raw entry cannot decode, a failure without exact revert bytes and exhausted nesting
 fuel are outside the adversary's domain (`accepts = false`). `Denote` ends the calling frame of
@@ -491,5 +492,151 @@ theorem delegatecall_runs_target (oracle : DenoteOracle) (fields : List Field)
   · simp [delegateRequest, memoryPayload, Response.succeeded, Response.commit,
       Response.returndata, Response.accesses] at checked
     simp [same, checked, Functor.map, Except.map]
+
+/-! ## The `delegatecall` statement, and a body that forwards the whole calldata -/
+
+theorem delegateModule_beq (resultVar : String) :
+    (Compiler.ECM.YulMemoryDelegateCall.module resultVar ==
+      Compiler.ECM.YulMemoryDelegateCall.module resultVar) = true := by
+  simp only [BEq.beq, Compiler.ECM.YulMemoryDelegateCall.module, Bool.and_eq_true]
+  repeat' apply And.intro
+  all_goals first
+    | rfl
+    | (simp [List.beq]; done)
+    | (simp [instBEqOption.beq]; done)
+
+theorem memoryPayload_copy (world : Verity.ContractState) (bytes : List UInt8) :
+    memoryPayload (world.copyPhysicalMemory (rawPhysicalByte bytes) 0 0 bytes.length) 0
+      bytes.length = bytes := by
+  apply List.ext_getElem
+  · simp [memoryPayload]
+  · intro index inRange _
+    have inBytes : index < bytes.length := by simpa [memoryPayload] using inRange
+    have read := InitCodeExecution.copyFrom_readByte_at world.byteMemory (rawPhysicalByte bytes)
+      0 0 bytes.length ⟨index, inBytes⟩
+    simp only [Nat.zero_add] at read
+    simp [memoryPayload, Verity.ContractState.physicalByte,
+      Verity.ContractState.copyPhysicalMemory, Verity.ContractState.installPhysicalMemory, read,
+      rawPhysicalByte, inBytes]
+
+theorem delegatecall_stmt_runs_target (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (codeAt : Nat → Option DelegateTarget)
+    (base : Adversary Verity.ContractState Verity.StorageKey) (gas fuel : Nat)
+    (resultVar : String) (args : List Expr) (target inOffset inSize outOffset outSize : Nat)
+    (code : DelegateCode) (ok : Bool) (post : Verity.ContractState) (data : List UInt8)
+    (adv : state.byteCallAdversary = some (adversary oracle codeAt base (some gas) (fuel + 1)))
+    (allowance : state.byteCallGas = some gas)
+    (evaluated : evalExprList oracle fields state args =
+      some [target, inOffset, inSize, outOffset, outSize])
+    (inBound : inSize = 0 ∨ inOffset + inSize ≤ yulMemoryCallRangeLimit)
+    (outBound : outSize = 0 ∨ outOffset + outSize ≤ yulMemoryCallRangeLimit)
+    (other : (target % 2 ^ 160 == state.world.thisAddress.val) = false)
+    (known : codeAt (target % 2 ^ 160) = some (.code code))
+    (ran : run oracle code (memoryPayload state.world inOffset inSize) state.world
+      { adversary := some (adversary oracle codeAt base (some gas) fuel), gas := some gas } =
+        .ok (ok, post, data)) :
+    execStmt oracle fields state
+        (.ecm (Compiler.ECM.YulMemoryDelegateCall.module resultVar) args) =
+      .continue { state with
+        world := { post.copyPhysicalMemory (rawPhysicalByte data) outOffset 0
+          (Nat.min outSize data.length) with rawReturndata := some data }
+        bindings := bindValue state.bindings resultVar (if ok then 1 else 0)
+        byteCallAccesses := state.byteCallAccesses ++ [] } := by
+  have inner := delegatecall_runs_target oracle fields state codeAt base gas fuel resultVar args
+    target inOffset inSize outOffset outSize code ok post data adv allowance evaluated
+    (by rcases inBound with h | h <;> rcases outBound with h' | h' <;> simp [h, h'] <;> omega)
+    known ran
+  have transport : (Compiler.ECM.YulMemoryDelegateCall.module resultVar).byteTransport =
+      some (.yulMemoryDelegateCall resultVar) := rfl
+  have range : ((decide (inSize > 0) && decide (yulMemoryCallRangeLimit < inOffset + inSize)) ||
+      (decide (outSize > 0) && decide (yulMemoryCallRangeLimit < outOffset + outSize))) = false := by
+    rcases inBound with h | h <;> rcases outBound with h' | h' <;> simp [h, h'] <;> omega
+  simp only [execStmt, transport]
+  simp [executeByteYulMemoryDelegateCall, delegateModule_beq, evaluated, range, other, inner]
+
+
+/-- Copy the frame's calldata to memory, `delegatecall` `target` with it, then return what it
+returned or revert with what it reverted with. -/
+def forwarder (resultVar : String) (target : Expr) : List Stmt :=
+  [ .ecm Compiler.ECM.RawCalldataCopy.module [.literal 0],
+    .ecm (Compiler.ECM.YulMemoryDelegateCall.module resultVar)
+      [target, .literal 0, .calldatasize, .literal 0, .literal 0],
+    .ite (.logicalNot (.eq (.localVar resultVar) (.literal 0)))
+      [.returnReturndata] [.revertReturndata],
+    .stop ]
+
+/-- The frame once its calldata is in memory at offset 0. -/
+def afterCopy (state : DenoteState) (bytes : List UInt8) : DenoteState :=
+  { state with
+    world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) 0 0 bytes.length }
+
+/-- The frame once the target has answered: the world its code left, its return data, and the
+success bit in `resultVar`. -/
+def afterCall (state : DenoteState) (bytes : List UInt8) (resultVar : String) (ok : Bool)
+    (post : Verity.ContractState) (data : List UInt8) : DenoteState :=
+  { afterCopy state bytes with
+    world := { post.copyPhysicalMemory (rawPhysicalByte data) 0 0 (Nat.min 0 data.length) with
+      rawReturndata := some data }
+    bindings := bindValue state.bindings resultVar (if ok then 1 else 0)
+    byteCallAccesses := state.byteCallAccesses ++ [] }
+
+theorem calldataCopy_stmt (oracle : DenoteOracle) (fields : List Field) (state : DenoteState)
+    (bytes : List UInt8) (raw : state.rawCalldata = some bytes)
+    (size : state.world.calldataSize.val = bytes.length)
+    (small : bytes.length ≤ yulMemoryCallRangeLimit) :
+    execStmt oracle fields state (.ecm Compiler.ECM.RawCalldataCopy.module [.literal 0]) =
+      .continue (afterCopy state bytes) := by
+  have transport : Compiler.ECM.RawCalldataCopy.module.byteTransport = some .rawCalldataCopy :=
+    rfl
+  have same : (Compiler.ECM.RawCalldataCopy.module == Compiler.ECM.RawCalldataCopy.module) =
+      true := by decide
+  simp only [execStmt, transport]
+  simp [executeRawCalldataCopy, same, raw, evalExprList, evalExpr, wordNormalize, size, afterCopy,
+    Nat.not_lt.mpr small, pure, Except.pure]
+
+/-- Binding a name makes it the value read back. -/
+theorem lookupValue_bindValue (bindings : Env) (name : String) (value : Nat) :
+    lookupValue (bindValue bindings name value) name = value := by
+  simp [lookupValue, bindValue]
+
+/-- The forwarder is the target's code run on the caller's world with the caller's exact
+calldata: it stops with the bytes that code returned, in the world it left, or reverts with the
+bytes it reverted with. -/
+theorem forwarder_runs_target (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (codeAt : Nat → Option DelegateTarget)
+    (base : Adversary Verity.ContractState Verity.StorageKey) (gas fuel : Nat)
+    (resultVar : String) (targetExpr : Expr) (bytes : List UInt8) (target : Nat)
+    (code : DelegateCode) (ok : Bool) (post : Verity.ContractState) (data : List UInt8)
+    (adv : state.byteCallAdversary = some (adversary oracle codeAt base (some gas) (fuel + 1)))
+    (allowance : state.byteCallGas = some gas)
+    (raw : state.rawCalldata = some bytes)
+    (size : state.world.calldataSize.val = bytes.length)
+    (small : bytes.length ≤ yulMemoryCallRangeLimit)
+    (targetValue : evalExpr oracle fields (afterCopy state bytes) targetExpr = some target)
+    (other : (target % 2 ^ 160 == state.world.thisAddress.val) = false)
+    (known : codeAt (target % 2 ^ 160) = some (.code code))
+    (ran : run oracle code bytes (afterCopy state bytes).world
+      { adversary := some (adversary oracle codeAt base (some gas) fuel), gas := some gas } =
+        .ok (ok, post, data)) :
+    execStmtList oracle fields state (forwarder resultVar targetExpr) =
+      if ok then
+        .stop { afterCall state bytes resultVar ok post data with
+          observedReturnBytes := some data, observedStop := false }
+      else .revertWithData data := by
+  have copy := calldataCopy_stmt oracle fields state bytes raw size small
+  have evaluated : evalExprList oracle fields (afterCopy state bytes)
+      [targetExpr, .literal 0, .calldatasize, .literal 0, .literal 0] =
+        some [target, 0, bytes.length, 0, 0] := by
+    simp [evalExprList, evalExpr, targetValue, wordNormalize]
+    exact size
+  have call := delegatecall_stmt_runs_target oracle fields (afterCopy state bytes) codeAt base
+    gas fuel resultVar _ target 0 bytes.length 0 0 code ok post data adv allowance evaluated
+    (Or.inr (by simpa using small)) (Or.inl rfl) other known
+    (by rw [show (afterCopy state bytes).world = state.world.copyPhysicalMemory
+      (rawPhysicalByte bytes) 0 0 bytes.length from rfl, memoryPayload_copy]; exact ran)
+  simp only [forwarder, execStmtList, copy, call]
+  cases ok <;>
+    simp [execStmt, execStmtList, evalExpr, lookupValue_bindValue, boolWord, wordNormalize,
+      afterCall, afterCopy]
 
 end Compiler.CompilationModel.DelegateCall

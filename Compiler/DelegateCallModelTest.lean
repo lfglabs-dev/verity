@@ -25,13 +25,9 @@ private def nobody : Adversary Verity.ContractState Verity.StorageKey where
   respond _ _ := .exceptional []
   valid _ _ := by simp [Response.valid]
 
-/-- `delegatecall(gas(), target, 0, calldatasize(), 0, 0)` on the whole calldata, then return or
-bubble the return data. -/
+/-- The body `DelegateCall.forwarder_runs_target` is about, with a literal target. -/
 private def forwardTo (target : Nat) : List Stmt :=
-  [ .ecm Compiler.ECM.RawCalldataCopy.module [.literal 0],
-    .ecm (Compiler.ECM.YulMemoryDelegateCall.module "ok")
-      [.literal target, .literal 0, .calldatasize, .literal 0, .literal 0],
-    .ite (.localVar "ok") [.returnReturndata] [.revertReturndata] ]
+  forwarder "ok" (.literal target)
 
 private def proxy : CompilationModel :=
   { name := "Proxy", fields := [{ name := "admin", ty := .uint256 }], constructor := none
