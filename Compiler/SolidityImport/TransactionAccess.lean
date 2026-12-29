@@ -100,6 +100,9 @@ def statementAccesses (oracle : DenoteOracle) (fields : List Field)
       | some (.paddedCalldataInput _) =>
           unless state.rawCalldata.isSome do throw "padded calldata input requires a raw frame"
           return (← args.mapM (expressionAccesses oracle fields state)).flatten
+      | some (.rawCalldataAppend _) =>
+          unless state.rawCalldata.isSome do throw "whole calldata append requires a raw frame"
+          return (← args.mapM (expressionAccesses oracle fields state)).flatten
       | some (.create2 _) | some (.log _ _) | some (.extCodeSize _) | some (.extCodeHash _)
       | some (.extCodeCopy _) | some .returnMemory | some .returnRawMemory
       | some .revertMemory =>

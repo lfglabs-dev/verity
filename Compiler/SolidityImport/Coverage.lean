@@ -202,6 +202,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
       mod == Compiler.ECM.RawCalldataCopy.module && args.length == 1 && exprListCovered args
   | some (.paddedCalldataInput sizeVar) =>
       mod == Compiler.ECM.PaddedCalldataInput.module sizeVar && args.length == 1 && exprListCovered args
+  | some (.rawCalldataAppend metaCount) =>
+      mod == Compiler.ECM.RawCalldataAppend.module metaCount &&
+        args.length == 1 + metaCount && exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
   | some (.yulMemoryCall isStatic resultVar) =>
@@ -587,6 +590,16 @@ theorem execStmt_ecm_rawCalldataCopy_arm (oracle : DenoteOracle) (fields : List 
     execStmt oracle fields state (.ecm Compiler.ECM.RawCalldataCopy.module args) =
       (match executeRawCalldataCopy oracle fields state
           Compiler.ECM.RawCalldataCopy.module args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed whole-calldata append arm copies the frame's calldata and writes the metadata
+words; an instrumentation error is a payload-free `.revert`. -/
+theorem execStmt_ecm_rawCalldataAppend_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (metaCount : Nat) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.RawCalldataAppend.module metaCount) args) =
+      (match executeRawCalldataAppend oracle fields state
+          (Compiler.ECM.RawCalldataAppend.module metaCount) metaCount args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 
