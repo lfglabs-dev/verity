@@ -113,7 +113,9 @@ def LinkedLibraryCall.toText (u : LinkedLibraryCall) : String :=
 along the whole inheritance chain, constructor modifiers, base-constructor arguments and state
 variable initializers. A write to a bound immutable whose computation has no other effect is
 modelled (the model takes its value as a constructor argument or reads it from the source) and
-is never listed. A proof that starts from a deployed state must not assume the model's
+is never listed. Nor is a computation that can only revert (checked arithmetic, a division, an
+index, an enum conversion): it rules out some deployments and leaves no state the model lacks.
+A `require`, `assert` or `revert` is listed all the same. A proof that starts from a deployed state must not assume the model's
 constructor produced it. -/
 structure UnmodelledDeployment where
   file : String

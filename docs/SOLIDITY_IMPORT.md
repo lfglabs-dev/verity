@@ -561,13 +561,16 @@ target's C3 chain is not modelled, and the import says so, located, instead of d
 `report.unmodelledDeployment` lists, base contracts first, every top-level constructor
 statement with an effect, every constructor modifier, base-constructor and
 inheritance-specifier arguments with an effect, each state variable initializer other than
-`0` or `false`, and the initializer of an unbound immutable or one with an effect
+the number `0` or the boolean `false`, and the initializer of an unbound immutable or one with an effect
 (`UnmodelledDeployment` sites, also in `report.toText` as `deployment not modelled …`). An
 effect is a write to anything but a bound immutable, a call other than a hashing or recovery
 precompile, environment read, ABI encoding, concatenation, `type(…)` or memory allocation
 (`require`, `revert`, `assert`, internal, library and external calls included), an event, a
 `try` or inline assembly. A write to a bound immutable computed without other effects is
-modelled and is not listed. A contract whose constructor does nothing but such writes, or
+modelled and is not listed. Neither is a computation that can only revert (checked arithmetic,
+a division, an index, an enum conversion), because it rules out some deployments and adds no
+state the model lacks; an explicit `require`, `assert` or `revert` is listed all the same. A
+contract whose constructor does nothing but such writes, or
 that has no constructor and no initializers, lists nothing.
 
 An import with such sites warns, naming each one, unless the `solidity_import` clause carries
@@ -575,7 +578,8 @@ An import with such sites warns, naming each one, unless the `solidity_import` c
 deployment is fully modelled, so it cannot outlive the code it acknowledges, and it does not
 remove the sites from the report. `verity-import-check` prints the same sites under the
 contract's status line (`[deployment not modelled: N site(s)]`) and in `--json`
-(`deploymentModelled`, `unmodelledDeployment`). A property proved from the model's initial
+(`deploymentModelled`, `unmodelledDeployment`; both are `null` when the import failed before
+it produced a report, so nothing is known about the deployment). A property proved from the model's initial
 state is not a property of a deployed contract with such sites. `UnmodelledDeploymentChecks`
 pins the sites, the warning and the stale-clause error.
 

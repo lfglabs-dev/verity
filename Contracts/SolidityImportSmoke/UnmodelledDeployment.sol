@@ -154,3 +154,13 @@ contract ImmutableWithEffect {
         return START + writes;
     }
 }
+
+/// String literals whose text is `0` or `false` are not zero: both write storage.
+contract TextInitializers {
+    string public label = "0";
+    bytes32 public tag = "false";
+
+    function set(bytes32 v) external {
+        tag = v;
+    }
+}

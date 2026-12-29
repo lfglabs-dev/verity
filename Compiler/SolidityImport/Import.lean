@@ -32835,8 +32835,7 @@ The synthesized constructor only installs the immutables `bindChainImmutables` b
 other effect of deployment is outside the model and is reported, located, in
 `ImportReport.unmodelledDeployment`, never silently dropped. -/
 
-/-- Whether calling `callee` neither changes state, logs, creates a contract, nor reverts on its
-own: hashing and recovery precompiles, environment reads, ABI encoding, `bytes`/`string`
+/-- Whether calling `callee` neither changes state, logs nor creates a contract: hashing and recovery precompiles, environment reads, ABI encoding, `bytes`/`string`
 concatenation, `type(…)` and fresh memory arrays. Every other call (`require`, `revert`,
 `assert`, `abi.decode`, internal, external and library calls, `new C`) is an effect. -/
 private def deploymentPureCallee (callee : Json) : Bool :=
@@ -32883,10 +32882,13 @@ private partial def deploymentEffectFree (bound : Array Nat) : Json → Bool
   | .arr items => items.all (deploymentEffectFree bound)
   | _ => true
 
-/-- A literal zero-valued initializer (`0`, `false`) writes what storage already holds. -/
+/-- The number `0` or the boolean `false` as an initializer writes what storage already holds.
+The string literals `"0"` and `"false"` do not: they carry the same `value` text and differ only
+in `kind`. -/
 private def zeroLiteral (j : Json) : Bool :=
   optStr j "nodeType" == some "Literal" &&
-    (optStr j "value" == some "0" || optStr j "value" == some "false")
+    ((optStr j "kind" == some "number" && optStr j "value" == some "0") ||
+      (optStr j "kind" == some "bool" && optStr j "value" == some "false"))
 
 /-- The deployment code of the target's C3 chain with an effect the model lacks, base contracts
 first: state variable initializers (a mutable one unless it writes zero; an immutable one when
