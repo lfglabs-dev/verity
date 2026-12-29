@@ -20670,7 +20670,7 @@ private partial def lowerCall (j : Json) : M Val := do
     failAt j s!"unsupported call kind {kind}"
 
 private partial def bindHelperParams (params : Array Json) (args : Array CallArg) (body : Json) (at_ : Json)
-    (savedYul : RBMap String Expr compare) : M (Array Stmt × RBMap String Expr compare) := do
+    (_savedYul : RBMap String Expr compare) : M (Array Stmt × RBMap String Expr compare) := do
   let linkedCall := (← get).linkedLibrariesMatchSource && isLinkedLibraryCallSite at_
   -- A string literal bound to a `bytesN` parameter is its left-aligned word;
   -- convert it before `atomizeCallArgs` so the unused memory buffer is dropped.
@@ -20699,10 +20699,9 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | _ => false
   let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
   let mut pre : Array Stmt := atomPre
-  -- A caller's `<name>.slot` names its own storage parameter or local, which is out of
-  -- scope in the callee; state variable slots are rebound per assembly block.
-  let mut yul := savedYul.fold (fun acc name _ => if name.endsWith ".slot" then acc.erase name else acc)
-    savedYul
+  -- Caller parameters and locals are never in scope inside a helper's inline assembly;
+  -- only this callee's parameters and per-block external references enter `yulNames`.
+  let mut yul : RBMap String Expr compare := RBMap.empty
   for i in [:params.size] do
     let p := params[i]!
     let pname ← mStr (← mField p "name")
@@ -21438,10 +21437,19 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           yul := yul.erase pname
   pure (pre, yul)
 
+private partial def collectYulIdentNames (acc : RBMap String String compare) : Json → RBMap String String compare
+  | .arr xs => xs.foldl collectYulIdentNames acc
+  | j@(.obj o) => o.foldl (fun a _ v => collectYulIdentNames a v)
+      (match optStr j "nodeType", optStr j "src", optStr j "name" with
+      | some "YulIdentifier", some src, some name => acc.insert src name | _, _, _ => acc)
+  | _ => acc
+
 private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots : Bool := true) : M (Array Stmt) := do
   let mut pre : Array Stmt := #[]
   let some extRefs := field? j "externalReferences" | return pre
   let refs ← mArr extRefs
+  let yulIdentNames := collectYulIdentNames RBMap.empty (← mField j "AST")
+  let mut boundConsts : RBMap String Nat compare := RBMap.empty
   for r in refs do
     let declId := ((field? r "declaration").bind (fun v => v.getInt?.toOption)).getD (-1)
     if declId >= 0 then
@@ -21450,39 +21458,42 @@ private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots :
       if let some decl := env.numericConstants.find? n then
         if !(← mBool (← mField r "isOffset")) && !(← mBool (← mField r "isSlot")) &&
            (field? r "suffix").isNone && (← mNat (← mField r "valueSize")) == 1 then
-          let ident ← mStr (← mField decl "name")
-          if !env.yulNames.contains ident then
-            if env.constantStack.contains n then failAt j "cyclic constant initializer"
-            let declared ← mType decl
-            let initializer ← mField decl "value"
-            if declared.startsWith "bytes" then
-              if let some byteW := (declared.drop 5).toNat? then
-                if 1 ≤ byteW && byteW ≤ 32 && (← mKind initializer) == "Literal" &&
-                    (optStr initializer "kind" == some "string" ||
-                     optStr initializer "kind" == some "unicodeString" ||
-                     optStr initializer "kind" == some "hexString") then
-                  let hex ← mStr (← mField initializer "hexValue")
-                  unless hex.length % 2 == 0 && hex.length / 2 ≤ byteW do
-                    failAt initializer s!"fixed-bytes literal constant exceeds {declared}"
-                  let word ← if hex.isEmpty then pure 0 else do
-                    let some v := Compiler.Hex.parseHexNat? ("0x" ++ hex)
-                      | failAt initializer s!"invalid hexValue {hex}"
-                    pure v
-                  let aligned := word * 16 ^ (64 - hex.length)
-                  modify fun e => { e with yulNames := e.yulNames.insert ident (.literal aligned) }
-                  continue
-            unless (declared.startsWith "uint" && (bitsOf declared).isSome) ||
-                declared == "bool" || (fixedBytesWidth? declared).isSome ||
-                (signedBitsOf declared).isSome ||
-                declared == "address" || declared == "address payable" do
-              failAt j s!"unsupported numeric constant type {declared}"
-            modify fun e => { e with constantStack := n :: e.constantStack }
-            let rawValue ← lowerExpr initializer
-            let value ← convert declared (← mType initializer) rawValue initializer
-            let savedStack := env.constantStack
-            let a ← atom value
-            pre := pre ++ a.pre
-            modify fun e => { e with constantStack := savedStack, yulNames := e.yulNames.insert ident a.expr }
+          let some ident := yulIdentNames.find? (← mStr (← mField r "src")) | failAt j "unresolved Yul constant identifier"
+          if let some prevDecl := boundConsts.find? ident then
+            unless prevDecl == n do failAt j s!"ambiguous Yul constant {ident}"
+            continue
+          boundConsts := boundConsts.insert ident n
+          if env.constantStack.contains n then failAt j "cyclic constant initializer"
+          let declared ← mType decl
+          let initializer ← mField decl "value"
+          if declared.startsWith "bytes" then
+            if let some byteW := (declared.drop 5).toNat? then
+              if 1 ≤ byteW && byteW ≤ 32 && (← mKind initializer) == "Literal" &&
+                  (optStr initializer "kind" == some "string" ||
+                   optStr initializer "kind" == some "unicodeString" ||
+                   optStr initializer "kind" == some "hexString") then
+                let hex ← mStr (← mField initializer "hexValue")
+                unless hex.length % 2 == 0 && hex.length / 2 ≤ byteW do
+                  failAt initializer s!"fixed-bytes literal constant exceeds {declared}"
+                let word ← if hex.isEmpty then pure 0 else do
+                  let some v := Compiler.Hex.parseHexNat? ("0x" ++ hex)
+                    | failAt initializer s!"invalid hexValue {hex}"
+                  pure v
+                let aligned := word * 16 ^ (64 - hex.length)
+                modify fun e => { e with yulNames := e.yulNames.insert ident (.literal aligned) }
+                continue
+          unless (declared.startsWith "uint" && (bitsOf declared).isSome) ||
+              declared == "bool" || (fixedBytesWidth? declared).isSome ||
+              (signedBitsOf declared).isSome ||
+              declared == "address" || declared == "address payable" do
+            failAt j s!"unsupported numeric constant type {declared}"
+          modify fun e => { e with constantStack := n :: e.constantStack }
+          let rawValue ← lowerExpr initializer
+          let value ← convert declared (← mType initializer) rawValue initializer
+          let savedStack := env.constantStack
+          let a ← atom value
+          pre := pre ++ a.pre
+          modify fun e => { e with constantStack := savedStack, yulNames := e.yulNames.insert ident a.expr }
       else if let some decl := env.stateVars.find? n then
         if !(← mBool (← mField r "isOffset")) && (← mBool (← mField r "isSlot")) &&
            optStr r "suffix" == some "slot" && (← mNat (← mField r "valueSize")) == 1 then
@@ -36109,7 +36120,8 @@ def importSlice
   let mut env := Env.init
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
-                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource }
+                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource,
+                    optimizerEnabled := profile.optimizerRuns.isSome }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
   let sourcesOut ← field parsed "sources"
   let .obj sourceUnits := sourcesOut | throwError "solc sources output is not an object"

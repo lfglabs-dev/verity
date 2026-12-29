@@ -291,7 +291,9 @@ foreign accounts, `sload` at constant or state-variable `.slot` slots, scratch
 `mload`/`mstore`/`keccak256` below `0x80` and bounded `mload(0x40)` scratch
 hashing, and scalar parameter reads). Post-Istanbul builtins (`basefee`,
 `prevrandao`, `push0`, `tload`, `tstore`, `mcopy`, `blobhash`, `blobbasefee`,
-`clz`), state-modifying/external-call/raw-exit/unmodeled-context builtins
+`clz`), unbounded `mstore8`, `keccak256` when `optimizerRuns` is enabled
+(to exclude solc 0.7.6's optimizer Keccak caching bug, fixed in 0.8.3),
+state-modifying/external-call/raw-exit/unmodeled-context builtins
 (`sstore`, `call`, `staticcall`, `delegatecall`, `create2`, `gas`,
 `returndatasize`, `returndatacopy`, `return`, `revert`, `selfbalance`,
 `origin`, `callvalue`), `InlineAssembly` in `nonpayable`/`payable` functions or
@@ -299,10 +301,13 @@ modifiers, and user-defined Yul functions (`YulFunctionDefinition`/`YulLeave`, w
 0.7.6 / Istanbul could shadow post-Istanbul builtins matched before
 user-defined calls) are rejected, and constants referenced via
 `InlineAssembly.externalReferences` are validated through the same legacy
-declaration gate. Scalar root parameters read in assembly follow the target
-contract's ABI coder (cleaned under coder v1; validated under coder v2), and
-legacy narrow stack bindings preserve dirty bits until a typed consumer.
-Enums in assembly remain outside this slice.
+declaration gate. Assembly constant references bind by the Yul AST identifier
+at the reference's source span with clean helper Yul scopes, so caller
+parameters/locals cannot shadow helper constants and aliased or swapped
+file-level constant imports resolve accurately. Scalar root parameters read in
+assembly follow the target contract's ABI coder (cleaned under coder v1;
+validated under coder v2), and legacy narrow stack bindings preserve dirty bits
+until a typed consumer. Enums in assembly remain outside this slice.
 Division and modulo are rejected even with a nonzero-looking denominator:
 0.7.6 can execute `INVALID`, whereas 0.8 emits a panic payload. Legacy assertions
 are likewise rejected. Neither empty `REVERT` nor a 0.8 panic is substituted

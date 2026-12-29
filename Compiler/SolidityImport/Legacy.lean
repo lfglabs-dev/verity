@@ -21,15 +21,15 @@ private def legacyYulNodeTypes : Array String := #[
 
 /-- Read-only Istanbul-or-earlier Yul builtins accepted by the shared lowering.
 Post-Istanbul builtins (`basefee`, `prevrandao`, `push0`, `tload`, `tstore`,
-`mcopy`, `blobhash`, `blobbasefee`, `clz`), state-modifying and external-call
-builtins (`sstore`, `call`, `staticcall`, `delegatecall`, `create2`, `gas`,
-`returndatasize`, `returndatacopy`, `extcodecopy`), raw exits (`return`, `revert`), and
-unmodeled legacy context reads (`selfbalance`, `origin`, `callvalue`) stay
-excluded until separately evidenced. -/
+`mcopy`, `blobhash`, `blobbasefee`, `clz`), unbounded `mstore8`, state-modifying
+and external-call builtins (`sstore`, `call`, `staticcall`, `delegatecall`,
+`create2`, `gas`, `returndatasize`, `returndatacopy`, `extcodecopy`), raw exits
+(`return`, `revert`), and unmodeled legacy context reads (`selfbalance`,
+`origin`, `callvalue`) stay excluded until separately evidenced. -/
 private def legacyIstanbulYulBuiltins : Array String := #[
   "add", "sub", "mul", "div", "sdiv", "mod", "smod", "addmod", "mulmod", "exp", "signextend",
   "lt", "gt", "slt", "sgt", "eq", "iszero", "and", "or", "xor", "not", "byte", "shl", "shr", "sar",
-  "keccak256", "mload", "mstore", "mstore8", "sload",
+  "keccak256", "mload", "mstore", "sload",
   "address", "caller", "calldataload", "calldatasize", "calldatacopy",
   "extcodesize", "timestamp", "number", "chainid"
 ]
@@ -48,6 +48,8 @@ private partial def validateLegacyYul (node : Json) : M Unit := do
         let fname ← mStr (← mField callee "name")
         unless legacyIstanbulYulBuiltins.contains fname do
           failAt node s!"Solidity 0.7.6 inline assembly does not support Yul builtin {fname}"
+        if fname == "keccak256" && (← get).optimizerEnabled then
+          failAt node "Solidity 0.7.6 optimized inline assembly does not support keccak256"
     for (_, child) in fields do
       validateLegacyYul child
   | _ => pure ()
@@ -67,7 +69,7 @@ private partial def inlineAssemblyDeclRefs (node : Json) : Array Nat :=
 
 private partial def validateLegacySyntax (node : Json) (readOnly : Bool := false) : M Unit := do
   match node with
-  | .arr children => children.forM (validateLegacySyntax · readOnly)
+  | .arr children => children.forM (validateLegacySyntax · (readOnly := readOnly))
   | .obj fields =>
     let mut childReadOnly := readOnly
     if let some kind := optStr node "nodeType" then
@@ -138,7 +140,7 @@ private partial def validateLegacySyntax (node : Json) (readOnly : Bool := false
               failAt node ("Solidity 0.7.6 builtin call is outside the scalar slice " ++
                 "(assert/INVALID is not modeled)")
     for (_, child) in fields do
-      validateLegacySyntax child childReadOnly
+      validateLegacySyntax child (readOnly := childReadOnly)
   | _ => pure ()
 
 /-- Check a reached declaration and the constants, immutables and events it uses.

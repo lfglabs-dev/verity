@@ -857,6 +857,7 @@ MUTANTS.update({
     'import-solc-viair-guard': ('if profile.viaIR && !release.supportsViaIR then', 'if false then'),
     'import-legacy-asm-yul-fn-guard': ('"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"', '"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionDefinition"'),
     'import-legacy-asm-const-ref-guard': ('for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do', 'for id in referencedDecls decl do'),
+    'import-legacy-asm-opt-keccak-guard': ('if fname == "keccak256" && (← get).optimizerEnabled then', 'if false then'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -2525,11 +2526,15 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
 ''')
-    elif name in ('import-legacy-asm-yul-fn-guard', 'import-legacy-asm-const-ref-guard'):
-        using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "ipfs" }'
+    elif name in ('import-legacy-asm-yul-fn-guard', 'import-legacy-asm-const-ref-guard', 'import-legacy-asm-opt-keccak-guard'):
+        opt = 'some 200' if name == 'import-legacy-asm-opt-keccak-guard' else 'none'
+        using_clause = f'{{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := {opt}, bytecodeHash := "ipfs" }}'
         if name == 'import-legacy-asm-yul-fn-guard':
             diagnostic = 'Solidity 0.7.6 inline assembly does not support YulFunctionDefinition'
             body = 'function checked(uint256 x) external pure returns (uint256 r) { assembly { function tload(z) -> y { y := add(z, 1) } r := x } }'
+        elif name == 'import-legacy-asm-opt-keccak-guard':
+            diagnostic = 'Solidity 0.7.6 optimized inline assembly does not support keccak256'
+            body = 'function checked(uint256 a) external pure returns (uint256 x, uint256 y) { assembly { let p := mload(0x40) mstore(p, a) mstore(add(p, 0x20), a) x := keccak256(p, 0x40) y := keccak256(p, 0x21) } }'
         else:
             diagnostic = 'Solidity 0.7.6 scalar slice does not support type int256'
             body = 'int256 private constant C_BAD = -1; function checked(uint256) external pure returns (uint256 r) { assembly { r := C_BAD } }'
@@ -3845,7 +3850,8 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-bytes-arg-string-guard',
                                   'import-payable-root-self-delegatecall-guard',
                                   'import-legacy-asm-yul-fn-guard',
-                                  'import-legacy-asm-const-ref-guard'}
+                                  'import-legacy-asm-const-ref-guard',
+                                  'import-legacy-asm-opt-keccak-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)
