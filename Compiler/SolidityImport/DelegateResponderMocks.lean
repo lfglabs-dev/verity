@@ -19,8 +19,9 @@ Under `delegatecall` the stores land in the executing account's own storage (`.s
 coherent with its account world by `writePhysicalSlot`), and `CALLER` / `CALLVALUE` are the outer
 frame's, and the log is the executing account's, recorded under the configured `logEvent` name
 (the campaign's own event, so the runner reports its raw topics). Under `call` the stores land in
-the target's storage (a log under `call` is outside `accepts`: it would be the target's). Under
-`staticcall` a store or a log halts. Accounts
+the target's storage, and the log, which would be the target's and is outside the runner's
+single-account event view, halts instead (the campaign sends the target no such `call`, so only a
+wrong model reaches it and diverges). Under `staticcall` a store or a log halts. Accounts
 listed as empty have no code and answer every request with empty success. Response bytes and
 writes are computed from the request and the world, never copied from an EVM trace. Gas
 equivalence is not claimed; campaigns supply ample real EVM gas.
@@ -69,7 +70,7 @@ def outcome (word viewSelector : Nat) (request : Request) : Outcome :=
     | 2 => .fail (patternBytes 0xc0 a)
     | 3 => .ok [] [] (patternBytes 1 a)
     | 4 => .ok [(2, request.caller), (3, request.value)] [] []
-    | 5 => .ok [] [[a, b]] []
+    | 5 => if request.kind == .call then .halt else .ok [] [[a, b]] []
     | 7 => .halt
     | _ => .ok [] [] []
 
@@ -151,9 +152,7 @@ bytes, to a configured account or to the executing one (which halts, see `respon
 def accepts (config : Config) (request : Request) (world : Verity.ContractState) : Bool :=
   let calldata := request.calldata
   let patterned := operation calldata == 2 || operation calldata == 3
-  let logs := operation calldata == 5
   (request.kind == .delegatecall || request.kind == .staticcall || request.kind == .call) &&
-    (!logs || request.kind != .call) &&
     !reservedPrecompile request.target &&
     (request.target == world.thisAddress.val || config.emptyAccounts.contains request.target ||
       config.targets.any (·.account == request.target)) &&
