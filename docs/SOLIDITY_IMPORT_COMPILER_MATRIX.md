@@ -35,8 +35,8 @@ does not set for a named target, so the pin rejects `amsterdam` on `0.8.38`.
 through `prague` (as do `0.8.28` and `0.8.27`; `0.8.27` is the first release
 naming `prague`, and its default target is `cancun`). Two code-generation gaps that
 solc reports only when bytecode is requested, which the importer does not request
-for the target, fail closed: `0.8.27` rejects a target declaring a `transient`
-state variable, and `0.8.26` with `viaIR := false` rejects `require(bool, Error)`. `0.8.26` and `0.8.24` accept targets up to
+for the target, fail closed: `0.8.27` rejects a target declaring or inheriting
+a `transient` state variable, and `0.8.26` with `viaIR := false` rejects `require(bool, Error)`. `0.8.26` and `0.8.24` accept targets up to
 `cancun`; `0.8.20` up to `shanghai`; `0.8.19` up to `paris`; and `0.8.10` up to
 `london` (`viaIR := false`).
 

@@ -256,7 +256,7 @@ settings such as `"viaIR"`, the importer rejects `viaIR := true` on
 `0.8.10+commit.fc410830` and restricts `evmVersion` to pre-Paris releases up to
 `"london"`. The importer never asks solc for the target contract's bytecode, so
 on `0.8.27+commit.40a35a09`, which lays out `transient` state variables without
-generating code for them, it rejects a target that declares one; on
+generating code for them, it rejects a target that declares or inherits one; on
 `0.8.26+commit.8a97fa7a` with `viaIR := false`, whose legacy code generator
 cannot compile `require(bool, Error)`, it rejects any such call in the
 compilation. `mappingSlot` in the denotation oracle is not Keccak. Numeric
