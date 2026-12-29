@@ -183,4 +183,10 @@ contract YulConstantBinding is BaseConstant {
         Box storage box = pad;
         return (boxSlot() * 1000 + OtherBindings.slotWord(box)) ^ v;
     }
+
+    // The parameter shares its name with the state variable whose slot `boxSlot` reads.
+    function slotUnderParameter(uint256 box) external returns (uint256) {
+        pad.v = box;
+        return boxSlot() ^ box;
+    }
 }
