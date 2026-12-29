@@ -344,11 +344,13 @@ structure DenoteState where
   errors : List ErrorDef := []
   /-- What this frame started from, recorded once by `DenoteState.enter` and never changed by a
       statement. `none` makes a leftover scratch read an instrumentation error, so a frame
-      constructor that does not record its entry fails closed. -/
+      constructor that does not record its entry fails closed. `DenoteFunctionCalls` records none
+      and refuses the read. -/
   frameEntry : Option (ByteExternalCall.FrameEntry Verity.ContractState) := none
 
 /-- Start a frame in `state`: record its complete input as the frame's entry. Every constructor of
-an executable frame applies it to the state its body starts in. -/
+an executable frame that supports leftover scratch reads applies it to the state its body starts
+in. -/
 @[reducible] def DenoteState.enter (state : DenoteState) : DenoteState :=
   { state with
     frameEntry := some
