@@ -23,6 +23,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulConstant
   function loop(uint256)
   function plainBindings(uint256)
   function storageSlots(uint256)
+  function slotUnderParameter(uint256)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end SolidityImportSmoke.YulConstantBindingModel
