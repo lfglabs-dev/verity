@@ -22,8 +22,9 @@ STARTUP_SECONDS = 120
 RPC_SECONDS = 300
 GENESIS_TIMESTAMP = 1000000000
 # Printed by the node itself once its HTTP listener is bound; `--port 0` lets the
-# kernel choose the port at that bind, so no other process can hold it.
-LISTENING = re.compile(r'^Listening on 127\.0\.0\.1:(\d+)$', re.MULTILINE)
+# kernel choose the port at that bind, so no other process can hold it. The line
+# ending is required: a line still being written could show a truncated port.
+LISTENING = re.compile(r'^Listening on 127\.0\.0\.1:(\d+)\r?\n', re.MULTILINE)
 
 
 def listener_owned_by(pid, port):
@@ -99,7 +100,8 @@ class Anvil:
             # that it is still alive after the answer.
             if listener_owned_by(self.process.pid, port) is False:
                 raise HarnessError(f'the listener on port {port} is not the owned Anvil process '
-                                   f'{self.process.pid} ({self._state()}); see {log_path}')
+                                   f'{self.process.pid} ({self._state()}); an `anvil` wrapper script '
+                                   f'that does not exec the node also causes this; see {log_path}')
             self.url = f'http://127.0.0.1:{port}'
             if self.rpc('eth_chainId') != '0x7a69':
                 raise HarnessError('unexpected local chain identity')
