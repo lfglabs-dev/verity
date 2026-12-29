@@ -135,6 +135,38 @@ def multiWordEnvironment (accounts : List Nat) (gas : Nat) (emptyAccounts : List
           request.target != world.thisAddress.val && !reservedPrecompile request.target &&
           (accounts.contains request.target || emptyAccounts.contains request.target) } }
 
+/-- Four-word response buffer for `FourWordStaticOracle` in
+`Contracts/SolidityImportSmoke/FourWordStaticOracle.sol`: writes `w0`..`w3`
+at offsets `0`, `32`, `64`, `96` and slices `length` bytes (zero-padded past byte 128). -/
+def fourWordResponseBytes (w0 w1 w2 w3 length : Nat) : Bytes :=
+  let memory := (((DenoteMemory.Memory.empty.writeWord 0
+    (DenoteMemory.valueWord (Verity.Core.Uint256.ofNat w0))).writeWord 32
+    (DenoteMemory.valueWord (Verity.Core.Uint256.ofNat w1))).writeWord 64
+    (DenoteMemory.valueWord (Verity.Core.Uint256.ofNat w2))).writeWord 96
+    (DenoteMemory.valueWord (Verity.Core.Uint256.ofNat w3))
+  (List.range length).map fun offset => UInt8.ofNat (memory.readByte offset).val
+
+/-- `FourWordStaticOracle`: slots 0..6 are `word0`..`word3`, failure flag,
+response length and mask, all read before responding. `word3` is XORed with
+`calldataFold calldata & mask`, so a dynamic scalar-array return's valid,
+malformed and truncated ABI encodings, revert forwarding and calldata folding
+are all observable. -/
+def fourWordEnvironment (accounts : List Nat) (gas : Nat) (emptyAccounts : List Nat := []) :
+    ByteCallEnvironment :=
+  { gas := some gas
+    adversary := some { (staticAdversary fun request world =>
+      if request.kind != .staticcall || request.value != 0 then (false, [], [])
+      else if accounts.contains request.target then
+        let slot := fun index => (world.storageWords (.contractSlot request.target index)).val
+        let touched := (List.range 7).map (Verity.StorageKey.contractSlot request.target)
+        let w3 := Nat.xor (slot 3) (Nat.land (calldataFold request.calldata) (slot 6))
+        (slot 4 % 256 == 0, fourWordResponseBytes (slot 0) (slot 1) (slot 2) w3 (slot 5), touched)
+      else (true, [], [])) with
+        accepts := fun request world =>
+          request.kind == .staticcall && request.value == 0 &&
+          request.target != world.thisAddress.val && !reservedPrecompile request.target &&
+          (accounts.contains request.target || emptyAccounts.contains request.target) } }
+
 private def decimal (value : Lean.Json) : Except String Nat := do
   let text ← value.getStr?
   let some n := text.toNat? | throw "oracle mock expects decimal words"
@@ -147,7 +179,7 @@ def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
   let config ← input.getObjVal? "byteCallEnvironment"
   let program ← config.getObjValAs? String "program"
   unless ["raw-static-oracle-v1", "checked-static-oracle-v1", "word-static-oracle-v1",
-      "multi-word-static-oracle-v1"].contains program do
+      "multi-word-static-oracle-v1", "four-word-static-oracle-v1"].contains program do
     throw "unsupported byte-call mock program"
   let caller ← decimal (← input.getObjVal? "account")
   let accounts ← (← (← config.getObjVal? "accounts").getArr?).toList.mapM fun entry => do
@@ -169,6 +201,7 @@ def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
   return if program == "checked-static-oracle-v1" then checkedEnvironment accounts gas emptyAccounts
     else if program == "word-static-oracle-v1" then wordEnvironment accounts gas emptyAccounts
     else if program == "multi-word-static-oracle-v1" then multiWordEnvironment accounts gas emptyAccounts
+    else if program == "four-word-static-oracle-v1" then fourWordEnvironment accounts gas emptyAccounts
     else environment accounts gas emptyAccounts
 
 end Compiler.CompilationModel.SolidityImport.StaticOracleMocks

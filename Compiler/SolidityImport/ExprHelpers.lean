@@ -174,6 +174,18 @@ structure YulFnEnv where
       sees the enclosing Solidity names (constants, `.slot`/`.offset` and locals) but never the
       caller's Yul `let` bindings, so inlining starts from this snapshot. -/
   asmEntryNames : RBMap String Expr compare := RBMap.empty
+  /-- Lowering a terminal assembly root (`lowerTerminalAssemblyRoot?`): the block owns memory, which
+      the model holds byte for byte, so memory at a statically bounded address is exact. -/
+  terminalMemory : Bool := false
+  /-- Inclusive bounds `(lo, hi)` of the word a binding holds, for bindings that are never
+      reassigned in their scope. Recorded only for a terminal assembly root. -/
+  rangeFacts : RBMap String (Nat × Nat) compare := RBMap.empty
+  /-- Every Yul name some `YulAssignment` of the terminal assembly block targets, function bodies
+      included: a binding declared under one of these names gets no range fact. -/
+  terminalAssigned : Array String := #[]
+  /-- Closed top-level Yul functions outlined into `CompilationModel` `isInternal := true`
+      helpers: maps Yul function name → `(internalHelperName, paramCount, returnCount)`. -/
+  outlinedYulFns : RBMap String (String × Nat × Nat) compare := RBMap.empty
 
 structure BytesStructEnv where
   /-- Struct id of a memory-struct helper result with `bytes` members, consulted
@@ -189,6 +201,9 @@ structure BytesStructEnv where
   usedBytesMemberStruct : Bool := false
   firstInlineAssembly : Option (Json × String × List Nat) := none
   newBytesLocals : Array Nat := #[]
+  /-- Outlined `isInternal := true` helpers emitted from closed `YulFunctionDefinition`s inside
+      terminal inline-assembly roots (`lowerTerminalAssemblyRoot?`). -/
+  outlinedYulHelpers : Array FunctionSpec := #[]
   suppressHeaderedBytes : Bool := false
   /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime
       length (or at `data` when empty) does not match solc's word-padded layout, such as
@@ -1262,6 +1277,32 @@ def isPureKeyPreludeExpr : Expr → Bool
   | .ite c t f =>
       isPureKeyPreludeExpr c && isPureKeyPreludeExpr t && isPureKeyPreludeExpr f
   | e => isStorageKeyCaptureExpr e
+
+/-- Expressions that keep their value for the whole frame: literals, parameters, immutables and
+fixed transaction context under pure operators. A mapping key of this form may be read after the
+right-hand side of an assignment, so it needs no capture. Storage reads, writable locals and
+`selfbalance` are excluded: the right-hand side can change them. -/
+def isFrameConstantKeyExpr : Expr → Bool
+  | .literal _
+  | .param _
+  | .immutable _
+  | .caller
+  | .contractAddress
+  | .blockTimestamp
+  | .blockNumber
+  | .chainid
+  | .txOrigin
+  | .baseFee
+  | .gasPrice
+  | .msgValue => true
+  | .bitNot a | .logicalNot a => isFrameConstantKeyExpr a
+  | .add a b | .sub a b | .mul a b | .div a b | .sdiv a b | .mod a b | .smod a b
+  | .bitAnd a b | .bitOr a b | .bitXor a b
+  | .shl a b | .shr a b | .sar a b | .byte a b | .signextend a b
+  | .eq a b | .lt a b | .gt a b | .le a b | .ge a b | .slt a b | .sgt a b
+  | .logicalAnd a b | .logicalOr a b =>
+      isFrameConstantKeyExpr a && isFrameConstantKeyExpr b
+  | _ => false
 
 mutual
 def isSafeMemberWriteKeyPreludeStmt (defined : List String) : Stmt → Option (List String)
@@ -4498,6 +4539,137 @@ def wholeCopyDelegate? (stmts : Array Json) : Option (Nat × Json) := do
     let #[o, l] ← yulExprCallArgs? st op | none
     guard (yulLitNat? o == some 0 && isYulZeroArgCall l "returndatasize")
   return (dst, target)
+
+private def yulCdsOffset? (e : Json) : Option Nat :=
+  if isYulZeroArgCall e "calldatasize" then some 0
+  else match yulCallArgs? e "add" with
+    | some #[a, b] =>
+        if isYulZeroArgCall a "calldatasize" then yulLitNat? b
+        else if isYulZeroArgCall b "calldatasize" then yulLitNat? a
+        else none
+    | _ => none
+
+private def yulAddWithCds? (e : Json) : Option Json := do
+  let #[a, b] ← yulCallArgs? e "add" | none
+  if isYulZeroArgCall a "calldatasize" then return b
+  guard (isYulZeroArgCall b "calldatasize")
+  return a
+
+private def isSimpleYulScalar? (e : Json) : Bool :=
+  (yulIdentName? e).isSome || (yulLitNat? e).isSome
+
+private def metadataStoreValue? (st : Json) (dst k : Nat) : Option Json := do
+  let #[d, v] ← yulExprCallArgs? st "mstore" | none
+  guard (yulCdsOffset? d == some (dst + 32 * k))
+  guard (isSimpleYulScalar? v)
+  return v
+
+private def collectMetadataStores (rest : Array Json) (dst : Nat) (fuel i : Nat)
+    (acc : Array Json) : Nat × Array Json :=
+  match fuel with
+  | 0 => (i, acc)
+  | fuel' + 1 =>
+      if h : i < rest.size then
+        match metadataStoreValue? rest[i] dst acc.size with
+        | some v => collectMetadataStores rest dst fuel' (i + 1) (acc.push v)
+        | none => (i, acc)
+      else (i, acc)
+
+private def yulResultCall? (st : Json) : Option (String × Json) := do
+  if optStr st "nodeType" == some "YulAssignment" then
+    let #[v] ← (field? st "variableNames").bind (·.getArr?.toOption) | none
+    let name ← yulIdentName? v
+    let rhs ← field? st "value"
+    return (name, rhs)
+  guard (optStr st "nodeType" == some "YulVariableDeclaration")
+  -- A declared variable is a `YulTypedName`, not a `YulIdentifier`.
+  let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
+  let name ← optStr v "name"
+  let rhs ← field? st "value"
+  return (name, rhs)
+
+private def fullResultExit? (branch : Json) (name : String) : Option Unit := do
+  guard (optStr branch "nodeType" == some "YulSwitch" &&
+    (field? branch "expression").bind yulIdentName? == some name)
+  let #[zero, other] ← (field? branch "cases").bind (·.getArr?.toOption) | none
+  guard ((field? zero "value").bind yulLitNat? == some 0 && optStr other "value" == some "default")
+  let arm := fun c => ((field? c "body").bind (field? · "statements")).bind (·.getArr?.toOption)
+  let #[bad] ← arm zero | none
+  let #[good] ← arm other | none
+  let #[b, l] ← yulExprCallArgs? bad "revert" | none
+  let #[g, r] ← yulExprCallArgs? good "return" | none
+  guard (yulLitNat? b == some 0 && isYulZeroArgCall l "returndatasize" &&
+    yulLitNat? g == some 0 && isYulZeroArgCall r "returndatasize")
+
+/-- The bound `b` of a source guard `if gt(name, b) { revert(0, 0) }` with a literal `b`. -/
+private def yulRevertAboveBound? (st : Json) (name : String) : Option Nat := do
+  guard (optStr st "nodeType" == some "YulIf")
+  let #[len, bound] ← (field? st "condition").bind (yulCallArgs? · "gt") | none
+  guard (yulIdentName? len == some name)
+  let #[exit] ← ((field? st "body").bind (field? · "statements")).bind
+    (·.getArr?.toOption) | none
+  let #[off, size] ← yulExprCallArgs? exit "revert" | none
+  guard (yulLitNat? off == some 0 && yulLitNat? size == some 0)
+  yulLitNat? bound
+
+/-- Is the forwarded suffix length at most `cap` on every path into the copy? Either the length
+is a literal, or `previous?`, the statement right before the copy, is a source guard with a
+bound of at most `cap`. Nothing between that guard and the delegatecall assigns a variable. -/
+private def metadataLengthBounded (previous? : Option Json) (lenNode : Json) (cap : Nat) :
+    Bool :=
+  match yulLitNat? lenNode with
+  | some n => decide (n ≤ cap)
+  | none =>
+      match previous?, yulIdentName? lenNode with
+      | some previous, some name => (yulRevertAboveBound? previous name).any (· ≤ cap)
+      | _, _ => false
+
+/-- A block matched by `metadataForwardBlock?`. -/
+structure MetadataForward where
+  /-- Number of statements before the copy; they lower normally. -/
+  prefixLength : Nat
+  /-- Literal memory destination of the calldata copy. -/
+  dst : Nat
+  /-- The appended words, in memory order. -/
+  metadata : Array Json
+  /-- The forwarded length beyond `calldatasize()`. -/
+  lengthNode : Json
+  /-- The delegatecall target. -/
+  targetNode : Json
+  /-- Whether the source bounds the length by the `32 * metadata.size` initialized bytes. A
+  caller must reject the block otherwise: it would forward memory this shape does not track. -/
+  lengthBounded : Bool
+
+/-- Match a whole assembly block that copies all calldata to a literal destination, appends
+consecutive 32-byte metadata stores at `destination + calldatasize() + 32*k`, then terminals a
+`delegatecall` of `calldatasize() + length` bytes over that footprint and forwards the child's
+exact returndata or revert. The match itself does not bound `length`; `lengthBounded` does. -/
+def metadataForwardBlock? (stmts : Array Json) : Option MetadataForward := do
+  let mut found? : Option (Nat × Nat) := none
+  for i in [:stmts.size] do
+    if found?.isNone then
+      if let some dst := wholeCopyDestination? stmts[i]! then
+        found? := some (i, dst)
+  let (copyIdx, dst) ← found?
+  let rest := stmts.extract (copyIdx + 1) stmts.size
+  let (m, metas) := collectMetadataStores rest dst (rest.size + 1) 0 #[]
+  guard (m > 0)
+  let tail := rest.extract m rest.size
+  let #[delStmt, copyBack, exit] := tail | none
+  let (resultVar, call) ← yulResultCall? delStmt
+  let #[gasArg, target, off, size, outOff, outLen] ← yulCallArgs? call "delegatecall" | none
+  guard (isYulZeroArgCall gasArg "gas" && yulLitNat? off == some dst &&
+    yulLitNat? outOff == some 0 && yulLitNat? outLen == some 0)
+  guard (isSimpleYulScalar? target)
+  let lenNode ← yulAddWithCds? size
+  guard (isSimpleYulScalar? lenNode)
+  let #[d, s, n] ← yulExprCallArgs? copyBack "returndatacopy" | none
+  guard (yulLitNat? d == some 0 && yulLitNat? s == some 0 && isYulZeroArgCall n "returndatasize")
+  fullResultExit? exit resultVar
+  let previous? := if copyIdx = 0 then none else stmts[copyIdx - 1]?
+  return { prefixLength := copyIdx, dst, metadata := metas, lengthNode := lenNode,
+           targetNode := target,
+           lengthBounded := metadataLengthBounded previous? lenNode (32 * metas.size) }
 
 private def yulLetValue? (st : Json) : Option (String × Json) := do
   guard (optStr st "nodeType" == some "YulVariableDeclaration")

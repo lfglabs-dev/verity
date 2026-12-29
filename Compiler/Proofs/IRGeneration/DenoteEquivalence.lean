@@ -86,7 +86,7 @@ theorem stmtByteFree_of_contractSurfaceClosed :
           exact stmtListByteFree_of_contractSurfaceClosed body h
       | _ => simp [stmtTouchesUnsupportedContractSurface] at h
   | .ecm _ _, h | .forEachSetBit _ _ _, h | .forEachWhile _ _ _ _, h | .unsafeBlock _ _, h
-  | .matchAdt _ _ _, h => by
+  | .matchAdt _ _ _, h | .internalCall .., h | .internalCallAssign .., h => by
       simp [stmtTouchesUnsupportedContractSurface] at h
   | .letVar .., _ | .assignVar .., _ | .setStorage .., _ | .setStorageAddr .., _
   | .setImmutable .., _ | .setStorageWord .., _ | .setMapping .., _ | .setMappingWord .., _
@@ -100,7 +100,7 @@ theorem stmtByteFree_of_contractSurfaceClosed :
   | .returnBytes .., _ | .returnArray .., _ | .returnStorageWords .., _
   | .returnCodeData .., _ | .revertEmpty, _ | .revertReturndata, _ | .returnReturndata, _
   | .revertMemory .., _
-  | .internalCall .., _ | .internalCallAssign .., _ | .rawLog .., _ | .unsafeYul .., _ => rfl
+  | .rawLog .., _ | .unsafeYul .., _ => rfl
 
 theorem stmtListByteFree_of_contractSurfaceClosed :
     ∀ stmts : List Stmt, stmtListTouchesUnsupportedContractSurface stmts = false →
@@ -194,27 +194,27 @@ theorem denote_eq_sourceSemantics
           bindings := bindings
           selector := tx.functionSelector, errors := spec.errors }
       rw [hevents]
+      let st0 : Denote.DenoteState :=
+        { world := SourceSemantics.withTransactionContext initialWorld (toIRTransaction tx)
+          bindings := bindings
+          selector := tx.functionSelector, errors := spec.errors
+          internalCall :=
+            if spec.functions.any (·.isInternal) then
+              some (Denote.buildInternalCallHandler sourceOracle spec tx.functionSelector
+                (fun _ => 0) {} Denote.defaultInternalCallFuel)
+            else none }
       have hagree :
           toStmtResult (Denote.execStmtList sourceOracle
-            (SourceSemantics.effectiveFields spec)
-            { world := SourceSemantics.withTransactionContext initialWorld (toIRTransaction tx)
-              bindings := bindings
-              selector := tx.functionSelector, errors := spec.errors } fn.body) =
+            (SourceSemantics.effectiveFields spec) st0 fn.body) =
             SourceSemantics.execStmtList (SourceSemantics.effectiveFields spec)
               { world := SourceSemantics.withTransactionContext initialWorld (toIRTransaction tx)
                 bindings := bindings
                 selector := tx.functionSelector, errors := spec.errors } fn.body := by
-        simpa only [DenoteAgreement.toRuntimeState] using
-          statement_list_composition (SourceSemantics.effectiveFields spec)
-            { world := SourceSemantics.withTransactionContext initialWorld (toIRTransaction tx)
-              bindings := bindings
-              selector := tx.functionSelector, errors := spec.errors } fn.body
+        simpa only [DenoteAgreement.toRuntimeState, st0] using
+          statement_list_composition (SourceSemantics.effectiveFields spec) st0 fn.body
             (stmtListByteFree_of_contractSurfaceClosed fn.body hsurface)
       rw [← hagree]
-      cases Denote.execStmtList sourceOracle (SourceSemantics.effectiveFields spec)
-          { world := SourceSemantics.withTransactionContext initialWorld (toIRTransaction tx)
-            bindings := bindings
-            selector := tx.functionSelector, errors := spec.errors } fn.body <;>
+      cases Denote.execStmtList sourceOracle (SourceSemantics.effectiveFields spec) st0 fn.body <;>
         simp [DenoteAgreement.toStmtResult, DenoteAgreement.toRuntimeState,
           DenoteAgreement.toSourceResult_revertData]
 

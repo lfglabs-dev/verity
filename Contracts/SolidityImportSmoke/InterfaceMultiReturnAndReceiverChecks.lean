@@ -501,29 +501,21 @@ solidity_import rejCondDiscardedTupleLegacy from "Contracts/SolidityImportSmoke"
   contract InterfaceMultiReturnArgRejections
   function condDiscardedTuple(bool,address,address,uint256,uint256)
 
-/--
-error: InterfaceMultiReturnArgRejections.sol:81:9: Conditional: [solidity-import:unsupported] a conditional expression statement between calls without return values is unsupported
-closure: InterfaceMultiReturnArgRejections.condVoidDiscarded
-alt ? IMultiArgTarget(srcA).ping() : IMultiArgTarget(srcB).ping()
--/
-#guard_msgs in
-solidity_import rejCondVoidDiscarded from "Contracts/SolidityImportSmoke"
+-- A conditional between two calls without return values is admitted under both pipelines.
+solidity_import condVoidDiscarded from "Contracts/SolidityImportSmoke"
   entry "InterfaceMultiReturnArgRejections.sol"
   using callProfile
   contract InterfaceMultiReturnArgRejections
   function condVoidDiscarded(bool,address,address)
 
-/--
-error: InterfaceMultiReturnArgRejections.sol:81:9: Conditional: [solidity-import:unsupported] a conditional expression statement between calls without return values is unsupported
-closure: InterfaceMultiReturnArgRejections.condVoidDiscarded
-alt ? IMultiArgTarget(srcA).ping() : IMultiArgTarget(srcB).ping()
--/
-#guard_msgs in
-solidity_import rejCondVoidDiscardedLegacy from "Contracts/SolidityImportSmoke"
+solidity_import condVoidDiscardedLegacy from "Contracts/SolidityImportSmoke"
   entry "InterfaceMultiReturnArgRejections.sol"
   using callProfileLegacy
   contract InterfaceMultiReturnArgRejections
   function condVoidDiscarded(bool,address,address)
+
+example := condVoidDiscarded.covered
+example := condVoidDiscardedLegacy.covered
 
 /--
 error: InterfaceMultiReturnArgRejections.sol:91:15: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice

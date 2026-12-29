@@ -83,6 +83,11 @@ structure StructFixedArrayInfo where
   ...), laid out and accessed as a storage array element of that type. Empty for the
   per-element layout of a top-level struct's `uintN[N]` member. -/
   elemType : String := ""
+  /-- For a fixed-size array of structs (`ElementStorage[10]`): the element struct's AST
+  declaration id, whose layout is accessed at a raw slot. `none` for scalar arrays. -/
+  elemStructId : Option Nat := none
+  /-- Words each struct element occupies (`elemStructId`-arrays only). -/
+  elemWords : Nat := 0
 
 structure StructMappingInfo where
   member : String

@@ -299,6 +299,20 @@ abbrev SelfDelegateHandler :=
   List UInt8 → Verity.ContractState →
     Except String (Bool × Verity.ContractState × List UInt8 × List Verity.StorageKey)
 
+/-- Outcome of an outlined internal helper (`isInternal := true`) call. -/
+inductive InternalCallResult where
+  | returned (world : Verity.ContractState) (values : List Nat)
+  | haltedReturn (world : Verity.ContractState) (returnWords : Option (List Nat))
+      (returnBytes : Option (List UInt8)) (observedStop : Bool)
+  | reverted
+  | revertedWithData (data : List UInt8)
+
+/-- Bounded in-place dispatcher for outlined `isInternal := true` helpers
+(`Stmt.internalCall` / `Stmt.internalCallAssign`). Receives `(helperName, argWords, callerWorld)`
+and executes the helper in the same physical memory / storage / calldata frame. -/
+abbrev InternalCallHandler :=
+  String → List Nat → Verity.ContractState → InternalCallResult
+
 /-- Explicit external execution boundary shared by public and traced callers.
 The default supplies no adversary: unsupported/unconfigured calls fail closed. -/
 structure ByteCallEnvironment where
@@ -328,6 +342,8 @@ structure DenoteState where
   rawCalldata : Option (List UInt8) := none
   /-- First-class in-place self-`delegatecall` dispatcher for `address(this).delegatecall`. -/
   selfDelegate : Option SelfDelegateHandler := none
+  /-- First-class in-place dispatcher for outlined `isInternal := true` helpers. -/
+  internalCall : Option InternalCallHandler := none
   byteCallAccesses : List Verity.StorageKey := []
   /-- Words produced by `Stmt.returnValues`, in source order.
       `none` means this frame has not executed a multi-value return.
@@ -2107,6 +2123,34 @@ def executeRawCalldataCopy (oracle : DenoteOracle) (fields : List Field)
   return .continue { state with
     world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length }
 
+/-- Whole-calldata copy to `dst` followed by trailing metadata word stores at
+`dst + calldatasize() + 32*k`. The terminal delegate call forwards `calldatasize() + length`
+bytes over that footprint. A footprint past `rangeLimit` is an exceptional halt with empty
+return data, and a frame whose physical calldata size disagrees with `rawCalldata` is an
+instrumentation error rather than stale memory. -/
+def executeRawCalldataAppend (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (metaCount : Nat)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.RawCalldataAppend.module metaCount do
+    throw "whole calldata append metadata differs"
+  let some bytes := state.rawCalldata | throw "whole calldata append requires a raw frame"
+  let some (dst :: metas) := evalExprList oracle fields state args
+    | throw "invalid whole calldata append"
+  unless metas.length == metaCount do
+    throw "whole calldata append argument count differs"
+  let some _ := Compiler.ECM.RawCalldataAppend.window? dst bytes.length metaCount
+    | return .revertWithData []
+  unless state.world.calldataSize.val == bytes.length do
+    throw "whole calldata append requires a matching raw frame size"
+  let world := state.world.copyPhysicalMemory (rawPhysicalByte bytes) dst 0 bytes.length
+  let world := Id.run do
+    let mut w := world
+    for k in [:metaCount] do
+      w := w.writePhysicalMemoryValue (dst + bytes.length + 32 * k)
+        (Verity.Core.Uint256.ofNat metas[k]!)
+    return w
+  return .continue { state with world }
+
 /-- The closed `revert(offset, size)` transport of an ABI-encoded memory buffer:
 the frame reverts with exactly the buffer's bytes, read from physical memory. -/
 def executeByteRevertMemory (oracle : DenoteOracle) (fields : List Field)
@@ -2641,6 +2685,10 @@ mutual
             match executePaddedCalldataInput oracle fields state mod sizeVar args with
             | .ok outcome => outcome
             | .error _ => .revert
+        | some (.rawCalldataAppend metaCount) =>
+            match executeRawCalldataAppend oracle fields state mod metaCount args with
+            | .ok outcome => outcome
+            | .error _ => .revert
         | some .revertMemory =>
             match executeByteRevertMemory oracle fields state mod args with
             | .ok outcome => outcome
@@ -2701,6 +2749,40 @@ mutual
                 state.world.memory (name.startsWith "_verity_memret_") dataOffset length)
               observedStop := false }
         | none => .revert
+    | state, .internalCall functionName args =>
+        match state.internalCall, evalExprList oracle fields state args with
+        | some handler, some resolved =>
+            match handler functionName resolved state.world with
+            | .returned nextWorld _ =>
+                .continue { state with world := nextWorld }
+            | .haltedReturn nextWorld retWords retBytes obsStop =>
+                .stop { state with
+                  world := nextWorld
+                  observedReturnWords := retWords
+                  observedReturnBytes := retBytes
+                  observedStop := obsStop }
+            | .reverted => .revert
+            | .revertedWithData data => .revertWithData data
+        | _, _ => .revert
+    | state, .internalCallAssign names functionName args =>
+        match state.internalCall, evalExprList oracle fields state args with
+        | some handler, some resolved =>
+            match handler functionName resolved state.world with
+            | .returned nextWorld values =>
+                if values.length == names.length then
+                  .continue { state with
+                    world := nextWorld
+                    bindings := bindValues state.bindings names values }
+                else .revert
+            | .haltedReturn nextWorld retWords retBytes obsStop =>
+                .stop { state with
+                  world := nextWorld
+                  observedReturnWords := retWords
+                  observedReturnBytes := retBytes
+                  observedStop := obsStop }
+            | .reverted => .revert
+            | .revertedWithData data => .revertWithData data
+        | _, _ => .revert
     | _, _ => .revert
 
   def execStmtList (oracle : DenoteOracle) (fields : List Field) :
@@ -2920,6 +3002,49 @@ def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
   | .revert => .error "self-delegatecall child failed without an exact revert payload"
   | .revertWithData bytes => .ok (false, callerWorld, bytes)
 
+/-- Default recursion-depth fuel for outlined internal helper dispatch. -/
+def defaultInternalCallFuel : Nat := 16
+
+/-- Structurally terminating in-place dispatcher for `isInternal := true` helpers of a
+`CompilationModel`. Shares the caller's physical memory, storage, and calldata frame; propagates
+EVM-level memory returns (`observedReturnBytes.isSome`) and reverts out of the enclosing root. -/
+def buildInternalCallHandler (oracle : DenoteOracle) (spec : CompilationModel)
+    (selector : Nat)
+    (immutables : String → Verity.Core.Uint256 := fun _ => 0)
+    (byteCalls : ByteCallEnvironment := {}) : Nat → InternalCallHandler
+  | 0, _, _, _ => .reverted
+  | fuel + 1, name, args, callerWorld =>
+      match spec.functions.find? (fun f => f.isInternal && f.name == name) with
+      | none => .reverted
+      | some fn =>
+          if args.length != fn.params.length then .reverted
+          else
+            let paramBindings : Env :=
+              (fn.params.map (·.name)).zip (args.map wordNormalize)
+            let calleeState : DenoteState :=
+              { world := callerWorld
+                immutable := immutables
+                bindings := paramBindings
+                selector := selector
+                errors := spec.errors
+                byteCallAdversary := byteCalls.adversary
+                byteCallGas := byteCalls.gas
+                selfDelegate := byteCalls.selfDelegate
+                internalCall := some (buildInternalCallHandler oracle spec selector immutables byteCalls fuel) }
+            match execStmtList oracle (effectiveFields spec) calleeState fn.body with
+            | .continue final => .returned final.world []
+            | .stop final =>
+                if final.observedReturnBytes.isSome then
+                  .haltedReturn final.world final.observedReturnWords final.observedReturnBytes final.observedStop
+                else match final.observedReturnWords with
+                | some words => .returned final.world words
+                | none =>
+                    if final.observedStop then .returned final.world []
+                    else .reverted
+            | .return value final => .returned final.world [wordNormalize value]
+            | .revert => .reverted
+            | .revertWithData data => .revertedWithData data
+
 /-- Default recursion-depth fuel for in-place self-`delegatecall` dispatch. -/
 def defaultSelfDelegateFuel : Nat := 8
 
@@ -2970,7 +3095,11 @@ def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
                         errors := spec.errors
                         byteCallAdversary := byteCalls.adversary
                         byteCallGas := byteCalls.gas
-                        selfDelegate := some childHandler }
+                        selfDelegate := some childHandler
+                        internalCall :=
+                          if spec.functions.any (·.isInternal) then
+                            some (buildInternalCallHandler oracle spec selector immutables byteCalls defaultInternalCallFuel)
+                          else none }
                     let outcome := execStmtList oracle (effectiveFields spec) childState fn.body
                     match selfDelegateChildOutcome callerWorld outcome with
                     | .ok (ok, postWorld, data) => .ok (ok, postWorld, data, [])
@@ -3002,7 +3131,11 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
             externalCallRevertData := externalCallRevertData,
             byteCallAdversary := byteCalls.adversary,
             byteCallGas := byteCalls.gas,
-            selfDelegate := byteCalls.selfDelegate }
+            selfDelegate := byteCalls.selfDelegate,
+            internalCall :=
+              if spec.functions.any (·.isInternal) then
+                some (buildInternalCallHandler oracle spec tx.functionSelector immutables byteCalls defaultInternalCallFuel)
+              else none }
           fn.body with
       | .continue state => successResult oracle spec state.world none
       | .stop state =>

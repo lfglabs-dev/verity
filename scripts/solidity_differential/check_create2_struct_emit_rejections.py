@@ -23,7 +23,7 @@ MESSAGES = {
     'struct-argument': 'struct event arguments must be memory struct variables',
     'indexed-type': 'unsupported event parameter type string',
     'anonymous': 'anonymous events are unsupported',
-    'indexed-narrow': 'unsupported indexed struct-event parameter type bytes4',
+    'indexed-signed': 'unsupported indexed struct-event parameter type int256',
 }
 
 
@@ -102,8 +102,10 @@ CASES = [
      body(after='emit Named(leg, "x");'),
      ('string indexed name', 0, 'VariableDeclaration', 'indexed-type')),
     ('indexed-bytes4', '', 'event Tagged(Leg leg, bytes4 indexed tag);',
-     body(after='emit Tagged(leg, bytes4(salt));'),
-     ('bytes4 indexed tag', 0, 'VariableDeclaration', 'indexed-narrow')),
+     body(after='emit Tagged(leg, bytes4(salt));'), None),
+    ('indexed-int256', '', 'event Tagged(Leg leg, int256 indexed tag);',
+     body(after='emit Tagged(leg, int256(leg.weight));'),
+     ('int256 indexed tag', 0, 'VariableDeclaration', 'indexed-signed')),
     ('anonymous-struct-event', '', 'event Stored(Leg leg) anonymous;', body(after='emit Stored(leg);'),
      ('event Stored', 0, 'EventDefinition', 'anonymous')),
 ]

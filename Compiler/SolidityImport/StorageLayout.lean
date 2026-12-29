@@ -138,7 +138,13 @@ def mappingKey (ty : String) : MetaM MappingKeyType :=
   | "t_address" | "t_address_payable" => pure .address
   | "t_uint256" | "t_int256" | "t_bool" => pure .uint256
   | _ =>
-      if ty.startsWith "t_contract(" then pure .address
+      if ty.startsWith "t_bytes" then do
+        -- `bytesN` (1 <= N < 32) mapping keys hash as their left-aligned ABI word, the same
+        -- canonical key `.bytes32` carries; source conversions clean the low `32 - N` bytes.
+        let some n := (ty.drop 7).toString.toNat? | throwError "unsupported mapping key {ty}"
+        unless 1 <= n && n < 32 do throwError "unsupported mapping key {ty}"
+        pure .bytes32
+      else if ty.startsWith "t_contract(" then pure .address
       else if ty.startsWith "t_enum(" then pure .uint256
       else if ty.startsWith "t_uint" || ty.startsWith "t_int" then do
         let numStr := if ty.startsWith "t_uint" then ty.drop 6 else ty.drop 5
@@ -198,7 +204,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           some MappingKeyType.address
         else if ty == "uint256" || ty == "uint" || ty == "bool" || (bitsOf ty).isSome || (signedBitsOf ty).isSome then
           some MappingKeyType.uint256
-        else if ty == "bytes32" || ty == "bytes4" then
+        else if ty == "bytes32" || ty == "bytes4" || (fixedBytesWidth? ty).isSome then
           some MappingKeyType.bytes32
         else
           none
@@ -515,6 +521,32 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
         unless length > 0 do return none
         let some base := field? types baseKey | return none
         let baseLabel ← mStr (← mField base "label")
+        if baseLabel.startsWith "struct " then
+          -- A fixed-size array of structs laid out in place: every element occupies
+          -- `numberOfBytes / 32` words; elements are addressed as raw slots by `Import`.
+          let some sid := resolveStructIdFromSolcType? (← get) baseKey | return none
+          let elemBytes ← mNat (← mField base "numberOfBytes")
+          unless (← mStr (← mField base "encoding")) == "inplace" &&
+              elemBytes > 0 && elemBytes % 32 == 0 do
+            return none
+          unless (← mNat (← mField arrTy "numberOfBytes")) == length * elemBytes do
+            return none
+          let rawInfo ← try resolveRawStructInfo sid Json.null catch _ => return none
+          unless rawInfo.subStructs.isEmpty && rawInfo.mappings.isEmpty &&
+              rawInfo.dynamicArrays.isEmpty && rawInfo.opaqueMemberNames.isEmpty &&
+              rawInfo.wordCount * 32 == elemBytes do
+            return none
+          return some {
+            member := qualLabel
+            solcType := rawSolcType
+            wordOffset := word
+            byteOffset := byteOff
+            length
+            elementWidth := 256
+            arrayType := arrLabel
+            elemStructId := some sid
+            elemWords := elemBytes / 32
+          }
         unless elemLabel == baseLabel && baseLabel.startsWith "uint" do
           return none
         let some width := bitsOf baseLabel | return none

@@ -114,7 +114,7 @@ def main():
       'uint256',
       'event E(bytes16 value);',
       'emit E(bytes16(bytes32(x))); return x;',
-      'unsupported event parameter type bytes16'),
+      None),
      ('string-data',
       'uint256',
       'event E(uint64 indexed id, string label);',

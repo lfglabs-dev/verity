@@ -276,6 +276,11 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('interface-word-static-call', ['-m', 'solidity_differential.check_interface_word_static_call',
         '--transactions', str(max(176, transactions)), '--seed', str(seed),
         '--output', str(output / 'interface-word-static-call')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'scalar-array-struct-array-static-call{suffix}', ['-m',
+            'solidity_differential.check_scalar_array_struct_and_array_static_call', *flags,
+            '--transactions', str(max(64, min(transactions, 128))), '--seed', str(seed),
+            '--output', str(output / f'scalar-array-struct-array-static-call{suffix}')]))
     checks.append(('interface-word-static-call-rejections', ['-m',
         'solidity_differential.check_interface_word_static_call_rejections',
         '--output', str(output / 'interface-word-static-call-rejections')]))
@@ -747,6 +752,11 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   floor=320))
     checks.extend(pipeline_checks(output, 'root-loop-jump', 'check_root_loop_jump', transactions,
                                   seed, 400, floor=300))
+    checks.extend(pipeline_checks(output, 'yul-terminal-assembly', 'check_yul_terminal_assembly',
+                                  transactions, seed, 400, floor=160))
+    checks.append(('yul-terminal-assembly-rejections', ['-m',
+        'solidity_differential.check_yul_terminal_assembly_rejections',
+        '--output', str(output / 'yul-terminal-assembly-rejections')]))
     checks.extend(pipeline_checks(output, 'interface-string-return', 'check_interface_string_return',
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'value-call-options', 'check_value_call_options',

@@ -163,31 +163,27 @@ solidity_import rejAsmEnumAssign from "Contracts/SolidityImportSmoke" entry "Enu
   contract EnumFlatStructOrderAndRejects
   function asmDirtyEnumLocal()
 
-/--
-error: EnumFlatStructOrderAndRejects.sol:22:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type bytes32[]
-closure: EnumFlatStructOrderAndRejects.dynamicArrayMemberStruct
-bytes32[] items
--/
-#guard_msgs in
-solidity_import rejDynArrayMember from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"
+-- Dynamic scalar-array member `bytes32[]` alongside an `enum` member is admitted:
+solidity_import dynArrayMemberOk from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"
   using viaIr0838
   contract EnumFlatStructOrderAndRejects
   function dynamicArrayMemberStruct(uint256)
+  function uninitArrayMemberLocal()
+#guard dynArrayMemberOk.report.functions.all (·.denoteCovered)
+#guard runFn dynArrayMemberOk.model "dynamicArrayMemberStruct" [3] == some (true, none, [0])
+#guard runFn dynArrayMemberOk.model "uninitArrayMemberLocal" [] == some (true, none, [1])
 
 -- Multi-return helper returning `(WithBytes memory, uint256)` succeeds on both pipelines (7 + 1 + 2 + 9 = 19):
 #guard runFn orderViaIr0838.model "multiReturnBytesMember" [] == some (true, none, [19])
 #guard runFn orderLegacy0838.model "multiReturnBytesMember" [] == some (true, none, [19])
 
-/--
-error: EnumFlatStructOrderAndRejects.sol:140:35: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct return member items of type bytes32[]
-closure: EnumMultiReturnArrayRejects.multiReturnArrayMember -> EnumMultiReturnArrayRejects._loadWithArray
-bytes32[] items
--/
-#guard_msgs in
-solidity_import rejMultiRetArray from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"
+-- Multi-return helper returning `(WithArray memory, uint256)` with elided struct component is admitted:
+solidity_import multiRetArrayOk from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"
   using viaIr0838
   contract EnumMultiReturnArrayRejects
   function multiReturnArrayMember()
+#guard multiRetArrayOk.report.functions.all (·.denoteCovered)
+#guard runFn multiRetArrayOk.model "multiReturnArrayMember" [] == some (true, none, [0])
 
 /--
 error: EnumFlatStructOrderAndRejects.sol:95:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type enum EnumFlatStructOrderAndRejects.Kind[]
@@ -199,17 +195,6 @@ solidity_import rejEnumArrayMember from "Contracts/SolidityImportSmoke" entry "E
   using viaIr0838
   contract EnumFlatStructOrderAndRejects
   function enumArrayMemberStruct(uint256)
-
-/--
-error: EnumFlatStructOrderAndRejects.sol:22:9: VariableDeclaration: [solidity-import:unsupported] unsupported flat struct member type bytes32[]
-closure: EnumFlatStructOrderAndRejects.uninitArrayMemberLocal
-bytes32[] items
--/
-#guard_msgs in
-solidity_import rejUninitArrayMember from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"
-  using viaIr0838
-  contract EnumFlatStructOrderAndRejects
-  function uninitArrayMemberLocal()
 
 -- Whole-struct storage assignment with enum members is admitted with enum validation.
 solidity_import wholeStorageWriteOk from "Contracts/SolidityImportSmoke" entry "EnumFlatStructOrderAndRejects.sol"

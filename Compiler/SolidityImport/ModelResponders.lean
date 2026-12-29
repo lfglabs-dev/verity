@@ -86,7 +86,8 @@ def answer (oracle : DenoteOracle) (models : List (Nat × CompilationModel))
   -- Calldata the model cannot bind is out of domain, not an invented revert.
   let bindings ← bindExternalParams selector fn.bindingParams args
   let .ok result := executeTracedBody oracle (effectiveFields model) initial bindings fn.body
-      model.events model.errors selector {} | none
+      model.events model.errors selector {}
+      (helpers := helperCalls oracle model selector) | none
   -- A static frame cannot log or write; such an execution is out of domain.
   unless result.frame.world.events.isEmpty do none
   unless result.touched.all (fun key =>

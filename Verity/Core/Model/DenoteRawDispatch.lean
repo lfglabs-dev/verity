@@ -249,6 +249,26 @@ inductive RawPlan where
   /-- Execute `fn` with `bindings` on a frame entered through the payload's own bytes. -/
   | execute (fn : FunctionSpec) (bindings : Env) (selector : Nat)
 
+/-- Does this statement, one nested in it (branches, loops, unsafe blocks, match arms), or any of
+their expressions call an internal function? -/
+def stmtHasInternalCall (stmt : Stmt) : Bool :=
+  stmt.anyDeep fun
+    | .internalCall _ _ | .internalCallAssign _ _ _ => true
+    | node => node.directMetadata.subexpressions.any (·.anyDeep fun
+        | .internalCall _ _ => true
+        | _ => false)
+
+/-- Run `fn` in raw mode. `rawFrame` installs no internal-call handler, so a model with outlined
+helpers is refused, and so is a body with an internal call whose callee the model does not even
+declare: such calls would revert in the model alone. -/
+def executeRaw (spec : CompilationModel) (fn : FunctionSpec) (bindings : Env) (selector : Nat) :
+    Except String RawPlan :=
+  if spec.functions.any (·.isInternal) then
+    .error "raw mode does not run a model with outlined internal helpers"
+  else if fn.body.any stmtHasInternalCall then
+    .error s!"{fn.name}: raw mode does not run a body with internal calls"
+  else .ok (.execute fn bindings selector)
+
 /-- Decide what a raw payload does: select by bytes, refuse a value a non-payable entrypoint cannot
 accept, decode the physical head. Shape problems the raw path does not model are `Except` errors and
 must never be presented as Solidity reverts. -/
@@ -261,7 +281,7 @@ def planRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatc
   | .ok (.fallback fn) =>
       if !fn.isPayable && tx.msgValue != 0 then
         .ok (.revert (emptyRevert oracle spec worldWithTx))
-      else .ok (.execute fn [] 0)
+      else executeRaw spec fn [] 0
   | .ok (.ordinary selector fn) =>
       if !fn.isPayable && tx.msgValue != 0 then
         .ok (.revert (emptyRevert oracle spec worldWithTx))
@@ -269,7 +289,7 @@ def planRaw (oracle : DenoteOracle) (spec : CompilationModel) (d : SourceDispatc
         match decodeRaw selector fn bytes with
         | .unsupported reason => .error reason
         | .incomplete => .ok (.revert (emptyRevert oracle spec worldWithTx))
-        | .ok bindings => .ok (.execute fn bindings selector)
+        | .ok bindings => executeRaw spec fn bindings selector
 
 /-- The raw transaction entry with its post-state: decide with `planRaw`, credit `msg.value` to the
 executing account, then run the selected body on the payload's own frame. The returned world is the

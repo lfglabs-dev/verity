@@ -18,6 +18,7 @@ Construct-generic classifiers over `CompilationModel.Stmt` and
   `exprStorageFree`, `stmtAfterTrailingCall`, `onlyTrailingLowLevelCallWindows`,
   `onlyTrailingCallReentrancyWindows`, `eraseClosedInteractions`,
   `onlyClosedCallStateWindows`)
+* The CEI classifier for outlined Yul functions (`onlyLocalAssemblyBarriers`)
 * Structural free-memory pointer (`0x40`) prologue detector
   (`ecmRequiresFreePointerInit`, `stmtRequiresFreePointerInit`,
   `stmtListRequiresFreePointerInit`) ensuring any root body that invokes a
@@ -119,6 +120,14 @@ private def isClosedPaddedInput (mod : Compiler.ECM.ExternalCallModule) : Bool :
   | some (.paddedCalldataInput sizeVar) => mod == Compiler.ECM.PaddedCalldataInput.module sizeVar
   | _ => false
 
+/-- Copying frame-local calldata and writing trailing metadata words neither transfers
+control nor changes accounts. -/
+def isClosedRawCalldataAppend (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.rawCalldataAppend metaCount) =>
+      mod == Compiler.ECM.RawCalldataAppend.module metaCount
+  | _ => false
+
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -178,7 +187,8 @@ partial def eraseClosedTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
           isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod || isClosedRawCalldataAppend mod then
+        .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else if isClosedRevertMemory mod then .revertEmpty
       else .ecm mod args
@@ -204,7 +214,8 @@ partial def eraseAccountPreservingTransports : Stmt → Stmt
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
           isClosedExtCodeCopy mod || isClosedPaddedInput mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
-      else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
+      else if isClosedLog mod || isClosedRawCalldataCopy mod || isClosedRawCalldataAppend mod then
+        .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
       else .ecm mod args
   | .ite cond yes no =>
@@ -266,6 +277,31 @@ def onlyClosedTransportCEIBarriers (body : List Stmt) : Bool :=
 
 abbrev onlyClosedTransportBarriers := onlyClosedTransportCEIBarriers
 
+/-- A body whose only CEI barriers are calls to `helpers`, the outlined Yul functions of the same
+import. The CEI check counts every internal call as a possible external call and a possible write.
+Here neither exists: `body` and every helper call only `helpers`, end the frame only through closed
+memory returns and reverts, and contain no external call, persistent write or opaque Yul. -/
+def onlyLocalAssemblyBarriers (helpers : Array FunctionSpec) (body : List Stmt) : Bool :=
+  let mayInteract : Stmt → Bool
+    | .internalCall name args | .internalCallAssign _ name args =>
+        exprListMayContainExternalCall args || !helpers.any fun helper =>
+          helper.isInternal && helper.name == name && helper.params.length == args.length
+    | .ecm transport args =>
+        !(isClosedReturnMemory transport || isClosedRevertMemory transport) ||
+          exprListMayContainExternalCall args
+    | .unsafeYul _ => true
+    | other => stmtMayContainExternalCallNode other || stmtMayPersistentlyWriteNode other
+  (stmtListCEIViolation body false).isSome && !Stmt.anyDeepList mayInteract body &&
+    helpers.all fun helper => !Stmt.anyDeepList mayInteract helper.body
+
+/-- The recorded obligation of the CEI opt-out `onlyLocalAssemblyBarriers` admits. -/
+def localAssemblyCEIObligation : LocalObligation :=
+  { name := "solidity_local_assembly_cei"
+    obligation := "The only CEI barriers are calls to outlined Yul functions. This body and every " ++
+      "outlined function contain no external call and no persistent write, so the CEI opt-out " ++
+      "admits no reentrant write window. This is checked by the importer, not proved."
+    proofStatus := .unchecked }
+
 /-- A body whose only cross-function reentrancy windows are closed `create2`s. -/
 def onlyCreate2ReentrancyWindows (body : List Stmt) : Bool :=
   body.any Compiler.CompilationModel.stmtOpensReentrancyWindow &&
@@ -314,7 +350,8 @@ partial def stmtAfterTrailingCall : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
       ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod ||
+        isClosedRawCalldataAppend mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -341,7 +378,8 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
       (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedReturnMemory mod || isClosedRevertMemory mod ||
+        isClosedRawCalldataAppend mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -381,7 +419,8 @@ partial def onlyTrailingLowLevelCallWindows : List Stmt → Bool
         onlyTrailingLowLevelCallWindows rest
       else match statement with
         | .ecm mod _ =>
-            if isClosedRawCalldataCopy mod || isClosedPaddedInput mod then onlyTrailingLowLevelCallWindows rest
+            if isClosedRawCalldataCopy mod || isClosedPaddedInput mod || isClosedRawCalldataAppend mod then
+              onlyTrailingLowLevelCallWindows rest
             else !isClosedCreate2Dynamic mod && isClosedLowLevelCall mod && rest.all stmtAfterTrailingCall
         | .ite _ yes no =>
             onlyTrailingLowLevelCallWindows yes && onlyTrailingLowLevelCallWindows no &&
@@ -552,6 +591,21 @@ def onlySelfDelegatePostCheckWindows (body : List Stmt)
     noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&
     (Compiler.CompilationModel.stmtListCEIViolation erasedSelf false).isNone &&
     !erasedSelf.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
+/-- A body whose external interactions are all closed: closed `CALL`/`STATICCALL`/log/
+`CREATE2`/memory transports, closed self-dispatch `address(this).delegatecall(...)`
+targeting `.contractAddress`, and memory-only copies. Persistent storage writes, logs,
+later closed calls and rollback run against the committed world Denote models exactly
+(a self-delegate child commits or rolls back its whole world; an arbitrary-target
+`delegatecall` is left unerased and rejects). Inherited caller, value and storage are
+preserved across the self-delegate; an explicit `value == 0` call argument does not make
+the outer `msg.value` zero. -/
+def onlyClosedSelfDelegateStateWindows (body : List Stmt) : Bool :=
+  let erased := body.map eraseClosedSelfDelegateAndInteractions
+  body.any stmtContainsClosedSelfDelegateStmt &&
+    (Compiler.CompilationModel.stmtListCEIViolation erased false).isNone &&
+    !erased.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
 
 /-- True when an external call module uses a closed byte-transport descriptor
 that may read or advance the Solidity free-memory pointer at address `0x40`. -/

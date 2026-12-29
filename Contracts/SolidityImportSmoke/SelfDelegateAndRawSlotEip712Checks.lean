@@ -27,8 +27,10 @@ solidity_import imported from "Contracts/SolidityImportSmoke"
   function permitWithBytes(address,address,uint,uint256,«bytes calldata»)
   function multicall(«bytes[]»)
   function selfDispatchSingle(bytes)
+  function multicallPostWrite(«bytes[]»)
+  function payableMulticall(«bytes[]»)
 
-#guard imported.report.functions.length == 5
+#guard imported.report.functions.length == 7
 #guard imported.report.functions.all (·.denoteCovered)
 
 -- Denote check: `domainSeparator()` computes a non-zero EIP-712 hash from the raw-slot struct.
@@ -153,32 +155,41 @@ solidity_import gassedSelfDelegateForm from "Contracts/SolidityImportSmoke"
   contract SelfDelegateAndRawSlotEip712Fixture
   function gassedSelfDelegateRejected(bytes)
 
--- Fail-closed control: storage write after self-delegatecall loop stays rejected by CEI.
-/--
-error: SelfDelegateAndRawSlotEip712Checks.sol:118:5: FunctionDefinition: [solidity-import:unsupported] storage reads, storage writes and logs after an external CALL are supported only when every external interaction of the function is a closed transport: another interaction follows a CALL that may re-enter this contract
-closure: SelfDelegateAndRawSlotEip712Fixture.multicallPostWriteRejected
-function multicallPostWriteRejected(bytes[] calldata data) external returns (uint256 executed) {
-        for (uint256 i
--/
-#guard_msgs in
-solidity_import postWriteForm from "Contracts/SolidityImportSmoke"
-  entry "SelfDelegateAndRawSlotEip712Checks.sol"
-  using selfDelegateOsaka
-  contract SelfDelegateAndRawSlotEip712Fixture
-  function multicallPostWriteRejected(«bytes[]»)
+-- Positive execution: closed self-delegatecall loop commits its final persistent write and log;
+-- a reverting sub-call rolls the whole frame back (the outer storage write and log never run).
+private def observePostWrite (args : List Nat) :
+    Option (Bool × List UInt8 × Nat × Nat) := do
+  let fn ← imported.model.functions.find? (·.name == "multicallPostWrite")
+  let tx : DenoteTransaction :=
+    { sender := outerSender, thisAddress := selfAddr, msgValue := outerValue,
+      functionSelector := 0, args }
+  let world := withTransactionContext Verity.defaultState tx
+  let bindings ← bindExternalParams 0 fn.bindingParams args
+  match executeBody SolidityImport.Differential.oracle (effectiveFields imported.model) world
+      bindings fn.body imported.model.errors delegateEnv with
+  | .ok r => some (r.success, r.data, (r.world.storageWords (.slot 2)).val, r.world.events.length)
+  | .error _ => none
 
--- Fail-closed control: `payable` self-delegatecall stays rejected.
-/--
-error: SelfDelegateAndRawSlotEip712Checks.sol:133:5: FunctionDefinition: [solidity-import:unsupported] payable self-delegatecall is outside this slice
-closure: SelfDelegateAndRawSlotEip712Fixture.payableMulticallRejected
-function payableMulticallRejected(bytes[] calldata data) external payable returns (uint256 executed) {
-        for (uint
--/
-#guard_msgs in
-solidity_import payableMulticallForm from "Contracts/SolidityImportSmoke"
-  entry "SelfDelegateAndRawSlotEip712Checks.sol"
-  using selfDelegateOsaka
-  contract SelfDelegateAndRawSlotEip712Fixture
-  function payableMulticallRejected(«bytes[]»)
+#guard observePostWrite ([32, 2, 64, 128] ++ bytesTail [0x01] ++ bytesTail [0x01]) ==
+  some (true, wordBytes 2, 2, 1)
+#guard observePostWrite ([32, 2, 64, 128] ++ bytesTail [0x01] ++ bytesTail [0x02]) ==
+  some (false, [0xde, 0xad, 0xbe, 0xef], 0, 0)
+
+-- Positive payable execution: the inherited caller and value reach every sub-call and the frame's
+-- balance keeps the single credited payment (7), never a multiple.
+private def observePayableMulticall : Option (Bool × List UInt8 × Nat × Nat) := do
+  let fn ← imported.model.functions.find? (·.name == "payableMulticall")
+  let args := [32, 2, 64, 128] ++ bytesTail [0x01] ++ bytesTail [0x01]
+  let tx : DenoteTransaction :=
+    { sender := outerSender, thisAddress := selfAddr, msgValue := outerValue,
+      functionSelector := 0, args }
+  let world := withTransactionContext Verity.defaultState tx
+  let bindings ← bindExternalParams 0 fn.bindingParams args
+  match executeBody SolidityImport.Differential.oracle (effectiveFields imported.model) world
+      bindings fn.body imported.model.errors delegateEnv with
+  | .ok r => some (r.success, r.data, (r.world.storageWords (.slot 11)).val, r.world.selfBalance.val)
+  | .error _ => none
+
+#guard observePayableMulticall == some (true, wordBytes 2, outerValue, outerValue)
 
 end SolidityImportSmoke.SelfDelegateAndRawSlotEip712Checks
