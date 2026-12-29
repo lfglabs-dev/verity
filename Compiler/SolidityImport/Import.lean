@@ -33432,7 +33432,21 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               out := out ++ extPre ++ scratchStmts
               returned := true
               handledScratchReturn := true
-          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty then
+          -- Only a block over the one bound array can be the batch read; a block that does not
+          -- reference it takes the ordinary lowering.
+          let batchArr? :=
+            if env.rootReturnTypes == #["bytes32[]"] then
+              match env.scalarArrays.toList with
+              | [(arrId, arr)] =>
+                  if !arr.inMemory && inlineAssemblyRefsDecl s arrId then some (arrId, arr)
+                  else none
+              | _ => none
+            else none
+          -- A block over the bound calldata array is the batch-read candidate below, which
+          -- rejects it with its fingerprint unless it is a registered shortcut. The scratch
+          -- slice lowering must not claim it first: it cannot bind the array's `.offset` /
+          -- `.length` and would fail with a less precise unbound-identifier message.
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty && batchArr?.isNone then
             if let some sliceStmts ← lowerTailScratchSliceReturnAssembly? s then
               modify fun e => { e with yulNames := savedAsmYul }
               out := out ++ extPre ++ sliceStmts
@@ -33440,13 +33454,6 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               handledScratchReturn := true
           if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty &&
               env.rootReturnTypes == #["bytes32[]"] then
-            -- Only a block over the one bound array can be the batch read; a block that does not
-            -- reference it takes the ordinary lowering.
-            let batchArr? := match env.scalarArrays.toList with
-              | [(arrId, arr)] =>
-                  if !arr.inMemory && inlineAssemblyRefsDecl s arrId then some (arrId, arr)
-                  else none
-              | _ => none
             if let some (arrId, arr) := batchArr? then
               -- The shortcut replaces the block: apply it only to a registered batch read
               -- (`trustedImporterShortcuts`) whose every Solidity reference resolves to the bound

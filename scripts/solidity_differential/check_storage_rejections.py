@@ -2058,11 +2058,21 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'Identifier: [solidity-import:unsupported] only a rebindable string/bytes local can be a tuple assignment target'),
-        ('multi-return-bytes-conditional-literal-return-rejected',
+        # A helper that returns a conditional of literal tuples with a `bytes` component is
+        # admitted since #3254. A/B/C on this exact fixture, solc 0.8.34 legacy and via-IR:
+        # both branches, x = 0, 1, 2, 3, 7, 2^255, 2^256-1, after the storage write, agree
+        # (and with both buffers hashed into the result). A branch whose `bytes` component is
+        # a stateful call stays rejected.
+        ('multi-return-bytes-conditional-literal-return-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pick(uint256 x) internal pure returns (bool, bytes memory) {\n    return x > 1 ? (true, bytes(\"a\")) : (false, bytes(\"bc\"));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, bytes memory r) = pick(x);\n    return ok ? r.length : 0;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'TupleExpression: [solidity-import:unsupported] tuple expression arity 2 does not match target arity 3'),
+         None),
+        ('multi-return-bytes-conditional-literal-stateful-branch-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function touch() internal returns (bytes memory) {\n    stored = stored + 1;\n    return bytes(\"bc\");\n  }\n  function pick(uint256 x) internal returns (bool, bytes memory) {\n    return x > 1 ? (true, bytes(\"a\")) : (false, touch());\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, bytes memory r) = pick(x);\n    return ok ? r.length : 0;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
         ('multi-return-bytes-assign-elided-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pair(uint256 x) internal pure returns (bool, bytes memory) {\n    return (x > 1, abi.encode(x));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    bool ok;\n    (ok, ) = pair(x);\n    return ok ? 1 : 0;\n  }\n}\n",
          None,
