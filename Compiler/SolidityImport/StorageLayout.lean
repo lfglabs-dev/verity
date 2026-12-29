@@ -168,10 +168,18 @@ def mappingKeyNames (env : Env) (name : String) : List String :=
   | some ty => go 8 ty
   | none => []
 
-partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo := do
+/-- Resolve the storage members of a struct. Solidity allows a struct to reach itself through a
+mapping or a dynamic array; `resolving` holds the structs whose members are being resolved, so
+that such a struct ends in a located rejection, or in an opaque or length-only member, instead
+of an endless resolution. -/
+partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List Nat := []) :
+    M RawStructInfo := do
   let some sDecl := (← get).structs.find? structId
     | failAt at_ "unknown struct declaration"
   let sName ← mStr (← mField sDecl "name")
+  if resolving.contains structId then
+    failAt at_ s!"recursive storage struct {sName} is outside this slice"
+  let resolving := structId :: resolving
   let sMembers ← mArr (← mField sDecl "members")
   unless !sMembers.isEmpty do
     failAt sDecl s!"empty storage struct {sName} is unsupported"
@@ -237,7 +245,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
             if elemSid < 0 || !(← get).structs.contains elemSid.toNat then
               pure (some lengthOnly)
             else
-              let elemInfo? ← try (some <$> resolveRawStructInfo elemSid.toNat mNode) catch _ => pure none
+              let elemInfo? ← try (some <$> resolveRawStructInfo elemSid.toNat mNode resolving) catch _ => pure none
               match elemInfo? with
               | some elemInfo =>
                   if elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
@@ -269,8 +277,12 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           let valSid ← refInt vNode
           unless valSid >= 0 && (← get).structs.contains valSid.toNat do
             failAt mNode s!"unsupported struct mapping value type {vTy}"
-          let _ ← resolveRawStructInfo valSid.toNat mNode
-          pure (some (256, false, some valSid.toNat))
+          -- A value struct that is already being resolved leaves the member opaque.
+          if resolving.contains valSid.toNat then
+            pure none
+          else do
+            let _ ← resolveRawStructInfo valSid.toNat mNode resolving
+            pure (some (256, false, some valSid.toNat))
         else
           pure none
       -- A mapping member always takes one whole slot of its own.
@@ -315,7 +327,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           let elemSid ← refInt baseNode
           unless elemSid >= 0 && (← get).structs.contains elemSid.toNat do
             failAt mNode s!"unsupported storage struct dynamic array member {mName} : {mTy}"
-          let elemInfo ← resolveRawStructInfo elemSid.toNat mNode
+          let elemInfo ← resolveRawStructInfo elemSid.toNat mNode resolving
           unless elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
               elemInfo.subStructs.isEmpty && elemInfo.opaqueMemberNames.isEmpty &&
               !elemInfo.scalars.isEmpty && elemInfo.wordCount > 0 do
@@ -379,7 +391,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
               let elemSid ← refInt baseNode
               unless elemSid >= 0 && (← get).structs.contains elemSid.toNat do
                 failAt mNode s!"unsupported storage struct member {mName} : {mTy}"
-              pure (some (← resolveRawStructInfo elemSid.toNat mNode).wordCount)
+              pure (some (← resolveRawStructInfo elemSid.toNat mNode resolving).wordCount)
             else pure none
           -- A user-defined value type packs as its underlying type.
           let resolved := match (← get).userValueTypes.find? baseTy with
@@ -396,7 +408,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
       let subSid ← refInt mTyNode
       unless subSid >= 0 && (← get).structs.contains subSid.toNat do
         failAt mNode s!"unresolved nested storage struct member {mName} : {mTy}"
-      let subInfo ← resolveRawStructInfo subSid.toNat mNode
+      let subInfo ← resolveRawStructInfo subSid.toNat mNode resolving
       if currByte > 0 then
         currWord := currWord + 1
         currByte := 0

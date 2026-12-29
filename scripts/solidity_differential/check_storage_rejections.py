@@ -47,6 +47,20 @@ NAMESPACED_ARRAY_MAPPINGS = (
     '{ return m[k].length; }')
 
 
+# Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
+NAMESPACED_RECURSIVE_STRUCTS = (
+    'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
+    'struct P { uint256 v; mapping(uint256 => Q[]) qs; } '
+    'struct Q { uint256 v; mapping(uint256 => P[]) ps; } '
+    'struct V { uint256 v; mapping(uint256 => V) next; } '
+    'struct D { uint256 v; D[] list; } '
+    'struct L { uint256 a; mapping(uint256 => R[]) rs; mapping(uint256 => P[]) ps; '
+    'mapping(uint256 => V) vs; uint256 b; } '
+    'struct LD { uint256 a; mapping(uint256 => D) ds; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _d() private pure returns (LD storage $) { assembly { $.slot := 0x2000 } }')
+
+
 # Root ABI parameter controls: the `function` line of each case's import.
 ROOT_PARAM_SIGNATURES = {
     'encoding-calldata-array-before-storage-string-rejected': 'checked(«uint8[]»)',
@@ -602,6 +616,21 @@ def main():
         ('namespaced-bytes-mapping-rejected', NAMESPACED_ARRAY_MAPPINGS,
          'return _l().blobs[x].length;', 'uint256',
          'blobs of L has a storage type outside this slice'),
+        # Recursive structs: the import ends, and only the recursion itself is out of reach.
+        ('namespaced-recursive-struct-neighbour-positive', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().b + _l().rs[x].length + _l().ps[x].length + _l().vs[x].v;', 'uint256', None),
+        ('namespaced-recursive-struct-element-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().rs[x][0].v;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-mutually-recursive-struct-element-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().ps[x][0].v;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-recursive-mapping-value-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().vs[x].next[x].v;', 'uint256',
+         'next of V has a storage type outside this slice'),
+        ('namespaced-recursive-array-member-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _d().a;', 'uint256',
+         'recursive storage struct D is outside this slice'),
     ]
     for name, fields, body, returns, expected in cases:
         if next(ordinal) % parts != part:
