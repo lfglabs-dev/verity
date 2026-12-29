@@ -231,7 +231,7 @@ def plan(spec, count, seed, caller, accounts):
     return calls
 
 
-def driver_text(directory, spec, solc_version, via_ir):
+def driver_text(directory, spec, solc_version, via_ir, evm='osaka'):
     name = 'NonviewTypedCallModel'
     listed = ''.join(f'  function {signature}\n' for signature in functions(spec))
     return f'''import Compiler.SolidityImport.Import
@@ -245,7 +245,7 @@ import Compiler.Yul.PrettyPrint
 namespace {name}
 open Compiler.CompilationModel
 solidity_import imported from "{directory}" entry "Sequence.sol"
-  using {{ solc := "{solc_version}", evmVersion := "osaka", viaIR := {str(via_ir).lower()},
+  using {{ solc := "{solc_version}", evmVersion := "{evm}", viaIR := {str(via_ir).lower()},
           optimizerRuns := some 466, bytecodeHash := "none" }}
   contract {spec['contract']}
 {listed}def model : CompilationModel := imported.model
@@ -258,7 +258,7 @@ def main (args : List String) : IO UInt32 := do
       let parsed ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile selectorsFile))
       let selectors ← IO.ofExcept do
         (← parsed.getArr?).toList.mapM fun j => j.getNat?
-      let compiled ← IO.ofExcept (Compiler.CompilationModel.compile {name}.model selectors .osaka)
+      let compiled ← IO.ofExcept (Compiler.CompilationModel.compile {name}.model selectors .{evm})
       IO.FS.writeFile output (Compiler.Yul.render (Compiler.emitYulSpilled compiled))
       return 0
   | _ =>
@@ -268,8 +268,9 @@ def main (args : List String) : IO UInt32 := do
 '''
 
 
-def campaign(directory, spec, cell, transactions, seed, shrink_attempts):
-    """Run one case in one cell and its negative control; returns (exit code, report)."""
+def campaign(directory, spec, cell, transactions, seed, shrink_attempts, evm='osaka'):
+    """Run one case in one cell and its negative control; returns (exit code, report). `evm` is
+    the target EVM version (`cancun` for compilers older than 0.8.30)."""
     from eth_abi import encode
     from .anvil import SequenceAdapter as EVM
     from .denote import SequenceAdapter as Denote
@@ -285,8 +286,8 @@ def campaign(directory, spec, cell, transactions, seed, shrink_attempts):
     source = cell_source((root / spec['fixture']).read_text(), solc_binary)
     (directory / 'Sequence.sol').write_text(source)
     driver = directory / 'Driver.lean'
-    driver.write_text(driver_text(directory, spec, solc_version, via_ir))
-    settings = {'evmVersion': 'osaka', 'viaIR': via_ir, 'optimizer': {'enabled': True, 'runs': 466},
+    driver.write_text(driver_text(directory, spec, solc_version, via_ir, evm))
+    settings = {'evmVersion': evm, 'viaIR': via_ir, 'optimizer': {'enabled': True, 'runs': 466},
                 'metadata': {'bytecodeHash': 'none'}}
     compiled = solc_compile({
         'language': 'Solidity',
@@ -303,7 +304,7 @@ def campaign(directory, spec, cell, transactions, seed, shrink_attempts):
              directory / 'model.yul'], timeout=900, log=directory / 'compile.log')
     generated = solc_compile({
         'language': 'Yul', 'sources': {'Model.yul': {'content': (directory / 'model.yul').read_text()}},
-        'settings': {'evmVersion': 'osaka', 'optimizer': {'enabled': True, 'runs': 466},
+        'settings': {'evmVersion': evm, 'optimizer': {'enabled': True, 'runs': 466},
                      'outputSelection': {'*': {'*': ['evm.bytecode.object']}}},
     }, directory, directory / 'compiled-solc', solc=solc)['contracts']['Model.yul']
     if len(generated) != 1:

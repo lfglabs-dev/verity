@@ -59,6 +59,9 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
 NONVIEW = ('solidity_differential.check_nonview_typed_call', '--case', 'word',
            '--cell', '0.8.34-via-ir', '--transactions', '144', '--seed', '2842',
            'Compiler.SolidityImport.ReentrantCallResponderMocks')
+EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'order',
+              '--cell', '0.8.28-legacy', '--transactions', '271', '--seed', '3265',
+              'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -527,6 +530,32 @@ MUTANTS = {
     'import-msgdata-buffer-words': (IMPORT,
         'let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)',
         'let wordCount := Expr.literal 1', MSG_DATA),
+    # Sibling evaluation order beside a typed call (#3265). 1. An ordered helper argument is no
+    # longer bound at its position, so a storage sibling on the call's left is read after the
+    # call and its re-entrant `poke` (`argsReadThenCall`).
+    'import-eval-order-call-args-read-late': (IMPORT,
+        '      else if orderedStatefulArgs && !(val.pre.isEmpty && (val.expr matches .literal _)) then',
+        '      else if false && orderedStatefulArgs then', EVAL_ORDER),
+    # 2. A multi-value helper `return` runs its components right to left (`tupleReadThenCall`).
+    'import-eval-order-tuple-swap-order': (IMPORT,
+        '                pre := pre ++ v.pre\n                let finalExpr ← match v.expr with\n'
+        '                  | .localVar name => do\n'
+        '                      if isMutableLocalBinding (← get) name then\n'
+        '                        let snap ← fresh\n'
+        '                        pre := pre.push (.letVar snap (.localVar name))\n'
+        '                        pure (.localVar snap)\n'
+        '                      else\n'
+        '                        pure v.expr\n'
+        '                  | .literal n => pure (.literal n)\n',
+        '                pre := v.pre ++ pre\n                let finalExpr ← match v.expr with\n'
+        '                  | .localVar name => do\n'
+        '                      if isMutableLocalBinding (← get) name then\n'
+        '                        let snap ← fresh\n'
+        '                        pre := pre.push (.letVar snap (.localVar name))\n'
+        '                        pure (.localVar snap)\n'
+        '                      else\n'
+        '                        pure v.expr\n'
+        '                  | .literal n => pure (.literal n)\n', EVAL_ORDER),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
