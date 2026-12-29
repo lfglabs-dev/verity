@@ -55,6 +55,9 @@ structure ContractSurveyResult where
   unsupportedRoots : Nat
   messages : Array String
   elapsedMs : Nat
+  /-- Located deployment code whose effects the model's constructor does not perform
+  (`ImportReport.unmodelledDeployment`), one line per site. -/
+  unmodelledDeployment : Array String := #[]
   deriving Repr
 
 private def usageText : String :=
@@ -574,6 +577,7 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
       messages := #[errStr], elapsedMs
     }
   | .ok ((model, report), finalSt) =>
+    let deployment := report.unmodelledDeployment.toArray.map UnmodelledDeployment.toText
     let mut msgs : Array String := #[]
     let mut sawError := false
     for m in finalSt.messages.toList do
@@ -597,7 +601,8 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
       return {
         entry, contract, roots := rootSigs, status := "unsupported",
         supportedRoots := sup, unsupportedRoots := unsup,
-        messages := msgs.push (String.intercalate "\n" lines), elapsedMs
+        messages := msgs.push (String.intercalate "\n" lines) ++ report.unmodelledDeploymentText?.toArray,
+        elapsedMs, unmodelledDeployment := deployment
       }
     else
       for fn in model.functions do
@@ -618,7 +623,8 @@ private def runSingleSlice (env : Environment) (verityRoot projectRoot : FilePat
       return {
         entry, contract, roots := rootSigs, status := "supported",
         supportedRoots := roots.size, unsupportedRoots := 0,
-        messages := msgs, elapsedMs
+        messages := msgs ++ report.unmodelledDeploymentText?.toArray, elapsedMs,
+        unmodelledDeployment := deployment
       }
 
 private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePath)
@@ -636,13 +642,18 @@ private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePa
     let mut elapsed := 0
     let mut sawError := false
     let mut msgs : Array String := #[]
+    let mut deployment : Array String := #[]
     for batch in batches do
       let bRes ← runSingleSlice env verityRoot projectRoot entry contract batch opts
       sup := sup + bRes.supportedRoots
       unsup := unsup + bRes.unsupportedRoots
       elapsed := elapsed + bRes.elapsedMs
       if bRes.status == "error" then sawError := true
-      msgs := msgs ++ bRes.messages
+      -- Deployment sites are contract-wide: every batch reports the same ones.
+      msgs := msgs ++ bRes.messages.filter (!·.startsWith "deployment not modelled:") ++
+        (if deployment.isEmpty then
+          bRes.messages.filter (·.startsWith "deployment not modelled:") else #[])
+      if deployment.isEmpty then deployment := bRes.unmodelledDeployment
     let status :=
       if sawError then "error"
       else if unsup > 0 then "unsupported"
@@ -650,7 +661,7 @@ private def runSingleSurvey (env : Environment) (verityRoot projectRoot : FilePa
     return {
       entry, contract, roots := rootSigs, status,
       supportedRoots := sup, unsupportedRoots := unsup,
-      messages := msgs, elapsedMs := elapsed
+      messages := msgs, elapsedMs := elapsed, unmodelledDeployment := deployment
     }
 
 private def resultToJson (r : ContractSurveyResult) : Json :=
@@ -662,6 +673,8 @@ private def resultToJson (r : ContractSurveyResult) : Json :=
     ("supportedRoots", toJson r.supportedRoots),
     ("unsupportedRoots", toJson r.unsupportedRoots),
     ("elapsedMs", toJson r.elapsedMs),
+    ("deploymentModelled", toJson r.unmodelledDeployment.isEmpty),
+    ("unmodelledDeployment", toJson r.unmodelledDeployment),
     ("messages", toJson r.messages)
   ]
 
@@ -879,7 +892,9 @@ def runCli (args : List String) : IO UInt32 := do
     IO.println payload.pretty
   else
     for r in results do
-      IO.println s!"[{r.status}] {r.entry} :: {r.contract} ({r.supportedRoots}/{r.roots.size} roots supported, {r.elapsedMs}ms)"
+      let deployment := if r.unmodelledDeployment.isEmpty then "" else
+        s!" [deployment not modelled: {r.unmodelledDeployment.size} site(s)]"
+      IO.println s!"[{r.status}] {r.entry} :: {r.contract} ({r.supportedRoots}/{r.roots.size} roots supported, {r.elapsedMs}ms){deployment}"
       for m in r.messages do
         IO.println m
     IO.println s!"Total: {results.size} contract(s) surveyed in {totalMs}ms"

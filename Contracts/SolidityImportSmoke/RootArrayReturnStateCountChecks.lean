@@ -28,6 +28,7 @@ open Compiler.CompilationModel Denote Verity.Core
 solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "RootArrayReturnOneSlot.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
   contract RootArrayReturnOneSlot
+  deployment_not_modelled
   function loadSlots(«bytes32[]»)
   function loadTransientSlots(«bytes32[]»)
   function loadRange(bytes32, uint256)
@@ -40,6 +41,7 @@ solidity_import oneLegacy from "Contracts/SolidityImportSmoke" entry "RootArrayR
 solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "RootArrayReturnTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
   contract RootArrayReturnTwoSlots
+  deployment_not_modelled
   function loadSlots(«bytes32[]»)
   function loadTransientSlots(«bytes32[]»)
   function loadRange(bytes32, uint256)
@@ -52,6 +54,7 @@ solidity_import twoLegacy from "Contracts/SolidityImportSmoke" entry "RootArrayR
 solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "RootArrayReturnOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract RootArrayReturnOneSlot
+  deployment_not_modelled
   function loadSlots(«bytes32[]»)
   function loadTransientSlots(«bytes32[]»)
   function loadRange(bytes32, uint256)
@@ -64,6 +67,7 @@ solidity_import oneIr from "Contracts/SolidityImportSmoke" entry "RootArrayRetur
 solidity_import twoIr from "Contracts/SolidityImportSmoke" entry "RootArrayReturnTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract RootArrayReturnTwoSlots
+  deployment_not_modelled
   function loadSlots(«bytes32[]»)
   function loadTransientSlots(«bytes32[]»)
   function loadRange(bytes32, uint256)

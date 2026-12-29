@@ -33206,6 +33206,128 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
     out := out.push (svId, name, pty, binding)
   return out
 
+/-! ### Deployment code the model leaves out (#3265 B01)
+
+The synthesized constructor only installs the immutables `bindChainImmutables` binds. Every
+other effect of deployment is outside the model and is reported, located, in
+`ImportReport.unmodelledDeployment`, never silently dropped. -/
+
+/-- Whether calling `callee` neither changes state, logs, creates a contract, nor reverts on its
+own: hashing and recovery precompiles, environment reads, ABI encoding, `bytes`/`string`
+concatenation, `type(…)` and fresh memory arrays. Every other call (`require`, `revert`,
+`assert`, `abi.decode`, internal, external and library calls, `new C`) is an effect. -/
+private def deploymentPureCallee (callee : Json) : Bool :=
+  let builtin (n : Json) :=
+    ((field? n "referencedDeclaration").bind (·.getInt?.toOption)).any (· < 0)
+  match optStr callee "nodeType" with
+  | some "Identifier" =>
+      builtin callee && ["keccak256", "sha256", "ripemd160", "ecrecover", "gasleft", "blockhash",
+        "blobhash", "type"].contains ((optStr callee "name").getD "")
+  | some "MemberAccess" =>
+      let base := (field? callee "expression").getD .null
+      let member := (optStr callee "memberName").getD ""
+      (optStr base "nodeType" == some "Identifier" && optStr base "name" == some "abi" &&
+          builtin base && ["encode", "encodePacked", "encodeWithSelector", "encodeWithSignature",
+            "encodeCall"].contains member) ||
+        (optStr base "nodeType" == some "ElementaryTypeNameExpression" && member == "concat")
+  | some "NewExpression" =>
+      -- `new T[](n)`, `new bytes(n)`, `new string(n)` allocate memory; `new C(…)` deploys.
+      ((field? callee "typeName").map (optStr · "nodeType" != some "UserDefinedTypeName")).getD false
+  | _ => false
+
+/-- Whether the deployment code `j` has no effect beyond writes to the bound immutables
+`bound` (`bindChainImmutables`), whose values the model already takes: no other write, no
+call `deploymentPureCallee` does not admit, no event, no explicit revert, no `try` and no inline
+assembly. -/
+private partial def deploymentEffectFree (bound : Array Nat) : Json → Bool
+  | j@(.obj kvs) =>
+      let boundTarget (target? : Option Json) := match target? with
+        | some n => optStr n "nodeType" == some "Identifier" &&
+            ((field? n "referencedDeclaration").bind (·.getNat?.toOption)).any bound.contains
+        | none => false
+      let here := match optStr j "nodeType" with
+        | some "FunctionCall" =>
+            optStr j "kind" != some "functionCall" ||
+              deploymentPureCallee ((field? j "expression").getD .null)
+        | some "Assignment" => boundTarget (field? j "leftHandSide")
+        | some "UnaryOperation" =>
+            let writes := ["delete", "++", "--"].contains ((optStr j "operator").getD "")
+            !writes || boundTarget (field? j "subExpression")
+        | some "InlineAssembly" | some "EmitStatement" | some "RevertStatement"
+        | some "TryStatement" | some "PlaceholderStatement" => false
+        | _ => true
+      here && kvs.all fun _ v => deploymentEffectFree bound v
+  | .arr items => items.all (deploymentEffectFree bound)
+  | _ => true
+
+/-- A literal zero-valued initializer (`0`, `false`) writes what storage already holds. -/
+private def zeroLiteral (j : Json) : Bool :=
+  optStr j "nodeType" == some "Literal" &&
+    (optStr j "value" == some "0" || optStr j "value" == some "false")
+
+/-- The deployment code of the target's C3 chain with an effect the model lacks, base contracts
+first: state variable initializers (a mutable one unless it writes zero; an immutable one when
+the immutable is unbound or the initializer has another effect), inheritance-specifier and
+base-constructor arguments with an effect, constructor modifiers, and every top-level
+constructor statement with an effect. `bound` are the immutables `bindChainImmutables` binds. -/
+private def unmodelledDeployment (bound : Array Nat) : M (Array UnmodelledDeployment) := do
+  let env ← get
+  let mut out := #[]
+  let site (j : Json) (contract reason : String) : UnmodelledDeployment :=
+    let (file, loc) := nodeSite env j
+    let (line, column) := match loc with
+      | some (line, column, _) => (line, column)
+      | none => (0, 0)
+    { file, line, column, kind := optStr j "nodeType" |>.getD "node", contract, reason }
+  for cid in env.linearizedBases.reverse do
+    let contract := env.contractNames.find? cid |>.getD s!"contract#{cid}"
+    match env.contractBaseSpecifiers.find? cid with
+    | some (.arr specs) =>
+        for spec in specs do
+          if !deploymentEffectFree bound ((field? spec "arguments").getD .null) then
+            out := out.push (site spec contract "base constructor arguments are not modelled")
+    | _ => pure ()
+    for n in env.contractNodes.find? cid |>.getD #[] do
+      match optStr n "nodeType" with
+      | some "VariableDeclaration" =>
+          let some init := (field? n "value").filter (!·.isNull) | continue
+          let name := optStr n "name" |>.getD ""
+          match optStr n "mutability" with
+          | some "constant" => pure ()
+          | some "immutable" =>
+              let svId := (field? n "id").bind (·.getNat?.toOption)
+              if !(svId.any bound.contains) then
+                out := out.push (site n contract
+                  s!"initializer of immutable {name} is not modelled (the immutable is unbound)")
+              else if !deploymentEffectFree bound init then
+                out := out.push (site n contract
+                  s!"initializer of immutable {name} has effects that are not modelled")
+          | _ =>
+              unless zeroLiteral init do
+                out := out.push (site n contract
+                  s!"initializer of state variable {name} is not modelled")
+      | some "FunctionDefinition" =>
+          unless optStr n "kind" == some "constructor" do continue
+          let modifiers := match field? n "modifiers" with
+            | some (.arr ms) => ms
+            | _ => #[]
+          let statements := match (field? n "body").bind (field? · "statements") with
+            | some (.arr ss) => ss
+            | _ => #[]
+          for m in modifiers do
+            if optStr m "kind" == some "baseConstructorSpecifier" then
+              if !deploymentEffectFree bound ((field? m "arguments").getD .null) then
+                out := out.push (site m contract "base constructor arguments are not modelled")
+            else
+              let modName := (field? m "modifierName").bind (optStr · "name") |>.getD ""
+              out := out.push (site m contract
+                s!"constructor modifier {modName} is not modelled")
+          for s in statements do
+            if !deploymentEffectFree bound s then
+              out := out.push (site s contract "constructor statement is not modelled")
+      | _ => pure ()
+  return out
+
 private def bindRoot (fn : Json) : M (Array SrcParam) := do
   noteProfiledFn fn
   discard bindChainImmutables
@@ -36797,6 +36919,7 @@ def importSlice
     modify fun (e : Env) => { e with values := RBMap.empty, scalarTy := RBMap.empty }
     bindChainImmutables
   let chain ← freshChain.run' env
+  let deploymentGaps ← (unmodelledDeployment (chain.map (·.1))).run' env
   let mut immutables : Array ImmutableSpec := #[]
   let mut ctorParams : Array Param := #[]
   for (_, name, ty, binding) in chain do
@@ -36955,7 +37078,8 @@ def importSlice
       storageKeys := env.referenced.toList.map fun name => (name, mappingKeyNames env name),
       opaqueMembers := opaqueMembers.toList, observesPanicPayload := true,
       inferredRemappings := usedInferred.toList.map fun r => s!"{r.name}={r.path}",
-      remappingScan, certifiedDispatch := certified }
+      remappingScan, certifiedDispatch := certified,
+      unmodelledDeployment := deploymentGaps.toList }
   pure (model, report)
 
 /-- `solidity_profile osaka466 where evmVersion := "osaka" …` defines a named
@@ -36976,11 +37100,17 @@ syntax solidityParamType "[" (num)? "]" : solidityParamType
 /-- `function name(T₁, …, Tₙ)` or `function name`: a function to import. -/
 syntax solidityRoot := &"function" ident ("(" solidityParamType,* ")")?
 
+/-- `deployment_not_modelled`: the import acknowledges that the contract's deployment code has
+effects the model's constructor does not perform (`ImportReport.unmodelledDeployment`). Without
+it such an import warns, with each site located; with it and no such site, the import fails, so
+the clause cannot outlive the code it acknowledges. The report lists the sites either way. -/
+syntax solidityDeploymentAck := &"deployment_not_modelled"
+
 /-- Import Solidity functions as a `CompilationModel`; omitting `function` clauses
 imports all external/public entry points of `contract`. -/
 syntax (name := solidityImportCmd)
   "solidity_import " ident &"from" str &"entry" str " using " term:max
-  &"contract" ident (ppLine solidityRoot)* : command
+  &"contract" ident (ppLine solidityDeploymentAck)? (ppLine solidityRoot)* : command
 
 private unsafe def evalProfileUnsafe (stx : Term) : TermElabM Profile := do
   let e ← Term.elabTermEnsuringType stx (mkConst ``Profile)
@@ -37158,7 +37288,7 @@ private def renderSolidityParamType : Nat → Syntax → CommandElabM String
 @[command_elab solidityImportCmd]
 def elabSolidityImport : CommandElab := fun stx => do
   let `(solidity_import $alias from $root entry $entry using $prof contract $contract
-      $roots:solidityRoot*) := stx | throwUnsupportedSyntax
+      $[$deploymentAck:solidityDeploymentAck]? $roots:solidityRoot*) := stx | throwUnsupportedSyntax
   let saved ← getEnv
   let initErrorCount := ((← get).messages.toList.filter (·.severity == .error)).length
   try
@@ -37179,6 +37309,14 @@ def elabSolidityImport : CommandElab := fun stx => do
       System.FilePath.mk root.getString else pkg / root.getString
     let (model, report) ← liftTermElabM <|
       importSlice pkg project entry.getString (contract.getId.toString (escape := false)) roots profile
+    if let some ack := deploymentAck then
+      if report.unmodelledDeployment.isEmpty then
+        throwErrorAt ack "deployment_not_modelled: every effect of {report.contract}'s deployment \
+          code is modelled; remove the clause"
+    -- Shown unless acknowledged; the report keeps the sites either way.
+    let deploymentWarning? :=
+      if deploymentAck.isSome then none else report.unmodelledDeploymentText?.map fun text =>
+        text ++ "\nadd `deployment_not_modelled` after the contract clause to acknowledge it"
     let ns := (← getCurrNamespace) ++ alias.getId
     let name (suffix : Name) := mkIdent (`_root_ ++ ns ++ suffix)
     -- The quoted model is one deep term. A larger enclosing `maxRecDepth` (a model of many
@@ -37200,7 +37338,7 @@ def elabSolidityImport : CommandElab := fun stx => do
       let header := s!"collectUnsupported: {unsupported.length} of {report.functions.length} " ++
         "roots unsupported; no model, theorem or accessor is emitted, and an unsupported " ++
         "root proves nothing"
-      let lines := header :: unsupported.map FunctionStatus.toText
+      let lines := header :: unsupported.map FunctionStatus.toText ++ deploymentWarning?.toList
       logWarning (String.intercalate "\n" lines)
       return
     elabCommand (← `(set_option maxRecDepth $depth in
@@ -37229,6 +37367,7 @@ def elabSolidityImport : CommandElab := fun stx => do
         throwError "internal: the elaborated report differs from the imported value"
     if ((← get).messages.toList.filter (·.severity == .error)).length > initErrorCount then
       throwError "Solidity import failed to check"
+    if let some text := deploymentWarning? then logWarning text
   catch e =>
     setEnv saved
     throw e

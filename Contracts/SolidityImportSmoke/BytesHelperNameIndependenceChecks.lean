@@ -26,6 +26,7 @@ solidity_profile bytesHelperName where
 solidity_import named from "Contracts/SolidityImportSmoke" entry "BytesHelperNameIndependence.sol"
   using bytesHelperName
   contract BytesHelperNameIndependence
+  deployment_not_modelled
   function viaHookName(uint256)
   function viaOtherName(uint256)
 
@@ -62,6 +63,7 @@ assembly ("memory-safe") {
 solidity_import lowLevel from "Contracts/SolidityImportSmoke" entry "BytesHelperNameIndependence.sol"
   using bytesHelperName
   contract LowLevelCallBytesHelper
+  deployment_not_modelled
   function ping(address)
 
 end SolidityImportSmoke.BytesHelperNameIndependenceChecks

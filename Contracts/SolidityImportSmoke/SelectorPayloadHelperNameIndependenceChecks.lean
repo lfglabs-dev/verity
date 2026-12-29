@@ -26,6 +26,7 @@ solidity_profile selectorPayloadHelperName where
 solidity_import named from "Contracts/SolidityImportSmoke" entry "SelectorPayloadHelperNameIndependence.sol"
   using selectorPayloadHelperName
   contract SelectorPayloadHelperNameIndependence
+  deployment_not_modelled
   function viaOptionalName(address, uint256)
   function viaOtherName(address, uint256)
 
@@ -57,6 +58,7 @@ private def observe (name : String) (args : List Nat) : Option (Bool × List Nat
 solidity_import lowLevel from "Contracts/SolidityImportSmoke" entry "SelectorPayloadLowLevelCall.sol"
   using selectorPayloadHelperName
   contract SelectorPayloadLowLevelCall
+  deployment_not_modelled
   function send(address, uint256)
 
 end SolidityImportSmoke.SelectorPayloadHelperNameIndependenceChecks

@@ -824,6 +824,17 @@ def module_campaign_output(module: str, label: str, timeout: int, *extra: str) -
     return output
 
 
+def unmodelled_deployment_mutations() -> None:
+    results = json.loads((module_campaign_output(
+        "check_unmodelled_deployment_mutations", "unmodelled-deployment-mutations",
+        2 * MUTANT_TIMEOUT) / "mutation-results.json").read_text())
+    names = {"import-deployment-statement-drop", "import-deployment-immutable-write-reported"}
+    if ({row["mutant"] for row in results} != names
+            or not all(row["detected"] and row["baselinePassed"] for row in results)):
+        raise SystemExit("unmodelled-deployment mutants must fail their pinned checks")
+    print("pass two unmodelled-deployment report mutations", flush=True)
+
+
 def deployment_world_mutations() -> None:
     results = json.loads((module_campaign_output("check_deployment_world_mutations", "deployment-world-mutations",
                                                  MUTANT_TIMEOUT) / "mutation-results.json").read_text())
@@ -1169,7 +1180,8 @@ def tasks(update_golden: bool) -> list:
              ("extcodecopy-struct-decode-rejections", 1, extcodecopy_struct_decode_rejections),
              ("extcodehash-rejections", 1, extcodehash_rejections),
              ("self-code-length-rejections", 1, self_code_length_rejections),
-             ("remap-mutants", 1, remap_mutants)]
+             ("remap-mutants", 1, remap_mutants),
+             ("unmodelled-deployment", 2, unmodelled_deployment_mutations)]
     items += [(m, 1, (lambda m=m: hashing_mutant(m))) for m in HASHING_MUTANTS]
     items += [(m, 1, (lambda m=m: differential_mutant(m))) for m in DIFFERENTIAL_MUTANTS]
     items += [(m, 1, (lambda m=m: guard_mutant(m))) for m in GUARD_MUTANTS]
