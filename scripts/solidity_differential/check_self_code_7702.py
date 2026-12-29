@@ -44,7 +44,7 @@ PROFILE = ('using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
 EOA_DELEGATED = '0x0000000000000000000000000000000000007702'
-COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
+COMPILERS = {'0.8.27': '0.8.27+commit.40a35a09', '0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
 SIGNATURES = {
     'isDelegatedEoa': 'isDelegatedEoa()',
     'delegateTarget': 'delegateTarget()',
@@ -66,7 +66,7 @@ NEGATIVE_SWAP = (
 )
 
 PROBE = '''// SPDX-License-Identifier: MIT
-pragma solidity >=0.8.28 <=0.8.34;
+pragma solidity >=0.8.27 <=0.8.34;
 
 contract ConstructionProbe {
     constructor(address implementation, bytes[] memory calls) {
@@ -164,7 +164,7 @@ def random_calls(count, seed, target, first_block):
 
 def compile_routes(directory, source, template, solc_version, legacy, negative_control):
     _, solc = source_compiler({'solc': COMPILERS[solc_version]})
-    evm_version = 'cancun' if solc_version == '0.8.28' else 'osaka'
+    evm_version = 'cancun' if solc_version in ('0.8.27', '0.8.28') else 'osaka'
     model_source = source
     if negative_control:
         before, after = NEGATIVE_SWAP

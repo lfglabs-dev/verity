@@ -62,6 +62,14 @@ private structure SolcRelease where
   supportsViaIR : Bool
   /-- Pinned names solc spells differently, e.g. the next planned fork is `@future`. -/
   evmNameAliases : Array (String × String) := #[]
+  /-- Whether solc generates code for `transient` state variables. solc 0.8.27 parses them
+  and reports their `transientStorageLayout`, but its code generators (legacy and via-IR)
+  fail with `UnimplementedFeatureError`; releases before 0.8.27 reject them while parsing. -/
+  generatesTransientStateVars : Bool := true
+  /-- Whether the legacy code generator compiles `require(bool, Error)`. solc 0.8.26
+  introduced the overload via-IR only: its legacy pipeline accepts it during analysis but
+  fails at code generation (`UnimplementedFeatureError`); 0.8.27 compiles it on both. -/
+  legacyRequireCustomError : Bool := true
 
 private def solcReleases : Array SolcRelease := #[
   { longVersion := "0.7.6+commit.7338295f",
@@ -171,6 +179,24 @@ private def solcReleases : Array SolcRelease := #[
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := true },
+  { longVersion := "0.8.27+commit.40a35a09",
+    binaryName := "solc-0.8.27",
+    sha256s := #[
+      "b9977d500c17cba6f0032ca939ef98c4decf6363f19f386d05fb02f708115264",
+      "8c406fa5cab9bd0a175da02c652072f814c3d06205a2fd6d92bc152599a6aabb"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.27+commit.40a35a09.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.27+commit.40a35a09.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    -- solc 0.8.27 is the first release naming `prague` (its default target is `cancun`).
+    supportedEvmVersions := #[
+      "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true,
+    generatesTransientStateVars := false },
   { longVersion := "0.8.26+commit.8a97fa7a",
     binaryName := "solc-0.8.26",
     sha256s := #[
@@ -184,7 +210,8 @@ private def solcReleases : Array SolcRelease := #[
       "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
-    supportsViaIR := true },
+    supportsViaIR := true,
+    legacyRequireCustomError := false },
   { longVersion := "0.8.24+commit.e11b9ed9",
     binaryName := "solc-0.8.24",
     sha256s := #[
@@ -559,6 +586,18 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
 
 /-- Marks a layout item that came from solc's `transientStorageLayout`. -/
 private def transientLayoutKey : String := "verityTransientLayout"
+
+/-- The first `require(bool, Error)` call below `j`, by the callee's solc type identifier. -/
+private partial def requireWithErrorCall? (j : Json) : Option Json :=
+  match j with
+  | .obj kvs =>
+      let callee := (field? j "expression").bind (field? · "typeDescriptions")
+      if optStr j "nodeType" == some "FunctionCall" &&
+          (callee.bind (optStr · "typeIdentifier")) ==
+            some "t_function_require_pure$_t_bool_$_t_error_$returns$__$" then some j
+      else kvs.foldl (fun acc _ v => acc <|> requireWithErrorCall? v) none
+  | .arr xs => xs.foldl (fun acc v => acc <|> requireWithErrorCall? v) none
+  | _ => none
 
 /-- Record a transient state variable in the current root's closure. -/
 private def noteTransientField (info : FieldInfo) : M Unit := do
@@ -35837,6 +35876,22 @@ def importSlice
       env := { env with duplicateLayoutLabels := env.duplicateLayoutLabels.push label }
     let tagged := item.setObjVal! transientLayoutKey (.bool true)
     env := { env with layoutItems := env.layoutItems.insert label tagged }
+  -- The importer never asks solc for the target's bytecode, so a release that lays out
+  -- `transient` state variables without generating code for them is rejected here, at the
+  -- first such declaration of the target contract, whichever root is selected.
+  unless release.generatesTransientStateVars do
+    if let some item := transientItems[0]? then
+      let label ← str (← field item "label")
+      let some decl := (field? item "astId").bind (·.getNat?.toOption) |>.bind env.stateVars.find?
+        | throwError "transient state variable {label} has no declaration in the AST"
+      (failAt decl (s!"solc {release.longVersion} generates no code for transient state " ++
+        s!"variable {label} (solc 0.8.28 and later do)") : M Unit).run' env
+  -- Likewise for `require(bool, Error)` on a legacy pipeline that cannot generate it. The
+  -- whole compilation is scanned (fail closed): an unreached call is rejected too.
+  if !profile.viaIR && !release.legacyRequireCustomError then
+    if let some call := asts.findSome? (requireWithErrorCall? ·.2) then
+      (failAt call (s!"solc {release.longVersion} compiles require(bool, Error) only via-IR " ++
+        "(its legacy code generator does not; solc 0.8.27 and later do)") : M Unit).run' env
   let mut specs : Array FunctionSpec := #[]
   let mut specsByRoot : Array (Nat × FunctionSpec) := #[]
   let mut projections : Array ParamProjection := #[]

@@ -6,7 +6,7 @@ lowering, and it never changes what the importer accepts.
 
 ## Pinned releases
 
-The importer pins twelve solc releases (`solcReleases` in
+The importer pins thirteen solc releases (`solcReleases` in
 `Compiler/SolidityImport/Import.lean`). `Profile.solc` defaults to
 `0.8.34+commit.80d5c536`:
 
@@ -18,6 +18,7 @@ The importer pins twelve solc releases (`solcReleases` in
 | `0.8.33+commit.64118f21` | `1274e5c4…215468` | `83242805…70801a` |
 | `0.8.30+commit.73712a01` | `f3e987dc…c428f7` | `738dcdc6…2dd683` |
 | `0.8.28+commit.7893614a` | `9a0fb7e0…636f25` | `81515b0e…76d9ea` |
+| `0.8.27+commit.40a35a09` | `b9977d50…115264` | `8c406fa5…a6aabb` |
 | `0.8.26+commit.8a97fa7a` | `d5f23436…f149ef` | `0ff016ae…c30ab9` |
 | `0.8.24+commit.e11b9ed9` | `fb03a29a…c30d5f` | `cc2d44c7…644f3f` |
 | `0.8.20+commit.a1b79de6` | `0479d44f…fda782` | `fc329945…0519aa` |
@@ -31,7 +32,11 @@ The importer pins twelve solc releases (`solcReleases` in
 `@future`) only behind solc's `settings.experimental` flag, which the importer
 does not set for a named target, so the pin rejects `amsterdam` on `0.8.38`.
 `0.8.30` marks `osaka` experimental in `--help`, so the pin accepts `homestead`
-through `prague` (as does `0.8.28`). `0.8.26` and `0.8.24` accept targets up to
+through `prague` (as do `0.8.28` and `0.8.27`; `0.8.27` is the first release
+naming `prague`, and its default target is `cancun`). Two code-generation gaps that
+solc reports only when bytecode is requested, which the importer does not request
+for the target, fail closed: `0.8.27` rejects a target declaring a `transient`
+state variable, and `0.8.26` with `viaIR := false` rejects `require(bool, Error)`. `0.8.26` and `0.8.24` accept targets up to
 `cancun`; `0.8.20` up to `shanghai`; `0.8.19` up to `paris`; and `0.8.10` up to
 `london` (`viaIR := false`).
 

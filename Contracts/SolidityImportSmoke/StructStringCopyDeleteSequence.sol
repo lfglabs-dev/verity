@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity >=0.8.28 <=0.8.34;
+pragma solidity >=0.8.27 <=0.8.34;
 
 library StorageSlot {
     struct StringSlot {

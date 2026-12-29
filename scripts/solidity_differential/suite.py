@@ -370,6 +370,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--output', str(output / 'self-code-length-rejections')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'self-code-7702{suffix}', ['-m', 'solidity_differential.check_self_code_7702',
             *flags, '--transactions', str(max(24, min(transactions, 48))), '--seed', str(seed),
@@ -741,6 +743,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28',
                                                 '--evm-version', 'cancun']),
+                          ('-solc0827', ['--solc', '0.8.27', '--evm-version', 'cancun']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27', '--evm-version', 'cancun']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'custom-error-dynamic{suffix}', ['-m',
             'solidity_differential.check_custom_error_dynamic', *flags,
@@ -867,6 +871,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'general-while-helper-continue{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-string-copy-delete{suffix}', ['-m',
             'solidity_differential.check_struct_string_copy_delete', *flags,
@@ -891,6 +897,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'struct-bytesn-member{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'computed-key-member-write{suffix}', ['-m',
             'solidity_differential.check_computed_key_member_write', *flags,
@@ -899,6 +907,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'computed-key-member-write{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828-noopt', ['--legacy', '--solc', '0.8.28', '--no-optimizer']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-array-return{suffix}', ['-m',
             'solidity_differential.check_struct_array_return', *flags,

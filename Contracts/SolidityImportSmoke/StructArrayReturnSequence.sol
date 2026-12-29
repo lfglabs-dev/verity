@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.27;
 
 // `S[] memory` root results (#3030): named and unnamed, flat structs and structs with
 // `string`/`bytes` members whose elements are copied whole from storage, ABI-encoded on return.

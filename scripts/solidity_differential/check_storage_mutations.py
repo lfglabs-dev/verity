@@ -855,6 +855,10 @@ MUTANTS.update({
     'import-yul-result-scope': ('{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames.insert name expr,', '{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames,'),
     'import-yul-result-id-guard': ('unless (← get).helperReturnId == some targetId do', 'unless true do'),
     'import-solc-viair-guard': ('if profile.viaIR && !release.supportsViaIR then', 'if false then'),
+    'import-solc-transient-codegen-guard': ('unless release.generatesTransientStateVars do',
+                                            'unless true do'),
+    'import-solc-legacy-require-error-guard': (
+        'if !profile.viaIR && !release.legacyRequireCustomError then', 'if false then'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -2502,6 +2506,26 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
 ''')
+    elif name == 'import-solc-transient-codegen-guard':
+        diagnostic = ('solc 0.8.27+commit.40a35a09 generates no code for transient state variable '
+                      'lock (solc 0.8.28 and later do)')
+        using_clause = '{ solc := "0.8.27+commit.40a35a09", evmVersion := "cancun", viaIR := false, optimizerRuns := some 800, bytecodeHash := "none" }'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.27;
+contract C {
+ uint256 transient lock;
+ function checked(uint256 x) external pure returns (uint256) { return x; }
+}
+''')
+    elif name == 'import-solc-legacy-require-error-guard':
+        diagnostic = ('solc 0.8.26+commit.8a97fa7a compiles require(bool, Error) only via-IR '
+                      '(its legacy code generator does not; solc 0.8.27 and later do)')
+        using_clause = '{ solc := "0.8.26+commit.8a97fa7a", evmVersion := "cancun", viaIR := false, optimizerRuns := some 200, bytecodeHash := "none" }'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.26;
+contract C {
+ error TooSmall(uint256 got);
+ function checked(uint256 x) external pure returns (uint256) { require(x > 1, TooSmall(x)); return x; }
+}
+''')
     elif name == 'import-solc-uncollected-source-guard':
         diagnostic = 'solc loaded uncollected source Uncollected.sol'
         using_clause = '{ solc := "0.8.10+commit.fc410830", evmVersion := "london", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }'
@@ -3724,6 +3748,8 @@ def mutation_campaign(output, selected=None):
                                   'import-helper-effect-classifier',
                                   'import-yul-result-id-guard',
                                   'import-solc-viair-guard',
+                                  'import-solc-transient-codegen-guard',
+                                  'import-solc-legacy-require-error-guard',
                                   'import-solc-uncollected-source-guard',
                                   'import-inheritance-duplicate-storage-guard',
                                   'import-modifier-unchecked-sibling-guard',
