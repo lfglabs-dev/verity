@@ -234,7 +234,8 @@ internal calls to `public` functions (including `super.` and qualified base
 calls) reuse the existing modifier and helper inlining semantics with 0.7.6
 wrapping restored at declaration boundaries, while each reached modifier and
 callee remains gated by the 0.7.6 declaration boundary (rejecting `payable`,
-division/modulo, `assert`, non-scalar types, and virtual/overridden modifiers).
+division/modulo, `assert`, non-scalar types, and overridden modifiers, including
+virtual ones with several same-name definitions in the bases).
 
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and
