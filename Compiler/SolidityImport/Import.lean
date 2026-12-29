@@ -14290,6 +14290,15 @@ an encoding that hashes it beside deferred sibling reads must not admit it. -/
 private partial def statefulAbiEncodeIn (j : Json) (env : Env) : Bool :=
   abiEncodeArgIn (statefulCallIn · env) j
 
+/-- Some `IndexAccess` node (`a[i]`, `m[k]`) inside `j`. -/
+private partial def indexAccessIn (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any indexAccessIn
+  | .obj o =>
+      optStr j "nodeType" == some "IndexAccess" ||
+        o.foldl (fun found _ child => found || indexAccessIn child) false
+  | _ => false
+
 /-- Some `abi.encode(...)` call inside `j` has an argument satisfying `p`. -/
 private partial def abiEncodeArgIn (p : Json → Bool) (j : Json) : Bool :=
   match j with
@@ -17632,7 +17641,16 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
   let hoistable := fun (arg : Json) =>
     statefulCallIn arg env || assignmentIn arg ||
       (externalArgs && jsonHasCustomRevert env [] arg)
-  let ordered := (orderedEffects || externalArgs) && args.any hoistable
+  -- An indexed read (`a[i]`, `m[k]`, `s[i].f`) in an `abi.encode` argument is read, and its
+  -- bounds checked, at the argument's own position: both solc pipelines evaluate the
+  -- arguments left to right before encoding (#3265). Such a list takes the same ordered
+  -- route, each word bound at its position, unless a struct argument is present (a struct is
+  -- read only while encoding, so the list keeps the unordered route and its rejections).
+  let structArg := fun (arg : Json) =>
+    ((field? arg "typeDescriptions").bind (optStr · "typeString")).any
+      (fun ty => ty.startsWith "struct " && !ty.contains "[")
+  let ordered := (orderedEffects || externalArgs) && (args.any hoistable ||
+    (orderedEffects && args.any indexAccessIn && !args.any structArg))
   let mut pre := #[]
   let mut words := []
   for argIdx in [:args.size] do
