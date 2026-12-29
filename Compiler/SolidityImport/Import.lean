@@ -37124,7 +37124,8 @@ def importSlice
           { env with currentFile := bad.file, stack := bad.stack }
       for bad in unprovedByteStoreSites body.toList env.arenaState.byteStores do
         let msg := if bad.buffers.isEmpty then "Yul mstore8 requires a fixed address below 0x40"
-          else "Yul mstore8 at a computed address must be proved inside a byte buffer's payload"
+          else "Yul mstore8 at a computed address must be proved inside a byte buffer's payload " ++
+            "(the proof follows one buffer over at most 1024 distinct paths)"
         (recoverAt bad.node () (failAt bad.node msg)).run'
           { env with currentFile := bad.file, stack := bad.stack }
       let storedPtrExprs := env.bytesStructStoredSites.map (·.1)
