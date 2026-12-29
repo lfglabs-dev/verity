@@ -63,6 +63,10 @@ class StandInAnvilTests(unittest.TestCase):
         script.chmod(0o755)
         return patch.dict(os.environ, {'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}'})
 
+    def test_port_is_read_only_from_a_complete_line(self):
+        self.assertIsNone(anvil.LISTENING.search('banner\nListening on 127.0.0.1:45'))
+        self.assertEqual(anvil.LISTENING.search('banner\nListening on 127.0.0.1:45925\n').group(1), '45925')
+
     @unittest.skipUnless(Path('/proc/net/tcp').exists(), 'listener ownership is read from /proc')
     def test_foreign_node_on_the_port_is_refused(self):
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), ForeignNode)
