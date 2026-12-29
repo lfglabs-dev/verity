@@ -2694,9 +2694,9 @@ private def yulNonInternalCallIn : Nat → Json → Bool
 /-- Fuel-bounded check for external, linked-library `DELEGATECALL`, bare low-level, or
 contract-creation calls inside `j` or transitively inside any internal function or modifier
 reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers. -/
-private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
+private def nonInternalCallInAux (typedOk : Bool) : Nat → Json → Env → List Nat → Bool
   | 0, _, _, _ => true
-  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux fuel · env seen)
+  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux typedOk fuel · env seen)
   | fuel + 1, .obj o, env, seen =>
       let j := Json.obj o
       let kind := optStr j "nodeType"
@@ -2707,20 +2707,20 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | some fn =>
               let modHas := match field? fn "modifiers" with
                 | some (.arr ms) => ms.any fun m =>
-                    let argHas := nonInternalCallInAux fuel m env (targetId :: seen)
+                    let argHas := nonInternalCallInAux typedOk fuel m env (targetId :: seen)
                     let mid? := (field? m "modifierName").bind (field? · "referencedDeclaration")
                       |>.bind (·.getNat?.toOption)
                     let bodyHas := match mid?, mid?.bind env.modifiers.find? with
                       | some mid, some modDecl =>
                           if seen.contains mid then false
-                          else nonInternalCallInAux fuel ((field? modDecl "body").getD .null)
+                          else nonInternalCallInAux typedOk fuel ((field? modDecl "body").getD .null)
                             env (mid :: targetId :: seen)
                       | _, _ => true
                     argHas || bodyHas
                 | _ => false
               let bodyNode := (field? fn "body").getD .null
               let bodyHas := if bodyNode.isNull then false
-                else nonInternalCallInAux fuel bodyNode env (targetId :: seen)
+                else nonInternalCallInAux typedOk fuel bodyNode env (targetId :: seen)
               modHas || bodyHas
       let own :=
         if kind == some "InlineAssembly" then
@@ -2730,7 +2730,8 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           let calleeKind := optStr callee "nodeType"
           let tyId := (field? callee "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
           if calleeKind == some "NewExpression" || calleeKind == some "FunctionCallOptions" ||
-              tyId.startsWith "t_function_external_" ||
+              (tyId.startsWith "t_function_external_" &&
+                !(typedOk && calleeKind == some "MemberAccess")) ||
               tyId.startsWith "t_function_delegatecall_" ||
               tyId.startsWith "t_function_bare" ||
               tyId.startsWith "t_function_creation_" ||
@@ -2757,11 +2758,17 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | none => false
         else false
       own || o.foldl (fun found _ child =>
-        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux fuel child env seen)) false
+        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux typedOk fuel child env seen)) false
   | _, _, _, _ => false
 
 private def nonInternalCallIn (j : Json) (env : Env) : Bool :=
-  nonInternalCallInAux 2048 j env []
+  nonInternalCallInAux false 2048 j env []
+
+/-- `nonInternalCallIn`, except that a typed external call `I(a).f(...)` without call options
+(lowered in place by the typed interface-call routes, its receiver and arguments still
+checked here) does not count. -/
+private def untypedNonInternalCallIn (j : Json) (env : Env) : Bool :=
+  nonInternalCallInAux true 2048 j env []
 
 private def cleanHelperResultExpr (ty : String) (v : Val) : Expr :=
   if ty == "bool" then
@@ -6197,6 +6204,26 @@ private partial def unparenJson (j : Json) : Json :=
     | some (.arr #[only]) => if only.isNull then j else unparenJson only
     | _ => j
   else j
+
+/-- Sibling expressions (internal-call arguments, multi-value `return` components) whose
+order is observable only through state-changing calls, which the lowering can therefore order
+by binding each sibling's value to a temporary at its own position, in source order: more than
+one sibling, one of them makes a state-changing call (an internal helper or a typed external
+call), none assigns (`x = v`, `x++`: a written local stays rejected), none makes a call other
+than an inlined internal helper or a typed external call without options, every sibling is a
+scalar value (no memory reference a later sibling could write through), and no sibling writes
+memory another one reads. On solc 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR alike,
+these positions evaluate left to right and read a storage sibling at its own position (#3050,
+#3265). -/
+private def orderedScalarSiblings (nodes : Array Json) (env : Env) : Bool :=
+  let isScalar := fun (n : Json) =>
+    ((field? (unparenJson n) "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
+      (localParamType ty).isSome || env.userValueTypes.contains ty || ty.startsWith "int_const"
+  let hasMemoryHazard := (List.range nodes.size).any fun a =>
+    (List.range nodes.size).any fun b =>
+      a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  nodes.size > 1 && nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
+    !nodes.any (untypedNonInternalCallIn · env) && !hasMemoryHazard && nodes.all isScalar
 
 /-- A function call whose callee is a member of an interface-typed receiver and
 resolves to a declaration of an interface. Library and qualified base calls are
@@ -17794,18 +17821,19 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (field? j "reorderedScalarArguments" == some (.bool true) &&
       (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1) ||
     (nodes.filter (fun n => !pureImmutableScalarLeaf n)).size == 1)
-  let isScalarCallArg := fun (n : Json) =>
-    ((field? (unparenJson n) "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
-      (localParamType ty).isSome || env.userValueTypes.contains ty || ty.startsWith "int_const"
   let hasArgMemoryHazard := (List.range nodes.size).any fun a =>
     (List.range nodes.size).any fun b =>
       a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  -- A typed external call `I(a).f(...)` in an argument (directly or inside an inlined helper)
+  -- is ordered the same way: on solc 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR,
+  -- the receiver, the arguments and the call itself run at the argument's position, a sibling
+  -- on its left reads storage before the call (and before any callback it makes), a sibling on
+  -- its right after it, and a revert stops the later arguments (#3265). Only the arguments are
+  -- inspected: the callee's body runs after every argument is bound, and is lowered by its own
+  -- rules, as it is beside a lone stateful argument.
   let orderedStatefulArgs := !env.forwardingBytesTuple && directHelper &&
-    field? j "reorderedScalarArguments" != some (.bool true) &&
-    nodes.size > 1 && receiver?.isNone &&
-    nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
-    !nonInternalCallIn j env && !hasArgMemoryHazard &&
-    nodes.all isScalarCallArg
+    field? j "reorderedScalarArguments" != some (.bool true) && receiver?.isNone &&
+    orderedScalarSiblings nodes env
   let mut vals : Array CallArg := #[]
   for arg in nodes do
     let argTy ← mType arg
