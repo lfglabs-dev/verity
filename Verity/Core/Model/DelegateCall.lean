@@ -312,6 +312,19 @@ theorem run_rejected (oracle : DenoteOracle) (code : DelegateCode) (payload : Li
     run oracle code payload caller env = .ok (false, caller, []) := by
   simp [run, plan]
 
+/-- Every revert `Denote.planRaw` decides before a body runs carries exactly empty data: the `[]`
+of a rejected payload is that result's own payload. -/
+theorem planRaw_revert_data (oracle : DenoteOracle) (spec : CompilationModel)
+    (dispatch : SourceDispatch) (bytes : List UInt8) (tx : DenoteTransaction)
+    (world : Verity.ContractState) (result : DenoteResult)
+    (plan : planRaw oracle spec dispatch bytes tx world = .ok (.revert result)) :
+    result.success = false ∧ result.revertData = some [] := by
+  unfold planRaw at plan
+  repeat' split at plan
+  all_goals first
+    | (cases plan; exact ⟨rfl, rfl⟩)
+    | cases plan
+
 /-- A failed delegated frame leaves the caller's world as it was. -/
 theorem run_failure_world (oracle : DenoteOracle) (code : DelegateCode) (payload : List UInt8)
     (caller post : Verity.ContractState) (env : ByteCallEnvironment) (data : List UInt8)
