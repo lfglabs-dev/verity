@@ -12294,10 +12294,15 @@ private partial def lowerRef (j : Json) : M Ref := do
                 pure v
               let aligned := word * 16 ^ (64 - hex.length)
               return .expr { pre := #[], expr := .literal aligned }
+        -- A contract- or interface-typed constant is its 160-bit address word, as a
+        -- value of that type is everywhere else (`lowerCast`, `convert`). solc only
+        -- accepts a compile-time constant initializer (TypeError 8349) and re-evaluates
+        -- it at each use, which is what lowering the initializer here does.
         unless (declared.startsWith "uint" && (bitsOf declared).isSome) ||
             declared == "bool" || (fixedBytesWidth? declared).isSome ||
             (signedBitsOf declared).isSome ||
-            declared == "address" || declared == "address payable" do
+            declared == "address" || declared == "address payable" ||
+            declared.startsWith "contract " do
           failAt j s!"unsupported numeric constant type {declared}"
         modify fun e => { e with constantStack := n :: e.constantStack }
         let rawValue ← lowerExpr initializer
