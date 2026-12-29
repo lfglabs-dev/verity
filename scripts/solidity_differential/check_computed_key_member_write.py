@@ -33,7 +33,7 @@ ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "ComputedKeyMemberWriteSequ
 PROFILE = ('using { evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, '
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
-COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
+COMPILERS = {'0.8.27': '0.8.27+commit.40a35a09', '0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
 NEGATIVE_SWAP = (
     '    function overwriteVotes(address delegatee, uint32 nCheckpoints, uint96 newVotes) external {\n'
     '        checkpoints[delegatee][nCheckpoints - 1].votes = newVotes;\n',
