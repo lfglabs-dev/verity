@@ -15,6 +15,7 @@ solidity_import mathIr from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgs.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract CounterMathExample
+  deployment_not_modelled
   function configure(uint256, uint256, int256)
   function scaleDown(uint256)
   function scaleUp(uint256)
@@ -33,6 +34,7 @@ solidity_import mathLegacy from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgs.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
   contract CounterMathExample
+  deployment_not_modelled
   function configure(uint256, uint256, int256)
   function scaleDown(uint256)
   function scaleUp(uint256)
@@ -51,6 +53,7 @@ solidity_import oneSlotIr from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgsOneSlot.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract StatefulBinaryAndCallArgsOneSlot
+  deployment_not_modelled
   function scaleDown(uint256)
   function scaleUp(uint256)
   function pairOrder(uint256)
@@ -59,6 +62,7 @@ solidity_import twoSlotsIr from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgsTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract StatefulBinaryAndCallArgsTwoSlots
+  deployment_not_modelled
   function scaleDown(uint256)
   function scaleUp(uint256)
   function pairOrder(uint256)
@@ -67,6 +71,7 @@ solidity_import oneSlotLegacy from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgsOneSlot.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
   contract StatefulBinaryAndCallArgsOneSlot
+  deployment_not_modelled
   function scaleDown(uint256)
   function scaleUp(uint256)
   function pairOrder(uint256)
@@ -75,6 +80,7 @@ solidity_import twoSlotsLegacy from "Contracts/SolidityImportSmoke"
   entry "StatefulBinaryAndCallArgsTwoSlots.sol"
   using { evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }
   contract StatefulBinaryAndCallArgsTwoSlots
+  deployment_not_modelled
   function scaleDown(uint256)
   function scaleUp(uint256)
   function pairOrder(uint256)

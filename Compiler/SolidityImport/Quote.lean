@@ -409,6 +409,10 @@ def quoteReport (r : ImportReport) : m Term := do
     `(({ field := $(quote o.field), name := $(quote o.name), solcType := $(quote o.solcType),
          wordOffset := $(quote o.wordOffset), byteOffset := $(quote o.byteOffset) } :
         Compiler.CompilationModel.SolidityImport.OpaqueMember))
+  let deployment (d : UnmodelledDeployment) : m Term := do
+    `(({ file := $(quote d.file), line := $(quote d.line), column := $(quote d.column),
+         kind := $(quote d.kind), contract := $(quote d.contract), reason := $(quote d.reason) } :
+        Compiler.CompilationModel.SolidityImport.UnmodelledDeployment))
   let status (st : FunctionStatus) : m Term := do
     let proof ← match st.compilerProof with
       | .unavailable reason =>
@@ -446,7 +450,8 @@ def quoteReport (r : ImportReport) : m Term := do
        opaqueMembers := $(← list (← r.opaqueMembers.mapM opq)),
        observesPanicPayload := $(quote r.observesPanicPayload),
        inferredRemappings := $(← strings r.inferredRemappings),
-       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified } :
+       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified,
+       unmodelledDeployment := $(← list (← r.unmodelledDeployment.mapM deployment)) } :
       Compiler.CompilationModel.SolidityImport.ImportReport))
 
 end Compiler.CompilationModel.SolidityImport

@@ -118,13 +118,15 @@ SOLC_TYPE_PREFIXES = ("t_",)
 SOLC_SIZED_TYPE = re.compile(r"(?:u?int|bytes|u?fixed)(?:\d+(?:x\d+)?)?\Z")
 # Solidity global names, members and builtin functions.
 SOLIDITY_BUILTINS = {
-    "abi", "addmod", "address", "balance", "basefee", "block", "call", "chainid", "code",
+    "abi", "addmod", "address", "balance", "basefee", "blobhash", "block", "blockhash", "call",
+    "chainid", "code",
     "codehash", "concat", "creationCode", "data", "days", "decode", "delegatecall", "delete", "ecrecover", "encode",
     "encodeCall", "encodePacked", "encodeWithSelector", "encodeWithSignature", "ether", "false",
     "gas", "gasleft", "gasprice", "gwei", "hours", "interfaceId", "keccak256", "length", "max", "min",
     "minutes", "msg", "mulmod", "name", "number", "origin", "pop", "push", "require", "return",
     "revert", "seconds", "selector", "send", "sender", "sig", "slot", "staticcall", "super", "this",
-    "timestamp", "transfer", "true", "tx", "type", "unwrap", "value", "weeks", "wei", "wrap",
+    "ripemd160", "sha256", "timestamp", "transfer", "true", "tx", "type", "unwrap", "value",
+    "weeks", "wei", "wrap",
 }
 # EVM dialect builtins of Yul.
 YUL_BUILTINS = {
@@ -220,7 +222,7 @@ IMPORTER_BINDINGS = {
     "struct_param", "node", "denote_prefix", "denote_step", "solidity_closed_transport_cei",
     "solidity_create2_initcode_reentrancy", "solidity_explicit_abi", "solidity_scalar_abi_entry",
     "solidity_static_call_cei", "solidity_trailing_low_level_call_reentrancy",
-    "solidity_post_call_state_access", "entry",
+    "solidity_post_call_state_access", "entry", "deployment_not_modelled",
     "solidity_linked_library_matches_source",
 }
 # Keys of the importer's own JSON (report, differential driver, sequence runner, remapping scan).
