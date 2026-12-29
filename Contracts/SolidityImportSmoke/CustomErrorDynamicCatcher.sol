@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.27;
 
 // A solc-only caller of `CustomErrorDynamicFixture`: what a catching caller sees of the
 // custom-error revert data. `relay` forwards raw calldata and returns the status and the

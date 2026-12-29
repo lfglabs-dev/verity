@@ -41,7 +41,7 @@ ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "StructStringCopyDeleteSequ
 PROFILE = ('using { evmVersion := "cancun", viaIR := true, optimizerRuns := some 200, '
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
-COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
+COMPILERS = {'0.8.27': '0.8.27+commit.40a35a09', '0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536'}
 RAW_SLOT = 0x79b4402849e9301de01c1662e83cb9dc5a09a5206b5ed4de7429ce4e16d79900
 NEGATIVE_SWAP = (
     '    function moveEntry(uint256 from, uint256 to) external {\n'

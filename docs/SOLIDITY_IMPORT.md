@@ -186,7 +186,11 @@ solidity_import example from "Contracts/SolidityImportSmoke" entry "Slice.sol" u
   digest; they should match how the audited bytecode is built. `solc` defaults
   to `0.8.34+commit.80d5c536`, and also accepts pinned 0.8.35 (with
   `evmVersion := "amsterdam"`, passed to solc as `@future`), 0.8.38 and 0.8.33
-  (up to `"osaka"`), 0.8.30 and 0.8.28 (up to `"prague"`), 0.8.26 and 0.8.24
+  (up to `"osaka"`), 0.8.30, 0.8.28 and 0.8.27 (up to `"prague"`; 0.8.27
+  generates no code for `transient` state variables, so a target declaring one
+  is rejected at the declaration), 0.8.26 and 0.8.24 (0.8.26 compiles
+  `require(bool, Error)` only via-IR, so with `viaIR := false` such a call
+  anywhere in the compilation is rejected at the call)
   (up to `"cancun"`), 0.8.20 (up to `"shanghai"`), 0.8.19 (up to `"paris"`),
   0.8.10 (`viaIR := false` and `evmVersion` up to `"london"`), and 0.7.6 (the
   experimental 0.7.6 boundary is described below) to serve sources whose pragma
@@ -1386,6 +1390,11 @@ prerequisite for CREATE2 key-derivation helpers, not an implementation of code d
 | Storage `string` / `bytes` length reads (`b.length`, `bytes(s).length`, `bytes(string(b)).length`), memory materialization (`lowerStorageBytesRead`), whole-value writes (`s = ...`, `b = ...`), and `delete s` / `delete b` | `lowerStorageBytesLength` decodes the packed Solidity storage header word `raw = sload(slot)` (reverting with `Panic(0x22)` / `0x4e487b710000000000000000000000000000000000000000000000000000000000000022` when `(raw & 1) == ((raw & 255) / 2)` for `0 < (raw & 255) < 64`), returning `(raw & 255) / 2` for short values (`(raw & 1) == 0`) and `raw / 2` for long values (`(raw & 1) != 0`). `lowerStorageBytesRead` allocates a 32-byte-aligned memory buffer via `AbiEncoding.reserve` and either stores `raw & ~255` (short `< 32` bytes) or copies `(len + 31) / 32` words starting at `keccak256(slot)` via `Stmt.forEach` (`keccak256(abi.encode(uint256(slot))) + i`), enabling storage `string` / `bytes` values in `return`, local `string memory` / `bytes memory` initializers, helper arguments, `keccak256(...)`, `abi.encodePacked(...)`, and `bytes.concat` / `string.concat`. `lowerStorageBytesWrite` and `lowerStorageBytesDelete` validate the old storage header (`Panic(0x22)`), zero out any previously occupied long-storage words (`oldWords > newWords` or `newLen < 32`), and write either the packed short header `(firstWord & ~mask) \| (len * 2)` or the long header `len * 2 + 1` plus cleaned payload words at `keccak256(slot) + i`. Storage `bytes` indexing (`b[i]`), `.push` / `.pop`, storage-pointer locals, non-statement assignments, and reads shadowed by unsupported locals/parameters fail closed with located diagnostics. |
 
 ### Transient state variables (solc 0.8.28 and later, Cancun and later)
+
+solc 0.8.27 parses `transient` state variables and reports their `transientStorageLayout`,
+but both of its code generators fail with `UnimplementedFeatureError`, so on the 0.8.27 pin
+a target contract that declares one is rejected at its first such declaration, whichever
+root is selected (`Solc0827Checks`). Releases before 0.8.27 reject them while parsing.
 
 `transient` state variables come from solc's `transientStorageLayout` output instead of
 `storageLayout`. They admit the same scalar types as persistent scalar state variables
