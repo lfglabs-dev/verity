@@ -244,11 +244,26 @@ private def collectLowLevelMechanicsFromStmts (stmts : List Stmt) : List String 
       []
       stmts
 
+/-- A module that runs a `DELEGATECALL` through the closed `YulMemoryDelegateCall` transport:
+Solidity `target.delegatecall(data)`, inline-assembly `delegatecall(...)`, the whole-calldata
+forwarding delegate and `address(this).delegatecall(data)`. Recognised by the module's byte
+transport, and by its name as a fallback, so it is flagged whatever the target. The self form is
+flagged too: the model dispatches it to this contract's own entry points, which is exact only
+when the executing account's code is this contract, and that is what a proxy deployment breaks. -/
+def isYulMemoryDelegateCallModule (mod : ECM.ExternalCallModule) : Bool :=
+  (match mod.byteTransport with
+   | some (.yulMemoryDelegateCall _) => true
+   | _ => false) ||
+    mod.name == "yulMemoryDelegateCall"
+
 private def lowLevelMechanicsFromEcmModule (mod : ECM.ExternalCallModule) : List String :=
-  match mod.name with
-  | "create2Deploy" => ["create2"]
-  | "sstore2ReadCode" => ["extcodecopy"]
-  | _ => []
+  if isYulMemoryDelegateCallModule mod then
+    ["delegatecall"]
+  else
+    match mod.name with
+    | "create2Deploy" => ["create2"]
+    | "sstore2ReadCode" => ["extcodecopy"]
+    | _ => []
 
 private def collectLowLevelMechanicsFromEcmModules (modules : List ECM.ExternalCallModule) : List String :=
   dedupPreserve (modules.flatMap lowLevelMechanicsFromEcmModule)

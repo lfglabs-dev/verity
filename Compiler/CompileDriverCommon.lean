@@ -441,11 +441,16 @@ private def ensureNoEventEmission (specs : List CompilationModel) : IO Unit := d
     throw (IO.userError
       s!"Not-modeled event emission remains:\n{String.intercalate "\n" eventEmissionSites}")
 
-private def ensureNoProxyUpgradeability (specs : List CompilationModel) : IO Unit := do
+/-- The `--deny-proxy-upgradeability` decision: the failure message, or `none` when it passes.
+Pure so build-time checks can pin it on imported models. -/
+def proxyUpgradeabilityGateFailure? (specs : List CompilationModel) : Option String :=
   let proxySites := emitProxyUpgradeabilityUsageSiteLines specs
-  if !proxySites.isEmpty then
-    throw (IO.userError
-      s!"Not-modeled proxy / upgradeability mechanics remain:\n{String.intercalate "\n" proxySites}")
+  if proxySites.isEmpty then none
+  else some s!"Not-modeled proxy / upgradeability mechanics remain:\n{String.intercalate "\n" proxySites}"
+
+private def ensureNoProxyUpgradeability (specs : List CompilationModel) : IO Unit := do
+  if let some msg := proxyUpgradeabilityGateFailure? specs then
+    throw (IO.userError msg)
 
 private def ensureNoRuntimeIntrospection (specs : List CompilationModel) : IO Unit := do
   let runtimeIntrospectionSites := emitRuntimeIntrospectionUsageSiteLines specs
@@ -453,11 +458,15 @@ private def ensureNoRuntimeIntrospection (specs : List CompilationModel) : IO Un
     throw (IO.userError
       s!"Partially modeled runtime-introspection mechanics remain:\n{String.intercalate "\n" runtimeIntrospectionSites}")
 
-private def ensureNoLowLevelMechanics (specs : List CompilationModel) : IO Unit := do
+/-- The `--deny-low-level-mechanics` decision: the failure message, or `none` when it passes. -/
+def lowLevelMechanicsGateFailure? (specs : List CompilationModel) : Option String :=
   let lowLevelSites := emitLowLevelMechanicsUsageSiteLines specs
-  if !lowLevelSites.isEmpty then
-    throw (IO.userError
-      s!"Low-level mechanics remain:\n{String.intercalate "\n" lowLevelSites}")
+  if lowLevelSites.isEmpty then none
+  else some s!"Low-level mechanics remain:\n{String.intercalate "\n" lowLevelSites}"
+
+private def ensureNoLowLevelMechanics (specs : List CompilationModel) : IO Unit := do
+  if let some msg := lowLevelMechanicsGateFailure? specs then
+    throw (IO.userError msg)
 
 private def ensureNoUnsafeBlocks (specs : List CompilationModel) : IO Unit := do
   let unsafeSites := emitUnsafeBlockUsageSiteLines specs
