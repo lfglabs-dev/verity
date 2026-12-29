@@ -1,16 +1,58 @@
 """Owned local Foundry node for genuine, separately committed EVM transactions."""
 from __future__ import annotations
 
+import http.client
 import json
+import os
 from pathlib import Path
+import re
 import socket
+import struct
 import subprocess
 import time
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from .engine import HarnessError
 from .stateful import validate_observation
+
+# Limits sized for a runner shared by several checks at once. A node that exits
+# is detected at once (its connections are refused or reset, and `poll()` reports
+# its exit); only a node that is alive but does not answer waits for these.
+STARTUP_SECONDS = 120
+RPC_SECONDS = 300
+GENESIS_TIMESTAMP = 1000000000
+# Printed by the node itself once its HTTP listener is bound; `--port 0` lets the
+# kernel choose the port at that bind, so no other process can hold it.
+LISTENING = re.compile(r'^Listening on 127\.0\.0\.1:(\d+)$', re.MULTILINE)
+
+
+def listener_owned_by(pid, port):
+    """Whether process `pid` holds the IPv4 listening socket on 127.0.0.1:`port`.
+
+    Read from /proc. Returns None where /proc/net/tcp does not exist (non-Linux
+    hosts), where the port alone, reported by the node in its own log, is the proof.
+    """
+    try:
+        rows = Path('/proc/net/tcp').read_text().splitlines()[1:]
+    except OSError:
+        return None
+    local = '%08X:%04X' % (struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0], port)
+    # Fields: sl, local_address, rem_address, st (0A = LISTEN), ..., inode (10th).
+    inodes = {f'socket:[{fields[9]}]' for fields in map(str.split, rows)
+              if len(fields) > 9 and fields[1] == local and fields[3] == '0A'}
+    if not inodes:
+        return False
+    try:
+        descriptors = os.listdir(f'/proc/{pid}/fd')
+    except OSError:
+        return False
+    for descriptor in descriptors:
+        try:
+            if os.readlink(f'/proc/{pid}/fd/{descriptor}') in inodes:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class Anvil:
@@ -27,37 +69,71 @@ class Anvil:
 
     def __enter__(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
-        self.url = f'http://127.0.0.1:{port}'
-        self.log = (self.directory / 'anvil.log').open('w')
-        argv = ['anvil', '--host', '127.0.0.1', '--port', str(port), '--hardfork', self.hardfork,
-                '--timestamp', '1000000000', '--chain-id', '31337', '--steps-tracing', '--quiet']
+        log_path = self.directory / 'anvil.log'
+        self.log = log_path.open('w')
+        # Not `--quiet`: the node must print the port it bound. Its per-request
+        # log is switched off below, once the node has proved it is ours.
+        argv = ['anvil', '--host', '127.0.0.1', '--port', '0', '--hardfork', self.hardfork,
+                '--timestamp', str(GENESIS_TIMESTAMP), '--chain-id', '31337', '--steps-tracing']
         if self.code_size_limit is not None:
             argv += ['--code-size-limit', str(int(self.code_size_limit))]
         if self.gas_limit is not None:
             argv += ['--gas-limit', str(int(self.gas_limit))]
         try:
             self.process = subprocess.Popen(argv, stdout=self.log, stderr=subprocess.STDOUT)
-            deadline = time.monotonic() + 10
-            while self.process.poll() is None and time.monotonic() < deadline:
-                try:
-                    if self.rpc('eth_chainId') != '0x7a69':
-                        raise HarnessError('unexpected local chain identity')
-                    self.provenance = {
-                        'version': subprocess.check_output(['anvil', '--version'], text=True, timeout=10).strip(),
-                        'arguments': argv, 'hardfork': self.hardfork, 'chainId': 31337,
-                        'genesisTimestamp': 1000000000,
-                    }
-                    (self.directory / 'node.json').write_text(json.dumps(self.provenance, indent=2) + '\n')
-                    return self
-                except (URLError, TimeoutError):
+            deadline = time.monotonic() + STARTUP_SECONDS
+            port = None
+            while port is None:
+                match = LISTENING.search(log_path.read_text(errors='replace'))
+                if match:
+                    port = int(match.group(1))
+                elif self.process.poll() is not None:
+                    raise HarnessError(f'owned Anvil node exited with code {self.process.returncode} '
+                                       f'before listening: {self._log_tail()}')
+                elif time.monotonic() > deadline:
+                    raise HarnessError(f'owned Anvil node did not listen within {STARTUP_SECONDS} s; '
+                                       f'see {log_path}')
+                else:
                     time.sleep(0.05)
-            raise HarnessError('owned Anvil node failed to start; see anvil.log')
+            # Prove the listener is our process before the first request, and
+            # that it is still alive after the answer.
+            if listener_owned_by(self.process.pid, port) is False:
+                raise HarnessError(f'the listener on port {port} is not the owned Anvil process '
+                                   f'{self.process.pid} ({self._state()}); see {log_path}')
+            self.url = f'http://127.0.0.1:{port}'
+            if self.rpc('eth_chainId') != '0x7a69':
+                raise HarnessError('unexpected local chain identity')
+            if self.process.poll() is not None:
+                raise HarnessError(f'owned Anvil node exited with code {self.process.returncode} '
+                                   f'while answering its first request: {self._log_tail()}')
+            self.rpc('anvil_setLoggingEnabled', False)
+            # A block mined without an explicit timestamp (deployments, setup,
+            # `anvil_mine` fillers) takes its parent's timestamp, not the host
+            # clock, so a stalled runner cannot move it past a later transaction's
+            # explicit timestamp. Blocks before the first explicit one therefore
+            # carry the genesis timestamp.
+            self.rpc('anvil_setBlockTimestampInterval', 0)
+            self.provenance = {
+                'version': subprocess.check_output(['anvil', '--version'], text=True,
+                                                   timeout=STARTUP_SECONDS).strip(),
+                'arguments': argv, 'hardfork': self.hardfork, 'chainId': 31337,
+                'genesisTimestamp': GENESIS_TIMESTAMP, 'blockTimestampInterval': 0,
+            }
+            (self.directory / 'node.json').write_text(json.dumps(self.provenance, indent=2) + '\n')
+            return self
         except BaseException:
             self.__exit__(None, None, None)
             raise
+
+    def _log_tail(self):
+        try:
+            return (self.directory / 'anvil.log').read_text(errors='replace').strip()[-2000:] or '(empty log)'
+        except OSError:
+            return '(no log)'
+
+    def _state(self):
+        code = self.process.poll() if self.process is not None else None
+        return 'still running' if code is None else f'exited with code {code}'
 
     def __exit__(self, *unused):
         if self.process is not None and self.process.poll() is None:
@@ -71,11 +147,25 @@ class Anvil:
             self.log.close()
 
     def rpc(self, method, *params):
+        """One JSON-RPC request on a fresh connection; never resent.
+
+        A failure (no answer within `RPC_SECONDS`, a refused or reset connection,
+        a malformed answer) is a harness error naming the method and the node's state.
+        """
         self.counter += 1
         request = {'jsonrpc': '2.0', 'id': self.counter, 'method': method, 'params': list(params)}
-        with urlopen(Request(self.url, json.dumps(request).encode(),
-                             {'Content-Type': 'application/json'}), timeout=30) as response:
-            result = json.load(response)
+        try:
+            with urlopen(Request(self.url, json.dumps(request).encode(),
+                                 {'Content-Type': 'application/json'}), timeout=RPC_SECONDS) as response:
+                result = json.load(response)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            log = self.directory / 'anvil.log'
+            # `urlopen` reports a connect timeout as a URLError whose reason is the timeout.
+            if isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError):
+                raise HarnessError(f'RPC {method}: no answer from the owned Anvil node within '
+                                   f'{RPC_SECONDS} s ({self._state()}); see {log}') from error
+            raise HarnessError(f'RPC {method} to the owned Anvil node failed ({self._state()}): '
+                               f'{error}; see {log}') from error
         if not isinstance(result, dict) or result.get('id') != self.counter or 'error' in result or 'result' not in result:
             raise HarnessError(f'RPC {method} failed: {result}')
         return result['result']
@@ -83,7 +173,7 @@ class Anvil:
     def transact(self, transaction):
         """Mine one real transaction; retain receipts and traces for inspection."""
         txhash = self.rpc('eth_sendTransaction', transaction)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + RPC_SECONDS
         receipt = None
         while receipt is None and time.monotonic() < deadline:
             receipt = self.rpc('eth_getTransactionReceipt', txhash)
