@@ -292,8 +292,35 @@ private def configContext : List (String × String) :=
 #guard resolveFrom configContext "src/E.sol" "@oz/A.sol" == none
 #guard (errorOf configContext "@oz/A.sol" |>.splitOn "context remapping src:@oz/").length > 1
 #guard resolveFrom configContext "test/T.sol" "@oz/A.sol" == some ("lib/oz/A.sol", none, 1)
--- A written context remapping is refused the same way.
-#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "src/E.sol" "@oz/A.sol" == none
+-- A written context remapping resolves with solc's `(longest context, longest prefix)` rule.
+#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "src/E.sol" "@oz/A.sol" ==
+  some ("x/A.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "test/T.sol" "@oz/A.sol" ==
+  some ("@oz/A.sol", none, 0)
+private def writtenContexts : List (String × String) :=
+  [("remappings.txt",
+    "@oz/sub/=global/\nsrc/:@oz/=short/\nsrc/sub/:@oz/=long/\nsrc/:@oz/sub/=shortsub/\n"),
+   ("src/E.sol", ""), ("src/sub/E.sol", ""), ("test/T.sol", ""), ("lib/oz/src/A.sol", "")]
+-- Context beats a longer context-free prefix (`src/:@oz/` beats `@oz/sub/`).
+#guard resolveFrom writtenContexts "src/E.sol" "@oz/A.sol" == some ("short/A.sol", none, 1)
+-- Nested same-context written remapping (`src/:@oz/sub/` after `src/:@oz/`) is dropped by
+-- `forge build`'s `buildPass`, matching context-free `nestedExplicit`.
+#guard resolveFrom writtenContexts "src/E.sol" "@oz/sub/A.sol" == some ("short/sub/A.sol", none, 1)
+-- Equal-context non-dropped entries break ties by longest prefix (`bestExplicit` directly).
+#guard bestExplicit #[("src/:@oz/", "short/"), ("src/:@oz/sub/", "shortsub/")]
+  "src/E.sol" "@oz/sub/A.sol" == some (4, "@oz/sub/", "shortsub/")
+-- Longer context beats shorter context even with a shorter prefix (`src/sub/:@oz/` beats `src/:@oz/sub/`).
+#guard resolveFrom writtenContexts "src/sub/E.sol" "@oz/sub/A.sol" == some ("long/sub/A.sol", none, 1)
+-- Outside every context, the global prefix applies.
+#guard resolveFrom writtenContexts "test/T.sol" "@oz/sub/A.sol" == some ("global/A.sol", none, 1)
+-- With `auto_detect_remappings = false`, a written context remapping resolves at stage 0.
+private def writtenContextOff : List (String × String) :=
+  [("foundry.toml", "[profile.default]\nauto_detect_remappings = false\n"),
+   ("remappings.txt", "@oz/=oz51/\ndeps/pkg/:@oz/=oz57/\n")]
+#guard resolveFrom writtenContextOff "deps/pkg/interfaces/I.sol" "@oz/A.sol" ==
+  some ("oz57/A.sol", none, 0)
+#guard resolveFrom writtenContextOff "src/App.sol" "@oz/A.sol" ==
+  some ("oz51/A.sol", none, 0)
 
 -- Library reads happen only when a decision needs them. No library directory, or
 -- `auto_detect_remappings = false`: nothing is read (`forge build` compiled the project's

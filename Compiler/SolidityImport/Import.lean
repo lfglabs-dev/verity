@@ -4079,6 +4079,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
   -- Saves of the free-memory pointer made by an enclosing block: a restore in this block counts
   -- even when the save sits outside it.
   let mut freePointerSaves : Array String := outerFreePointerSaves
+  -- Immutable Yul locals bound directly to `mload(buf)` for an unshadowed `bytes`/`string`
+  -- memory variable `buf` (`let size := mload(buf); revert(add(32, buf), size)`).
+  let mut yulBufLenAliases : RBMap String String compare := RBMap.empty
   let mut declaredScratchBase := false
   let mut skipNext := false
   for i in [:stmts.size] do
@@ -4217,6 +4220,14 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                    yulDeclaredNames := e.yulDeclaredNames.push vname,
                    yulCursorOnlyNames := e.yulCursorOnlyNames.filter (· != vname) }
         yulLocals := yulLocals.insert vname binding
+        if !yulBlockAssigns vname ast then
+          if let some valNode := valOpt then
+            if optStr valNode "nodeType" == some "YulFunctionCall" &&
+                (field? valNode "functionName").bind (optStr · "name") == some "mload" then
+              if let some (.arr #[addrArg]) := field? valNode "arguments" then
+                if (← yulByteBufferByName? addrArg).isSome then
+                  if let some bufName := optStr addrArg "name" then
+                    yulBufLenAliases := yulBufLenAliases.insert vname bufName
         out := out ++ v.pre |>.push (.letVar binding v.expr)
     | "YulAssignment" =>
         let vars ← mArr (← mField stmt "variableNames")
@@ -4399,16 +4410,22 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               else none
             let bufRevert? : Option EncodedBytes ← do
               let some #[offL, offR] := yulCallArgs? args[0]! "add" | pure none
-              let some #[lenArg] := yulCallArgs? args[1]! "mload" | pure none
               let offNode? ←
                 if (← yulNumber? offR) == some 32 then pure (some offL)
                 else if (← yulNumber? offL) == some 32 then pure (some offR)
                 else pure none
               let some offNode := offNode? | pure none
-              if optStr offNode "nodeType" == some "YulIdentifier" &&
-                  optStr lenArg "nodeType" == some "YulIdentifier" &&
-                  optStr offNode "name" == optStr lenArg "name" then
-                yulByteBufferByName? offNode
+              if optStr offNode "nodeType" == some "YulIdentifier" then
+                let some offName := optStr offNode "name" | pure none
+                let lenMatches :=
+                  match yulCallArgs? args[1]! "mload" with
+                  | some #[lenArg] =>
+                      optStr lenArg "nodeType" == some "YulIdentifier" &&
+                      optStr lenArg "name" == some offName
+                  | _ =>
+                      optStr args[1]! "nodeType" == some "YulIdentifier" &&
+                      (optStr args[1]! "name").bind yulBufLenAliases.find? == some offName
+                if lenMatches then yulByteBufferByName? offNode else pure none
               else pure none
             if let some buf := bufRevert? then
               out := out ++ buf.pre |>.push (.revertMemory buf.pointer buf.size)
@@ -6433,8 +6450,8 @@ private def checkInterfaceCallAssignmentOrder (statement : Json) : M Unit := do
       "computed key is unsupported: solc evaluates the right-hand side first")
 
 /-- The declaration called by a typed external call `I(a).f(...)` when `f` has no
-return values and is `nonpayable` or `payable`; such a call lowers only as a
-whole expression statement. -/
+return values; such a call lowers only as a whole expression statement (via `staticcall` for
+`view`/`pure` and `call` for `nonpayable`/`payable`). -/
 private def interfaceVoidCallDecl? (j : Json) : M (Option Json) := do
   let some callee := field? j "expression" | return none
   let id ← refInt callee
@@ -6443,7 +6460,9 @@ private def interfaceVoidCallDecl? (j : Json) : M (Option Json) := do
   let some returns := (field? decl "returnParameters").bind (field? · "parameters") | return none
   unless returns == Json.arr #[] do return none
   unless optStr decl "stateMutability" == some "nonpayable" ||
-      optStr decl "stateMutability" == some "payable" do
+      optStr decl "stateMutability" == some "payable" ||
+      optStr decl "stateMutability" == some "view" ||
+      optStr decl "stateMutability" == some "pure" do
     return none
   return some decl
 
@@ -18552,7 +18571,9 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
 
 private partial def lowerInterfaceVoidCallStatus (j decl : Json) (valueNode? : Option Json := none) :
     M (Array Stmt × String) := do
-  let (pre, success, _) ← lowerInterfaceCallStatus j decl true false valueNode?
+  let mutability := optStr decl "stateMutability"
+  let isStatic := valueNode?.isNone && (mutability == some "view" || mutability == some "pure")
+  let (pre, success, _) ← lowerInterfaceCallStatus j decl true isStatic valueNode?
     (temporaryRequest := true)
   return (pre, success)
 
@@ -35056,16 +35077,25 @@ private partial def index (file : String) (contract? : Option (Nat × String)) (
 
 private def importSpecs (text : String) : Array String := Id.run do
   let mut out : Array String := #[]
+  let mut inImport := false
   for line in text.splitOn "\n" do
     let t := line.trimAscii.toString
-    if t.startsWith "import" || t.startsWith "} from " then
+    if t.startsWith "//" || t.startsWith "*" || t.startsWith "/*" then continue
+    if t.startsWith "import " || t.startsWith "import\"" || t.startsWith "import'" ||
+        t.startsWith "import{" || t.startsWith "} from" then
+      inImport := true
+    if inImport then
       let parts := t.splitOn "\""
       if parts.length ≥ 2 then
         out := out.push parts[1]!
+        inImport := false
       else
         let singleParts := t.splitOn "'"
         if singleParts.length ≥ 2 then
           out := out.push singleParts[1]!
+          inImport := false
+        else if t.contains ';' then
+          inImport := false
   pure out
 
 private def readRemappings (root : System.FilePath) : IO (Array (String × String)) := do
@@ -35132,7 +35162,7 @@ private def resolveLazily (reads : IO.Ref RemapReads) (origin spec : String) :
           let f := inferFoundryRemappings (← readRemapRoot st.root) st.written
           reads.modify fun r => { r with full := some f }
           pure f
-      let (t, u) ← lift (remapDecideB st.stage0 full path)
+      let (t, u) ← lift (remapDecideB st.stage0 full origin path)
       finish t u
 
 /-- The sources reachable from `logical`, and the Foundry-inferred remappings their imports
@@ -35426,10 +35456,11 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
   if fallbackRequest then
     for cand in effective do
       let fn := cand.fn
-      unless optStr fn "stateMutability" == some "payable" do
+      unless optStr fn "stateMutability" == some "payable" ||
+          optStr fn "stateMutability" == some "nonpayable" do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
-        failAt fn "fallback() must be payable for this dispatch path"
+        failAt fn "fallback() must be payable or nonpayable for this dispatch path"
       unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
@@ -35528,10 +35559,11 @@ private def discoverContractRoots (entry contract : String) :
   -- overridden base fallback cannot reject before the derived one is chosen.
   for cand in effective do
     if optStr cand.fn "kind" == some "fallback" then
-      unless optStr cand.fn "stateMutability" == some "payable" do
+      unless optStr cand.fn "stateMutability" == some "payable" ||
+          optStr cand.fn "stateMutability" == some "nonpayable" do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
-        failAt cand.fn "fallback() must be payable for this dispatch path"
+        failAt cand.fn "fallback() must be payable or nonpayable for this dispatch path"
       unless (← mArr (← mField (← mField cand.fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }

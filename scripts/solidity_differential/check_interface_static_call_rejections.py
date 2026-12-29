@@ -484,10 +484,10 @@ CASES = [
     ('try-self', HOOK, 'function hook() external {}',
      'try this.hook() { return 1; } catch { return 0; }',
      ('try', 0, 'TryStatement', 'try-self')),
+    # Void `view` interface calls lower via `extcodesize` + `staticcall` + `revertReturndata`.
     ('void-return',
      'interface IPriceOracle {\n    function price() external view;\n}\n', '',
-     'IPriceOracle(oracle).price(); return 1;',
-     ('IPriceOracle(oracle).price', 0, 'MemberAccess', 'return')),
+     'IPriceOracle(oracle).price(); return 1;', None),
     ('payable-receiver', ORACLE, '', 'uint256 v = IPriceOracle(payable(oracle)).price(); return v;',
      ('IPriceOracle(payable(oracle))', 0, 'FunctionCall', 'receiver')),
     ('call-options', ORACLE, '', 'uint256 v = IPriceOracle(oracle).price{gas: 50000}(); return v;',

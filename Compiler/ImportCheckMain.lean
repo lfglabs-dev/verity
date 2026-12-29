@@ -367,22 +367,34 @@ private def discoverContractsFromSources (entry : String) (sources : Json) :
         for sub in subNodes do
           let nodeType := (sub.getObjValAs? String "nodeType").toOption.getD ""
           if nodeType == "FunctionDefinition" then
-            if (sub.getObjValAs? String "kind").toOption != some "function" then continue
+            let fnKind := (sub.getObjValAs? String "kind").toOption.getD ""
+            if fnKind != "function" && fnKind != "fallback" then continue
             let vis := (sub.getObjValAs? String "visibility").toOption.getD ""
             if vis != "public" && vis != "external" then continue
-            let some fnName := (sub.getObjValAs? String "name").toOption | continue
-            if fnName.isEmpty then continue
+            let paramNodes :=
+              match (sub.getObjVal? "parameters").toOption >>= fun p =>
+                  (p.getObjValAs? (Array Json) "parameters").toOption with
+              | some ps => ps
+              | none => #[]
+            let retNodes :=
+              match (sub.getObjVal? "returnParameters").toOption >>= fun p =>
+                  (p.getObjValAs? (Array Json) "parameters").toOption with
+              | some ps => ps
+              | none => #[]
+            let mut fnName := ""
+            if fnKind == "fallback" then
+              if !paramNodes.isEmpty || !retNodes.isEmpty then continue
+              fnName := "fallback"
+            else
+              let some n := (sub.getObjValAs? String "name").toOption | continue
+              if n.isEmpty then continue
+              fnName := n
             let implFlag := (sub.getObjValAs? Bool "implemented").toOption.getD false
             let hasBody :=
               match (sub.getObjVal? "body").toOption with
               | some b => !b.isNull
               | none => false
             let isImpl := implFlag && hasBody
-            let paramNodes :=
-              match (sub.getObjVal? "parameters").toOption >>= fun p =>
-                  (p.getObjValAs? (Array Json) "parameters").toOption with
-              | some ps => ps
-              | none => #[]
             let tys := paramNodes.map canonicalParamType
             match candidates.findIdx? (fun (n, ts, _) => n == fnName && ts == tys) with
             | none => candidates := candidates.push (fnName, tys, isImpl)
