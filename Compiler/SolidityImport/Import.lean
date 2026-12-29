@@ -23362,10 +23362,13 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
       let mut pre : Array Stmt := #[]
       let mut rets : Array (Expr × String) := #[]
       let mut slotIdx : Nat := 0
+      -- Scalar components beside a state-changing call: each is bound at its own position
+      -- (`orderedScalarSiblings`, #3265).
+      let orderedComps := orderedScalarSiblings cs (← get)
       for i in [:cs.size] do
         let c := cs[i]!
         if c.isNull then failAt j "empty tuple component"
-        if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+        if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
           failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
         let rawTy ← mType c
         if ← hasBytesStructType c then
@@ -23424,7 +23427,16 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
                 pure (.localVar snap)
               else
                 pure val.expr
-          | _ => pure val.expr
+          | .literal n => pure (.literal n)
+          | other => do
+              if orderedComps then
+                -- An atom such as `address(this).balance`: read it here, before a later
+                -- component's call.
+                let snap ← fresh
+                pre := pre.push (.letVar snap other)
+                pure (.localVar snap)
+              else
+                pure other
         rets := rets.push (finalExpr, outTy)
         slotIdx := slotIdx + 1
       if let some exp := expectedTypes then
@@ -26203,10 +26215,11 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
                     failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
                   let mut pre : Array Stmt := #[]
                   let mut vals : Array Expr := #[]
+                  let orderedComps := orderedScalarSiblings cs (← get)
                   for i in [:cs.size] do
                     let c := cs[i]!
                     if c.isNull then failAt expression "empty return component"
-                    if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+                    if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
                       failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
                     let (_, rty, _) := results[i]!
                     let cTy ← mType c
@@ -26220,7 +26233,14 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
                             pure (.localVar snap)
                           else
                             pure v.expr
-                      | _ => pure v.expr
+                      | .literal n => pure (.literal n)
+                      | other => do
+                          if orderedComps then
+                            let snap ← fresh
+                            pre := pre.push (.letVar snap other)
+                            pure (.localVar snap)
+                          else
+                            pure other
                     vals := vals.push finalExpr
                   for i in [:results.size] do
                     let (binding, _, _) := results[i]!
@@ -26880,10 +26900,11 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             let mut vals : Array Expr := #[]
             let mut resIdx : Nat := 0
             let mut structRefs : Array Nat := #[]
+            let orderedComps := orderedScalarSiblings cs (← get)
             for i in [:cs.size] do
               let c := cs[i]!
               if c.isNull then failAt expression "empty return component"
-              if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+              if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
                 failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
               let cTy ← mType c
               if cTy.startsWith "struct " && !cTy.contains "[" then
@@ -26962,7 +26983,14 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                         pure (.localVar snap)
                       else
                         pure v.expr
-                  | _ => pure v.expr
+                  | .literal n => pure (.literal n)
+                  | other => do
+                      if orderedComps then
+                        let snap ← fresh
+                        pre := pre.push (.letVar snap other)
+                        pure (.localVar snap)
+                      else
+                        pure other
                 vals := vals.push finalExpr
                 resIdx := resIdx + 1
             unless resIdx == results.size do
