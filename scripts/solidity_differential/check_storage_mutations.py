@@ -2503,15 +2503,19 @@ contract C {
 }
 ''')
     elif name == 'import-solc-uncollected-source-guard':
-        diagnostic = 'solc loaded uncollected source Uncollected.sol'
+        # solc takes `u/Uncollected.sol` to the source unit `./Uncollected.sol` (a remapping's
+        # result is not normalized) and, with no `--no-import-callback` in 0.8.10, reads it from
+        # the working directory; the importer collected the normalized `Uncollected.sol`.
+        diagnostic = 'solc loaded uncollected source ./Uncollected.sol'
         using_clause = '{ solc := "0.8.10+commit.fc410830", evmVersion := "london", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }'
         require_located = False
-        (directory / 'Uncollected.sol').write_text('''pragma solidity 0.8.10;
+        for where in (directory, target):
+            (where / 'Uncollected.sol').write_text('''pragma solidity 0.8.10;
 library Uncollected { uint256 internal constant UNUSED = 1; }
 ''')
+        (target / 'remappings.txt').write_text('u/=./\n')
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.10;
-import
-  "./Uncollected.sol";
+import "u/Uncollected.sol";
 contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }

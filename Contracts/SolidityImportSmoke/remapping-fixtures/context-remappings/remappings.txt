@@ -1,0 +1,4 @@
+@dep/=vendor/dep/
+src/:@dep/=vendor/dep2/
+vendor/:@dep/=vendor/b/dep/
+src/sub/:@dep/=vendor/dep3/

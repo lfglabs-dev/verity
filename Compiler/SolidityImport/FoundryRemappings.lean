@@ -756,7 +756,7 @@ before it): the provider's list, written then inferred, pushed once more through
 after a project path (ASCII case ignored) and a written remapping nested under an earlier
 one. Returns the kept written pairs as solc gets them (context ones included, in order; name
 and target with a trailing `/` unless they end in `/` or `.sol`), the kept inferred
-remappings, and the kept written context remappings. -/
+remappings, and the kept written context remappings (name and target as solc gets them). -/
 def buildPass (projectPaths : List String) (explicit : Array (String × String))
     (inferred : Array Remap) : Array (String × String) × Array Remap × Array Remap := Id.run do
   let isProjectPath (n : String) : Bool := projectPaths.any (·.toLower == n.toLower)
@@ -772,7 +772,8 @@ def buildPass (projectPaths : List String) (explicit : Array (String × String))
         | some c => s!"{c}:{withSlash r.name}"
         | none => withSlash pair.1
       keptExplicit := keptExplicit.push (name, withSlash pair.2)
-      if r.context.isSome then contexts := contexts.push { r with name := withSlash r.name }
+      if r.context.isSome then
+        contexts := contexts.push { r with name := withSlash r.name, pathText := withSlash pair.2 }
     kept := next
   let mut keptInferred : Array Remap := #[]
   for r in inferred do
@@ -785,8 +786,9 @@ def buildPass (projectPaths : List String) (explicit : Array (String × String))
 open FoundryRemap in
 /-- The remappings `forge build` gives solc for the project `root` (read in full) with the
 written remappings `explicit` (`remappings.txt`, then `foundry.toml`): the provider's list
-after `buildPass`. Context remappings are left out of `remappings` (the importer refuses an
-import a context remapping could reach before it gets here; see `remapDecideA`). -/
+after `buildPass`. Context remappings are left out of `remappings`: written ones stay in
+`explicit`, and the importer refuses an import a library's context remapping could reach
+before it gets here (see `remapDecideA`). -/
 def inferFoundryRemappings (root : RemapDir) (explicit : Array (String × String)) :
     InferredRemappings :=
   let keys := parseFoundryToml (root.foundryToml.getD "") (strict := false)
@@ -800,7 +802,8 @@ def inferFoundryRemappings (root : RemapDir) (explicit : Array (String × String
 `foundry.toml` and which directories exist): the written remappings `forge build` keeps, its
 written context remappings, the project paths, and whether Foundry infers anything at all
 (auto-detection on and some library directory present). `issue`: the root configuration
-leaves even the written remappings unknown (`extends`, an inline default profile, …). -/
+leaves even the written remappings unknown (`extends`, an inline default profile, …, or a
+written remapping with an empty name or target, which `forge build` rejects). -/
 structure RemapStage0 where
   explicit : Array (String × String) := #[]
   contexts : Array FoundryRemap.Remap := #[]
@@ -819,7 +822,13 @@ def remapStage0 (root : RemapDir) (explicit : Array (String × String)) : RemapS
   let present := libs.any fun l => (root.child? l).isSome
   -- An unsupported `libs` entry only matters when Foundry infers (`remapDecideA`).
   let inference := keys.autoDetect.getD true && (present || libIssue.isSome)
-  { explicit := keptExplicit, contexts, projectPaths, inference, issue := keys.issue }
+  -- forge 1.5.0 stops on such a line (`remapping value must be a path`); solc would take it.
+  let emptyIssue := explicit.findSome? fun (n, t) =>
+    if (parseRemapping s!"{n}={t}").isNone then
+      some s!"the written remapping {n}={t} has an empty name or target, which forge build rejects"
+    else none
+  { explicit := keptExplicit, contexts, projectPaths, inference,
+    issue := keys.issue <|> emptyIssue }
 
 open FoundryRemap in
 /-- The `ConfigPool` of the project `root` (read with `readRemapConfigs`, or in full). -/
@@ -879,10 +888,10 @@ def remapImportPath (name : String) (explicit : Array (String × String))
   | none => return (applyRemapping name best, none)
 
 open FoundryRemap in
-/-- A context remapping that can reach `path` imported from `origin`: solc applies
-`context:name=target` to imports in files whose source unit name starts with `context`, and
-`forge build` passes such remappings from library configurations verbatim. The importer does
-not model contexts, so it refuses. -/
+/-- A context remapping of a library configuration that can reach `path` imported from
+`origin`: solc applies `context:name=target` to imports in files whose source unit name starts
+with `context`, and `forge build` passes such remappings from library configurations verbatim.
+The importer does not model those, so it refuses. -/
 def contextRefusal (origin path : String) (rs : Array Remap) : Option String :=
   rs.findSome? fun r => match r.context with
     | some c =>
@@ -892,13 +901,41 @@ def contextRefusal (origin path : String) (rs : Array Remap) : Option String :=
       else none
     | none => none
 
-/-- Stage 0 (no library read): refusal on an unknown root configuration or a written context
-remapping; the written result when Foundry infers nothing; otherwise `needConfigs`. -/
+open FoundryRemap in
+/-- solc's choice (`ImportRemapper::apply`) among the written context remappings `rs` for the
+import path `path` in the source unit `origin`: of those whose context is a prefix of `origin`
+and whose name is a prefix of `path` (plain string prefixes, as solc compares them), the
+longest context wins, then the longest name, then the last one given. Any such remapping beats
+every remapping without a context, whose context is empty. -/
+def bestContext (rs : Array Remap) (origin path : String) : Option Remap := Id.run do
+  let mut best : Option Remap := none
+  for r in rs do
+    let some c := r.context | continue
+    unless origin.startsWith c && path.startsWith r.name do continue
+    best := match best with
+      | none => some r
+      | some prev =>
+        let pc := (prev.context.getD "").length
+        if c.length > pc || (c.length == pc && r.name.length >= prev.name.length) then some r
+        else some prev
+  return best
+
+open FoundryRemap in
+/-- `path` remapped by the context remapping `r` (`bestContext`). -/
+def applyContext (path : String) (r : Remap) : String :=
+  r.pathText ++ (path.drop r.name.length).toString
+
+/-- Stage 0 (no library read): refusal on an unknown root configuration; the written result
+when Foundry infers nothing (a written context remapping that matches wins, see
+`bestContext`); otherwise `needConfigs`, since a library configuration can hold a context
+remapping too. -/
 def remapDecide0 (s : RemapStage0) (origin path : String) : Except String RemapStep := do
   if let some i := s.issue then
     throw s!"import {path}: the project's remappings are unknown ({i})"
-  if let some m := contextRefusal origin path s.contexts then throw m
-  if !s.inference then return .done (applyRemapping path (bestExplicit s.explicit path)) none
+  if !s.inference then
+    return .done (match bestContext s.contexts origin path with
+      | some r => applyContext path r
+      | none => applyRemapping path (bestExplicit s.explicit path)) none
   return .needConfigs
 
 /-- Stage 1 (library configurations read, no source scan). Decides `path` when no inferred
@@ -911,7 +948,9 @@ remapping can reach it, whatever a scan would find:
   the first component `c` of `path` is protected: a name found by scanning sources is a single
   directory name, so only `c/` could match, and Foundry skips `lib/`, `src/`, `contracts/`
   found that way and drops a project path (`src`, `test`, `script` as configured).
-Context remappings that can reach `path` are refused. Otherwise `needScan`. -/
+A library configuration's context remapping that can reach `path` is refused; otherwise a
+written context remapping that matches decides (no inferred remapping has a context, so none
+can beat it). Otherwise `needScan`. -/
 def remapDecideA (s : RemapStage0) (pool : FoundryRemap.ConfigPool) (origin path : String) :
     Except String RemapStep := do
   if let some i := pool.issue then
@@ -919,6 +958,8 @@ def remapDecideA (s : RemapStage0) (pool : FoundryRemap.ConfigPool) (origin path
       resolve differently; remove the cause, or set auto_detect_remappings = false if the \
       written remappings suffice"
   if let some m := contextRefusal origin path pool.entries then throw m
+  if let some r := bestContext s.contexts origin path then
+    return .done (applyContext path r) none
   let best := bestExplicit s.explicit path
   -- `Remappings::push` drops no file remapping (`….sol`) for nesting, so a configuration's
   -- file remapping matching `path` can win over any written match.
