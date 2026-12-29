@@ -1446,8 +1446,20 @@ jobs:
             echo "scripts/list_smoke_modules.py listed no module" >&2
             exit 1
           fi
-          TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" turbo-lean \
-            --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build "${smoke_modules[@]}" --trust-domain trusted >/dev/null
+          # `lean-workspace-build` ships these `.olean`s. Rebuilding them here, without the
+          # dependency cones the `build` job used, can make turbo-lean refuse ProofWidgets.
+          missing_modules=()
+          for mod in "${smoke_modules[@]}"; do
+            if [ ! -f ".lake/build/lib/lean/${mod//./\/}.olean" ]; then
+              missing_modules+=("${mod}")
+            fi
+          done
+          if [ "${#missing_modules[@]}" -eq 0 ]; then
+            echo "All ${#smoke_modules[@]} smoke module .olean files already materialized from lean-workspace-build; skipping rebuild."
+          else
+            TURBO_LEAN_JOBS="${LEAN_NUM_THREADS}" turbo-lean \
+              --max-memory-mb "${TURBO_LEAN_MAX_MEMORY_MB}" build "${missing_modules[@]}" --trust-domain trusted >/dev/null
+          fi
           mkdir -p compiler/yul-smoke
           for module in "${smoke_modules[@]}"; do
             ./compiler/bin/verity-compiler \
