@@ -127,18 +127,14 @@ private def observeDelegate (name : String) (args : List Nat) :
 #guard observeDelegate "multicall" ([32, 2, 64, 128] ++ bytesTail [0x01] ++ bytesTail [0x03]) ==
   some (false, [], 0, 0, 0)
 
--- Fail-closed control: external `target.delegatecall(payload)` stays rejected.
-/--
-error: SelfDelegateAndRawSlotEip712Checks.sol:107:28: MemberAccess: [solidity-import:unsupported] external contract calls are outside this slice
-closure: SelfDelegateAndRawSlotEip712Fixture.externalDelegateRejected
-target.delegatecall
--/
-#guard_msgs in
+-- External `target.delegatecall(payload)` imports since #3265: it lowers to the closed
+-- `YulMemoryDelegateCall` transport on the parameter target, never to the self-dispatch form
+-- (`LowLevelDelegatecallChecks` pins its shape and its located near misses).
 solidity_import externalDelegateForm from "Contracts/SolidityImportSmoke"
   entry "SelfDelegateAndRawSlotEip712Checks.sol"
   using selfDelegateOsaka
   contract SelfDelegateAndRawSlotEip712Fixture
-  function externalDelegateRejected(address,bytes)
+  function externalDelegateStatus(address,bytes)
 
 -- Fail-closed control: `address(this).delegatecall{gas: 50000}(payload)` stays rejected.
 /--

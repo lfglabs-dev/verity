@@ -175,8 +175,10 @@ CASES = [
      ('keccak256(abi.encodeWithSelector(y = 0x11223344))', 'effectful-abi', 'FunctionCall', {})),
     ('staticcall-calldata-payload', '(bool s, ) = token.staticcall(msg.data); ok = s;',
      ('msg.data)', 'payload', 'MemberAccess', {'found': 'bytes calldata'})),
-    ('delegatecall', '(bool s, ) = token.delegatecall(abi.encode(h)); ok = s;',
-     ('token.delegatecall', 'external', 'MemberAccess', {})),
+    # Imports since #3265 (closed `YulMemoryDelegateCall` transport); its `gas` option does not.
+    ('delegatecall', '(bool s, ) = token.delegatecall(abi.encode(h)); ok = s;', None),
+    ('delegatecall-gas', '(bool s, ) = token.delegatecall{gas: 1000}(abi.encode(h)); ok = s;',
+     ('token.delegatecall{gas: 1000}', 'external', 'FunctionCallOptions', {})),
     ('call-then-staticcall-codehash',
      'IHook(token).hook(); (bool s, ) = token.staticcall(abi.encode(h)); '
      'ok = s && token.codehash != bytes32(0);',
