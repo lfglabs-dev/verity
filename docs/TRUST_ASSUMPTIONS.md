@@ -2905,15 +2905,18 @@ tables, an account without code and an EOA).
 `RecordingReplyResponder.sol`, for campaigns whose contract decodes the return data of a typed
 external call (`(bool, bytes memory)` results, `BoolBytesCallSequence`) and for campaigns that
 only need real callees that answer or revert and record what they were sent
-(`BatchCalldataArraySequence`, `StructArrayBytesArgSequence`). Every call to a
+(`BatchCalldataArraySequence`, `StructArrayBytesArgSequence`,
+`EncodedCallArgumentSequence`). Every call to a
 configured account is answered with one raw reply of at most 256 bytes held in the account's
 storage (the first `length` bytes of eight stored words), returned or reverted with exactly as
 stored, so a campaign can answer with any well-formed or malformed return data. A recording
 answer first increments a call counter and records the calldata size, its first four words
 and the call value in the account's storage, so a wrong selector, argument order or value is
 a storage difference between the routes; a view answer (flag bit 1) is given without
-recording, so a `STATICCALL` gets it; a `STATICCALL` to a recording answer is an exceptional
-halt, as the Solidity responder's `SSTORE` is. An account listed as empty answers every call
+recording, so a `STATICCALL` gets it; with flag bit 2, calldata of exactly four bytes (a
+parameterless selector) is answered with the call counter as one word, also without recording,
+so a view call shows how many recorded calls came before it; any other `STATICCALL` to a
+recording answer is an exceptional halt, as the Solidity responder's `SSTORE` is. An account listed as empty answers every call
 with empty success and touches nothing. A request is accepted only for a `CALL`, or a
 value-free `STATICCALL`, to such an account or to a configured account whose configuration is
 well formed (`replyWellFormed`: a reply length of at most 256 and an unsaturated counter), and
