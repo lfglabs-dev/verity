@@ -86,7 +86,7 @@ SOLC_AST_NODE_TYPES = {
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
     "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
     "YulForLoop", "YulFunctionDefinition", "YulBreak", "YulContinue", "YulLeave",
-    "YulTypedName",
+    "YulTypedName", "ImportDirective",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -160,7 +160,7 @@ IMPORTER_GENERATED = {
 BUILD_TOOL_NAMES = {
     "auto_detect_remappings", "contracts", "demo", "extends", "foundry", "toml", "lib",
     "node_modules", "profile", "remappings", "src", "test", "tests", "txt", "lean", "sol",
-    "Test", "Tests", "import", "default", "from",
+    "Test", "Tests", "default", "from",
 }
 # Names of the importer's own call-responder and oracle modules (differential instruments).
 INSTRUMENT_NAMES = {
@@ -199,6 +199,8 @@ SOLC_JSON_FIELDS |= {
     "literals",
     # `FunctionCallOptions.options`, the `{value: v, gas: g}` option values.
     "options",
+    # `ImportDirective.file`, and the standard-JSON setting `stopAfter: parsing`.
+    "file", "stopAfter", "parsing",
 }
 # Tokens of the `pragma experimental ABIEncoderV2;` / `pragma abicoder v2;` directives.
 SOLIDITY_PRAGMA_WORDS = {"ABIEncoderV2", "abicoder", "experimental", "v2"}

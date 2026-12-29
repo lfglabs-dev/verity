@@ -1054,6 +1054,70 @@ def batch_permit_approval_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+REMAP_SOURCE = ROOT / "Compiler/SolidityImport/FoundryRemappings.lean"
+REMAP_TEST = ROOT / "Compiler/SolidityImport/FoundryRemappingsTest.lean"
+# One rule of the importer's remapping resolution each (#3265); the named row of
+# `FoundryRemappingsTest` must be the one that fails.
+REMAP_MUTANTS = {
+    # Choose by name length only: a longer context no longer beats a longer name.
+    "remap-context-length-ignored": (
+        "if c.length > pc || (c.length == pc && r.name.length >= prev.name.length) then some r",
+        "if r.name.length >= prev.name.length then some r",
+        '"a/:x/y/=A/\\na/b/:x/=B/\\n"'),
+    # Match the context against the import path instead of the importing unit.
+    "remap-context-against-path": (
+        "unless origin.startsWith c && path.startsWith r.name do continue",
+        "unless path.startsWith c && path.startsWith r.name do continue",
+        '"src:@oz/=x/\\n")] "src/E.sol"'),
+    # A remapping without a context wins when its name is longer.
+    "remap-context-not-first": (
+        "    return .done (match bestContext s.contexts origin path with\n"
+        "      | some r => applyContext path r\n"
+        "      | none => applyRemapping path (bestExplicit s.explicit path)) none",
+        "    return .done (match bestExplicit s.explicit path, bestContext s.contexts origin path with\n"
+        "      | some e, _ => applyRemapping path (some e)\n"
+        "      | none, some r => applyContext path r\n"
+        "      | none, none => applyRemapping path none) none",
+        '"src/:@dep/=v2/\\n@dep/x/=b/\\n")] "src/C.sol"'),
+    # Ignore written contexts once Foundry infers remappings.
+    "remap-context-dropped-with-inference": (
+        "  if let some r := bestContext s.contexts origin path then\n    return .done (applyContext path r) none\n",
+        "",
+        'contextOverInferred "src/C.sol"'),
+    # Pass a written remapping with an empty target to solc.
+    "remap-empty-target-accepted": (
+        "issue := keys.issue <|> emptyIssue }",
+        "issue := keys.issue }",
+        '"src/:@oz/=\\n")] "src/E.sol" "@oz/A.sol" == none'),
+}
+
+
+def remap_mutants() -> None:
+    """Mutate `FoundryRemappings` and elaborate it with `FoundryRemappingsTest`'s rows."""
+    source = REMAP_SOURCE.read_text()
+    rows = REMAP_TEST.read_text().replace("import Compiler.SolidityImport.FoundryRemappings\n", "", 1)
+    work = Path(tempfile.mkdtemp(prefix="remap-mutants-", dir=WORK))
+    base = work / "Baseline.lean"
+    base.write_text(source + "\n" + rows)
+    result = lean(base)
+    if result.returncode:
+        raise SystemExit(f"remap baseline failed:\n{result.stdout}{result.stderr}")
+    for name, (before, after, row) in REMAP_MUTANTS.items():
+        if source.count(before) != 1:
+            raise SystemExit(f"{name}: mutation site not found exactly once")
+        path = work / f"{name}.lean"
+        text = source.replace(before, after) + "\n" + rows
+        path.write_text(text)
+        result = lean(path)
+        blob = result.stdout + result.stderr
+        lines = text.split("\n")
+        failed = {int(m.group(1)) for m in re.finditer(re.escape(path.name) + r":(\d+):\d+: error", blob)}
+        hit = any(row in "\n".join(lines[n - 1:n + 2]) for n in failed)
+        if result.returncode == 0 or not hit:
+            raise SystemExit(f"{name}: survived, or failed elsewhere than the row {row!r}:\n{blob}")
+        print(f"pass {name}", flush=True)
+
+
 def tasks(update_golden: bool) -> list:
     """Independent work items, most expensive first (each runs in its own snapshot).
 
@@ -1092,7 +1156,8 @@ def tasks(update_golden: bool) -> list:
              ("external-code-low-level-call-rejections", 1, low_level_call_rejections),
              ("extcodecopy-struct-decode-rejections", 1, extcodecopy_struct_decode_rejections),
              ("extcodehash-rejections", 1, extcodehash_rejections),
-             ("self-code-length-rejections", 1, self_code_length_rejections)]
+             ("self-code-length-rejections", 1, self_code_length_rejections),
+             ("remap-mutants", 1, remap_mutants)]
     items += [(m, 1, (lambda m=m: hashing_mutant(m))) for m in HASHING_MUTANTS]
     items += [(m, 1, (lambda m=m: differential_mutant(m))) for m in DIFFERENTIAL_MUTANTS]
     items += [(m, 1, (lambda m=m: guard_mutant(m))) for m in GUARD_MUTANTS]
