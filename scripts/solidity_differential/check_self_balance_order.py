@@ -2,7 +2,7 @@
 model.
 
 `SelfBalanceOrderSequence.sol` (`SelfBalanceOrder`) reads `address(this).balance` beside a typed
-external call in every position the importer admits: a multi-value `return` (beside a typed call,
+external call in these positions (not every one the importer admits): a multi-value `return` (beside a typed call,
 an internal helper making it, or behind a conditional), a struct constructor, custom error
 arguments, an argument of an inlined helper that makes the call before reading its parameter, the
 operands of `==` and `<` and a `require` condition, an assignment operand beside it, and controls
