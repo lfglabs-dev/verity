@@ -84,6 +84,8 @@ THIS_VALUE = (
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
 BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
              'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
+YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
+                'Contracts.SolidityImportSmoke.YulConstantBindingModel')
 SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -650,6 +652,10 @@ MUTANTS = {
     'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
+    # A constant keyed by its bare name is any other binding of that name in scope (#3289).
+    'import-yul-constant-declaration-key': (IMPORT,
+        '  s!"{name}@{id}"\n\n/-- The `yulNames` key of a `<p>.offset` reference',
+        '  let _ := id; name\n\n/-- The `yulNames` key of a `<p>.offset` reference', YUL_CONSTANT),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

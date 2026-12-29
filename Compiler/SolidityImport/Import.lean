@@ -1858,6 +1858,12 @@ private def yulMaskedScratchMload? (env : Env) (fname : String) (args : Array Js
           some (.bitAnd (.mload (.literal off)) (.literal m)))
   | _, _ => none
 
+/-- The Yul name under which every pass sees a reference to the constant `name` declared by
+AST node `id` (`declarationKeyedConstants`). Two declarations never share it, and no Solidity
+or Yul identifier contains `@`, so no other binding can stand in for the constant (#3289). -/
+private def yulConstantName (name : String) (id : Nat) : String :=
+  s!"{name}@{id}"
+
 /-- The `yulNames` key of a `<p>.offset` reference at Yul source position `src`
 (`bindYulExternalConstants`). No Yul identifier contains `@`, so an ordinary identifier
 lookup never sees it. -/
@@ -21450,7 +21456,9 @@ private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots :
       if let some decl := env.numericConstants.find? n then
         if !(← mBool (← mField r "isOffset")) && !(← mBool (← mField r "isSlot")) &&
            (field? r "suffix").isNone && (← mNat (← mField r "valueSize")) == 1 then
-          let ident ← mStr (← mField decl "name")
+          -- Keyed by declaration: a parameter, local, import alias or another constant with the
+          -- same name is a different binding (#3289).
+          let ident := yulConstantName (← mStr (← mField decl "name")) n
           if !env.yulNames.contains ident then
             if env.constantStack.contains n then failAt j "cyclic constant initializer"
             let declared ← mType decl
@@ -35322,6 +35330,47 @@ private partial def positionalNamedArguments (declared : NamedDeclarations) :
   | .arr items => .arr (items.map (positionalNamedArguments declared))
   | other => other
 
+/-- Ids and declared names of every constant below a node. -/
+private partial def constantDeclarations (acc : Std.HashMap Nat String) :
+    Json → Std.HashMap Nat String
+  | j@(.obj kvs) =>
+      let isConstant := optStr j "nodeType" == some "VariableDeclaration" &&
+        (field? j "constant" == some (.bool true) || optStr j "mutability" == some "constant")
+      let acc := match isConstant, (field? j "id").bind (·.getNat?.toOption), optStr j "name" with
+        | true, some id, some name => acc.insert id name
+        | _, _, _ => acc
+      kvs.foldl (fun acc _ v => constantDeclarations acc v) acc
+  | .arr items => items.foldl constantDeclarations acc
+  | _ => acc
+
+/-- Rename the Yul identifiers at the source positions in `keyed`. -/
+private partial def renameYulIdentifiers (keyed : Std.HashMap String String) : Json → Json
+  | .obj kvs =>
+      let j := Json.mkObj (kvs.toList.map fun (k, v) => (k, renameYulIdentifiers keyed v))
+      match optStr j "nodeType" == some "YulIdentifier", (optStr j "src").bind keyed.get? with
+      | true, some name => j.setObjVal! "name" (.str name)
+      | _, _ => j
+  | .arr items => .arr (items.map (renameYulIdentifiers keyed))
+  | other => other
+
+/-- Give every constant read by an inline-assembly block the name of its declaration
+(`yulConstantName`), following solc's `externalReferences`. Import aliases and names shared
+with a caller are resolved here, once, before any lowering looks a Yul name up (#3289). -/
+private partial def declarationKeyedConstants (constants : Std.HashMap Nat String) : Json → Json
+  | j@(.obj kvs) =>
+      if optStr j "nodeType" == some "InlineAssembly" then
+        let refs := ((field? j "externalReferences").bind (·.getArr?.toOption)).getD #[]
+        let keyed := refs.foldl (init := ({} : Std.HashMap String String)) fun acc ref =>
+          let id? := (field? ref "declaration").bind (·.getNat?.toOption)
+          match id?, id?.bind constants.get?, optStr ref "src" with
+          | some id, some name, some src => acc.insert src (yulConstantName name id)
+          | _, _, _ => acc
+        if keyed.isEmpty then j
+        else j.setObjVal! "AST" (renameYulIdentifiers keyed ((field? j "AST").getD .null))
+      else Json.mkObj (kvs.toList.map fun (k, v) => (k, declarationKeyedConstants constants v))
+  | .arr items => .arr (items.map (declarationKeyedConstants constants))
+  | other => other
+
 private partial def index (file : String) (contract? : Option (Nat × String)) (j : Json) : M Unit := do
   match j with
   | .obj o =>
@@ -36124,8 +36173,10 @@ def importSlice
     abiCoderV1Pragma ast || (legacy && !legacyAbiV2 ast) }
   -- Named arguments in declaration order become positional before any lowering sees them.
   let declared := asts.foldl (fun acc (_, ast) => declaredArgumentNames acc ast) {}
+  let constants := asts.foldl (fun acc (_, ast) => constantDeclarations acc ast) {}
   for (logical, ast) in asts do
-    ((), env) ← (index logical none (positionalNamedArguments declared ast)).run env
+    let ast := declarationKeyedConstants constants (positionalNamedArguments declared ast)
+    ((), env) ← (index logical none ast).run env
   let rec collectCreationCodeIds : Nat → Json → Array Nat
     | 0, _ => #[]
     | fuel + 1, j@(.obj kvs) =>
