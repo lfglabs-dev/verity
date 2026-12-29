@@ -255,7 +255,8 @@ initializer is reported at its source location. Functions may be declared `pure`
 `nonpayable` (scalar and mapping writes, packed narrow fields, wrapping `++`/`--` and compound
 updates, `delete`, `emit` of scalar events with state and log rollback on revert, modifiers
 including pre-body guards, trailing post-body code, stacked/parameterized invocations, and
-branched/repeated `_;` placeholders, and internal calls to `public` mutating or view functions
+branched/repeated `_;` placeholders (on external roots only; an internally called function
+needs a single top-level `_;`), and internal calls to `public` mutating or view functions
 including `super.` and qualified base calls); `payable` functions remain rejected.
 
 ABI coder v1 is the 0.7.6 default. Scalar calldata words are cleaned to their
