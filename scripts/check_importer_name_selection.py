@@ -307,7 +307,7 @@ FILE_EXCEPTIONS = {
     **{("Compiler/SolidityImport/DelegateResponderMocks.lean", key):
         "the JSON key of the importer's own delegatecall-target responder configuration, "
         "written by the differential harness; not a name in the imported code"
-       for key in ("targets", "viewSelector")},
+       for key in ("targets", "viewSelector", "logEvent")},
 }
 
 # Yul variable names of the registered range-read block (`extsloadRangeYulFingerprint`), read

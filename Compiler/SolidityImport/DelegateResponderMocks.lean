@@ -12,11 +12,15 @@ whoever calls it:
   calldata is empty) and two words from byte offsets `1` and `33`, zero padded:
   `1` stores the second word at the slot named by the first; `2` reverts with `a` pattern bytes
   `(0xc0 + i) % 256`; `3` returns `a` pattern bytes `(1 + i) % 256`; `4` stores `CALLER` at slot
-  `2` and `CALLVALUE` at slot `3`; `7` halts exceptionally; every other operation returns nothing.
+  `2` and `CALLVALUE` at slot `3`; `5` logs no data under the two topics `a`, `b` (`log2`); `7`
+  halts exceptionally; every other operation returns nothing.
 
 Under `delegatecall` the stores land in the executing account's own storage (`.slot`, kept
 coherent with its account world by `writePhysicalSlot`), and `CALLER` / `CALLVALUE` are the outer
-frame's. Under `call` they land in the target's storage. Under `staticcall` a store halts. Accounts
+frame's, and the log is the executing account's, recorded under the configured `logEvent` name
+(the campaign's own event, so the runner reports its raw topics). Under `call` the stores land in
+the target's storage (a log under `call` is outside `accepts`: it would be the target's). Under
+`staticcall` a store or a log halts. Accounts
 listed as empty have no code and answer every request with empty success. Response bytes and
 writes are computed from the request and the world, never copied from an EVM trace. Gas
 equivalence is not claimed; campaigns supply ample real EVM gas.
@@ -35,10 +39,12 @@ structure Config where
   targets : List Target
   emptyAccounts : List Nat
   viewSelector : Nat
+  /-- The model event name a delegate's log is recorded under. -/
+  logEvent : String := ""
 
 /-- What the target's code does with one request. -/
 inductive Outcome where
-  | ok (writes : List (Nat × Nat)) (data : Bytes)
+  | ok (writes : List (Nat × Nat)) (logs : List (List Nat)) (data : Bytes)
   | fail (data : Bytes)
   | halt
 
@@ -54,17 +60,18 @@ def operation (calldata : Bytes) : Nat :=
 def outcome (word viewSelector : Nat) (request : Request) : Outcome :=
   let calldata := request.calldata
   if 4 ≤ calldata.length && calldataWord calldata 0 / 2 ^ 224 == viewSelector then
-    if request.value != 0 then .fail [] else .ok [] (wordsBytes [word] 32)
+    if request.value != 0 then .fail [] else .ok [] [] (wordsBytes [word] 32)
   else
     let a := calldataWord calldata 1
     let b := calldataWord calldata 33
     match operation calldata with
-    | 1 => .ok [(a, b)] []
+    | 1 => .ok [(a, b)] [] []
     | 2 => .fail (patternBytes 0xc0 a)
-    | 3 => .ok [] (patternBytes 1 a)
-    | 4 => .ok [(2, request.caller), (3, request.value)] []
+    | 3 => .ok [] [] (patternBytes 1 a)
+    | 4 => .ok [(2, request.caller), (3, request.value)] [] []
+    | 5 => .ok [] [[a, b]] []
     | 7 => .halt
-    | _ => .ok [] []
+    | _ => .ok [] [] []
 
 /-- The storage key a store of the target's code writes under `request`. -/
 def storeKey (request : Request) (slot : Nat) : Verity.StorageKey :=
@@ -78,6 +85,13 @@ def applyWrites (request : Request) (world : Verity.ContractState)
       current.writePhysicalSlot slot (Verity.Core.Uint256.ofNat value)
     else writeRecorded current request.target [(slot, value)]) world
 
+/-- `world` after the target's logs, in order, each with no data under its raw topics. -/
+def appendLogs (name : String) (world : Verity.ContractState) (logs : List (List Nat)) :
+    Verity.ContractState :=
+  logs.foldl (fun current topics =>
+    { current with events := current.events ++
+        [{ name, args := [], indexedArgs := topics.map Verity.Core.Uint256.ofNat }] }) world
+
 /-- Response of the configured accounts; unconfigured accounts are outside `accepts`. -/
 def respond (config : Config) (request : Request) (world : Verity.ContractState) :
     Response Verity.ContractState Verity.StorageKey :=
@@ -86,19 +100,23 @@ def respond (config : Config) (request : Request) (world : Verity.ContractState)
   | none => .success world [] []
   | some target =>
       match outcome target.word config.viewSelector request with
-      | .ok writes data =>
-          if request.kind == .staticcall && !writes.isEmpty then .exceptional []
-          else .success (applyWrites request world writes) data
+      | .ok writes logs data =>
+          if request.kind == .staticcall && (!writes.isEmpty || !logs.isEmpty) then .exceptional []
+          else .success (appendLogs config.logEvent (applyWrites request world writes) logs) data
             (writes.map fun (slot, _) => storeKey request slot)
       | .fail data => .revert data []
       | .halt => .exceptional []
 
-private theorem staticcall_no_writes (request : Request) (writes : List (Nat × Nat))
-    (hstatic : request.kind = .staticcall)
-    (hguard : ¬ (request.kind == .staticcall && !writes.isEmpty) = true) : writes = [] := by
+private theorem staticcall_no_effects (request : Request) (writes : List (Nat × Nat))
+    (logs : List (List Nat)) (hstatic : request.kind = .staticcall)
+    (hguard : ¬ (request.kind == .staticcall && (!writes.isEmpty || !logs.isEmpty)) = true) :
+    writes = [] ∧ logs = [] := by
   cases writes with
-  | nil => rfl
   | cons _ _ => exact absurd (by rw [hstatic]; rfl) hguard
+  | nil =>
+      cases logs with
+      | nil => exact ⟨rfl, rfl⟩
+      | cons _ _ => exact absurd (by rw [hstatic]; rfl) hguard
 
 /-- A successful `staticcall` commits the world it started from. -/
 theorem respond_valid (config : Config) (request : Request) (world : Verity.ContractState) :
@@ -111,9 +129,10 @@ theorem respond_valid (config : Config) (request : Request) (world : Verity.Cont
     · split
       · split
         · trivial
-        · rename_i writes _ _ hguard
+        · rename_i writes logs _ _ hguard
           intro hstatic
-          rw [staticcall_no_writes request writes hstatic hguard]
+          obtain ⟨hw, hl⟩ := staticcall_no_effects request writes logs hstatic hguard
+          subst hw hl
           rfl
       · trivial
       · trivial
@@ -123,7 +142,9 @@ bytes, to a configured account other than the executing one. -/
 def accepts (config : Config) (request : Request) (world : Verity.ContractState) : Bool :=
   let calldata := request.calldata
   let patterned := operation calldata == 2 || operation calldata == 3
+  let logs := operation calldata == 5
   (request.kind == .delegatecall || request.kind == .staticcall || request.kind == .call) &&
+    (!logs || request.kind != .call) &&
     request.target != world.thisAddress.val && !reservedPrecompile request.target &&
     (config.emptyAccounts.contains request.target ||
       config.targets.any (·.account == request.target)) &&
@@ -167,6 +188,7 @@ def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
   let viewSelector ← decimal (← config.getObjVal? "viewSelector")
   unless viewSelector < 2^32 do throw "delegate responder view selector exceeds four bytes"
   let gas ← decimal (← config.getObjVal? "gas")
-  return environment { targets, emptyAccounts, viewSelector } gas
+  let logEvent := (config.getObjValAs? String "logEvent").toOption.getD ""
+  return environment { targets, emptyAccounts, viewSelector, logEvent } gas
 
 end Compiler.CompilationModel.SolidityImport.DelegateResponderMocks
