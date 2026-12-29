@@ -63,6 +63,9 @@ CASES = [
      ('ITarget(target).pay{value: 1}', 'FunctionCallOptions', CALL_OPTIONS)),
     ('args-low-level-helper', '_record(last, _raw(target));',
      ('_raw(target)', 'FunctionCall', STATEFUL_ARGS)),
+    # A self call is not a typed interface call: the argument order does not admit it.
+    ('args-self-call', '_record(last, this.current());',
+     ('this.current()', 'FunctionCall', STATEFUL_ARGS)),
     # A reference-typed tuple component beside the call.
     ('tuple-memory-component', '(uint256[] memory a, uint256 b) = _arrayPair(target);\n        last = a.length + b;',
      ('ITarget(target).word(7)', 'FunctionCall', TUPLE)),
@@ -96,6 +99,11 @@ contract C {
     mapping(address => uint256) private entries;
     Pair[] private pairs;
     Mode[] private modes;
+
+    function current() external returns (uint256) {
+        last += 1;
+        return last;
+    }
 
     function _next(address target) internal returns (uint256) {
         return ITarget(target).next();
