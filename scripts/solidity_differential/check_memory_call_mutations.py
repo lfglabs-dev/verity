@@ -67,7 +67,7 @@ EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'or
               '--cell', '0.8.28-legacy', '--transactions', '271', '--seed', '3265',
               'Compiler.SolidityImport.ReentrantCallResponderMocks')
 CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', 'assign',
-               '--cell', '0.8.28-legacy', '--transactions', '211', '--seed', '3265',
+               '--cell', '0.8.28-legacy', '--transactions', '256', '--seed', '3265',
                'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
@@ -91,6 +91,27 @@ SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
+
+
+CALL_ASSIGN_RETURN = '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n'
+
+
+def call_assign_early_target(selected):
+    """`lowerHoistedAssignment`'s result with the target statements matching the Lean match arms
+    `selected` moved before the call, when they depend on nothing that stays after it."""
+    return (
+        '  let mut early : Array Stmt := #[]\n'
+        '  let mut late : Array Stmt := #[]\n'
+        '  let mut blocked := #[binding]\n'
+        '  for stmt in rest.pop do\n'
+        f'    let selected := match stmt with {selected}\n'
+        '    if selected && !(collectStmtNames stmt).any (blocked.contains ·) then\n'
+        '      early := early.push stmt\n'
+        '    else\n'
+        '      late := late.push stmt\n'
+        '      if let .letVar name _ := stmt then blocked := blocked.push name\n'
+        '  return early ++ converted.pre.push (.letVar binding converted.expr) ++ late ++\n'
+        '    rest.back?.toArray\n')
 
 
 def rejection_case(case):
@@ -589,22 +610,23 @@ MUTANTS = {
         '                      else\n'
         '                        pure v.expr\n'
         '                  | .literal n => pure (.literal n)\n', EVAL_ORDER),
-    # A typed call's result assigned to an element or a member (#3265). 1. The right-hand side is
-    # no longer bound first: the target's key prelude runs before the call (`compoundMapping`
-    # reads `index` and writes `trace` before the re-entrant `poke`).
-    'import-call-assign-target-first': (IMPORT,
-        '      | some rhs => lowerHoistedAssignment statement rhs\n',
-        '      | some _ => lowerEffectCore statement\n', CALL_ASSIGN),
-    # 2. Every target statement but the final store runs before the call: the index, the bounds
-    # check and the packed slot read see the state before `poke` (`storageElement` after a pop,
-    # `packedNamespaced` loses the neighbour `poke` wrote).
-    'import-call-assign-read-before-call': (IMPORT,
-        '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n',
-        '  return rest.pop ++ converted.pre.push (.letVar binding converted.expr) |>.push rest.back!\n',
+    # A typed call's result assigned to an element or a member (#3265). The first two run part of
+    # the target before the call: each moves the target statements it selects, except the final
+    # write and whatever depends on the right-hand side's temporary or on a statement that stays.
+    # 1. The index or key, the base slot and the bounds check run before the call (raw slot reads
+    # stay): `storageElement` uses the index and the length from before `poke`.
+    'import-call-assign-bounds-before-call': (IMPORT, CALL_ASSIGN_RETURN,
+        call_assign_early_target('| .letVar _ (.storageArrayElement _ _) => false | _ => true'),
+        CALL_ASSIGN),
+    # 2. Only the packed slot read (and the literal slot it reads) runs before the call:
+    # `packedNamespaced` writes back the neighbour from before `poke`.
+    'import-call-assign-packed-read-before-call': (IMPORT, CALL_ASSIGN_RETURN,
+        call_assign_early_target(
+            '| .letVar _ (.storageArrayElement _ _) => true | .letVar _ (.literal _) => true '
+            '| _ => false'),
         CALL_ASSIGN),
     # 3. The write is dropped: the call runs, the element or member keeps its old word.
-    'import-call-assign-drop-write': (IMPORT,
-        '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n',
+    'import-call-assign-drop-write': (IMPORT, CALL_ASSIGN_RETURN,
         '  return converted.pre.push (.letVar binding converted.expr)\n', CALL_ASSIGN),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
