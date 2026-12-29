@@ -231,6 +231,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "mutable-nested-memory-structs-solc0838",
     "mutations",
     "named-arguments",
+    "namespaced-mapping-array",
+    "namespaced-mapping-array-legacy",
     "narrow-event-16",
     "narrow-event-248",
     "narrow-event-8",

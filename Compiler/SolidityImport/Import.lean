@@ -12976,6 +12976,18 @@ private partial def lowerRef (j : Json) : M Ref := do
             return .structMapping (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar innerBase))
               { mapInfo with member := s!"{mapInfo.member}[]", wordOffset := 0,
                              keyType := innerKeyType, innerKeyType := none }
+          if let some dynInfo := mapInfo.valueDynamicArray then
+            -- `mapping(K => T[])`: the last key selects the array, whose length word is at
+            -- keccak256(key . mapSlot); it is then an ordinary raw-slot storage array.
+            let .rawSlot _ baseSlot := path
+              | failAt j "a dynamic array mapping value requires a raw storage struct path"
+            modify fun e => { e with encodingMemory := true, usedRawStorage := true }
+            let leafSlot ← fresh
+            let slotStmts : Array Stmt := #[
+              Stmt.mstore (.literal 0) key.expr,
+              Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),
+              Stmt.letVar leafSlot (.keccak256 (.literal 0) (.literal 64))]
+            return .structDynamicArray (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar leafSlot)) dynInfo
           if let some valSid := mapInfo.valueStructId then
             let (slotStmts, slotExpr) ←
               if let .rawSlot _ baseSlot := path then do
@@ -13002,6 +13014,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structMappingElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path mapInfo (.localVar captured))
       | .structDynamicArray pre path dynInfo =>
+          if dynInfo.lengthOnly then
+            failAt j s!"elements of a storage {dynInfo.solcType} mapping value are outside this slice"
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
           match path with
@@ -18157,6 +18171,8 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
         return some (pre, name, .literal info.slot, elemTy, modelElemTy, abiKind, info.dynamicArrayStructId)
       return none
   | .structDynamicArray pre path dynInfo =>
+      if dynInfo.lengthOnly then
+        failAt at_ s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
       if let .rawSlot _ baseSlot := path then
         let slotExpr := rawStructMemberSlot baseSlot dynInfo.wordOffset
         return some (pre, "", slotExpr, dynInfo.elemType, dynInfo.modelElemType, dynInfo.abiKind, dynInfo.elemStructId)
@@ -18378,6 +18394,8 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
           -- Reconstructing it as a full-word mapping would clobber the high bytes.
           if mapInfo.valueWidth < 256 || mapInfo.innerKeyType.isSome then
             failAt arg "packed or nested mapping storage arguments are outside this slice"
+          if mapInfo.valueDynamicArray.isSome then
+            failAt arg "dynamic array mapping storage arguments are outside this slice"
           let (slotPre, mapSlotExpr) ← if let .rawSlot _ baseSlot := path then
             pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)
           else do
@@ -30121,6 +30139,14 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           failAt target "struct mapping write key prelude with stateful RHS is unsupported"
       let value ← if deleting then pure value else captureAssignedValue value
       return ← writeStructMappingElement (value.pre ++ pre) path mapInfo key value.expr deleting target
+    -- `delete m[k]` of an array-valued mapping member (`mapping(K => T[])`): the array at
+    -- the leaf slot is cleared as any raw-slot storage array.
+    if let .structDynamicArray pre path dynInfo := reference then
+      if dynInfo.lengthOnly then
+        failAt target s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
+      unless deleting do failAt target "whole dynamic storage array assignment is unsupported"
+      let (slotPre, arrSlot) ← resolveStructDynamicSlot path dynInfo target
+      return ← deleteStorageDynamicArray (pre ++ slotPre) "" arrSlot dynInfo.elemType dynInfo.elemStructId
     let .path pre path := reference
       | failAt target "mapping assignment target is not a storage path"
     if let .rawSlot _ _ := path then
@@ -30168,6 +30194,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
   | .path pre path =>
       return ← writeWholeStorageStruct pre path deleting target expression
   | .structDynamicArray pre (.rawSlot 0 slotExpr) dynInfo =>
+      if dynInfo.lengthOnly then
+        failAt target s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
       if deleting then
         return ← deleteStorageDynamicArray pre "" slotExpr dynInfo.elemType dynInfo.elemStructId
       else

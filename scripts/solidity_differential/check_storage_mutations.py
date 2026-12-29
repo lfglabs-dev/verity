@@ -175,6 +175,24 @@ MUTANTS.update({
     'import-namespaced-inner-mapping-member': (
         '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)',
         '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot (mapInfo.wordOffset + 1))')})
+# Array-valued mapping members of a raw-slot (ERC-7201) struct: the last key selects the array
+# at keccak256(key . (base + offset)) (NamespacedMappingArraySequence).
+MUTANTS.update({
+    'import-namespaced-array-mapping-key-order': (
+        'Stmt.mstore (.literal 0) key.expr,\n'
+        '              Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot',
+        'Stmt.mstore (.literal 32) key.expr,\n'
+        '              Stmt.mstore (.literal 0) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot'),
+    'import-namespaced-array-mapping-level-dropped': (
+        '(.rawSlot 0 (.localVar leafSlot)) dynInfo',
+        '(.rawSlot 0 (rawStructMemberSlot baseSlot mapInfo.wordOffset)) dynInfo'),
+    'import-namespaced-array-mapping-neighbour-member': (
+        'Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot',
+        'Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot (mapInfo.wordOffset + 1)),\n'
+        '              Stmt.letVar leafSlot')})
 # Fixed-size array members of a raw-slot (ERC-7201) struct: each takes ceil(N / perWord)
 # words from a fresh slot, its elements sit at a computed word and lane, and an index >= N
 # raises Panic(0x32) (StructFixedArrayMemberSequence).
@@ -2024,6 +2042,8 @@ def run(directory, output, name):
         fixture = "ImmutableScalarSequence"
     if name.startswith("import-namespaced-"):
         fixture = "NamespacedStructMembersSequence"
+    if name.startswith("import-namespaced-array-mapping-"):
+        fixture = "NamespacedMappingArraySequence"
     if name.startswith("import-raw-fixed-array-"):
         fixture = "StructFixedArrayMemberSequence"
     if name.startswith("import-dividing-while-"):
@@ -2263,6 +2283,11 @@ def run(directory, output, name):
                  (4, 3), (4, (7 << 8) | 0xff), (4, (8 << 8) | 1), (5, 3),
                  (6, 599999999), (6, 0), (6, 600000000), (6, (1 << 252) + 5), (7, (0x77 << 8) | 1)]
         argv.extend(['--change-prefix', *(str(8 * y + c) for c, y in cases), str((1 << 256) - 1)])
+    if fixture == 'NamespacedMappingArraySequence':
+        from solidity_differential.suite import NAMESPACED_MAPPING_ARRAY_PREFIX
+        argv[argv.index('--transactions') + 1] = '110'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX)])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'

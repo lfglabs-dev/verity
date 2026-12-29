@@ -216,9 +216,45 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
             pure (keyOf (← mType innerKeyNode), innerValueNode, innerValueTy)
         else pure (none, vNode, vTy)
       let nested := optStr (← mField mTyNode "valueType") "nodeType" == some "Mapping"
+      -- A dynamic storage array value `T[]`: its length word is at the leaf slot. A `T` the
+      -- dynamic-array members also admit gets element access; any other `T` (a struct with
+      -- `string`/`bytes` members, ...) is read only through `.length`.
+      let valueDynamicArray? : Option StructDynamicArrayInfo ←
+        if (nested && innerKeyType?.isNone) || optStr vNode "nodeType" != some "ArrayTypeName" ||
+            (field? vNode "length").any (!·.isNull) then
+          pure none
+        else do
+          let baseNode ← mField vNode "baseType"
+          let baseTy ← mType baseNode
+          let lengthOnly : StructDynamicArrayInfo :=
+            { member := "", solcType := vTy, wordOffset := 0, elemType := baseTy,
+              modelElemType := .uint256, abiKind := .bytes32, lengthOnly := true }
+          if let some (eTy, mTy', aKind) := dynamicStorageArrayElement? baseTy then
+            pure (some { member := "", solcType := vTy, wordOffset := 0, elemType := eTy,
+                         modelElemType := mTy', abiKind := aKind })
+          else if baseTy.startsWith "struct " && !baseTy.contains "[" then do
+            let elemSid ← refInt baseNode
+            if elemSid < 0 || !(← get).structs.contains elemSid.toNat then
+              pure (some lengthOnly)
+            else
+              let elemInfo? ← try (some <$> resolveRawStructInfo elemSid.toNat mNode) catch _ => pure none
+              match elemInfo? with
+              | some elemInfo =>
+                  if elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
+                      elemInfo.subStructs.isEmpty && elemInfo.opaqueMemberNames.isEmpty &&
+                      !elemInfo.scalars.isEmpty && elemInfo.wordCount > 0 then
+                    pure (some { member := "", solcType := vTy, wordOffset := 0, elemType := baseTy,
+                                 modelElemType := .uint256, abiKind := .bytes32,
+                                 elemStructId := some elemSid.toNat })
+                  else pure (some lengthOnly)
+              | none => pure (some lengthOnly)
+          else
+            pure (some lengthOnly)
       let value? : Option (Nat × Bool × Option Nat) ←
         if nested && innerKeyType?.isNone then
           pure none
+        else if valueDynamicArray?.isSome then
+          pure (some (256, false, none))
         else if vTy.startsWith "uint" then
           pure ((bitsOf vTy).map fun w => (w, false, none))
         else if vTy == "int256" || vTy == "int" || vTy == "bytes32" then
@@ -254,6 +290,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
             booleanValue
             valueStructId := valueStructId?
             innerKeyType := innerKeyType?
+            valueDynamicArray := valueDynamicArray?
           }
       | _, _ => opaqueMemberNames := opaqueMemberNames.push mName
     else if mTy == "string" || mTy == "bytes" then
