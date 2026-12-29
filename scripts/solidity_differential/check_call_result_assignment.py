@@ -6,8 +6,9 @@ EVM, Denote and compiled model.
 a struct member reached through a storage slot helper (a whole word, a packed half and a compound
 update), plain and packed storage struct members, compound element and mapping updates, a `view`
 callee's word and a state-changing callee's narrow `uint8` word (dirty words revert), a mapping value
-keyed by the state variable the callee moves, a compound packed member and a member of a storage
-pointer bound before the call. solc evaluates the whole right-hand side first, then the
+keyed by the state variable the callee moves, a compound packed member, a member of a storage
+pointer bound before the call, and a compound mapping update and a fixed-array element inside a
+struct. solc evaluates the whole right-hand side first, then the
 target's base, index or key, the bounds check and the packed slot read, then writes. The
 re-entering hook's `poke(77)` pops `values` and sets `index = 1` (an even `poke` resets it), so a
 bounds check made after the call fails where one made before it passes; it also writes the packed
@@ -69,6 +70,8 @@ CASES = {
             target_entry('stateKey(address)'),
             target_entry('packedCompound(address)'),
             target_entry('pointerMember(address)'),
+            target_entry('nestedMappingCompound(address)'),
+            target_entry('nestedFixedElement(address)'),
         ],
         'callbacks': [nonview.POKE, nonview.REFUSE], 'hooks': nonview.WORD_HOOKS, 'poke': True,
         'witness': nonview.slot_check((NAMESPACED_SLOT, 5), (NAMESPACED_SLOT + 1, POKED)),

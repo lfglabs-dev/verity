@@ -4,9 +4,9 @@ pragma solidity 0.8.34;
 // A typed interface call's result assigned straight to an element or a member (#3265): a memory
 // array element (constant and storage-read index), a storage array element, a mapping value with
 // a computed key, a storage struct member reached through a slot helper (whole word and packed),
-// plain and packed storage struct members, compound assignments, a `view` callee and a
-// state-changing callee's narrow return word. solc evaluates the whole right-hand side first on
-// 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR, then the target's base, index or key, the
+// plain and packed storage struct members, a mapping and a fixed array inside a struct, compound
+// assignments, a `view` callee and a state-changing callee's narrow return word. solc evaluates
+// the whole right-hand side first on 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR, then the target's base, index or key, the
 // bounds check and the packed slot read, then writes. The callee's re-entrant `poke(77)` pops
 // `values`, moves `index` to 1 (so a bounds check made after the call can fail), writes packed
 // neighbours and the target words; an even `poke` moves `index` back to 0.
@@ -31,6 +31,11 @@ contract CallResultAssignmentSequence {
         uint128 hi;
     }
 
+    struct Nested {
+        mapping(uint256 => uint256) map;
+        uint256[1] single;
+    }
+
     uint256[] public values;
     uint256 public index;
     Packed public packed;
@@ -39,6 +44,7 @@ contract CallResultAssignmentSequence {
     uint256 public seen;
     Data public plain;
     mapping(uint256 => Packed) public records;
+    mapping(uint256 => Nested) private nested;
 
     function _data() private pure returns (Data storage $) {
         assembly {
@@ -78,6 +84,9 @@ contract CallResultAssignmentSequence {
         records[0].hi = uint128(value + 4);
         records[1].lo = uint128(value + 5);
         records[1].hi = uint128(value + 6);
+        nested[0].map[1] = value + 7;
+        nested[0].map[2] = value + 8;
+        nested[0].single[0] = value + 9;
         trace = trace * 10 + 9;
     }
 
@@ -164,5 +173,15 @@ contract CallResultAssignmentSequence {
         index = 0;
         Packed storage record = records[index];
         record.lo = uint128(ICallResultTarget(target).next());
+    }
+
+    // The old value is read after the call, at the key the callee moved.
+    function nestedMappingCompound(address target) external {
+        nested[0].map[_key()] += ICallResultTarget(target).next();
+    }
+
+    // `index` moves out of bounds of the one-element array during the call.
+    function nestedFixedElement(address target) external {
+        nested[0].single[index] = ICallResultTarget(target).next();
     }
 }
