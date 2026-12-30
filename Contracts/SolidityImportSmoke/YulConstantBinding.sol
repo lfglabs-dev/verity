@@ -2,7 +2,7 @@
 pragma solidity 0.8.34;
 
 // The aliases swap the declared names, so a lookup by either name alone picks the wrong one.
-import {FIRST as SECOND, SECOND as FIRST} from "./YulConstantBindingValues.sol";
+import {FIRST as SECOND, SECOND as FIRST, THIRD as RENAMED} from "./YulConstantBindingValues.sol";
 
 uint256 constant K = 7;
 
@@ -148,6 +148,12 @@ contract YulConstantBinding is BaseConstant {
             r := FIRST
             q := SECOND
         }
+    }
+
+    // The local has the declared name of the constant read through the alias, in the same block.
+    function aliasBesideLocal(uint256 v) external pure returns (uint256 r) {
+        uint256 THIRD = v & 0xff;
+        assembly { r := add(mul(RENAMED, 1000), THIRD) }
     }
 
     function yulFunction(uint256 v) external pure returns (uint256 r) {
