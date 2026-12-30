@@ -4993,8 +4993,6 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let cleared := Expr.bitAnd (.mload wordAddr) (.bitNot byteMask)
           let newByte := Expr.shl shift (.bitAnd valVal.expr (.literal 0xff))
           out := out ++ addrVal.pre ++ valVal.pre |>.push (.mstore wordAddr (.bitOr cleared newByte))
-          if let .localVar ptrVar := addrVal.expr then
-            modify fun e => { e with clobberPtrVars := e.clobberPtrVars.push ptrVar }
         else if fname == "revert" then
           unless args.size == 2 do failAt expr "revert requires two arguments"
           let envNow ← get

@@ -244,6 +244,7 @@ BLOCK_CASES = [
     # `mstore8` writes exactly one byte of the payload.
     ('scratch-revert-mstore8', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 33)'], None),
     ('scratch-revert-mstore8-tail', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 34)'], ('revert(p,', 'sr-unwritten-34', 'YulFunctionCall')),
+    ('scratch-revert-bump-mstore8', '', ['let p := mload(0x40) mstore(0x40, add(p, 0x40)) mstore(p, amount) mstore8(add(p, 0x20), amount) revert(p, 0x21)'], ('revert(p,', 'sr-revert-lit', 'YulFunctionCall')),
     ('scratch-revert-mload', '', ['let p := mload(0x40) mstore(p, 1) let v := mload(p) mstore(p, v) revert(p, 32)'], ('mload(p)', 'sr-mload', 'YulFunctionCall')),
     ('scratch-revert-reassign', '', ['let p := mload(0x40) p := add(p, 32) mstore(p, 1) revert(p, 32)'], ('p := add', 'sr-reassign', 'YulAssignment')),
     ('scratch-revert-fn-extcodecopy', '', ['function probe() { extcodecopy(address(), 0, 0, 0x20) } let p := mload(0x40) mstore(p, amount) probe() revert(p, 0x20)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
