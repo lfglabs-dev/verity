@@ -3118,7 +3118,7 @@ Trust boundary changes:
 
 `solidity_import` extends the block-scoped `YulScratchBase` lowering (`let p := mload(0x40)`)
 to admit statically bounded `revert(p [+ off], size)` payloads built via `mstore(p [+ k], v)`
-(including overlapping writes, `revert(p [+ off], 0)` as `Stmt.revertEmpty`, plain and
+and `mstore8(p [+ k], v)` (including overlapping writes, `revert(p [+ off], 0)` as `Stmt.revertEmpty`, plain and
 `memory-safe` assembly, internal helpers, and an optional single terminal free-memory-pointer
 advance `mstore(0x40, add(p, bump))` with `off + size <= bump <= 4096` followed strictly by
 `mstore`s targeting `p` and the unconditional `revert` in the same statement list). Nonzero
@@ -3127,13 +3127,14 @@ payloads lower to `Stmt.revertMemory`.
 Trust boundary changes:
 - Memory above `mload(0x40)` is never assumed zero-initialized: a path-sensitive byte bitmask
   (`YulScratchBase.writtenBytes`, starting at `0`) requires every byte in `[off, off + size)`
-  to be unconditionally written by `mstore` on every reaching path (`if` and `for` bodies do
+  to be unconditionally written on every reaching path, 32 bytes by `mstore` and exactly
+  one by `mstore8` (`if` and `for` bodies do
   not survive after the construct; `switch` intersects across arms only when `default` is
   present). `off`, `size`, and `bump` must be compile-time constants satisfying
   `off + size <= 4096` (non-wrapping `Nat` arithmetic) so no address addition wraps 256 bits.
 - Unwritten bytes, dynamic offsets or lengths (including dynamic-window reverts reading past
   written words), conditional-only writes, non-terminal `0x40` bumps, bumps smaller than
-  `off + size`, dirtied `0x40`, pointer escape/aliasing/reassignment, `mload(p)`, `mstore8(p, _)`,
+  `off + size`, dirtied `0x40`, pointer escape/aliasing/reassignment, `mload(p)`,
   and mixing with a bumping Yul arena fail closed with located diagnostics.
 - On the EVM and in Denote, `Stmt.revertMemory` emits exact bytes `[p + off, p + off + size)`
   and rolls back storage and events; on non-reverting paths of a conditional `revert`, `0x40`

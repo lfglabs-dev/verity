@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 // Stateful A/B/C fixture for bounded inline-assembly revert payloads built at `mload(0x40)`:
-// overlapping writes, narrow/typed operands, internal helper, empty revert, optional terminal
+// overlapping and single-byte writes, narrow/typed operands, internal helper, empty revert, optional terminal
 // `0x40` bump (before or after `mstore`), `switch`-with-default intersection, combined `keccak256`,
 // storage/event rollback on revert, and memory/allocation preservation on non-reverting paths.
 contract SequenceFixture {
@@ -31,7 +31,7 @@ contract SequenceFixture {
     }
 
     function change(uint256 x) external {
-        uint256 c = x % 10; uint256 n = x / 10;
+        uint256 c = x % 11; uint256 n = x / 11;
         bytes32 prev = lastDigest;
         counter += 1; emit Recorded(x, prev);
         bytes memory live = new bytes((n % 4) * 8 + 8);
@@ -81,6 +81,13 @@ contract SequenceFixture {
                 assembly { let p := mload(0x40) mstore(p, xor(n, 0xbeef)) mstore(0x40, add(p, 0x20)) revert(p, 0x20) }
             }
             lastDigest = keccak256(abi.encode(counter, n, live));
+        } else if (c == 9) {
+            // Single bytes: over a written word, and the only write of the payload's last byte.
+            assembly {
+                let p := mload(0x40) mstore(p, prev) mstore8(p, n) mstore8(add(p, 0x20), shr(1, n))
+                if and(n, 1) { revert(add(p, 1), 0x20) }
+                revert(p, 0x21)
+            }
         } else {
             assembly {
                 let p := mload(0x40) mstore(p, n)
