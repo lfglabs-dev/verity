@@ -48,6 +48,7 @@ MESSAGES = {
     'rd-impure': 'Yul returndatacopy source and length must be pure scalar expressions',
     'sr-unwritten-32': 'Yul scratch revert range [0, 32) reads unwritten bytes above mload(0x40)',
     'sr-unwritten-33': 'Yul scratch revert range [0, 33) reads unwritten bytes above mload(0x40)',
+    'sr-unwritten-34': 'Yul scratch revert range [0, 34) reads unwritten bytes above mload(0x40)',
     'sr-unwritten-64': 'Yul scratch revert range [0, 64) reads unwritten bytes above mload(0x40)',
     'sr-unwritten-96': 'Yul scratch revert range [0, 96) reads unwritten bytes above mload(0x40)',
     'sr-dyn-len': 'Yul scratch revert length must be a compile-time constant',
@@ -240,7 +241,9 @@ BLOCK_CASES = [
     ('scratch-revert-dirty-mid', '', ['let p := mload(0x40) mstore(0x21, 1) revert(p, 0)'], ('revert(p,', 'sr-dirty-fp', 'YulFunctionCall')),
     ('scratch-revert-escape-alias', '', ['let p := mload(0x40) let q := p mstore(p, 1) revert(p, 32)'], ('p mstore', 'sr-escape', 'YulIdentifier')),
     ('scratch-revert-escape-val', '', ['let p := mload(0x40) mstore(p, p) revert(p, 32)'], ('p) revert', 'sr-escape', 'YulIdentifier')),
-    ('scratch-revert-mstore8', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 33)'], ('p, 32)', 'sr-escape', 'YulIdentifier')),
+    # `mstore8` writes exactly one byte of the payload.
+    ('scratch-revert-mstore8', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 33)'], None),
+    ('scratch-revert-mstore8-tail', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 34)'], ('revert(p,', 'sr-unwritten-34', 'YulFunctionCall')),
     ('scratch-revert-mload', '', ['let p := mload(0x40) mstore(p, 1) let v := mload(p) mstore(p, v) revert(p, 32)'], ('mload(p)', 'sr-mload', 'YulFunctionCall')),
     ('scratch-revert-reassign', '', ['let p := mload(0x40) p := add(p, 32) mstore(p, 1) revert(p, 32)'], ('p := add', 'sr-reassign', 'YulAssignment')),
     ('scratch-revert-fn-extcodecopy', '', ['function probe() { extcodecopy(address(), 0, 0, 0x20) } let p := mload(0x40) mstore(p, amount) probe() revert(p, 0x20)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
