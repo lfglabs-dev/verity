@@ -2640,8 +2640,8 @@ params, and root params (`lowerYulBytePtrAssign?`) for a modelled `bytes`/`strin
 `src.size < 2^128`, `32 ≤ ptrOff`, and `ptrOff + newLen ≤ src.size` in exact `Nat` over `abiGuards ++ body`,
 reusing `memLoads` only across read-only statements (cleared on `.mstore`, `.calldatacopy`, `.returndataCopy`,
 calls, non-halting `.ecm`, `.emit`, `.unsafeYul`, and writing branches/loops), and excludes `ShortStrings`.
-`clobberedBytePtrSites` rejects aliasing with in-place writes (`mcopy` dst, `b[i] = x`/`delete b[i]`, Yul call
-outputs, struct-bytes writes). `staticcall` returndata, linked-library returns, arbitrary/`0`/`mload(0x40)`
+`clobberedBytePtrSites` rejects aliasing with in-place writes (`mcopy` dst, `mstore8`, `b[i] = x`/`delete b[i]`, Yul call
+outputs on locals or root params, struct-bytes writes). `staticcall` returndata, linked-library returns, arbitrary/`0`/`mload(0x40)`
 repoints, raw escapes, `< 0x20` offsets, unproved/wrapping bounds, and unguarded `mload(add(p, ...))` (incl.
 loop back-edges via `repointedBytePtrVars`) fail closed; proved non-empty sites (`size ≥ 1`) cannot run on `0x60`
 defaults (`size = 0`). Agreement with `solc` 0.8.34 (via-IR/legacy) and Denote is differential evidence
