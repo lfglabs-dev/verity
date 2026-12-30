@@ -6302,6 +6302,9 @@ private partial def helperReturns (s : Json) : M Bool := do
         | some j => if j.isNull then pure false else helperReturns j
         | none => pure false
       pure (yes && no)
+  | "TryStatement" =>
+      -- A failure no clause takes re-raises the return data, so only the clauses can fall through.
+      (← mArr (← mField s "clauses")).allM fun c => do helperReturns (← mField c "block")
   | _ => stmtAlwaysReverts [] s
 
 private def helperListReturns (stmts : Array Json) : M Bool := do
@@ -7030,6 +7033,23 @@ private structure TryParts where
   /-- No fallback clause: a failure that no arm takes re-raises its complete return data,
   and `no` is unused. -/
   bubble : Bool := false
+
+/-- Restores the lexical scope `saved` at the end of a `try` clause, keeping fresh names and
+discovered dependencies. -/
+private def restoreClauseScope (saved : Env) : M Unit :=
+  modify fun e =>
+    { e with values := saved.values, writableLocals := saved.writableLocals,
+             fnPtrs := saved.fnPtrs, paths := saved.paths, snapshots := saved.snapshots,
+             mems := saved.mems, abiElements := saved.abiElements,
+             calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays,
+             fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays,
+             byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers,
+             storageBytesVars := saved.storageBytesVars,
+             mutableStoragePtrs := saved.mutableStoragePtrs,
+             storageDynamicArrayVars := saved.storageDynamicArrayVars,
+             flatStructs := saved.flatStructs, scalarTy := saved.scalarTy,
+             yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays,
+             yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
 
 /-- The failure branch of a lowered `try`: the dispatch, each typed arm in order, then the
 fallback clause, or the re-raised return data when there is none. `lowerClause` lowers one
@@ -21893,6 +21913,12 @@ private partial def lowerStringHelperStmts (stmts : List Json) : M EncodedBytes 
       | "VerityScopeEnd" =>
           restoreScopeEnd declStmt
           lowerStringHelperStmts (asmStmt :: rest)
+      | "TryStatement" =>
+          if ← stmtContainsReturn declStmt then
+            failAt declStmt "a returning try/catch in a string helper is outside this slice"
+          let tPre ← lowerHelperLoopBody declStmt
+          let tailBuf ← lowerStringHelperStmts (asmStmt :: rest)
+          return { tailBuf with pre := tPre ++ tailBuf.pre }
       | "IfStatement" =>
           if !(← stmtContainsReturn declStmt) then
             let iPre ← lowerHelperLoopBody declStmt
@@ -26600,6 +26626,28 @@ private partial def guardAfterLoopExit (statement : Json) (rest : Array Stmt) : 
     | failAt statement "break or continue outside a supported helper loop"
   pure #[.ite (.eq (.localVar flag) (.literal 0)) rest.toList []]
 
+/-- The parts of a `try` statement in an inlined helper: the root lowering
+(`lowerInterfaceTryCall?`), with its rejections. -/
+private partial def helperTryParts (s : Json) : M TryParts := do
+  rejectThisTryCall s
+  let some parts ← lowerInterfaceTryCall? s
+    | failAt s "unsupported helper statement TryStatement"
+  pure parts
+
+/-- A `try` in an inlined helper whose continuation follows the statement: each clause is
+lowered in its own scope by `lowerClause`, and falls through to the statements after it. -/
+private partial def lowerHelperTry (s : Json) (lowerClause : List Json → M (Array Stmt)) :
+    M (Array Stmt) := do
+  let parts ← helperTryParts s
+  let saved ← get
+  let yesSetup ← parts.yesSetup
+  let yesOut ← lowerClause parts.yes.toList
+  restoreClauseScope saved
+  let (noOut, _) ← lowerTryFailure parts (restoreClauseScope saved) fun stmts => do
+    pure (← lowerClause stmts.toList, false)
+  pure (parts.condition.pre.push
+    (.ite parts.condition.expr (yesSetup ++ yesOut).toList noOut.toList))
+
 private partial def lowerHelperLoopBody (body : Json) : M (Array Stmt) := do
   let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
   lowerHelperLoopStmts statements.toList
@@ -26641,6 +26689,7 @@ private partial def lowerHelperLoopStmts (stmts : List Json) : M (Array Stmt) :=
         let noOut ← if no.isEmpty then pure #[] else lowerHelperLoopBody (← mField statement "falseBody")
         restore
         out := out ++ condition.pre |>.push (.ite condition.expr yesOut.toList noOut.toList)
+    | "TryStatement" => out := out ++ (← lowerHelperTry statement lowerHelperLoopStmts)
     | "Return" => failAt statement "return inside an inlined helper loop is unsupported"
     | kind => failAt statement s!"unsupported helper loop statement {kind}"
     if rest.isEmpty then return out
@@ -26689,6 +26738,8 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
               lowerHelperLoopStmtsWithReturn retFlag retVal noStmts.toList
             restore
             pure (condition.pre.push (.ite condition.expr yesOut.toList noOut.toList))
+        | "TryStatement" =>
+            lowerHelperTry statement (lowerHelperLoopStmtsWithReturn retFlag retVal)
         | "Return" =>
             if let some next := rest.head? then failAt next "statement after helper result"
             let expression := field? statement "expression" |>.getD Json.null
@@ -27000,6 +27051,13 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
           modify fun e => { e with yulNames := savedAsmYul }
           let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (extPre ++ asmStmts ++ tail, result)
+        else if ← stmtAlwaysReverts [] s then
+          -- The block ends in `revert`: like a `revert` statement, it produces no result.
+          let savedAsmYul := (← get).yulNames
+          let extPre ← bindYulExternalConstants s
+          let asmStmts ← lowerAssemblyStmts s retName
+          modify fun e => { e with yulNames := savedAsmYul }
+          pure (extPre ++ asmStmts, some (.literal 0))
         else
           if let some next := rest.head? then failAt next "statement after helper result"
           let savedAsmYul := (← get).yulNames
@@ -27053,6 +27111,29 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
               pure (condition.pre.push (.letVar dest (.literal 0)) |>.push branch,
                 some (.localVar dest))
           | _, _ => failAt s "inlined helper does not return on every path"
+    | "TryStatement" =>
+        if ← helperReturns s then
+          if let some next := rest.head? then failAt next "statement after helper result"
+        let anyReturn ← stmtContainsReturn s
+        if !anyReturn && (!inTail || !rest.isEmpty || (← get).helperResult.isSome) then
+          -- No clause returns: the continuation is lowered once, after the statement.
+          let pre ← lowerHelperTry s fun stmts => do
+            pure (← lowerHelperFrom stmts retName false).1
+          let (tail, result) ← lowerHelperFrom rest retName inTail
+          pure (pre ++ tail, result)
+        else
+          -- As for a returning `if`, the continuation is lowered inside each clause that
+          -- falls through, and every clause assigns the helper's result.
+          let scopeMarker ← pushScopeEnd s
+          let dest ← fresh
+          let pre ← lowerHelperTry s fun stmts => do
+            let returns ← helperListReturns stmts.toArray
+            let body := if returns then stmts else stmts ++ scopeMarker :: rest
+            let (clausePre, result) ← lowerHelperFrom body retName inTail
+            let some expr := result
+              | failAt s "inlined helper does not return on every path"
+            pure (clausePre.push (.assignVar dest expr))
+          pure (#[.letVar dest (.literal 0)] ++ pre, some (.localVar dest))
     | kind => failAt s s!"unsupported helper statement {kind}"
 
 /-- `try this.f(args...)` is an external CALL to this contract: `f` runs in a new frame
@@ -27268,6 +27349,8 @@ private partial def voidHelperReturns (s : Json) : M Bool := do
         | some j => if j.isNull then pure false else voidHelperReturns j
         | none => pure false
       pure (yes && no)
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).allM fun c => do voidHelperReturns (← mField c "block")
   | _ => stmtAlwaysReverts [] s
 
 private partial def stmtContainsReturn (s : Json) : M Bool := do
