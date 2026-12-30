@@ -941,6 +941,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'struct-array-bytes-arg', 'check_struct_array_bytes_arg',
                                   transactions, seed, 400, floor=320))
+    # Static struct parameters beside dynamic ones (#3265). The calls are pure decoders, so the
+    # campaign's own minimum (every malformed encoding of every root) is also its cap.
+    checks.extend(pipeline_checks(output, 'mixed-struct-params', 'check_mixed_struct_params',
+                                  transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
