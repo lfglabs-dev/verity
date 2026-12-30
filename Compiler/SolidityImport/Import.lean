@@ -37918,7 +37918,8 @@ def importSlice
         !(ceiClean && reentrancyClosed))
       if postCallState &&
           !(onlyClosedCallStateWindows body.toList ||
-            onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList) then
+            onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList ||
+            onlyClosedPostDelegateLogWindows body.toList) then
         (failAt fn ("storage reads, storage writes and logs after an external CALL are " ++
           "supported only when every external interaction of the function is a closed " ++
           "transport: another interaction follows a CALL that may re-enter this contract")).run' env
