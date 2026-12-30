@@ -288,6 +288,37 @@ CASES = [
      '    function f(address SELF) external view returns (uint256) { return SELF.code.length; }\n'
      '    function g() external view returns (address) { return SELF; } }\n',
      ['f(address)', 'g()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
+    ('same-name-private-self-and-arg',
+     'abstract contract Q { address private immutable A; constructor() { A = address(this); }\n'
+     '    function q() public view returns (address) { return A; } }\n'
+     'contract C is Q { address private immutable A; constructor(address a) { A = a; }\n'
+     '    function c() external view returns (address) { return A; }\n'
+     '    function clen() external view returns (uint256) { return A.code.length; } }\n',
+     ['q()', 'c()', 'clen()'], ('model', ['A__1'], [], [('A', 'Expr.contractAddress')])),
+    ('same-name-private-both-self',
+     'abstract contract Q { address private immutable A; constructor() { A = address(this); }\n'
+     '    function q() public view returns (address) { return A; } }\n'
+     'contract C is Q { address private immutable A; constructor() { A = address(this); }\n'
+     '    function c() external view returns (address) { return A; } }\n',
+     ['q()', 'c()'], ('model', [], [], [('A', 'Expr.contractAddress'), ('A__1', 'Expr.contractAddress')])),
+    ('same-name-private-base-self-code-length-rejected',
+     'abstract contract Q { address private immutable A; constructor() { A = address(this); }\n'
+     '    function qlen() public view returns (uint256) { return A.code.length; } }\n'
+     'contract C is Q { address private immutable A; constructor(address a) { A = a; }\n'
+     '    function c() external view returns (address) { return A; } }\n',
+     ['qlen()', 'c()'], ('reject', 'A.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('ctor-payable-self-code-length-rejected',
+     'contract C { address payable immutable A; constructor() { A = payable(address(this)); }\n'
+     '    function f() external view returns (uint256) { return A.code.length; } }\n',
+     ['f()'], ('reject', 'A.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('ctor-contract-this-code-length-rejected',
+     'contract C { C immutable ME; constructor() { ME = this; }\n'
+     '    function f() external view returns (uint256) { return address(ME).code.length; } }\n',
+     ['f()'], ('reject', 'address(ME).code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('inline-self-conditional-overwrite-code-length-rejected',
+     'contract C { address immutable A = address(this); constructor(bool b, address a) { if (b) A = a; }\n'
+     '    function f() external view returns (uint256) { return A.code.length; } }\n',
+     ['f()'], ('reject', 'A.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
 ]
 
 
