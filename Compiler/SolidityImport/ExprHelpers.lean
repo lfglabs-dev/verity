@@ -753,24 +753,29 @@ def sameVirtualFamily (env : Env) (candId targetId : Nat) : Bool :=
   candClosure.any targetClosure.contains
 
 /-- What solc compares to match an override: the function's name and its parameter types, a
-calldata reference counting as a memory one. `none` for constructors, `receive`, `fallback`
-and free functions, which nothing overrides. -/
-def overrideSignature? (fn : Json) : Option (String × Array String) := do
+calldata parameter counting as a memory one. The declared type (`typeName`) carries no location
+of its own, but keeps those inside a function type, which solc does tell apart. `none` for
+constructors, `receive`, `fallback` and free functions, which nothing overrides. -/
+def overrideSignature? (fn : Json) : Option (String × Array (String × Bool)) := do
   guard (optStr fn "kind" == some "function")
   let name ← optStr fn "name"
   let parameters ← (field? fn "parameters").bind (field? · "parameters")
-  let types ← (← parameters.getArr?.toOption).mapM fun p =>
-    (field? p "typeDescriptions").bind (optStr · "typeIdentifier")
-  return (name, types.map (·.replace "_calldata_ptr" "_memory_ptr"))
+  let types ← (← parameters.getArr?.toOption).mapM fun p => do
+    let declared ← ((field? p "typeName").bind (field? · "typeDescriptions")).bind
+      (optStr · "typeIdentifier")
+    pure (declared, optStr p "storageLocation" == some "storage")
+  return (name, types)
 
 /-- True when a call of `targetId` may dispatch to `candId`. solc matches by signature, not by
 `baseFunctions`: `super.f()` reaches the `f` of the next contract in C3 order even when that
-one does not override the `f` the call names (two unrelated bases, joined further down). -/
+one does not override the `f` the call names (two unrelated bases, joined further down). Only a
+function of the contract's own bases dispatches: a library, free or foreign function runs as named. -/
 def dispatchesTo (env : Env) (candId targetId : Nat) : Bool :=
   let signature? (id : Nat) := (env.funs.find? id).bind overrideSignature?
   let name? (id : Nat) := (env.funs.find? id).bind (optStr · "name")
+  let inherited := (env.funContractId.find? targetId).any env.linearizedBases.contains
   candId == targetId ||
-    (name? candId == name? targetId &&
+    (inherited && name? candId == name? targetId &&
       ((signature? targetId).isSome && signature? candId == signature? targetId ||
         sameVirtualFamily env candId targetId))
 
@@ -822,6 +827,12 @@ def effectCallTarget? (env : Env) (seen : List Nat) (callee : Json) (id : Nat) :
           env.funContractId.find? id == baseCid then
         some id
       else none
+    else if ((field? callee "typeDescriptions").bind (optStr · "typeIdentifier")).any
+        (·.startsWith "t_function_external_") &&
+        (field? base "referencedDeclaration").bind (·.getInt?.toOption) != some (-28) then
+      -- Not `this.f()`: a call of another contract runs that contract's code: the interface it names is all
+      -- that is known, whatever this contract declares under the same signature.
+      some id
     else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
   else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
 
