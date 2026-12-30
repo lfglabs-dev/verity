@@ -35,8 +35,10 @@ abstract contract MoreTurn is PlainTurn {
         super.turn(a);
     }
 
-    function pickBelow(uint256 a) internal {
+    // `turn` names `MoreTurn.turn` here and runs the most derived override.
+    function callsFromBase(uint256 a) internal {
         pick(address(uint160(a)));
+        turn(a);
     }
 }
 
@@ -55,11 +57,10 @@ contract OverloadDispatch is PlainTurn, OtherTurn, MoreTurn {
         return trail;
     }
 
-    // Written in a base, dispatched to the override above.
+    // The base's call runs the override above; the qualified one runs `PlainTurn.turn`.
     function overridden(uint256 a) external returns (uint256) {
-        pickBelow(a);
+        callsFromBase(a);
         PlainTurn.turn(a);
-        turn(a);
         return trail;
     }
 
