@@ -211,24 +211,22 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List
         else
           none
       let keyType? := keyOf kTy
-      -- `mapping(K1 => mapping(K2 => V))` with a scalar or struct `V`: the inner mapping is
-      -- reached through the outer key (`keccak256(k1 . memberSlot)`), then its own key.
-      let (innerKeyType?, vNode, vTy) ←
-        if optStr vNode "nodeType" == some "Mapping" then do
-          let innerKeyNode ← mField vNode "keyType"
-          let innerValueNode ← mField vNode "valueType"
-          let innerValueTy ← mType innerValueNode
-          if optStr innerValueNode "nodeType" == some "Mapping" then
-            pure (none, vNode, vTy)
-          else
-            pure (keyOf (← mType innerKeyNode), innerValueNode, innerValueTy)
-        else pure (none, vNode, vTy)
-      let nested := optStr (← mField mTyNode "valueType") "nodeType" == some "Mapping"
+      -- `mapping(K1 => mapping(K2 => ... V))`: each inner mapping is reached through the key
+      -- before it (`keccak256(k1 . memberSlot)`, then `keccak256(k2 . thatSlot)`, ...). `V` is
+      -- the value after the last key; `none` when an inner key type is unsupported.
+      let mut vNode := vNode
+      let mut vTy := vTy
+      let mut innerKeyTypes? : Option (List MappingKeyType) := some []
+      while optStr vNode "nodeType" == some "Mapping" do
+        let innerKeyTy ← mType (← mField vNode "keyType")
+        innerKeyTypes? := do return (← innerKeyTypes?) ++ [← keyOf innerKeyTy]
+        vNode ← mField vNode "valueType"
+        vTy ← mType vNode
       -- A dynamic storage array value `T[]`: its length word is at the leaf slot. A `T` the
       -- dynamic-array members also admit gets element access; any other `T` (a struct with
       -- `string`/`bytes` members, ...) is read only through `.length`.
       let valueDynamicArray? : Option StructDynamicArrayInfo ←
-        if (nested && innerKeyType?.isNone) || optStr vNode "nodeType" != some "ArrayTypeName" ||
+        if innerKeyTypes?.isNone || optStr vNode "nodeType" != some "ArrayTypeName" ||
             (field? vNode "length").any (!·.isNull) then
           pure none
         else do
@@ -258,10 +256,12 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List
               | none => pure (some lengthOnly)
           else
             pure (some lengthOnly)
+      let valueBytes? : Option Bool :=
+        if vTy == "bytes" then some false else if vTy == "string" then some true else none
       let value? : Option (Nat × Bool × Option Nat) ←
-        if nested && innerKeyType?.isNone then
+        if innerKeyTypes?.isNone then
           pure none
-        else if valueDynamicArray?.isSome then
+        else if valueDynamicArray?.isSome || valueBytes?.isSome then
           pure (some (256, false, none))
         else if vTy.startsWith "uint" then
           pure ((bitsOf vTy).map fun w => (w, false, none))
@@ -280,6 +280,13 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List
           -- A value struct that is already being resolved leaves the member opaque.
           if resolving.contains valSid.toNat then
             pure none
+          else if (innerKeyTypes?.getD []).length > 1 then
+            -- Behind three or more keys, a value struct with an unsupported member leaves this
+            -- member opaque, so the rest of the enclosing struct stays usable.
+            try
+              let _ ← resolveRawStructInfo valSid.toNat mNode resolving
+              pure (some (256, false, some valSid.toNat))
+            catch _ => pure none
           else do
             let _ ← resolveRawStructInfo valSid.toNat mNode resolving
             pure (some (256, false, some valSid.toNat))
@@ -301,8 +308,9 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List
             valueWidth
             booleanValue
             valueStructId := valueStructId?
-            innerKeyType := innerKeyType?
+            innerKeyTypes := innerKeyTypes?.getD []
             valueDynamicArray := valueDynamicArray?
+            valueBytes := valueBytes?
           }
       | _, _ => opaqueMemberNames := opaqueMemberNames.push mName
     else if mTy == "string" || mTy == "bytes" then
@@ -664,7 +672,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
               valueWidth := 256
               booleanValue := false
               valueStructId := some valSid
-              innerKeyType := some innerKeyType
+              innerKeyTypes := [innerKeyType]
             }
           let some (width, isBool) ← structMappingScalarLeaf? types innerValKey | return none
           return some {
@@ -674,7 +682,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
             keyType
             valueWidth := width
             booleanValue := isBool
-            innerKeyType := some innerKeyType
+            innerKeyTypes := [innerKeyType]
           }
         if (normalizeSolcLayoutType (← get) valKey).startsWith "t_struct(" then
           let some valSid := resolveStructIdFromSolcType? (← get) valKey | return none

@@ -13006,7 +13006,7 @@ private partial def lowerRef (j : Json) : M Ref := do
               let (name, _) := splitSPathField rawName
               let _ ← resolveField name j
           | .outer _ _ => failAt j "struct mapping element requires both outer mapping keys"
-          if let some innerKeyType := mapInfo.innerKeyType then
+          if let innerKeyType :: innerKeyTypes := mapInfo.innerKeyTypes then
             -- The outer key selects the inner mapping, whose slot is
             -- keccak256(key . memberSlot); the inner key is then an ordinary member key.
             -- `memberSlot` is the raw struct base plus the member offset, or, for a struct
@@ -13020,7 +13020,7 @@ private partial def lowerRef (j : Json) : M Ref := do
                   markStructMapping name mapInfo.member
                   computeSPathBaseSlot path info mapInfo.wordOffset j
               | .outer _ _ | .bytesSlot _ _ =>
-                  failAt j "two-key struct mapping member requires a storage struct path"
+                  failAt j "nested struct mapping member requires a storage struct path"
             modify fun e => { e with encodingMemory := true, usedRawStorage := true }
             let innerBase ← fresh
             let slotStmts : Array Stmt := baseStmts ++ #[
@@ -13029,19 +13029,23 @@ private partial def lowerRef (j : Json) : M Ref := do
               Stmt.letVar innerBase (.keccak256 (.literal 0) (.literal 64))]
             return .structMapping (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar innerBase))
               { mapInfo with member := s!"{mapInfo.member}[]", wordOffset := 0,
-                             keyType := innerKeyType, innerKeyType := none }
-          if let some dynInfo := mapInfo.valueDynamicArray then
-            -- `mapping(K => T[])`: the last key selects the array, whose length word is at
-            -- keccak256(key . mapSlot); it is then an ordinary raw-slot storage array.
+                             keyType := innerKeyType, innerKeyTypes }
+          if mapInfo.valueDynamicArray.isSome || mapInfo.valueBytes.isSome then
+            -- `mapping(K => T[])`, `mapping(K => bytes)`, `mapping(K => string)`: the last key
+            -- selects the value, whose length or header word is at keccak256(key . mapSlot); it is
+            -- then an ordinary raw-slot storage array or `bytes`/`string` struct member.
             let .rawSlot _ baseSlot := path
-              | failAt j "a dynamic array mapping value requires a raw storage struct path"
+              | failAt j "a dynamic mapping value requires a raw storage struct path"
             modify fun e => { e with encodingMemory := true, usedRawStorage := true }
             let leafSlot ← fresh
             let slotStmts : Array Stmt := #[
               Stmt.mstore (.literal 0) key.expr,
               Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),
               Stmt.letVar leafSlot (.keccak256 (.literal 0) (.literal 64))]
-            return .structDynamicArray (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar leafSlot)) dynInfo
+            if let some isString := mapInfo.valueBytes then
+              return .path (pre ++ key.pre ++ slotStmts) (.bytesSlot ("", .localVar leafSlot) isString)
+            if let some dynInfo := mapInfo.valueDynamicArray then
+              return .structDynamicArray (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar leafSlot)) dynInfo
           if let some valSid := mapInfo.valueStructId then
             let (slotStmts, slotExpr) ←
               if let .rawSlot _ baseSlot := path then do
@@ -18446,10 +18450,12 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       | .structMapping pre path mapInfo =>
           -- The helper's raw storage pointer carries no scalar packing metadata.
           -- Reconstructing it as a full-word mapping would clobber the high bytes.
-          if mapInfo.valueWidth < 256 || mapInfo.innerKeyType.isSome then
+          if mapInfo.valueWidth < 256 || !mapInfo.innerKeyTypes.isEmpty then
             failAt arg "packed or nested mapping storage arguments are outside this slice"
           if mapInfo.valueDynamicArray.isSome then
             failAt arg "dynamic array mapping storage arguments are outside this slice"
+          if mapInfo.valueBytes.isSome then
+            failAt arg "bytes or string mapping storage arguments are outside this slice"
           let (slotPre, mapSlotExpr) ← if let .rawSlot _ baseSlot := path then
             pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)
           else do
@@ -30233,6 +30239,23 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
       | failAt target "mapping assignment target is not a storage path"
     if let .rawSlot _ _ := path then
       return ← writeWholeStorageStruct pre path deleting target expression
+    -- `m[k] = v` / `delete m[k]` of a `mapping(K => bytes)` or `mapping(K => string)` member.
+    if let .bytesSlot (fieldName, slotExpr) isString := path then
+      if deleting then
+        return ← lowerStorageBytesDelete pre fieldName slotExpr
+      let right ← mField expression "rightHandSide"
+      if assignmentIn right || statefulCallIn right (← get) then
+        failAt target "bytes/string mapping value write with stateful RHS is unsupported"
+      checkStorageBytesSourceOrder pre target right
+      let rightTy ← mType right
+      if rightTy.endsWith " storage ref" || rightTy.endsWith " storage pointer" then
+        -- As a `bytes`/`string` struct member: a storage source is copied slot to slot, a no-op
+        -- when it is the target itself.
+        unless rightTy.startsWith (if isString then "string storage" else "bytes storage") do
+          failAt right s!"cannot assign {rightTy} to {← mType target}"
+        if let some (srcPre, "", srcSlot, _) ← resolveStorageBytesTarget? right then
+          return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)
+      return ← lowerStorageBytesWrite fieldName pre target right slotExpr (some isString)
     let (name, count, write) ← match path with
       | .zero field => pure ((splitSPathField field).1, 0, fun (value : Expr) => Stmt.setStorage (topStructMemberFieldName (splitSPathField field).1 "__solidity_value") value)
       | .one field key => pure ((splitSPathField field).1, 1, fun (value : Expr) => Stmt.setStructMember (splitSPathField field).1 key "__solidity_value" value)

@@ -68,6 +68,27 @@ STORAGE_FIXTURES = (
 NAMESPACED_MAPPING_ARRAY_PREFIX = ([c + 10 * k + 30 * v for v in (1, 4) for c in range(10) for k in range(3)] +
                                    [4 + 30 * 3, 5 + 10 * 2 + 30 * 7, 8 + 30 * 70000, 2 ** 256 - 1])
 
+# `NamespacedMappingKeysSequence.change(x)`: x = c + 10 * a + 30 * b + 90 * d + 270 * v runs case c
+# with keys (a, b, d) and value v. Every case at three key triples that are permutations of each
+# other, then case 7 from key 1, a pop of an empty array, and words that fill the narrow
+# keys, the second of them overflowing case 2's sum.
+NAMESPACED_MAPPING_KEYS_PREFIX = (
+    [c + 10 * a + 30 * b + 90 * d + 270 * v
+     for v in (0, 1, 4) for a, b, d in ((0, 1, 2), (2, 1, 0), (1, 0, 2)) for c in range(10)] +
+    [7 + 270, 6 + 20 + 60 + 180, 2 ** 256 - 4, 2 ** 256 - 4, 2 ** 256 - 3, 2 ** 256 - 5, 2 ** 256 - 7, 2 ** 256 - 1])
+# `NamespacedMappingBytesSequence.change(x)`: x = c + 10 * k + 30 * v runs case c with key k and a
+# value of the length class v % 8 (0, 1, 31, 32, 33, 64, 65, 100). Key 0 goes through every change
+# between the short and long forms, both ways; the header words are then made invalid
+# (`Panic(0x22)` in every access) and repaired.
+NAMESPACED_MAPPING_BYTES_PREFIX = (
+    [c + 30 * v for v in (7, 5, 4, 6, 2, 7, 3, 1, 6, 0, 9) for c in (0, 1)] +
+    [c + 10 * k + 30 * v for v in (15, 10, 12) for k in range(3) for c in (0, 1, 3, 5, 6, 7, 8, 9)] +
+    [2, 32, 12 + 30 * 5, 22] +
+    [x for corrupt in (0, 1, 3) for x in
+     [4 + 30 * corrupt] + [c + 30 * v for c, v in ((6, 0), (0, 7), (5, 0), (5, 1), (2, 0), (7, 0), (8, 0))] +
+     [4 + 30 * 2, 0 + 30 * 7]] +
+    [2 ** 256 - 1])
+
 def campaign_minimum(module):
     """`MINIMUM_TRANSACTIONS` of a campaign module, the fewest transactions it accepts. The module
     is imported only here (it needs the differential virtualenv), so a registration can never pass
@@ -630,6 +651,19 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
             '--transactions', str(max(110, transactions)), '--seed', str(seed), '--senders', '2', *extra,
             '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX),
+            '--output', str(output / name)]))
+    # Mapping members of a namespaced storage struct behind three and four keys, and with `bytes`
+    # and `string` values (via-IR and legacy).
+    for name, driver, count, prefix, extra in (
+            ('namespaced-mapping-keys', 'Keys', 150, NAMESPACED_MAPPING_KEYS_PREFIX, []),
+            ('namespaced-mapping-keys-legacy', 'KeysLegacy', 150, NAMESPACED_MAPPING_KEYS_PREFIX, ['--no-via-ir']),
+            ('namespaced-mapping-bytes', 'Bytes', 190, NAMESPACED_MAPPING_BYTES_PREFIX, []),
+            ('namespaced-mapping-bytes-legacy', 'BytesLegacy', 190, NAMESPACED_MAPPING_BYTES_PREFIX, ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', f'Contracts/SolidityImportSmoke/NamespacedMapping{driver.removesuffix("Legacy")}Sequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/NamespacedMapping{driver}SequenceModel.lean',
+            '--transactions', str(max(count, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, prefix),
             '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.

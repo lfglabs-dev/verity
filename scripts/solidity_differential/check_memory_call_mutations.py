@@ -476,6 +476,12 @@ MUTANTS = {
         '| .storageArrayLength _\n    | .tload _',
         guard_check_case('Contracts/SolidityImportSmoke/NamespacedMappingArrayChecks.lean',
                          'flags ir "pingThenLast"')),
+    # The same for the reads of a three-key value and of a `bytes` mapping value's data slot.
+    'transport-post-call-raw-mapping-read': (TRANSPORT,
+        '| .storageArrayLength _\n    | .storageArrayElement _ _ | .tload _',
+        '| .storageArrayLength _\n    | .tload _',
+        guard_check_case('Contracts/SolidityImportSmoke/NamespacedMappingArrayChecks.lean',
+                         'flags ir "pingThenCube"')),
     'transport-self-delegate-post-persistent-write': (TRANSPORT,
         'noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&',
         'true &&',

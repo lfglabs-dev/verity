@@ -47,6 +47,29 @@ NAMESPACED_ARRAY_MAPPINGS = (
     '{ return m[k].length; }')
 
 
+# A namespaced (raw-slot) struct with mapping members behind three or more keys and with `bytes`
+# and `string` values, beside the neighbours that stay out: an unsupported key type, a value
+# struct with an unsupported member, and arrays of `bytes`.
+NAMESPACED_DEEP_MAPPINGS = (
+    'struct U { uint256 a; string[] xs; } '
+    'struct T { uint256 v; mapping(uint256 => mapping(uint256 => mapping(uint256 => T))) next; } '
+    'struct L { mapping(uint256 => mapping(uint256 => mapping(bytes2 => uint256))) byBytes2; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => U))) odd; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) deep; '
+    'mapping(uint256 => bytes) blobs; mapping(uint256 => string) names; '
+    'mapping(uint256 => bytes[]) lists; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => T))) trees; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => uint64))))) five; '
+    'uint256 tail; } uint256 counter; '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _next() private returns (uint256) { counter += 1; return counter; } '
+    'function _build() private returns (bytes memory) { counter += 1; return abi.encodePacked(counter); } '
+    'function _len(mapping(uint256 => bytes) storage m, uint256 k) internal view returns (uint256) '
+    '{ return m[k].length; } '
+    'function _at(mapping(uint256 => mapping(uint256 => uint256)) storage m, uint256 k) internal view '
+    'returns (uint256) { return m[k][k]; }')
+
+
 # Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
 NAMESPACED_RECURSIVE_STRUCTS = (
     'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
@@ -610,12 +633,53 @@ def main():
         ('namespaced-array-mapping-helper-argument-rejected', NAMESPACED_ARRAY_MAPPINGS,
          'return _len(_l().members, x);', 'uint256',
          'dynamic array mapping storage arguments are outside this slice'),
-        ('namespaced-three-key-mapping-rejected', NAMESPACED_ARRAY_MAPPINGS,
-         'return _l().deep[x][x][x];', 'uint256',
-         'deep of L has a storage type outside this slice'),
-        ('namespaced-bytes-mapping-rejected', NAMESPACED_ARRAY_MAPPINGS,
-         'return _l().blobs[x].length;', 'uint256',
-         'blobs of L has a storage type outside this slice'),
+        # Three or more keys, and `bytes` / `string` values (#3265 B10).
+        ('namespaced-three-key-mapping-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().deep[x][x][x];', 'uint256', None),
+        ('namespaced-bytes-mapping-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().blobs[x].length;', 'uint256', None),
+        ('namespaced-deep-mapping-neighbours-positive', NAMESPACED_DEEP_MAPPINGS,
+         '_l().names[x] = "text"; _l().five[x][1][2][3][4] = 5; return _l().tail + _l().lists[x].length;',
+         'uint256', None),
+        ('namespaced-deep-mapping-key-type-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().byBytes2[x][x][0x0102];', 'uint256',
+         'byBytes2 of L has a storage type outside this slice'),
+        ('namespaced-deep-mapping-value-struct-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().odd[x][x][x].a;', 'uint256',
+         'odd of L has a storage type outside this slice'),
+        # A value struct that reaches itself behind three keys: the import ends.
+        ('namespaced-deep-mapping-recursive-struct-positive', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().trees[x][x][x].v;', 'uint256', None),
+        ('namespaced-deep-mapping-recursive-struct-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().trees[x][x][x].next[x][x][x].v;', 'uint256',
+         'next of T has a storage type outside this slice'),
+        ('namespaced-deep-mapping-effectful-key-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'uint256 k = x; _l().deep[k][k++][k] = 1; return k;', 'uint256',
+         'effectful inner mapping key requires outer key capture'),
+        ('namespaced-deep-mapping-helper-argument-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _at(_l().deep[x], x);', 'uint256',
+         'packed or nested mapping storage arguments are outside this slice'),
+        ('namespaced-deep-mapping-local-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'mapping(uint256 => uint256) storage m = _l().deep[x][x]; return m[x];', 'uint256',
+         'storage local is not a resolved read path'),
+        ('namespaced-bytes-mapping-helper-argument-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _len(_l().blobs, x);', 'uint256',
+         'bytes or string mapping storage arguments are outside this slice'),
+        ('namespaced-bytes-mapping-push-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x].push(0x01); return 0;', 'uint256',
+         'storage array push is outside this slice'),
+        ('namespaced-bytes-mapping-byte-write-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x][0] = 0x01; return 0;', 'uint256',
+         'index access on bytes or string storage variable is outside this slice'),
+        ('namespaced-bytes-mapping-stateful-value-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x] = _build(); return 0;', 'uint256',
+         'bytes/string mapping value write with stateful RHS is unsupported'),
+        ('namespaced-bytes-mapping-keyed-source-order-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[_next()] = _l().blobs[x]; return 0;', 'uint256',
+         'keyed storage bytes/string source beside a target key prelude is unsupported'),
+        ('namespaced-bytes-array-mapping-element-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().lists[x][0].length;', 'uint256',
+         'mapping value are outside this slice'),
         # Recursive structs: the import ends, and only the recursion itself is out of reach.
         ('namespaced-recursive-struct-neighbour-positive', NAMESPACED_RECURSIVE_STRUCTS,
          'return _l().b + _l().rs[x].length + _l().ps[x].length + _l().vs[x].v;', 'uint256', None),

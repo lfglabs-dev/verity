@@ -193,6 +193,43 @@ MUTANTS.update({
         '              Stmt.letVar leafSlot',
         'Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot (mapInfo.wordOffset + 1)),\n'
         '              Stmt.letVar leafSlot')})
+# Mapping members of a raw-slot (ERC-7201) struct behind three and four keys: the first two levels
+# swapped (when their key types agree), the first level dropped, and the member after it
+# (NamespacedMappingKeysSequence, whose keys are permutations of each other). `bytes`/`string`
+# values: tail slots kept by a shorter value or by `delete`, and a storage copy in the wrong
+# direction (NamespacedMappingBytesSequence).
+MUTANTS.update({
+    'import-namespaced-mapping-keys-swapped': (
+        '      let base ← lowerRef baseExpression\n'
+        '      let indexExpression ← mField j "indexExpression"\n'
+        '      let baseTy ← mType baseExpression\n',
+        '      let ownIndex ← mField j "indexExpression"\n'
+        '      let outerIndex := (field? baseExpression "indexExpression").getD .null\n'
+        '      let sameKeyType := outerIndex != .null &&\n'
+        '        (← try some <$> mType outerIndex catch _ => pure none) == some (← mType ownIndex)\n'
+        '      let swap := sameKeyType && (← mType j).startsWith "mapping(" &&\n'
+        '        optStr baseExpression "nodeType" == some "IndexAccess" &&\n'
+        '        (field? baseExpression "baseExpression").bind (optStr · "nodeType") == some "MemberAccess"\n'
+        '      let indexExpression ← if swap then mField baseExpression "indexExpression" else pure ownIndex\n'
+        '      let base ← lowerRef (if swap then baseExpression.setObjVal! "indexExpression" ownIndex\n'
+        '        else baseExpression)\n'
+        '      let baseTy ← mType baseExpression\n'),
+    'import-namespaced-mapping-keys-level-dropped': (
+        'Stmt.letVar innerBase (.keccak256 (.literal 0) (.literal 64))]',
+        'Stmt.letVar innerBase (if innerKeyTypes.isEmpty then .keccak256 (.literal 0) (.literal 64) else memberSlot)]'),
+    'import-namespaced-mapping-keys-neighbour-member': (
+        '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)',
+        '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot\n'
+        '                  (mapInfo.wordOffset + if innerKeyTypes.isEmpty then 0 else 1))'),
+    'import-namespaced-mapping-bytes-write-tail': (
+        '            .letVar clearCount (.sub (.localVar oldSlotCount) (.localVar newSlotCount)),',
+        '            .letVar clearCount (.literal 0),'),
+    'import-namespaced-mapping-bytes-delete-tail': (
+        '    .forEach clearIdx (.localVar oldSlotCount) [',
+        '    .forEach clearIdx (.literal 0) ['),
+    'import-namespaced-mapping-bytes-copy-direction': (
+        'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)',
+        'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage srcSlot slotExpr)')})
 # Fixed-size array members of a raw-slot (ERC-7201) struct: each takes ceil(N / perWord)
 # words from a fresh slot, its elements sit at a computed word and lane, and an index >= N
 # raises Panic(0x32) (StructFixedArrayMemberSequence).
@@ -2044,6 +2081,10 @@ def run(directory, output, name):
         fixture = "NamespacedStructMembersSequence"
     if name.startswith("import-namespaced-array-mapping-"):
         fixture = "NamespacedMappingArraySequence"
+    if name.startswith("import-namespaced-mapping-keys-"):
+        fixture = "NamespacedMappingKeysSequence"
+    if name.startswith("import-namespaced-mapping-bytes-"):
+        fixture = "NamespacedMappingBytesSequence"
     if name.startswith("import-raw-fixed-array-"):
         fixture = "StructFixedArrayMemberSequence"
     if name.startswith("import-dividing-while-"):
@@ -2288,6 +2329,19 @@ def run(directory, output, name):
         argv[argv.index('--transactions') + 1] = '110'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '2', '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX)])
+    if fixture == 'NamespacedMappingKeysSequence':
+        from solidity_differential.suite import NAMESPACED_MAPPING_KEYS_PREFIX
+        # The start of the campaign prefix, after three seed calls and before a few reads.
+        argv[argv.index('--transactions') + 1] = '60'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, NAMESPACED_MAPPING_KEYS_PREFIX[:48])])
+    if fixture == 'NamespacedMappingBytesSequence':
+        # Few transactions, since the reducer replays them: 100 bytes then 33 at key 0, 100 bytes
+        # deleted, the same for a `string`, then the value of key 1 copied over that of key 0.
+        argv[argv.index('--transactions') + 1] = '12'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, [
+            30 * 7, 30 * 4, 30 * 7, 2, 1 + 30 * 7, 2 + 30, 10 + 30 * 7, 5 + 30 * 10])])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'
