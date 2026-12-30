@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -75,7 +76,10 @@ class Anvil:
         # Not `--quiet`: the node must print the port it bound. Its per-request
         # log is switched off below, once the node has proved it is ours.
         argv = ['anvil', '--host', '127.0.0.1', '--port', '0', '--hardfork', self.hardfork,
-                '--timestamp', str(GENESIS_TIMESTAMP), '--chain-id', '31337', '--steps-tracing']
+                '--timestamp', str(GENESIS_TIMESTAMP), '--chain-id', '31337', '--steps-tracing',
+                # Old block states go here, not to `~/.foundry/anvil/tmp`, where a stopped
+                # node leaves them for ever.
+                '--cache-path', str((self.directory / 'anvil-states').resolve())]
         if self.code_size_limit is not None:
             argv += ['--code-size-limit', str(int(self.code_size_limit))]
         if self.gas_limit is not None:
@@ -145,6 +149,7 @@ class Anvil:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
+        shutil.rmtree(self.directory / 'anvil-states', ignore_errors=True)
         if self.log is not None:
             self.log.close()
 
