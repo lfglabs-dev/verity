@@ -110,6 +110,13 @@ class StandInAnvilTests(unittest.TestCase):
                     pass
 
 
+def stop(process):
+    """Stop `process` and wait until the kernel has stopped it: on a loaded host it can still
+    answer a request for a while after `kill` returns."""
+    os.kill(process.pid, signal.SIGSTOP)
+    os.waitpid(process.pid, os.WUNTRACED)
+
+
 @unittest.skipUnless(REAL_ANVIL, 'needs Foundry anvil')
 class RealAnvilTests(unittest.TestCase):
     def setUp(self):
@@ -122,7 +129,7 @@ class RealAnvilTests(unittest.TestCase):
 
         def stalled(node):
             enter(node)
-            os.kill(node.process.pid, signal.SIGSTOP)
+            stop(node.process)
             time.sleep(2.5)
             os.kill(node.process.pid, signal.SIGCONT)
             return node
@@ -164,7 +171,7 @@ class RealAnvilTests(unittest.TestCase):
 
     def test_hung_node_fails_at_the_rpc_limit(self):
         with Anvil(self.work / 'node') as node, patch.object(anvil, 'RPC_SECONDS', 1):
-            os.kill(node.process.pid, signal.SIGSTOP)
+            stop(node.process)
             try:
                 with self.assertRaisesRegex(HarnessError,
                                             r'RPC eth_blockNumber: no answer .* within 1 s \(still running\)'):
