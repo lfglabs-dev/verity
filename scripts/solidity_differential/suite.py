@@ -702,7 +702,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol',
             '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
             '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
-            '--change-prefix', *map(str, [*range(20), 2 ** 256 - 1]),
+            # 20 and 31 reach both `mstore8` payloads with a nonzero word under the byte.
+            '--change-prefix', *map(str, [*range(21), 31, 2 ** 256 - 1]),
             '--output', str(output / check)]))
     checks.append(('yul-scratch-position-key', ['-m', 'solidity_differential.check_yul_scratch_position_key',
         '--transactions', str(capped('check_yul_scratch_position_key', transactions, 24)),

@@ -1111,7 +1111,8 @@ def clobberedBytePtrSites (stmts : List Stmt) (ptrSites : Array BytePtrSite)
   let mloadTainted := computePtrTaint stmts mloadVars
   let writeFromMload := (mcopySites.any fun m => mloadTainted.contains m.dstPtrVar) || (clobberPtrVars.any mloadTainted.contains)
   let writeOrigins := computePtrOrigins stmts ((mcopySites.map (·.dstPtrVar)) ++ clobberPtrVars)
-  let writeStored := storedPtrExprs.any (exprMentionsAny writeOrigins.toList)
+  -- Forward too: `d = b; s.data = d` stores the buffer written through `b`.
+  let writeStored := storedPtrExprs.any (exprMentionsAny (computePtrTaint stmts writeOrigins))
   ptrSites.filter fun site =>
     let origins := computePtrOrigins stmts #[site.srcPtrVar, site.dstPtrVar]
     let tainted := computePtrTaint stmts origins
