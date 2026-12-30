@@ -982,8 +982,8 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
         "LegacyModifiersOverrideRejected",
         (("overrideMod()", "virtual modifiers are outside this slice"),))
     reports.append(check_bytes_memory(output))
+    reports.extend(check_storage_structs(output))
     write_json(output / "results.json", reports)
-    check_storage_structs(output)
     check_assembly_context(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_v2(output, fixture / "differential-legacy-asm-scalars.json")
     check_assembly_rejections(output)

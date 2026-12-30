@@ -788,6 +788,7 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-legacy-struct-mapping-key-guard',
                  'import-legacy-struct-public-member-guard',
                  'import-legacy-struct-write-target-guard',
+                 'import-legacy-struct-low-level-call-guard',
                  'import-legacy-asm-yul-fn-guard',
                  'import-legacy-asm-const-ref-guard',
                  'import-legacy-asm-opt-keccak-guard',

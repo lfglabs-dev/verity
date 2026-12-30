@@ -65,9 +65,10 @@ private def legacyStructStateVar? (decl : Json) (depth : Nat) (env : Env) :
   guard (if depth == 0 then declTy == leafTy else declTy.startsWith "mapping(")
   some (structDecl, leafTy)
 
-/-- Recognize a direct scalar member read on a state-variable storage struct or 1- or 2-key mapping
-to one (`s.f`, `m[k].f`, `g[k1][k2].f`) by AST declaration IDs, returning the index expressions so
-the caller still validates them. Whole structs, pointers, nested paths and arrays return `none`. -/
+/-- Recognize a direct scalar member access (read or non-tuple write target) on a state-variable
+storage struct or 1- or 2-key mapping to one (`s.f`, `m[k].f`, `g[k1][k2].f`) by AST declaration
+IDs, returning the index expressions so the caller still validates them. Whole structs, storage
+pointers, nested paths and arrays return `none`. -/
 private def legacyScalarStorageMemberIndexes? (node : Json) (env : Env) : Option (Array Json) := do
   guard (optStr node "nodeType" == some "MemberAccess")
   let base ← field? node "expression"
@@ -289,11 +290,12 @@ private def isUnsignedTypeArg (call : Json) : Bool :=
   | _ => false
 
 private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := false)
-    (readOnly : Bool := false) (allowStructTypeName : Bool := false) : M Unit := do
+    (inTupleWrite : Bool := false) (readOnly : Bool := false)
+    (allowStructTypeName : Bool := false) : M Unit := do
   match node with
   | .arr children =>
       children.forM (validateLegacySyntax · (inWriteTarget := inWriteTarget)
-        (readOnly := readOnly) (allowStructTypeName := false))
+        (inTupleWrite := inTupleWrite) (readOnly := readOnly) (allowStructTypeName := false))
   | .obj fields =>
     let mut childReadOnly := readOnly
     if let some kind := optStr node "nodeType" then
@@ -444,9 +446,14 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
               source.startsWith "int_const" ||
               (ty.startsWith "address" && source.startsWith "contract " && isThis) do
             failAt node "Solidity 0.7.6 scalar slice admits only unsigned/address conversions"
-      if kind == "MemberAccess" && optStr node "memberName" == some "balance" then
-        if ((field? node "expression").map nodeTypeStr |>.getD "").startsWith "address" then
-          failAt node "Solidity 0.7.6 scalar slice does not admit account balance reads"
+      if kind == "MemberAccess" then
+        let baseTy := (field? node "expression").map nodeTypeStr |>.getD ""
+        if baseTy.startsWith "address" && (field? node "referencedDeclaration").all (·.isNull) then
+          if optStr node "memberName" == some "balance" then
+            failAt node "Solidity 0.7.6 scalar slice does not admit account balance reads"
+          if #[some "call", some "delegatecall", some "staticcall", some "send",
+              some "transfer"].contains (optStr node "memberName") then
+            failAt node "Solidity 0.7.6 external calls are outside the scalar slice"
       if kind == "FunctionCall" && optStr node "kind" == some "functionCall" then
         let callee ← mField node "expression"
         let calleeTy := nodeTypeStr callee
@@ -469,7 +476,7 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
               failAt node "Solidity 0.7.6 abi.decode is outside the scalar slice"
     let env ← get
     let memberIndexes? :=
-      if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env
+      if inTupleWrite then none else legacyScalarStorageMemberIndexes? node env
     let kind := optStr node "nodeType"
     let mutatesUnary := kind == some "UnaryOperation" &&
       #[some "delete", some "++", some "--"].contains (optStr node "operator")
@@ -477,13 +484,17 @@ private partial def validateLegacySyntax (node : Json) (inWriteTarget : Bool := 
       optStr node "storageLocation" == some "memory" && (nodeTypeStr node).startsWith "struct "
     for (key, child) in fields do
       match memberIndexes?, key with
-      | some indexes, "expression" => indexes.forM (validateLegacySyntax · (readOnly := childReadOnly))
+      | some indexes, "expression" =>
+          indexes.forM (validateLegacySyntax · (readOnly := childReadOnly))
       | _, _ =>
+        let childTupleWrite :=
+          inWriteTarget && kind == some "TupleExpression" && key == "components"
         let childWrite :=
           (kind == some "Assignment" && key == "leftHandSide") ||
           (mutatesUnary && key == "subExpression") ||
-          (inWriteTarget && kind == some "TupleExpression" && key == "components")
-        validateLegacySyntax child (inWriteTarget := childWrite) (readOnly := childReadOnly)
+          childTupleWrite
+        validateLegacySyntax child (inWriteTarget := childWrite) (inTupleWrite := childTupleWrite)
+          (readOnly := childReadOnly)
           (allowStructTypeName := allowChildTypeName && key == "typeName")
   | _ => pure ()
 

@@ -269,14 +269,15 @@ wrapping), boolean/address/bytes32 values, unsigned/address conversions
 (including the contract-to-address conversion `address(this)`; non-`this` contract
 conversions and `.balance` reads remain rejected), flat scalar `memory` structs
 inside `pure`/`view`/`nonpayable` functions and internal helpers, scalar
-state and mapping reads, read-only scalar member reads of storage structs
-(`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
-one- or two-key mappings to them), `if` statements and scalar conditional expressions
+state and mapping reads, scalar member reads and non-tuple writes of storage
+structs (`s.f`, `m[k].f`, `g[k1][k2].f`, including wrapping compound updates,
+`++`/`--`, `delete s.f`, and reentrancy-lock modifiers) and public getters for
+all-scalar structs (and one- or two-key mappings to them), `if` statements and scalar conditional expressions
 (`c ? a : b` over unsigned, `bool`, `address`, `address payable`, and `bytes32`
 results, reusing the existing short-circuiting `Conditional` lowering across
 `pure`, `view`, and `nonpayable` roots—including modifiers, internal `public`
-calls, `address(this)` and constructor self-address immutables, read-only storage
-struct member arms, read-only inline assembly helpers, `bytes memory` root
+calls, `address(this)` and constructor self-address immutables, storage
+struct member reads in arms, read-only inline assembly helpers, `bytes memory` root
 parameters/helpers (scalar results only; `c ? bytesA : bytesB` fails closed),
 `assert` (`INVALID`) in conditions and short-circuited helpers (void
 `c ? assert(...) : assert(...)` fails closed), attached `using`-`for` calls,
@@ -341,13 +342,18 @@ calls stay rejected with a located diagnostic; arithmetic on
 `type(uintN).min`/`.max` follows 0.7.6 wrapping semantics (e.g.,
 `type(uint8).max + 1` wraps to `0` as `uint8`), while division/modulo stays
 rejected even in constants or immutables.
-For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
-`address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
-(unread non-scalar sibling members remain inaccessible, so their slot offsets
-stay preserved without exposing their values); struct writes, `storage` pointers
-(locals or parameters), `calldata` structs, storage-to-memory copies, whole-struct
-copies or `delete`, nested structs, struct arrays, struct-internal mappings/arrays,
-and mappings of three or more keys remain rejected.
+For storage structs, scalar member access covers reads and non-tuple writes
+(`=`, wrapping `+=`/`-=`/`*=`/`&=`/`|=`/`^=`/`<<=`/`>>=` and `++`/`--` on
+unsigned fields, and `delete s.f`) of `uint8`–`uint256`, `bool`, `address`,
+`address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`,
+including inherited structs, one- or two-key mappings, and modifiers with
+trailing code (unread non-scalar sibling members remain inaccessible, so their
+slot offsets and bits stay preserved without exposing their values); tuple
+struct writes (`(s.a, s.b) = ...`), `storage` pointers (locals or parameters),
+`calldata` structs, storage-to-memory copies, whole-struct copies or `delete`,
+nested structs, struct arrays, struct-internal mappings/arrays, mappings of
+three or more keys, and low-level address calls
+(`.call`/`.delegatecall`/`.staticcall`/`.send`/`.transfer`) remain rejected.
 For flat `memory` structs (`uint8`–`uint256`, `bool`, `address`, `address payable`,
 and `bytes32` fields resolved by `StructDefinition` AST id, including file, base,
 and library declarations), the 0.7.6 gate admits positional and named construction
