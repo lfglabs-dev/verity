@@ -60,12 +60,8 @@ structure ByteLoadSite where
 /-- Metadata for a lowered Yul `bytes memory` pointer reassignment awaiting exact-`Nat`
 sub-slice bounds proof (`32 ≤ ptrOff ∧ ptrOff + newLen ≤ srcSize`). -/
 structure BytePtrSite where
-  (srcPtrVar srcSizeVar newLenVar dstPtrVar : String)
-  (offVars : List String)
-  (litOff : Nat)
-  (node : Json)
-  (file : String)
-  (stack : List Nat)
+  (srcPtrVar srcSizeVar newLenVar dstPtrVar : String) (offVars : List String) (litOff : Nat)
+  (node : Json) (file : String) (stack : List Nat)
 
 /-- Classification of why a lowered buffer `mcopy` site was rejected after whole-root analysis. -/
 inductive McopyFailureKind where
@@ -248,7 +244,6 @@ private def AddrKey.norm (a : AddrKey) : AddrKey :=
 private def AddrKey.add (a b : AddrKey) : AddrKey := AddrKey.norm { pos := a.pos.add b.pos, neg := a.neg + b.neg }
 private def AddrKey.scale (k : Nat) (a : AddrKey) : AddrKey :=
   let k' := k % 2 ^ 256; AddrKey.norm { pos := a.pos.scale k', neg := k' * a.neg }
-
 /-- Abstract domain state for forward `Stmt` bounds verification. -/
 private structure AbsState where
   unreachable : Bool := false
@@ -277,7 +272,6 @@ private def expandAddr (st : AbsState) (a : AddrKey) : AddrKey :=
     match st.addrDefs.find? k with
     | some d => acc.add (d.scale c)
     | none => acc.add { pos := match st.defs.find? k with | some d => d.scale c | none => .ofVarScaled k c }
-
 private def rewriteEqs (st : AbsState) (a : AffineNat) : AffineNat := Id.run do
   let mut cur := expandAff st a
   for _ in [:st.eqs.size] do
@@ -305,16 +299,13 @@ private def rewriteEqs (st : AbsState) (a : AffineNat) : AffineNat := Id.run do
 
 private def normAddr (st : AbsState) (a : AddrKey) : AddrKey :=
   let e := expandAddr st a; AddrKey.norm { pos := rewriteEqs st e.pos, neg := e.neg }
-
 private partial def addrKey? (st : AbsState) : Expr → Option AddrKey
   | .literal n => some { pos := .ofConst (n % 2 ^ 256) }
   | .localVar v | .param v => some (expandAddr st { pos := .ofVar (.prog v) })
   | .add a b => do return (← addrKey? st a).add (← addrKey? st b)
-  | .sub a (.literal k) => do
-      let ak ← addrKey? st a; return AddrKey.norm { ak with neg := ak.neg + k % 2 ^ 256 }
+  | .sub a (.literal k) => do let ak ← addrKey? st a; return AddrKey.norm { ak with neg := ak.neg + k % 2 ^ 256 }
   | .mul (.literal k) other | .mul other (.literal k) => do return (← addrKey? st other).scale k
   | _ => none
-
 private def lookupKeyUpper (st : AbsState) (k : VarKey) : Nat :=
   st.upper.find? k |>.getD maxWordVal
 
@@ -648,10 +639,8 @@ private partial def stmtMayWriteMemory : Stmt → Bool
   | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b | .unsafeBlock _ b => b.any stmtMayWriteMemory
   | .matchAdt _ _ bs => bs.any fun (_, _, b) => b.any stmtMayWriteMemory
   | _ => true
-
 private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=
   if dirty then { st with memLoads := #[] } else st
-
 /-- Verify `32 ≤ rawOff` and `rawOff + readEnd ≤ size + 32` in exact `Nat` with `size < 2^128`. -/
 private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
   if st.unreachable then true
@@ -666,15 +655,12 @@ private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
 
 /-- Verify `32 ≤ ptrOff` and `ptrOff + newLen ≤ srcSize` in exact `Nat` with `srcSize < 2^128`. -/
 private def bytePtrProvenAt (st : AbsState) (site : BytePtrSite) : Bool :=
-  if st.unreachable then true
-  else
-    let ptrOff := site.offVars.foldl
-      (fun acc v => acc.add (expandAff st (.ofVar (.prog v)))) (.ofConst site.litOff)
+  if st.unreachable then true else
+    let ptrOff := site.offVars.foldl (fun acc v => acc.add (expandAff st (.ofVar (.prog v)))) (.ofConst site.litOff)
     let newLen := expandAff st (.ofVar (.prog site.newLenVar))
     evalUpper st (.localVar site.srcSizeVar) < 2 ^ 128 &&
       proveLeq st (.ofConst 32) ptrOff &&
       proveLeq st (ptrOff.add newLen) (expandAff st (.ofVar (.prog site.srcSizeVar)))
-
 private inductive BufferSite where
   | mcopy (s : McopySite)
   | load (s : ByteLoadSite)
@@ -1113,15 +1099,26 @@ def clobberedCreate2Sites (stmts : List Stmt) (create2Sites : Array Create2Templ
       (hasStructBytesElemWrite && storedHitFinal)
 
 /-- Return all `BytePtrSite`s whose source or repointed buffer may alias an in-place memory write
-(`mcopy` destination, `b[i] = x` / `delete b[i]` / Yul call output range, or struct-bytes write). -/
+(`mcopy` dst, `mstore8`, `b[i] = x`/`delete b[i]`, Yul call output, or struct-bytes write),
+conservatively treating pointers loaded from memory (outside `mload(0x40)`) as potentially aliased. -/
 def clobberedBytePtrSites (stmts : List Stmt) (ptrSites : Array BytePtrSite)
     (mcopySites : Array McopySite) (clobberPtrVars : Array String := #[])
-    (hasStructBytesElemWrite : Bool := false) : Array BytePtrSite :=
+    (hasStructBytesElemWrite : Bool := false) (storedPtrExprs : Array Expr := #[]) : Array BytePtrSite :=
   if ptrSites.isEmpty ||
       (mcopySites.isEmpty && clobberPtrVars.isEmpty && !hasStructBytesElemWrite) then #[] else
+  let mloadVars := (stmts.flatMap collectAssignEdges).foldl (init := #[]) fun acc (lhs, rhs) =>
+    match rhs with | .mload (.literal 64) => acc | .mload _ => if acc.contains lhs then acc else acc.push lhs | _ => acc
+  let mloadTainted := computePtrTaint stmts mloadVars
+  let writeFromMload := (mcopySites.any fun m => mloadTainted.contains m.dstPtrVar) || (clobberPtrVars.any mloadTainted.contains)
+  let writeOrigins := computePtrOrigins stmts ((mcopySites.map (·.dstPtrVar)) ++ clobberPtrVars)
+  let writeStored := storedPtrExprs.any (exprMentionsAny writeOrigins.toList)
   ptrSites.filter fun site =>
-    let tainted := computePtrTaint stmts (computePtrOrigins stmts #[site.srcPtrVar, site.dstPtrVar])
+    let origins := computePtrOrigins stmts #[site.srcPtrVar, site.dstPtrVar]
+    let tainted := computePtrTaint stmts origins
+    let siteFromMload := mloadVars.any origins.contains
     hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||
-      (clobberPtrVars.any tainted.contains)
+      (clobberPtrVars.any tainted.contains) ||
+      (writeFromMload && (siteFromMload || storedPtrExprs.any (exprMentionsAny tainted))) ||
+      (siteFromMload && writeStored)
 
 end Compiler.CompilationModel.SolidityImport

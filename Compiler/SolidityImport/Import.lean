@@ -36641,7 +36641,7 @@ def importSlice
           | .shortStringBuffer => "ShortStrings byte buffer"
           | .unprovedBounds => "sub-slice header and payload range is not proved within the source buffer"
         (recoverAt bad.node () (failAt bad.node s!"Yul bytes memory pointer reassignment: {detail}")).run' { env with currentFile := bad.file, stack := bad.stack }
-      for badPtr in clobberedBytePtrSites body.toList env.yulBytePtrSites env.mcopySites env.clobberPtrVars env.hasStructBytesElemWrite do
+      for badPtr in clobberedBytePtrSites body.toList env.yulBytePtrSites env.mcopySites env.clobberPtrVars env.hasStructBytesElemWrite (env.bytesStructStoredSites.map (·.1)) do
         (recoverAt badPtr.node () (failAt badPtr.node "Yul bytes memory pointer reassignment cannot alias a mutated byte buffer")).run' { env with currentFile := badPtr.file, stack := badPtr.stack }
       if !env.repointedBytePtrVars.isEmpty then
         let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray
