@@ -1442,7 +1442,7 @@ def stateful_storage_string_member_source(fixture: str, variant: str) -> str:
 
 
 def stateful_signed_compound_assignment_source(fixture: str, variant: str) -> str:
-    """Narrow signed `+=` / `-=` / `++` / `--` agree with renamed variables and the explicit
+    """Narrow signed `+=` / `-=` / `*=` / `++` / `--` agree with renamed variables and the explicit
     binary form (`x = x + y` is checked exactly like `x += y`)."""
     if variant == 'baseline':
         return fixture
@@ -1461,7 +1461,10 @@ def stateful_signed_compound_assignment_source(fixture: str, variant: str) -> st
                             ('w++;', 'w = w + 1;', 1),
                             ('small--;', 'small = small - 1;', 1),
                             ('small += 1;', 'small = small + 1;', 1),
-                            ('a++;', 'a = a + 1;', 2)):
+                            ('a++;', 'a = a + 1;', 2),
+                            ('a *= int24(int256((x >> 43) & 0xfff) - 0x800);',
+                             'a = a * int24(int256((x >> 43) & 0xfff) - 0x800);', 1),
+                            ('w *= d;', 'w = w * d;', 1)):
             # `dirty += 1` stays compound: the binary `+` does not yet clean a Yul-assigned
             # narrow signed local (a separate gap), so the explicit form is not equivalent here.
             if out.count(old) != n:
@@ -1487,6 +1490,11 @@ def stateful_signed_struct_compound_source(fixture: str, variant: str) -> str:
     if variant == 'explicit':
         out = fixture
         for old, new in (
+                ('            cells[k].t *= d;\n', '            cells[k].t = cells[k].t * d;\n'),
+                ('            cells[k].t *= cells[k].s;\n',
+                 '            cells[k].t = cells[k].t * cells[k].s;\n'),
+                ('            r.u *= int16(-3);\n', '            r.u = r.u * int16(-3);\n'),
+                ('            n.u *= 2;\n', '            n.u = n.u * 2;\n'),
                 ('        cells[k].t += d;\n', '        cells[k].t = cells[k].t + d;\n'),
                 ('        int24 old = cells[k].t++;\n',
                  '        int24 old = cells[k].t;\n        cells[k].t = cells[k].t + 1;\n'),
