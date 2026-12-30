@@ -106,13 +106,18 @@ structure StructMappingInfo where
   valueWidth : Nat
   booleanValue : Bool := false
   valueStructId : Option Nat := none
-  /-- For `mapping(K1 => mapping(K2 => V))`, the key type of the inner mapping: indexing the
-  member once yields the inner mapping, whose slot is that of a member at offset 0. -/
-  innerKeyType : Option MappingKeyType := none
-  /-- For a raw-slot struct member `mapping(K => T[])` (or `mapping(K1 => mapping(K2 => T[]))`):
-  the value is a dynamic storage array whose length word is at the leaf slot
-  `keccak256(key . mapSlot)`, so indexing the last key yields that array. -/
+  /-- For `mapping(K1 => mapping(K2 => ... V))`, the key types of the inner mappings, outermost
+  first: indexing the member once yields the next inner mapping, whose slot is that of a member
+  at offset 0, with the remaining key types. -/
+  innerKeyTypes : List MappingKeyType := []
+  /-- For a raw-slot struct member `mapping(K => T[])` (or a nested mapping to `T[]`): the value
+  is a dynamic storage array whose length word is at the leaf slot `keccak256(key . mapSlot)`,
+  so indexing the last key yields that array. -/
   valueDynamicArray : Option StructDynamicArrayInfo := none
+  /-- For a raw-slot struct member mapping to `bytes` (`some false`) or `string` (`some true`):
+  the value's header word is at the leaf slot, so indexing the last key yields the
+  `SPath.bytesSlot` of a `bytes`/`string` struct member. -/
+  valueBytes : Option Bool := none
 
 structure RawStructSubStructInfo where
   member : String

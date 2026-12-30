@@ -982,6 +982,32 @@ ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _byt
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 
+# Calls of the `NamespacedMappingKeysSequence` and `NamespacedMappingBytesSequence` fixtures, as raw
+# calldata words: reads at permuted keys, keys with dirty upper bits (the ABI decoder reverts), and
+# `bytes` / `string` calldata of every length class, written over longer and shorter values.
+_CALLDATA_TAIL = 0x1122334455667788990011223344556677889900112233445566778899001122
+NAMESPACED_MAPPING_CALLS = {
+    'order(uint256)': [[0], [5], [1], [16], [11], [3], [18], [2], [7], [12], [27], [42], [4], [9], [14]],
+    'mix(uint256)': [[0], [7 * 18], [1], [1 + 18 * 31], [1 + 18 * 32], [1 + 18 * 99], [1 + 18 * 200], [2], [14], [2],
+                     [3], [3 + 600], [3 + 1800], [4], [10], [16], [5], [23], [11], [2 ** 256 - 1]],
+    'cubeAt(uint256,uint256,uint256)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]],
+    'cellAt(address,bytes32,uint8)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [0, 1, 0x102], [(1 << 160) + 2, 1, 0]],
+    'quotaAt(bytes32,int16,bool,address)': [[0, (1 << 256) - 1, 0, 0], [1, 0xffff, 0, 0], [1, 0, 2, 1],
+                                            [2, 0, 0, 1 << 160], [1, 0, 0, 1]],
+    'listAt(uint256,uint256,uint256)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 2, 2]],
+    'setBlob(uint256,bytes)': [
+        [1, 64, 100, _CALLDATA_TAIL, _CALLDATA_TAIL ^ 1, _CALLDATA_TAIL ^ 2, 0xdeadbeef << 224],
+        [1, 64, 33, _CALLDATA_TAIL, 0xab << 248], [1, 64, 31, _CALLDATA_TAIL], [1, 64, 32, _CALLDATA_TAIL],
+        [1, 64, 5, _CALLDATA_TAIL], [1, 64, 0], [1, 64, 33, 1], [1, 1 << 64, 0]],
+    'setNote(bytes32,address,string)': [
+        [2, 1, 96, 40, _CALLDATA_TAIL, _CALLDATA_TAIL], [2, 1, 96, 3, 0x616263 << 232],
+        [1, 2, 96, 32, _CALLDATA_TAIL], [1, (1 << 160) + 2, 96, 0]],
+    'blobAt(uint256)': [[0], [1], [2], [3]],
+    'noteAt(bytes32,address)': [[0, 0], [0, 1], [1, 2], [2, 1], [2, 0], [1, 1 << 160]],
+    'deepAt(uint256,uint256,uint256)': [[0, 1, 0], [1, 0, 0], [2, 1, 0], [0, 0, 0], [1, 2, 1]],
+}
+
+
 # `T[] calldata` arrays with narrow elements copied to memory (CalldataNarrowArrayCopy*Sequence):
 # clean, in-range edge and out-of-range elements. Legacy codegen cleans the copy
 # (uint8 256 -> 0, bool 2 -> 1, address / uint64 / bytes4 masked); via-IR reverts.
@@ -1251,6 +1277,7 @@ def main():
         'votersOf(uint256,bytes32)',
         'marksOf(address)',
         'nodeCount(uint256)',
+        *NAMESPACED_MAPPING_CALLS,
         'scanLarge(uint256,uint256,uint32)',
         'countUntilBreak(uint256,uint256)',
         'packAndSlice(bytes,bytes,uint256)',
@@ -1417,6 +1444,9 @@ def main():
                         [('marksOf(address)', [0x1000 + k]) for k in range(4)] +
                         [('nodeCount(uint256)', [i]) for i in ids] + [('read()', [])])
         calls.extend(array_prefix[:max(0, args.transactions - len(calls))])
+    for signature, choices in NAMESPACED_MAPPING_CALLS.items():
+        if signature in source['methodIdentifiers']:
+            calls.extend([(signature, list(words)) for words in choices][:max(0, args.transactions - len(calls))])
     if 'notDelegated()' in source['methodIdentifiers']:
         # Reads of address immutables: the constructor-argument ones and the address(this) one.
         immutable_prefix = [('isGuard()', []), ('notDelegated()', []), ('payeeCredit()', []),
@@ -2206,6 +2236,8 @@ def main():
             call_args = [rng.choice((0, 1, 3, 4, 255, (1 << 256) - 2, (1 << 256) - 1))]
         elif name in ('execAsmGuard(uint256)', 'execSubstituted(uint256)', 'execBranch(uint256)'):
             call_args = [rng.choice((0, 1, 2, 3, 4, 5, 13, 14, 15, 0x1234, 0xabcd3))]
+        elif name in NAMESPACED_MAPPING_CALLS:
+            call_args = list(rng.choice(NAMESPACED_MAPPING_CALLS[name]))
         elif name in NARROW_COPY_CALLS:
             call_args = rng.choice(NARROW_COPY_CALLS[name])
         elif name == 'echoNarrow(uint8[])':
