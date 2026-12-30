@@ -14951,8 +14951,9 @@ private partial def encodedInterfaceViewCall (j : Json) : M Bool := do
   return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env
 
 /-- Rejects a typed external call inside `j`, where the enclosing encoding position (an index, an
-assigned value, a struct constructor component, a computed receiver) is not one whose order beside
-the call is established. A hashed buffer is left to its own encoding rules. -/
+assigned value, a struct constructor component, either side of a computed `using for` receiver)
+does not admit one. A hashed buffer is left to its own encoding rules: a call inside it is
+admitted and runs where the hash is evaluated. -/
 private partial def rejectEncodedInterfaceCall (j : Json) : M Unit := do
   match j with
   | .arr xs => xs.forM rejectEncodedInterfaceCall
@@ -15197,7 +15198,8 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
               let base ← mField callee "expression"
               let baseTy ← mType base
               unless baseTy.startsWith "type(library " do
-                -- Legacy evaluates a using-for receiver after the arguments, via-IR before.
+                -- `bindHelperParams` orders the receiver and the arguments per pipeline; a
+                -- bare call on either side is still outside this slice.
                 rejectEncodedInterfaceCall base
                 unless (← mKind base) == "Identifier" || (← mKind base) == "Literal" do
                   for arg in args do rejectEncodedInterfaceCall arg
@@ -18425,8 +18427,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     | some recv => #[recv] ++ args
     | none => args
   -- Both 0.8.34 pipelines evaluate positional scalar arguments left to right. A
-  -- using-for receiver, however, runs last on legacy and first on via-IR. Admit
-  -- a pointer-producing receiver only beside effect-free scalar bindings/literals.
+  -- using-for receiver, however, runs last on legacy and first on via-IR:
+  -- `bindHelperParams` places its statements. Admit a pointer-producing receiver only
+  -- beside effect-free scalar bindings/literals.
   let env ← get
   let scalarLeaf := fun (n : Json) =>
     optStr n "nodeType" == some "Literal" ||
@@ -21069,10 +21072,18 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | _ => false
   let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
   let mut pre : Array Stmt := atomPre
+  -- An attached call (`x.f(a, b)`, one more parameter than call arguments) evaluates and
+  -- converts its receiver first on via-IR, but after every converted argument on legacy
+  -- (solc 0.8.24, 0.8.28 and 0.8.34). Both orders bind the same names; `receiverEnd` marks
+  -- the end of the receiver's statements, which legacy moves behind the arguments' below.
+  let receiverLast := !(← get).viaIR && !linkedCall && params.size > 1 &&
+    ((field? at_ "arguments").bind (·.getArr?.toOption)).any (·.size + 1 == params.size)
+  let mut receiverEnd := pre.size
   -- Caller parameters and locals are never in scope inside a helper's inline assembly;
   -- only this callee's parameters and per-block external references enter `yulNames`.
   let mut yul : RBMap String Expr compare := RBMap.empty
   for i in [:params.size] do
+    if i == 1 then receiverEnd := pre.size
     let p := params[i]!
     let pname ← mStr (← mField p "name")
     let pid ← mNat (← mField p "id")
@@ -21805,6 +21816,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           { e with fnPtrs := e.fnPtrs.insert pid ptr }
         if pname != "" then
           yul := yul.erase pname
+  if receiverLast then
+    pre := pre.extract receiverEnd pre.size ++ pre.extract 0 receiverEnd
   pure (pre, yul)
 
 private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots : Bool := true) : M (Array Stmt) := do
