@@ -389,6 +389,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-byte-pointer-reassign', ['-m',
         'solidity_differential.check_yul_byte_pointer_reassign',
         '--output', str(output / 'yul-byte-pointer-reassign')]))
+    checks.append(('yul-bytes-cursor-load-keccak', ['-m',
+        'solidity_differential.check_yul_bytes_cursor_load_keccak',
+        '--output', str(output / 'yul-bytes-cursor-load-keccak')]))
     checks.append(('cross-base-overload', ['-m',
         'solidity_differential.check_cross_base_overload',
         '--output', str(output / 'cross-base-overload')]))
