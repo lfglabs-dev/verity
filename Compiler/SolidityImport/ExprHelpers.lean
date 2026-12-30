@@ -227,6 +227,9 @@ structure BytesStructEnv where
   /-- `returns (T[][] memory)` (`functionNestedArrayReturn?`): scalar element type string,
   model element type, ABI scalar kind, and optional named result declaration id. -/
   rootNestedArrayReturn : Option (String × ParamType × SolidityAbi.ScalarKind × Option Nat) := none
+  /-- Result slots (binding, type, whether named) of a root with several static results, at
+  least one a flat struct, one slot per struct leaf (`functionStaticStructTupleReturn?`). -/
+  rootStructTupleReturn : Option (Array (String × String × Bool)) := none
   /-- Whether `Profile.optimizerRuns` is enabled (used to gate 0.7.6 optimizer bugs). -/
   optimizerEnabled : Bool := false
 
