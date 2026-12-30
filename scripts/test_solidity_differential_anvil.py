@@ -160,6 +160,17 @@ class RealAnvilTests(unittest.TestCase):
         self.assertEqual(stamps, [1000000000, 1000000000, 1000000050, 1000000050, 1000000050,
                                   1000000050])
 
+    def test_old_block_states_leave_with_the_node(self):
+        """More blocks than anvil keeps in memory: the rest goes to disk and is removed."""
+        with Anvil(self.work / 'node') as node:
+            states = self.work / 'node/anvil-states'
+            for _ in range(600):
+                node.rpc('anvil_mine', '0x1', '0x0')
+            self.assertTrue(any(path.is_file() for path in states.rglob('*')))
+            self.assertEqual(node.rpc('eth_getBalance', SENDER, '0x1'),
+                             node.rpc('eth_getBalance', SENDER, 'latest'))
+        self.assertFalse(states.exists())
+
     def test_dead_node_fails_fast(self):
         with Anvil(self.work / 'node') as node:
             node.process.kill()
