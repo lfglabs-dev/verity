@@ -357,6 +357,27 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
       unless length > 0 do throwError "fixed storage array length must be positive"
       let base ← liftM (layoutType types baseId)
       let baseLabel ← mStr (← mField base "label")
+      if elementLabel == baseLabel &&
+          (normalizeSolcLayoutType (← get) baseId).startsWith "t_struct(" then
+        let some sid := resolveStructIdFromSolcType? (← get) baseId
+          | throwError "unsupported fixed storage array struct element: {label}"
+        let rawInfo ← try resolveRawStructInfo sid Json.null catch _ =>
+          throwError "unsupported fixed storage array struct element: {label}"
+        unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
+            rawInfo.subStructs.isEmpty && rawInfo.bytesMembers.isEmpty &&
+            rawInfo.fixedArrays.isEmpty && rawInfo.opaqueMemberNames.isEmpty &&
+            !rawInfo.scalars.isEmpty && rawInfo.wordCount > 0 &&
+            rawInfo.scalars.all (fun m => !m.ty.startsWith "enum ") do
+          throwError "unsupported fixed storage array struct element: {label}"
+        unless (← mStr (← mField base "encoding")) == "inplace" &&
+            (← mNat (← mField base "numberOfBytes")) == rawInfo.wordCount * 32 do
+          throwError "fixed storage array base layout disagrees with {baseLabel}"
+        unless (← mNat (← mField top "numberOfBytes")) == length * rawInfo.wordCount * 32 do
+          throwError "fixed storage array footprint disagrees with {label}"
+        let field : Field := { name, ty := .uint256, slot := some slot }
+        return { slot, field, keyCount := 0, memberNames := #[], opaqueNames := #[],
+                 fixedArrayLength := some length, fixedArrayType := label,
+                 fixedArrayStructId := some sid }
       unless elementLabel == baseLabel && baseLabel.startsWith "uint" do
         throwError "fixed storage arrays require unsigned scalar elements: {label}"
       let some width := bitsOf baseLabel
@@ -895,6 +916,29 @@ private def writeRawFixedArrayElement (pre : Array Stmt) (arrSlot : Expr)
   let writeStmts ←
     writeStorageDynamicArrayElementAtUnchecked baseSlot arrInfo.elemType indexExpr valExpr deleting
   return pre ++ #[rawFixedArrayBound arrInfo indexExpr, .letVar baseSlot arrSlot] ++ writeStmts
+
+/-- Element `index` of a top-level fixed-size storage array `S[N]` of flat value structs:
+checks `index < length` (`Panic(0x32)` by default, or `oobStmt` for public getters) before
+computing `baseSlot + index * wordCount` and returning `SPath.rawSlot elemSid`. -/
+private def storageFixedStructElementPath (pre : Array Stmt) (fieldName : String)
+    (baseSlot length elemSid : Nat) (indexExpr : Expr) (at_ : Json)
+    (oobStmt : Stmt := .panicCode (.literal 0x32)) : M (Array Stmt × SPath) := do
+  modify fun e => { e with usedRawStorage := true }
+  if fieldName != "" then
+    markField fieldName
+  let rawInfo ← resolveRawStructInfo elemSid at_
+  let capturedIdx ← fresh
+  let elemSlot ← fresh
+  let idxExpr := Expr.localVar capturedIdx
+  let wordOff :=
+    if rawInfo.wordCount == 1 then idxExpr else Expr.mul idxExpr (.literal rawInfo.wordCount)
+  let slotExpr := if baseSlot == 0 then wordOff else Expr.add (.literal baseSlot) wordOff
+  let stmts : Array Stmt := #[
+    .letVar capturedIdx indexExpr,
+    .ite (.lt idxExpr (.literal length)) [] [oobStmt],
+    .letVar elemSlot slotExpr
+  ]
+  return (pre ++ stmts, .rawSlot elemSid (.localVar elemSlot))
 
 /-- solc's guard before a storage array grows, for value and struct elements alike:
 `if iszero(lt(oldLen, 2^64)) { panic_error_0x41() }`, before the new length is written. It
@@ -3147,6 +3191,18 @@ private partial def unparenJson (j : Json) : Json :=
     | some (.arr #[only]) => if only.isNull then j else unparenJson only
     | _ => j
   else j
+
+/-- Whether `j` directly indexes a resolved top-level struct fixed storage array (`rows[i]`). -/
+private def isStructFixedArrayElementExpr (j : Json) : M Bool := do
+  let j := unparenJson j
+  unless (← mKind j) == "IndexAccess" do return false
+  let base := unparenJson (← mField j "baseExpression")
+  unless (← mKind base) == "Identifier" do return false
+  let id ← refInt base
+  if id < 0 then return false
+  let some decl := (← get).stateVars.find? id.toNat | return false
+  let name ← mStr (← mField decl "name")
+  return ((← get).fieldsByName.find? name).any (·.fixedArrayStructId.isSome)
 
 /-- Whether declaration `id` is one whose member call the typed interface-call routes lower: a
 function of an interface, a public state variable's getter, or a `virtual` or `nonpayable`
@@ -13819,6 +13875,13 @@ private partial def lowerRef (j : Json) : M Ref := do
           let ty ← mType indexExpression
           unless ty.startsWith "uint" || ty.startsWith "int_const" do
             failAt j "fixed storage array index must be unsigned"
+          if let some elemSid := info.fixedArrayStructId then
+            let some length := info.fixedArrayLength | failAt j "missing fixed array layout"
+            unless (path matches .zero _) && info.keyCount == 0 do
+              failAt j "nested or mapped struct fixed storage arrays are outside this slice"
+            let (elemPre, elemPath) ←
+              storageFixedStructElementPath (pre ++ key.pre) name info.slot length elemSid key.expr j
+            return .path elemPre elemPath
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
           let captured ← fresh
@@ -19326,7 +19389,8 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
                 unless rawSid == sid do
                   failAt arg "raw storage slot struct argument declaration differs"
                 let (spre, frozenSlot) ← capture slot
-                vals := vals.push (.storagePath sid (.rawSlot rawSid frozenSlot) (pre ++ spre))
+                let allowStorage := !(← isStructFixedArrayElementExpr arg)
+                vals := vals.push (.storagePath sid (.rawSlot rawSid frozenSlot) (pre ++ spre) allowStorage)
             | .bytesSlot (fieldName, slotExpr) isString =>
                 let (spre, frozenSlot) ← capture slotExpr
                 vals := vals.push (.storagePath sid (.bytesSlot (fieldName, frozenSlot) isString) (pre ++ spre))
@@ -19439,7 +19503,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       let requireFixed (rawField : String) (keys : Nat) : M Unit := do
         let (field, _) := splitSPathField rawField
         let info ← resolveField field arg
-        unless info.fixedArrayLength.isSome && info.keyCount == keys do
+        unless info.fixedArrayLength.isSome && info.fixedArrayStructId.isNone && info.keyCount == keys do
           failAt arg "storage fixed array argument requires a fixed storage array"
       match ← lowerRef arg with
       | .path pre path =>
@@ -19695,9 +19759,9 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
     | .calldataBytes desc cpre =>
         pre := pre ++ cpre
         out := out.push (.calldataBytes desc #[])
-    | .storagePath sid path spre =>
+    | .storagePath sid path spre allowStorage =>
         pre := pre ++ spre
-        out := out.push (.storagePath sid path #[])
+        out := out.push (.storagePath sid path #[] allowStorage)
     | .flatStruct sid sName members fpre byRef byRefBindings =>
         pre := pre ++ fpre
         out := out.push (.flatStruct sid sName members #[] byRef byRefBindings)
@@ -22429,7 +22493,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           failAt p s!"unsupported {pty} helper parameter location {location}"
         if pname != "" then
           yul := yul.erase pname
-    | .storagePath argSid path effects =>
+    | .storagePath argSid path effects allowStorage =>
         if pty.startsWith "mapping(" && optStr p "storageLocation" == some "storage" then
           pre := pre ++ effects
           modify fun e => { e with paths := e.paths.insert pid path }
@@ -22450,6 +22514,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         if location == "storage" then
           if (bodyAssignedIds body).contains pid then
             failAt p "reassigned storage struct parameters are outside this slice"
+          unless allowStorage do
+            failAt p "storage pointer to a struct fixed storage array element is outside this slice"
           pre := pre ++ effects
           modify fun e => { e with paths := e.paths.insert pid path }
         else if location == "memory" then
@@ -23900,6 +23966,8 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
           if isRetLhs then
             match ← lowerRef rhs with
             | .path rpre rpath =>
+                if ← isStructFixedArrayElementExpr rhs then
+                  failAt rhs "storage pointer to a struct fixed storage array element is outside this slice"
                 pre := pre ++ rpre
                 retPath? := some rpath
                 modify fun e => { e with paths := e.paths.insert retId rpath }
@@ -23931,6 +23999,8 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
           else
             match ← lowerRef retExpr with
             | .path rpre rpath =>
+                if ← isStructFixedArrayElementExpr retExpr then
+                  failAt retExpr "storage pointer to a struct fixed storage array element is outside this slice"
                 pre := pre ++ rpre
                 retPath? := some rpath
                 returned := true
@@ -27443,7 +27513,7 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
       let some (lowMember, highMember) ← boundedRangePopBounds? fn sdecl | return none
       let (resolvedFnId, callArgs) ← resolveCallTargetAndArgs node
       unless resolvedFnId == fnId do return none
-      let #[.storagePath _ dequePath dequePre] := callArgs | return none
+      let #[.storagePath _ dequePath dequePre true] := callArgs | return none
       unless dequePre.isEmpty do return none
       return some (fnId, callArgs, dequePath, lowMember, highMember)
     let dequeMatch? ← do
@@ -30050,6 +30120,8 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
   let info ← resolveField name target
   if deleting then
     if let some length := info.fixedArrayLength then
+      if info.fixedArrayStructId.isSome then
+        failAt target "deleting a whole struct fixed storage array is outside this slice"
       unless info.keyCount == count do
         failAt target "fixed array mapping key count differs"
       markField name
@@ -30745,6 +30817,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           failAt right s!"storage pointer reassignment type {rightTy} does not match {targetTy}"
         match ← lowerRef right with
         | .path rPre rPath =>
+            if ← isStructFixedArrayElementExpr right then
+              failAt right "storage pointer to a struct fixed storage array element is outside this slice"
             let (snapshots, assigns) ← mutableStoragePtrReassign ptr rPath right
             return rPre ++ snapshots ++ assigns
         | _ => failAt right "storage pointer reassignment requires a storage path"
@@ -33725,6 +33799,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           | .outer _ _ => failAt init "fixed array copy requires both mapping keys"
           | .rawSlot _ _ | .bytesSlot _ _ => failAt init "fixed memory array initialization requires a mapping storage array"
         let info ← resolveField field init
+        if info.fixedArrayStructId.isSome then
+          failAt init "fixed memory array copy of a struct storage array is outside this slice"
         let some length := info.fixedArrayLength
           | failAt init "fixed memory array initialization requires a fixed storage array"
         unless info.keyCount == count && ((← mType d).splitOn " ").head! == info.fixedArrayType do
@@ -33812,6 +33888,11 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       return pre ++ spre
     match ← lowerRef init with
     | .path pre path =>
+        if ← isStructFixedArrayElementExpr init then
+          failAt d "storage pointer to a struct fixed storage array element is outside this slice"
+        if let .zero field := path then
+          if ((← get).fieldsByName.find? (splitSPathField field).1).any (·.fixedArrayStructId.isSome) then
+            failAt d "storage pointer to a struct fixed storage array is outside this slice"
         if reassigned then
           -- A reassigned storage pointer keeps its path shape and root; its keys
           -- or raw slot live in writable bindings updated by each reassignment.
@@ -36158,6 +36239,12 @@ private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcPa
       return (a.pre.push (.returnValues [a.expr]), srcParams)
     if info.keyCount == 0 && info.fixedArrayLength.isSome then
       let some length := info.fixedArrayLength | failAt varDecl "missing fixed array layout"
+      if let some elemSid := info.fixedArrayStructId then
+        let (elemPre, elemPath) ←
+          storageFixedStructElementPath #[] name info.slot length elemSid k0 varDecl .revertEmpty
+        let (pre, retExprs, retTypes) ← readPublicStructGetterMembers elemPath elemPre
+        modify fun e => { e with publicVarGetterReturns := retTypes }
+        return (pre.push (.returnValues retExprs.toList), srcParams)
       let resolvedElemTy ← mType leafTypeNode
       let some pty := paramType resolvedElemTy
         | failAt varDecl s!"unsupported public fixed array element type {resolvedElemTy}"

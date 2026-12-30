@@ -390,7 +390,22 @@ MUTANTS.update({
         '          vals := vals.push (.storagePath 0 (if info.scalarMapping then .rawSlot 0 (.literal (info.slot + 1)) else .zero name) pre)\n'),
     'import-storage-pointer-mapping-helper-yul-slot-guard': (
         '              yul := yul.erase pname |>.erase s!"{pname}.slot"\n',
-        '              yul := yul.erase pname\n')})
+        '              yul := yul.erase pname\n'),
+    'import-struct-fixed-array-slot': (
+        '    if rawInfo.wordCount == 1 then idxExpr else Expr.mul idxExpr (.literal rawInfo.wordCount)',
+        '    if rawInfo.wordCount == 1 then idxExpr else idxExpr'),
+    'import-struct-fixed-array-base-slot': (
+        '  let slotExpr := if baseSlot == 0 then wordOff else Expr.add (.literal baseSlot) wordOff',
+        '  let slotExpr := if baseSlot == 0 then wordOff else wordOff'),
+    'import-struct-fixed-array-bound': (
+        '    .ite (.lt idxExpr (.literal length)) [] [oobStmt],',
+        '    .ite (.lt idxExpr (.literal (length + 1))) [] [oobStmt],'),
+    'import-struct-fixed-array-elem-storage-guard': (
+        '        if ← isStructFixedArrayElementExpr init then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"',
+        '        if false then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"'),
+    'import-struct-fixed-array-member-kind-guard': (
+        '            rawInfo.subStructs.isEmpty && rawInfo.bytesMembers.isEmpty &&',
+        '            true && rawInfo.bytesMembers.isEmpty &&')})
 # `string` / `bytes memory` among several helper results (#2844): one mutant per binding
 # site (helper result slots, the initial empty buffer, the return capture, the tuple
 # declaration and the tuple assignment); MultiReturnBufferSequence observes each.
@@ -2312,6 +2327,8 @@ def run(directory, output, name):
         fixture = "StoragePointerMappingHelperSequence"
     if name.startswith("import-scalar-mapping-helper-"):
         fixture = "ScalarMappingHelperSequence"
+    if name.startswith("import-struct-fixed-array-"):
+        fixture = "StructFixedStorageArraySequence"
     if name.startswith("import-copy-order-") and not name.endswith("-guard"):
         fixture = "StructCopyWriteOrderSequence"
     if name.startswith("import-encoding-order-") and not name.endswith("-guard"):
@@ -2544,6 +2561,11 @@ def run(directory, output, name):
         argv[argv.index('--transactions') + 1] = '19'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '2', '--change-prefix', *map(str, range(30, 45))])
+    if fixture == 'StructFixedStorageArraySequence':
+        argv[argv.index('--transactions') + 1] = '40'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
+                     5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 9, 19, (1 << 256) - 1])])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'
@@ -3635,6 +3657,12 @@ contract C {
  }
 }
 ''')
+    elif name == 'import-struct-fixed-array-elem-storage-guard':
+        diagnostic = 'storage pointer to a struct fixed storage array element is outside this slice'
+        (target / 'Fixture.sol').write_text('pragma solidity 0.8.34;\ncontract C { struct S { uint32 a; } S[3] private a; function checked(uint256 x) external returns (uint256) { S storage p = a[x % 3]; p.a = 1; return p.a; } }\n')
+    elif name == 'import-struct-fixed-array-member-kind-guard':
+        diagnostic = 'unsupported fixed storage array struct element: struct C.S[3]'
+        (target / 'Fixture.sol').write_text('pragma solidity 0.8.34;\ncontract C { struct I { uint64 x; } struct S { I i; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }\n')
     elif name == 'import-storage-pointer-mapping-helper-yul-slot-guard':
         # The helper's `m.slot` must not resolve to the caller's storage local `m`.
         diagnostic = 'unbound Yul identifier m.slot'
@@ -4233,7 +4261,9 @@ def mutation_campaign(output, selected=None):
                                   'import-yul-scratch-calldatacopy-bound-guard',
                                   'import-interval-search-unguarded-guard',
                                   'import-interval-search-unchecked-mid-guard',
-                                  'import-interval-search-low-mid-guard'}
+                                  'import-interval-search-low-mid-guard',
+                                  'import-struct-fixed-array-elem-storage-guard',
+                                  'import-struct-fixed-array-member-kind-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

@@ -563,6 +563,9 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-overloaded-inheritance-override-dedup",
                    "import-storage-pointer-mapping-helper-slot",
                    "import-scalar-mapping-helper-slot",
+                   "import-struct-fixed-array-slot",
+                   "import-struct-fixed-array-base-slot",
+                   "import-struct-fixed-array-bound",
                    "import-namespaced-array-mapping-key-order",
                    "import-namespaced-array-mapping-level-dropped",
                    "import-namespaced-array-mapping-neighbour-member",
@@ -779,7 +782,9 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-legacy-asm-opt-keccak-guard',
                  'import-yul-scratch-calldatacopy-param-guard',
                  'import-yul-scratch-calldatacopy-slice-guard',
-                 'import-yul-scratch-calldatacopy-bound-guard')
+                 'import-yul-scratch-calldatacopy-bound-guard',
+                 'import-struct-fixed-array-elem-storage-guard',
+                 'import-struct-fixed-array-member-kind-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of

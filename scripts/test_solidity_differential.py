@@ -477,6 +477,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "struct-abi",
     "struct-abi-rejections",
     "struct-copy-write-order",
+    "struct-fixed-storage-array",
+    "struct-fixed-storage-array-legacy",
     "transient-structured-assembly",
     "try-catch-clauses",
     "try-catch-clauses-legacy",

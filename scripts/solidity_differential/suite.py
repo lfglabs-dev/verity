@@ -745,6 +745,17 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--transactions', str(max(134, transactions)), '--seed', str(seed), '--senders', '2', *extra,
             '--change-prefix', *map(str, range(120)),
             '--output', str(output / name)]))
+    # Top-level fixed-size storage arrays of packed value structs (via-IR and legacy).
+    for name, driver, extra in (
+            ('struct-fixed-storage-array', 'StructFixedStorageArraySequenceModel', []),
+            ('struct-fixed-storage-array-legacy', 'StructFixedStorageArrayLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/StructFixedStorageArraySequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
+                5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 9, 19, 2 ** 256 - 1]),
+            '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.
     checks.append(('struct-copy-write-order', ['-m', 'solidity_differential.check_stateful',
