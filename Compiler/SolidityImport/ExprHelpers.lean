@@ -750,12 +750,34 @@ def sameVirtualFamily (env : Env) (candId targetId : Nat) : Bool :=
   let targetClosure := baseFunctionClosure env targetId
   candClosure.any targetClosure.contains
 
+/-- What solc compares to match an override: the function's name and its parameter types, a
+calldata reference counting as a memory one. `none` for constructors, `receive`, `fallback`
+and free functions, which nothing overrides. -/
+def overrideSignature? (fn : Json) : Option (String × Array String) := do
+  guard (optStr fn "kind" == some "function")
+  let name ← optStr fn "name"
+  let parameters ← (field? fn "parameters").bind (field? · "parameters")
+  let types ← (← parameters.getArr?.toOption).mapM fun p =>
+    (field? p "typeDescriptions").bind (optStr · "typeIdentifier")
+  return (name, types.map (·.replace "_calldata_ptr" "_memory_ptr"))
+
+/-- True when a call of `targetId` may dispatch to `candId`. solc matches by signature, not by
+`baseFunctions`: `super.f()` reaches the `f` of the next contract in C3 order even when that
+one does not override the `f` the call names (two unrelated bases, joined further down). -/
+def dispatchesTo (env : Env) (candId targetId : Nat) : Bool :=
+  let signature? (id : Nat) := (env.funs.find? id).bind overrideSignature?
+  let name? (id : Nat) := (env.funs.find? id).bind (optStr · "name")
+  candId == targetId ||
+    (name? candId == name? targetId &&
+      ((signature? targetId).isSome && signature? candId == signature? targetId ||
+        sameVirtualFamily env candId targetId))
+
 /-- Resolve `targetFnId` across `searchContracts` (in C3 most-derived-first order),
-    preferring the first implemented declaration in the same virtual family. -/
+    preferring the first implemented declaration with the same signature. -/
 def resolveInContracts (env : Env) (searchContracts : List Nat) (targetFnId : Nat) : Option Nat := Id.run do
   for cid in searchContracts do
     for candId in env.contractFuns.find? cid |>.getD #[] do
-      if sameVirtualFamily env candId targetFnId then
+      if dispatchesTo env candId targetFnId then
         if let some candFn := env.funs.find? candId then
           let implemented := (field? candFn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
           let hasBody := match field? candFn "body" with
@@ -765,7 +787,7 @@ def resolveInContracts (env : Env) (searchContracts : List Nat) (targetFnId : Na
             return some candId
   for cid in searchContracts do
     for candId in env.contractFuns.find? cid |>.getD #[] do
-      if sameVirtualFamily env candId targetFnId then
+      if dispatchesTo env candId targetFnId then
         return some candId
   return none
 
@@ -801,35 +823,25 @@ def effectCallTarget? (env : Env) (seen : List Nat) (callee : Json) (id : Nat) :
     else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
   else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
 
+/-- The declaration solc bound `j` to (negative for a builtin). `overloadedDeclarations` lists
+the candidates solc chose from. The choice is final only among functions: solc then converts
+the arguments to that declaration's parameters, and virtual dispatch starts from it. Any other
+overloaded name (an event or a builtin), or a choice outside its own candidates, is rejected. -/
 def refInt (j : Json) : M Int := do
   let some declaration := field? j "referencedDeclaration"
     | failAt j "expression has no supported declaration reference"
   let i ← match declaration.getInt? with
     | .ok i => pure i
     | .error e => failAt j e
-  match field? j "overloadedDeclarations" with
-  | some over =>
-      let xs ← mArr over
-      if xs.size ≠ 0 then
-        let env ← get
-        let sameFamily ← if i ≥ 0 && env.funs.contains i.toNat then do
-          let targetClosure := baseFunctionClosure env i.toNat
-          let mut ok := true
-          for x in xs do
-            let xid ← mNat x
-            let sharesOrigin := env.funs.contains xid &&
-              (baseFunctionClosure env xid).any fun bx =>
-                targetClosure.any fun bi =>
-                  match env.funContractId.find? bx, env.funContractId.find? bi with
-                  | some cx, some ci => cx == ci
-                  | _, _ => false
-            unless sameVirtualFamily env xid i.toNat || sharesOrigin do
-              ok := false
-          pure ok
-        else
-          pure false
-        unless sameFamily do failAt j "ambiguous declaration"
-  | none => pure ()
+  if let some over := field? j "overloadedDeclarations" then
+    let candidates ← (← mArr over).mapM fun x =>
+      match x.getInt? with
+      | .ok id => pure id
+      | .error e => failAt j e
+    unless candidates.isEmpty do
+      let funs := (← get).funs
+      unless candidates.contains i && candidates.all (fun id => id ≥ 0 && funs.contains id.toNat) do
+        failAt j "ambiguous declaration"
   pure i
 
 def fresh : M String := do

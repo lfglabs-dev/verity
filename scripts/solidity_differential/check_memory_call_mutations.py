@@ -91,6 +91,8 @@ THIS_VALUE = (
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
 BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
              'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
+OVERLOAD_DISPATCH = ('solidity_differential.check_overload_dispatch', '--pipeline', 'via-ir',
+                     'Contracts.SolidityImportSmoke.OverloadDispatchModel')
 YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
                 'Contracts.SolidityImportSmoke.YulConstantBindingModel')
 SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
@@ -816,6 +818,20 @@ MUTANTS = {
         '    if once && !assigned.any keep.contains then\n', '    if false then\n',
         positive_case('solidity_differential.check_yul_byte_store', 'payload-loop-one-pass',
                       "must be proved inside a byte buffer's payload")),
+    # The first overload solc lists, not the one it chose (#3265).
+    'import-overload-first-candidate': (EXPR_HELPERS,
+        '        failAt j "ambiguous declaration"\n  pure i\n',
+        '        failAt j "ambiguous declaration"\n      return candidates[0]!\n  pure i\n',
+        OVERLOAD_DISPATCH),
+    # The declaration the call names, not its most derived override.
+    'import-overload-override-skipped': (EXPR_HELPERS,
+        '  candId == targetId ||\n    (name? candId == name? targetId &&\n',
+        '  candId == targetId ||\n    (false && name? candId == name? targetId &&\n',
+        OVERLOAD_DISPATCH),
+    # `super` that follows `baseFunctions` only skips a base the named function is unrelated to.
+    'import-super-signature-dispatch': (EXPR_HELPERS,
+        '      ((signature? targetId).isSome && signature? candId',
+        '      (false && signature? candId', OVERLOAD_DISPATCH),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

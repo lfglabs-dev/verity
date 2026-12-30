@@ -436,6 +436,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "byte-exact-return-rejections",
     "yul-byte-buffer-load",
     "yul-byte-store",
+    "cross-base-overload",
+    "overload-dispatch",
     "yul-constant-binding",
     "fallback-root-rejections",
     "fallback-root",
