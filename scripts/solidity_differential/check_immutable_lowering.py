@@ -253,6 +253,41 @@ CASES = [
      '    constructor(K k) { KIND = k; }\n'
      '    function f() external view returns (uint256) { return uint256(KIND); }\n}\n',
      ['f()'], ('reject', 'KIND); }', 'Identifier', 'immutable state variable KIND is outside this slice')),
+    # solc 0.7.6 allows a constructor parameter named `this` (referencedDeclaration != -28 -> .argument).
+    ('self-param-named-this-076',
+     'contract C { address private immutable SELF; constructor(C this) { SELF = address(this); }\n'
+     '    function f() external view returns (address) { return SELF; } }\n',
+     ['f()'], ('model', ['SELF'], []), (HEADER_076, PROFILE_076)),
+    # Code reads of self-address-installed immutables reject; shadowed parameter still passes.
+    ('ctor-self-code-length-rejected',
+     'contract C { address private immutable SELF; constructor() { SELF = address(this); }\n'
+     '    function f() external view returns (uint256) { return SELF.code.length; } }\n',
+     ['f()'], ('reject', 'SELF.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('inline-self-code-length-rejected',
+     'contract C { address private immutable SELF = address(this);\n'
+     '    function f() external view returns (uint256) { return SELF.code.length; } }\n',
+     ['f()'], ('reject', 'SELF.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('ctor-self-codehash-rejected',
+     'contract C { address private immutable SELF; constructor() { SELF = address(this); }\n'
+     '    function f() external view returns (bytes32) { return SELF.codehash; } }\n',
+     ['f()'], ('reject', 'SELF.codehash', 'MemberAccess', 'code hash of an account that may be the executing contract is unsupported')),
+    ('inline-self-codehash-rejected',
+     'contract C { address private immutable SELF = address(this);\n'
+     '    function f() external view returns (bytes32) { return SELF.codehash; } }\n',
+     ['f()'], ('reject', 'SELF.codehash', 'MemberAccess', 'code hash of an account that may be the executing contract is unsupported')),
+    ('ctor-self-code-rejected',
+     'contract C { address private immutable SELF; constructor() { SELF = address(this); }\n'
+     '    function f() external view returns (uint256) { bytes memory b = SELF.code; return b.length; } }\n',
+     ['f()'], ('reject', 'SELF.code', 'MemberAccess', 'code of an account that may be the executing contract is unsupported')),
+    ('inline-payable-self-alias-code-length-rejected',
+     'contract C { address payable private immutable P = payable(address(this));\n'
+     '    function f() external view returns (uint256) { address a = P; return a.code.length; } }\n',
+     ['f()'], ('reject', 'a.code', 'MemberAccess', 'code length of an account that may be the executing contract is unsupported')),
+    ('shadowed-param-self-code-length',
+     'contract C { address private immutable SELF = address(this);\n'
+     '    function f(address SELF) external view returns (uint256) { return SELF.code.length; }\n'
+     '    function g() external view returns (address) { return SELF; } }\n',
+     ['f(address)', 'g()'], ('model', [], [], [('SELF', 'Expr.contractAddress')])),
 ]
 
 

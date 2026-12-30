@@ -820,9 +820,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / check)]))
     checks.append(('immutable-lowering', ['-m', 'solidity_differential.check_immutable_lowering',
         '--output', str(output / 'immutable-lowering')]))
-    checks.append(('immutable-self-address-proxy', ['-m',
-        'solidity_differential.check_immutable_self_address_proxy',
-        '--output', str(output / 'immutable-self-address-proxy')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'immutable-self-address-proxy{suffix}', [
+            '-m', 'solidity_differential.check_immutable_self_address_proxy', *extra,
+            '--output', str(output / f'immutable-self-address-proxy{suffix}')]))
     checks.append(('yul-memory-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--transactions', str(max(64, min(transactions, 96))), '--seed', str(seed),
         '--output', str(output / 'yul-memory-call')]))

@@ -1363,13 +1363,15 @@ def atom (v : Val) : M Val := do
     pure { pre := v.pre.push (.letVar n v.expr), expr := .localVar n }
 
 /-- Whether `expr` may evaluate to the executing contract's address: it mentions
-`address(this)` (`Expr.contractAddress`) or a binding recorded by
-`noteSelfAddress`. An over-approximation: any mention counts. -/
+`address(this)` (`Expr.contractAddress`), a binding recorded by `noteSelfAddress`, or an
+immutable installed from an expression mentioning `address(this)`. An over-approximation:
+any mention counts. -/
 def mayBeSelfAddress (expr : Expr) : M Bool := do
   let bindings := (← get).selfAddressBindings
   return expr.anyDeep fun
     | .contractAddress => true
     | .localVar name => bindings.contains name
+    | .immutable name => bindings.contains ("immutable:" ++ name)
     | _ => false
 
 /-- Record that `binding` may hold the executing contract's address when `value` may. -/
