@@ -7351,6 +7351,28 @@ private def restoreClauseScope (saved : Env) : M Unit :=
              yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays,
              yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
 
+/-- `count` plus the number of nodes of `e`. -/
+private partial def exprNodes (count : Nat) (e : Expr) : Nat :=
+  e.children.foldl exprNodes (count + 1)
+
+/-- Number of statements and expression nodes of a lowered body, nested bodies included. -/
+private def loweredSize (body : List Stmt) : Nat :=
+  Stmt.foldList (fun n _ metadata => metadata.subexpressions.foldl exprNodes (n + 1)) 0 body
+
+/-- Rejects an `if` or `try` of an inlined helper whose continuation, copied into each of its
+`falling` branches that fall through (at least two), makes `branch` too large to elaborate:
+consecutive ones double the body each time. The bound is 5/4 of the recursion depth the model is
+elaborated with (at least 16384, so 20480). Lean's own failure at that depth has no location; the
+largest copied body it accepted when this was measured has 16911 nodes. -/
+private def checkCopiedContinuation (s : Json) (falling : Nat) (branch : Stmt) : M Unit := do
+  if falling < 2 then return
+  let depth := max 16384 (maxRecDepth.get (← getOptions))
+  let limit := depth + depth / 4
+  let size := loweredSize [branch]
+  if size > limit then
+    failAt s (s!"the statements after this one are copied into each of its {falling} branches " ++
+      s!"that fall through, and lower to {size} model nodes; the limit is {limit}")
+
 /-- The failure branch of a lowered `try`: the dispatch, each typed arm in order, then the
 fallback clause, or the re-raised return data when there is none. `lowerClause` lowers one
 clause body in the current scope and says whether it always leaves the enclosing body;
@@ -27513,6 +27535,7 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
             | none => pre
           let branch := Stmt.ite condition.expr (assign yesPre yesResult).toList
             (assign noPre noResult).toList
+          checkCopiedContinuation s ((#[yesReturns, noReturns].filter (!·)).size) branch
           match yesResult, noResult with
           | some _, some _ =>
               pure (condition.pre.push (.letVar dest (.literal 0)) |>.push branch,
@@ -27540,6 +27563,9 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
             let some expr := result
               | failAt s "inlined helper does not return on every path"
             pure (clausePre.push (.assignVar dest expr))
+          let falling ← (← mArr (← mField s "clauses")).filterM fun c => do
+            pure !(← helperReturns (← mField c "block"))
+          if let some branch := pre.back? then checkCopiedContinuation s falling.size branch
           pure (#[.letVar dest (.literal 0)] ++ pre, some (.localVar dest))
     | kind => failAt s s!"unsupported helper statement {kind}"
 
@@ -28142,8 +28168,12 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
           let (noStmts, _) ← lowerTryFailure parts restore fun stmts => do
             let all ← clauseAll stmts
             pure (← lowerVoidHelperFrom stmts.toList (if all then pure #[] else kBranch), all)
-          pure (condition.pre.push (.ite condition.expr (yesSetup ++ yesStmts).toList
-            noStmts.toList))
+          let branch := Stmt.ite condition.expr (yesSetup ++ yesStmts).toList noStmts.toList
+          let fallbackFalls ← if parts.bubble then pure false else (!·) <$> clauseAll no
+          let armFalls ← parts.arms.filterM fun arm => (!·) <$> clauseAll arm.body
+          checkCopiedContinuation s
+            (((#[!yesAll, fallbackFalls].filter id).size) + armFalls.size) branch
+          pure (condition.pre.push branch)
     | "PlaceholderStatement" =>
         -- Only the body of the modifier being lowered by substitution (#2846) emits a marker;
         -- `lowerSubstitutedModifiers` replaces each one and checks the count.
