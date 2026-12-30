@@ -806,6 +806,11 @@ MUTANTS = {
         "          s == s' && (k + (wordMod - k')) % wordMod < min (st3.range n).1 (2 ^ 64)",
         "          s == s' && (k + (wordMod - k')) % wordMod ≤ min (st3.range n).1 (2 ^ 64)",
         ('rejection', 'solidity_differential.check_yul_byte_store', 'payload-past-end')),
+    # Without the single pass every iteration splits `a` again, until the work limit refuses.
+    'import-yul-mstore8-loop-one-pass': (YUL_BYTE_STORE,
+        '    if once && !assigned.any keep.contains then\n', '    if false then\n',
+        positive_case('solidity_differential.check_yul_byte_store', 'payload-loop-one-pass',
+                      "must be proved inside a byte buffer's payload")),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
