@@ -79,6 +79,9 @@ TRY_IN_HELPER = ('solidity_differential.check_try_in_helper', '--case', 'helper'
 UNCHECKED_BRANCH = ('solidity_differential.check_try_in_helper', '--case', 'unchecked',
                     '--cell', '0.8.34-via-ir', '--transactions', '301', '--seed', '3265',
                     'Compiler.SolidityImport.ReentrantCallResponderMocks')
+LOOP_RETURN = ('solidity_differential.check_try_in_helper', '--case', 'loop-return',
+               '--cell', '0.8.34-via-ir', '--transactions', '141', '--seed', '3265',
+               'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -776,6 +779,11 @@ MUTANTS = {
     'import-helper-branch-unchecked-scope': (IMPORT,
         '             yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }\n',
         '             yulMemoryStructs := saved.yulMemoryStructs }\n', UNCHECKED_BRANCH),
+    # The statements after the enclosing branch run although a loop inside it returned.
+    'import-helper-loop-return-continues': (IMPORT,
+        '      pure (.ite (.eq (.localVar retFlag) (.literal 0)) (← kRest).toList post.toList)\n',
+        '      pure (.ite (.literal 1) (← kRest).toList post.toList)\n',
+        LOOP_RETURN),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',

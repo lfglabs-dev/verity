@@ -27822,6 +27822,11 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
   | [] => k
   | s :: rest =>
     let kRest : M (Array Stmt) := lowerVoidHelperFrom rest k
+    -- After a loop that may return: `k` holds the statements after the enclosing branches and
+    -- blocks, which a `return` skips as it skips `rest`; only the modifiers' code still runs.
+    let afterLoop (retFlag : String) : M Stmt := do
+      let post := (← get).helperPost
+      pure (.ite (.eq (.localVar retFlag) (.literal 0)) (← kRest).toList post.toList)
     match ← mKind s with
     | "Block" | "UncheckedBlock" =>
         let isUnchecked := (← mKind s) == "UncheckedBlock"
@@ -27881,10 +27886,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             failAt s "a return after a returning helper loop is outside this slice"
           let retFlag ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag "") (some retFlag)
-          let restStmts ← lowerVoidHelperFrom rest (pure #[])
-          let tailStmts ← k
-          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++
-            #[.ite (.eq (.localVar retFlag) (.literal 0)) restStmts.toList []] ++ tailStmts)
+          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++ #[← afterLoop retFlag])
         else
           let loopStmts ← lowerHelperLoop s lowerHelperLoopBody
           let tailStmts ← kRest
@@ -27895,10 +27897,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             failAt s "a return after a returning helper loop is outside this slice"
           let retFlag ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag "") (some retFlag)
-          let restStmts ← lowerVoidHelperFrom rest (pure #[])
-          let tailStmts ← k
-          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++
-            #[.ite (.eq (.localVar retFlag) (.literal 0)) restStmts.toList []] ++ tailStmts)
+          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++ #[← afterLoop retFlag])
         else
           let loopStmts ← lowerHelperLoop s lowerHelperLoopBody
           let tailStmts ← kRest
