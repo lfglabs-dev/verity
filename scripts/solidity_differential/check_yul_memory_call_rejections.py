@@ -53,6 +53,8 @@ MESSAGES = {
     'sr-mload': 'unsupported Yul builtin mload',
     'sr-revert-lit': 'Yul revert with revert data is supported only for a literal range below 0x40 '
                      'that this Yul block wrote on every path',
+    'sr-extcodecopy': 'Yul extcodecopy cannot run while an unbumped scratch-base pointer is active',
+    'sr-non-num-lit': 'only numeric Yul literals are supported',
 }
 
 CALL = 'call(gas(), token, 0, 0x00, 0x20, 0x00, 0x20)'
@@ -155,6 +157,15 @@ BLOCK_CASES = [
     ('scratch-revert-mstore8', '', ['let p := mload(0x40) mstore(p, 0) mstore8(add(p, 32), 1) revert(p, 33)'], ('p, 32)', 'sr-escape', 'YulIdentifier')),
     ('scratch-revert-mload', '', ['let p := mload(0x40) mstore(p, 1) let v := mload(p) mstore(p, v) revert(p, 32)'], ('mload(p)', 'sr-mload', 'YulFunctionCall')),
     ('scratch-revert-reassign', '', ['let p := mload(0x40) p := add(p, 32) mstore(p, 1) revert(p, 32)'], ('p := add', 'sr-reassign', 'YulAssignment')),
+    ('scratch-revert-fn-extcodecopy', '', ['function probe() { extcodecopy(address(), 0, 0, 0x20) } let p := mload(0x40) mstore(p, amount) probe() revert(p, 0x20)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
+    ('scratch-revert-fn-nested-extcodecopy', '', ['function inner() { extcodecopy(address(), 0, 0, 0x20) } function outer() { inner() } let p := mload(0x40) mstore(p, amount) outer() revert(p, 0x20)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
+    ('scratch-revert-fn-if-extcodecopy', '', ['function probe() { extcodecopy(address(), 0, 0, 0x20) } let p := mload(0x40) mstore(p, amount) if amount { probe() } revert(p, 0x20)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
+    ('scratch-keccak-fn-extcodecopy', '', ['function probe() { extcodecopy(address(), 0, 0, 0x20) } let p := mload(0x40) mstore(p, amount) probe() ok := eq(keccak256(p, 0x20), 0)'], ('extcodecopy(', 'sr-extcodecopy', 'YulFunctionCall')),
+    ('scratch-revert-str-lit-64', '', ['let p := mload(0x40) mstore("64", add(p, 0x40)) mstore(p, amount) revert(p, 0x20)'], ('"64"', 'sr-non-num-lit', 'YulLiteral')),
+    ('scratch-revert-str-lit-hex', '', ['let p := mload(0x40) mstore("0x40", add(p, 0x40)) mstore(p, amount) revert(p, 0x20)'], ('"0x40"', 'sr-non-num-lit', 'YulLiteral')),
+    ('scratch-revert-hex-lit', '', ['let p := mload(0x40) mstore(hex"3634", add(p, 0x40)) mstore(p, amount) revert(p, 0x20)'], ('hex"3634"', 'sr-non-num-lit', 'YulLiteral')),
+    ('scratch-revert-arena-dyn-off', '', ['let p := mload(0x40) let y := and(amount, 0x1f) mstore(add(p, y), amount) mstore(0x40, add(p, 0x60)) revert(p, 0)'], None),
+    ('scratch-revert-arena-large-bump', '', ['let p := mload(0x40) mstore(0x40, add(p, 0x2000)) mstore(add(p, 0x20), amount) revert(p, 0)'], None),
 ]
 
 

@@ -660,6 +660,8 @@ MUTANTS = {
         ('solidity_differential.check_stateful', '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol', '--model-driver', 'Contracts/SolidityImportSmoke/YulScratchRevertSequenceModel.lean', '--transactions', '24', '--seed', '2806', '--change-prefix', *map(str, range(20)), 'Contracts.SolidityImportSmoke.YulScratchRevertSequenceModel')),
     'import-yul-scratch-revert-written-guard': (IMPORT, 'unless (List.range size).all (fun k => sb.writtenBytes.testBit (off + k)) do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-cond-write')),
     'import-yul-scratch-revert-bump-guard': (IMPORT, 'unless off + size ≤ bump do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-bump-short')),
+    'import-yul-scratch-fn-extcodecopy-guard': (IMPORT, 'if callerScratchBase || (← get).arenaState.yulScratchBase.isSome then', 'if (← get).arenaState.yulScratchBase.isSome then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-fn-extcodecopy')),
+    'import-yul-lit-val-number-guard': (IMPORT, 'if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then', 'if optStr e "nodeType" == some "YulLiteral" then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-str-lit-64')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
