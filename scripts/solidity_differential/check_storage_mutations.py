@@ -236,6 +236,10 @@ MUTANTS.update({
     'import-storage-bytes-conversion-argument': (
         '    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&\n',
         '    | (.storageBytes _ _, i) => args.size > 1 && false && !(receiverFirst && i == 0) &&\n'),
+    # The arguments behind an attached receiver are converted where they stand.
+    'import-storage-bytes-conversion-behind-receiver': (
+        '    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&\n',
+        '    | (.storageBytes _ _, i) => args.size > 1 && !receiverFirst &&\n'),
     # Under via-IR the receiver of an attached call is converted late, like the other arguments.
     'import-storage-bytes-conversion-receiver': (
         '  let receiverFirst := (← get).viaIR && attached\n', '  let receiverFirst := false\n'),

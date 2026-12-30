@@ -16,7 +16,7 @@ library Attached {
         return uint256(keccak256(bytes(data))) ^ k;
     }
 
-    function mixedTwo(bytes memory data, uint256 k, string memory b) internal pure returns (uint256) {
+    function mixedTwo(bytes memory data, string memory b, uint256 k) internal pure returns (uint256) {
         return uint256(keccak256(data)) ^ uint256(keccak256(bytes(b))) ^ k;
     }
 }
@@ -117,8 +117,8 @@ contract SequenceFixture {
         } else if (c == 12) {
             out = $.names[1].mixedText(100 / v);
         } else if (c == 13) {
-            // The receiver is valid: only the argument behind it can have an invalid header.
-            out = sound.mixedTwo(100 / v, $.names[1]);
+            // The receiver is valid: via-IR reads `names[1]` after `100 / v`, legacy before it.
+            out = sound.mixedTwo($.names[1], 100 / v);
         } else {
             (bytes memory data, bytes memory fresh) = _besideFresh(v);
             out = uint256(keccak256(data)) ^ uint256(keccak256(fresh));
