@@ -8,7 +8,8 @@ a scalar argument of another typed external call, of `abi.encode*`, of event dat
 The neighbouring shapes stay rejected with an exact `Fixture.sol:line:column` diagnostic: an inner
 call that is not `view` (it commits state the barriers must see), a `pure` interface call, a
 self-call, call options, reordered named arguments, an inner call whose own arguments write, a call inside
-an index, an assigned value, a struct constructor or a computed using-for receiver, a reverting
+an index, an assigned value, a struct constructor or either side of a computed using-for receiver
+(unless hashed), a using-for receiver or argument that writes what the other side reads, a reverting
 view helper in an unordered `abi.encode*` list, a storage string beside the call in a typed call's
 arguments, and a call returning an array.
 """
@@ -21,6 +22,8 @@ import tempfile
 
 ENCODING = 'effectful ABI encoding argument is unsupported'
 EXTERNAL = 'external contract calls are outside this slice'
+STATEFUL = 'stateful helper call arguments require explicit evaluation-order support'
+MEMORY = 'computed receiver with memory-writing argument requires explicit evaluation-order support'
 
 # name, body of `run`, expected: None (positive control) or (marker, construct, message)
 CASES = [
@@ -35,6 +38,14 @@ CASES = [
      None),
     ('named-argument', 'bytes memory data = abi.encode(source.rate({id: value}));', None),
     ('nested-view', 'bytes memory data = abi.encode(source.rate(source.rate(1)));', None),
+    # A hash of an encoded call on either side of `receiver.f(argument)`.
+    ('using-for-hashed-receiver',
+     'bytes memory data = abi.encode(uint256(keccak256(abi.encode(source.rate(1)))).plus(10 / value));',
+     None),
+    ('using-for-hashed-argument',
+     'bytes memory data = abi.encode((10 / value).plus(uint256(keccak256(abi.encode(source.rate(1))))));',
+     None),
+    ('using-for-unencoded', 'last = source.rate(1).plus(10 / value);', None),
     ('return-tuple', '(uint256 a, uint256 b) = _pair(value);\n        last = a + b;', None),
     # A state-changing inner call.
     ('nonview-typed-call', 'ITarget(target).put(ITarget(target).next(), value);',
@@ -67,6 +78,16 @@ CASES = [
      ('source.rate(1)', 'FunctionCall', ENCODING)),
     ('using-for-receiver', 'bytes memory data = abi.encode(source.rate(1).plus(value));',
      ('source.rate(1)', 'FunctionCall', ENCODING)),
+    ('using-for-argument', 'bytes memory data = abi.encode((10 / value).plus(source.rate(1)));',
+     ('source.rate(1)', 'FunctionCall', ENCODING)),
+    # One side of `receiver.f(argument)` writes what the other reads.
+    ('using-for-writing-argument', 'last = last.plus(_bump());',
+     ('_bump());', 'FunctionCall', STATEFUL)),
+    ('using-for-writing-receiver', 'last = _bump().plus(last);',
+     ('_bump().plus', 'FunctionCall', STATEFUL)),
+    ('using-for-memory-writing-receiver',
+     'uint256[] memory items = new uint256[](1);\n        last = _fill(items).plus(items[0]);',
+     ('_fill(items).plus', 'FunctionCall', MEMORY)),
     # A reverting view helper is ordered only in a typed call's arguments.
     ('helper-encode-call', 'bytes memory data = abi.encodeCall(ITarget.put, (_rate(1), value));',
      ('_rate(1)', 'FunctionCall', ENCODING)),
@@ -121,6 +142,11 @@ contract C {
     function _bump() internal returns (uint256) {
         last += 1;
         return last;
+    }
+
+    function _fill(uint256[] memory items) internal pure returns (uint256) {
+        items[0] = 7;
+        return 1;
     }
 
     function _guard(uint256 x) internal pure returns (uint256) {

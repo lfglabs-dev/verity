@@ -150,9 +150,9 @@ def campaign_failure_case(module, options, expected, *extra_modules):
     return ('campaign_failure', module, options, expected, extra_modules)
 
 
-def encoded_call_campaign(*entries):
+def encoded_call_campaign(*entries, cell='0.8.34-via-ir'):
     """The A/B/C campaign of #3265's encoded view calls, restricted to `entries`."""
-    return ('solidity_differential.check_encoded_call_argument', '--cell', '0.8.34-via-ir',
+    return ('solidity_differential.check_encoded_call_argument', '--cell', cell,
             *(option for entry in entries for option in ('--only', entry)),
             '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
 
@@ -724,6 +724,11 @@ MUTANTS = {
         '(.literal (32 * headWords.size))).toArray\n',
         '    pre := (AbiEncoding.reserve pointer headFinish '
         '(.literal (32 * headWords.size))).toArray ++ pre\n', encoded_call_campaign('encodeCallBytes')),
+    # Legacy runs a `using for` receiver before the arguments, as via-IR does.
+    'import-attached-receiver-first': (IMPORT,
+        '  if receiverLast then\n'
+        '    pre := pre.extract receiverEnd pre.size ++ pre.extract 0 receiverEnd\n',
+        '', encoded_call_campaign('receiverHashed', cell='0.8.34-legacy')),
     # A `nonpayable` inner call is admitted as if it were `view`; a call in an index is admitted.
     'import-encoded-call-view-guard': (IMPORT,
         '  return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env\n',

@@ -18,6 +18,11 @@ has recorded, so a view call beside a state-changing sibling shows which of the 
 receives elements above 255 (an empty revert while encoding): both must lose to the view call's
 revert, which solc runs first.
 
+The `receiver*` entries call `receiver.f(argument)` through `using for`, with a call, a hashed
+encoding of a call, a division, a revert, an index, an enum conversion or a storage string on
+either side. Legacy solc evaluates and converts the receiver after the arguments, via-IR before
+them; `receiver_witness` pins which of the two failures solc reports on each pipeline.
+
 Cells: solc 0.8.24, 0.8.28 (EVM `cancun`) and 0.8.34 (`osaka`), each via-IR and legacy. The witness
 checks the recorded calldata on every route: `put(_ping(t), count())` sends `(8, 1)` and
 `put(count(), _ping(t))` sends `(2, 9)`. Negative control: the view callee is an account without
@@ -89,6 +94,33 @@ ENCODED = [
     ('encodeCalldataArray', ('uint8[]',)), ('encodeLabel', (X,)), ('emitNoted', (X, 'bytes')),
     ('revertDescribed', (X,)), ('returnTuple', (X,)), ('returnCalls', (X,)),
 ]
+# `receiver.f(argument)`: (types, word, revert data on legacy, on via-IR) with both sides failing.
+CALL, DIVISION, OVERFLOW, REFUSED = 'call', 'panic 0x12', 'panic 0x11', 'Refused(0)'
+RECEIVERS = {
+    'receiverCall': ((X,), 0, DIVISION, CALL),
+    'receiverArgumentCall': ((X,), 0, CALL, DIVISION),
+    'receiverHashed': ((X,), 0, DIVISION, CALL),
+    'receiverHashedArgument': ((X,), 0, CALL, DIVISION),
+    'receiverHashedEncoded': ((X,), 0, DIVISION, CALL),
+    'receiverHashedEncodedArgument': ((X,), 0, CALL, DIVISION),
+    'receiverHashedAssigned': ((X,), 0, DIVISION, CALL),
+    'receiverHashedPut': ((T, X), 0, DIVISION, CALL),
+    'receiverPackedPut': ((T, X), 0, DIVISION, CALL),
+    'receiverChained': ((X,), 0, REFUSED, CALL),
+    'receiverNested': ((X,), 0, REFUSED, DIVISION),
+    'receiverHelpers': ((X,), 0, DIVISION, REFUSED),
+    'receiverEnum': ((X,), MAX_WORD, OVERFLOW, 'panic 0x21'),
+    'receiverIndex': ((X,), MAX_WORD, OVERFLOW, 'panic 0x32'),
+    'receiverStorageRead': ((X,), MAX_WORD, OVERFLOW, OVERFLOW),
+    'receiverVoid': ((X,), 0, DIVISION, CALL),
+    'receiverTuple': ((X,), 0, DIVISION, CALL),
+    'receiverBytes': ((X,), 0, DIVISION, CALL),
+    'receiverString': ((X,), 0, DIVISION, 'panic 0x22'),
+    'receiverStringArgument': ((X,), 0, 'panic 0x22', DIVISION),
+    'receiverLabel': ((X,), 0, DIVISION, DIVISION),
+}
+ENTRIES = OUTER + ENCODED + [(name, row[0]) for name, row in RECEIVERS.items()]
+ALWAYS_REVERT = {'encodeLabel', 'receiverString', 'receiverStringArgument'}
 CONFIGURE = 'configure(address,uint256,uint256,string)'
 LABEL = 'a label longer than thirty-one bytes, in two slots'
 DATA = bytes(range(1, 38))
@@ -99,7 +131,7 @@ def signature(name, types):
 
 
 def functions():
-    return [CONFIGURE] + [signature(name, types) for name, types in OUTER + ENCODED]
+    return [CONFIGURE] + [signature(name, types) for name, types in ENTRIES]
 
 
 def scripted():
@@ -126,6 +158,11 @@ def scripted():
             if index in (0, 4, 6, 7) and (X in types or 'uint8[]' in types):
                 for x in (0, 1, MAX_WORD):
                     entry(name, types, ('target', 0), x)
+        # An answering and a reverting callee, with every word that makes the other side fail.
+        if index in (0, 4):
+            for name, (types, *_) in RECEIVERS.items():
+                for x in (0, 1, MAX_WORD):
+                    entry(name, types, ('target', 0), x)
         if index == 0:
             for name, types in OUTER:
                 for target in (('target', 1), ('target', 2), ('target', 3), ('empty', 0), ('sender', 0)):
@@ -138,7 +175,7 @@ def scripted():
     return rows
 
 
-MINIMUM_TRANSACTIONS = 848
+MINIMUM_TRANSACTIONS = 974
 
 
 def driver_text(directory, solc_version, via_ir, evm):
@@ -225,14 +262,38 @@ def witness(rows, target):
     return None
 
 
+def receiver_witness(rows, via_ir):
+    """With both sides failing, solc reports the side `RECEIVERS` names for this pipeline."""
+    from .engine import HarnessError
+    revert = ((REFUSAL << 256) | 3).to_bytes(64, 'big')[:36]
+    data = {CALL: revert, REFUSED: selector_word('Refused(uint256)', 0)}
+    observed, reverting = {}, False
+    for (name, values), row in zip(scripted(), rows):
+        if name == CONFIGURE:
+            reverting = values[0] == ('view', 4)
+        entry = name.split('(')[0]
+        if reverting and entry in RECEIVERS and values[-1] == RECEIVERS[entry][1]:
+            observed[entry] = (row['status'], row['data'])
+    for entry, (_, _, legacy, via) in RECEIVERS.items():
+        failure = via if via_ir else legacy
+        want = data.get(failure) or selector_word('Panic(uint256)', int(failure.split()[1], 16))
+        if observed.get(entry) != ('revert', '0x' + want.hex()):
+            raise HarnessError(f'{entry}: expected {failure}, solc gave {observed.get(entry)}')
+
+
+def selector_word(text, word):
+    from eth_utils import keccak
+    return keccak(text=text)[:4] + word.to_bytes(32, 'big')
+
+
 def coverage(calls, rows, only=None):
-    """Every entry succeeds and reverts, except `encodeLabel`, which always fails."""
+    """Every entry succeeds and reverts, except those that always fail."""
     from .engine import HarnessError
     outcomes = {}
     for tx, row in zip(calls, rows, strict=True):
         outcomes.setdefault(tx['function'], set()).add(row['status'])
-    for name in only or [name for name, _ in OUTER + ENCODED]:
-        want = {'revert'} if name == 'encodeLabel' else {'ok', 'revert'}
+    for name in only or [name for name, _ in ENTRIES]:
+        want = {'revert'} if name in ALWAYS_REVERT else {'ok', 'revert'}
         if not want <= outcomes.get(name, set()):
             raise HarnessError(f'{name} only showed {sorted(outcomes.get(name, set()))}')
 
@@ -328,6 +389,8 @@ def campaign(directory, cell, transactions, seed, shrink_attempts, only=None):
         if problem:
             raise HarnessError(f'{label} {route}: {problem}')
     coverage(calls, result['observations']['source'], only)
+    if not only:
+        receiver_witness(result['observations']['source'], via_ir)
     # Negative control: the recording callee is an account without code on the model route only.
     skipped = environment([a for a in accounts if a != named['target'][0]], [named['target'][0]])
     control = replay_three_routes(calls[:3], adapters('negative-control', skipped))
@@ -346,7 +409,7 @@ def main():
     parser.add_argument('--shrink-attempts', type=int, default=40)
     parser.add_argument('--cell', action='append', choices=[cell[0] for cell in CELLS])
     parser.add_argument('--only', action='append',
-                        choices=[name for name, _ in OUTER + ENCODED],
+                        choices=[name for name, _ in ENTRIES],
                         help='restrict the plan to these entry points (mutation runs)')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()

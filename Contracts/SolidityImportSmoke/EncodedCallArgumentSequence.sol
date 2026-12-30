@@ -28,7 +28,49 @@ interface IEncodedTarget {
     function pay(address to, uint256 amount) external payable;
 }
 
+// Attached with `using for`: the receiver is the first parameter.
+library AttachedWords {
+    error Low(uint256 a, uint256 b);
+
+    function plus(uint256 a, uint256 b) internal pure returns (uint256) {
+        unchecked {
+            return a + b;
+        }
+    }
+
+    function check(uint256 a, uint256 b) internal pure {
+        if (a < b) {
+            revert Low(a, b);
+        }
+    }
+
+    function split(uint256 a, uint256 b) internal pure returns (uint256, uint256) {
+        return (a ^ b, b);
+    }
+
+    function pack(uint256 a, uint256 b) internal pure returns (bytes memory) {
+        return abi.encodePacked(a, b);
+    }
+
+    function sized(string memory text, uint256 b) internal pure returns (uint256) {
+        return bytes(text).length ^ b;
+    }
+
+    function sizedBy(uint256 a, string memory text) internal pure returns (uint256) {
+        return a ^ bytes(text).length;
+    }
+}
+
 contract EncodedCallArgumentSequence {
+    using AttachedWords for uint256;
+    using AttachedWords for string;
+
+    enum Kind {
+        None,
+        One,
+        Two
+    }
+
     error Refused(uint256 code);
     error Described(uint256 amount, string reason);
     event Noted(uint256 indexed id, uint256 amount, bytes data);
@@ -236,5 +278,99 @@ contract EncodedCallArgumentSequence {
 
     function returnCalls(uint256 x) external view returns (address, uint256) {
         return (source.owner(x), source.rate(x));
+    }
+
+    // `receiver.f(argument)`: legacy solc evaluates and converts the receiver after the
+    // arguments, via-IR before them, so the two pipelines revert differently.
+    function receiverCall(uint256 x) external view returns (uint256) {
+        return source.rate(1).plus(10 / x);
+    }
+
+    function receiverArgumentCall(uint256 x) external view returns (uint256) {
+        return (10 / x).plus(source.rate(1));
+    }
+
+    function receiverHashed(uint256 x) external view returns (uint256) {
+        return (uint256(keccak256(abi.encode(source.rate(1)))) >> 1).plus(10 / x);
+    }
+
+    function receiverHashedArgument(uint256 x) external view returns (uint256) {
+        return (10 / x).plus(uint256(keccak256(abi.encode(source.rate(1)))) >> 1);
+    }
+
+    function receiverHashedEncoded(uint256 x) external view returns (bytes memory) {
+        return abi.encode((uint256(keccak256(abi.encode(source.rate(1)))) >> 1).plus(10 / x));
+    }
+
+    function receiverHashedEncodedArgument(uint256 x) external view returns (bytes memory) {
+        return abi.encode((10 / x).plus(uint256(keccak256(abi.encode(source.rate(1)))) >> 1));
+    }
+
+    function receiverHashedAssigned(uint256 x) external {
+        total = (uint256(keccak256(abi.encode(source.rate(1)))) >> 1).plus(10 / x);
+    }
+
+    function receiverHashedPut(address t, uint256 x) external {
+        seen = IEncodedTarget(t)
+            .put((uint256(keccak256(abi.encode(source.rate(1)))) >> 1).plus(10 / x), 1);
+    }
+
+    function receiverPackedPut(address t, uint256 x) external {
+        seen = IEncodedTarget(t)
+            .put((uint256(keccak256(abi.encodePacked(source.rate(1)))) >> 1).plus(10 / x), 1);
+    }
+
+    // Three failures with different data: legacy runs `_guard(x)`, `10 / x`, then the call.
+    function receiverChained(uint256 x) external view returns (uint256) {
+        return source.rate(1).plus(10 / x).plus(_guard(x));
+    }
+
+    function receiverNested(uint256 x) external view returns (uint256) {
+        return (10 / x).plus(source.rate(1).plus(_guard(x)));
+    }
+
+    function receiverHelpers(uint256 x) external pure returns (uint256) {
+        return _guard(x).plus(10 / x);
+    }
+
+    function receiverEnum(uint256 x) external pure returns (uint256) {
+        return uint256(Kind(x)).plus(x + 1);
+    }
+
+    function receiverIndex(uint256 x) external view returns (uint256) {
+        uint256[] memory items = new uint256[](2);
+        items[1] = total;
+        return items[x].plus(x + 1);
+    }
+
+    function receiverStorageRead(uint256 x) external view returns (uint256) {
+        return entries[x].plus(x + 1);
+    }
+
+    function receiverVoid(uint256 x) external {
+        source.rate(1).check(10 / x);
+        total += 1;
+    }
+
+    function receiverTuple(uint256 x) external view returns (uint256) {
+        (uint256 a, uint256 b) = source.rate(1).split(10 / x);
+        return a ^ (b << 128);
+    }
+
+    function receiverBytes(uint256 x) external view returns (bytes memory) {
+        return source.rate(1).pack(10 / x);
+    }
+
+    // The receiver's or the argument's copy to memory fails on the invalid length word.
+    function receiverString(uint256 x) external view returns (uint256) {
+        return broken.sized(10 / x);
+    }
+
+    function receiverStringArgument(uint256 x) external view returns (uint256) {
+        return (10 / x).sizedBy(broken);
+    }
+
+    function receiverLabel(uint256 x) external view returns (uint256) {
+        return label.sized(10 / x);
     }
 }
