@@ -1714,8 +1714,8 @@ private def yulBytePayloadAddress? (node : Json) : M (Option Val) := do
         return some { pre := buf.pre, expr := buf.pointer }
   return none
 
-/-- Like `yulBytePayloadAddress?`, returning `(declId, ptrVar)` when `node` is `add(buf, 0x20)`
-over an unshadowed `bytes`/`string memory` buffer backed by `.localVar ptrVar`. -/
+/-- Like `yulBytePayloadAddress?`, returning `(declId, ptrVar)` when `node` is `add(buf, 0x20)` over
+an unshadowed `bytes`/`string memory` buffer backed by `.localVar` or `.add (.localVar _) 32`. -/
 private def yulBytePayloadTarget? (node : Json) : M (Option (Nat × String)) := do
   unless (← mKind node) == "YulFunctionCall" do return none
   unless (← mStr (← mField (← mField node "functionName") "name")) == "add" do return none
@@ -1729,8 +1729,9 @@ private def yulBytePayloadTarget? (node : Json) : M (Option (Nat × String)) := 
         if let some declId := env.yulMemoryStructs.find? name then
           if let some buf := env.byteBuffers.find? declId <|> env.stringBuffers.find? declId then
             if (← yulPositiveWordOffsetLiteral? offNode) == some 32 then
-              if let .localVar ptrVar := buf.pointer then
-                return some (declId, ptrVar)
+              match buf.pointer with
+              | .localVar ptrVar | .add (.localVar ptrVar) (.literal 32) => return some (declId, ptrVar)
+              | _ => pure ()
   return none
 
 /-- `add(buf, 0x20)` with size `mload(buf)` over the same `bytes memory` local: exactly its
@@ -4715,6 +4716,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let cleared := Expr.bitAnd (.mload wordAddr) (.bitNot byteMask)
           let newByte := Expr.shl shift (.bitAnd valVal.expr (.literal 0xff))
           out := out ++ addrVal.pre ++ valVal.pre |>.push (.mstore wordAddr (.bitOr cleared newByte))
+          if let .localVar ptrVar := addrVal.expr then
+            modify fun e => { e with clobberPtrVars := e.clobberPtrVars.push ptrVar }
         else if fname == "revert" then
           unless args.size == 2 do failAt expr "revert requires two arguments"
           if (← yulNumber? args[1]!) == some 0 then
