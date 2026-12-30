@@ -66,14 +66,18 @@ def run(output):
         p.raw("record", legacy_sequence.routes.selector("record(uint8,bool)") + (256 + 254).to_bytes(32, "big") + (1).to_bytes(32, "big"))
         p.add("record(uint8,bool)", ["uint8", "bool"], [4, True]); p.add("record(uint8,bool)", ["uint8", "bool"], [9, False])
         p.add("record(uint8,bool)", ["uint8", "bool"], [1, True], value=1); p.add("creditFromStored(uint8)", ["uint8"], [254]); p.add("mapKeyId(uint8)", ["uint8"], [4]); p.add("state()")
+        p.raw("writeStoredFromMem", legacy_sequence.routes.selector("writeStoredFromMem(uint8)") + (256 + 0x42).to_bytes(32, "big"))
     def _state_check(rows, calls):
         w, tgt = lambda *vs: "0x" + "".join(v.to_bytes(32, "big").hex() for v in vs), int(calls[0]["target"], 16)
         got = [(c["function"], r["status"], r["data"], len(r["events"])) for c, r in zip(calls, rows)]
-        if got != [("record", "ok", w(tgt, 0, 0), 2), ("record", "ok", w(tgt, 6, 6), 2), ("record", "revert", _err("rb"), 0), ("record", "revert", "0x", 0), ("creditFromStored", "ok", w(1), 0), ("mapKeyId", "ok", w(1), 0), ("state", "ok", w(6, 16, 13), 0)]:
+        if got != [("record", "ok", w(tgt, 0, 0), 2), ("record", "ok", w(tgt, 6, 6), 2), ("record", "revert", _err("rb"), 0), ("record", "revert", "0x", 0), ("creditFromStored", "ok", w(1), 0), ("mapKeyId", "ok", w(1), 0), ("state", "ok", w(6, 16, 13), 0), ("writeStoredFromMem", "ok", w(0x42), 0)]:
             raise HarnessError(f"memory-structs-state unexpected: {got}")
+        st = {s: int(v, 16) for _, s, v in rows[-1]["storage"]}
+        if st.get("0x" + f"{3:064x}") != (((1 << 88) - 1) << 168) | (0x42 << 160) | tgt:
+            raise HarnessError(f"memory-structs-state slot 3 mismatch: {st}")
     tgt_addr = legacy_sequence.address(0)
     state_setup = legacy_sequence.routes.Setup(storage=((tgt_addr, "0x" + f"{3:064x}", "0x" + f"{(((1 << 88) - 1) << 168) | (3 << 160) | int(tgt_addr, 16):064x}"),))
-    if legacy_sequence.check(out, "state", f"{V1}.sol", "LegacyMemoryStructsState", ("record(uint8,bool)", "creditFromStored(uint8)", "mapKeyId(uint8)", "state()"), _state_plan, _state_check, ("uint8 b = step(e);", "uint8 b = step(e) + 1;"), setup=state_setup)["divergences"]:
+    if legacy_sequence.check(out, "state", f"{V1}.sol", "LegacyMemoryStructsState", ("record(uint8,bool)", "creditFromStored(uint8)", "mapKeyId(uint8)", "writeStoredFromMem(uint8)", "state()"), _state_plan, _state_check, ("uint8 b = step(e);", "uint8 b = step(e) + 1;"), setup=state_setup)["divergences"]:
         raise HarnessError("memory-structs-state diverged")
     _check_0834_snap(out)
     admitted = ("positional(uint8,address,address,bool,bytes32)", "named(uint8,address,address,bool,bytes32)", "widths(uint16,uint24,uint128,uint248,uint256)", "captured(uint8,address,bool,bytes32)",
@@ -85,7 +89,7 @@ def run(output):
         rc, log = _lean(out / label, f'import Compiler.SolidityImport.Import\nsolidity_import t from "Contracts/SolidityImportSmoke" entry "{entry}"\n  using {hdr}\n  contract {V1}\n' + "".join(f"  function {f}\n" for f in fns) + tail)
         if rc: raise HarnessError(f"{label} failed:\n{log}")
     s_rej = ("rejectPeer()", "rejectShadowed()", "rejectString()", "rejectBytes()", "rejectDynArr()", "rejectFixArr()", "rejectNested()",
-             "rejectMemDynArr()", "rejectMemFixArr()", "rejectRebind()", "rejectStorageCopy()", "rejectStorageCopyArg()", "rejectStorageLocal()", "rejectStorageParam()", "rejectMapStorage()", "rejectStorFieldWrite()")
+             "rejectMemDynArr()", "rejectMemFixArr()", "rejectRebind()", "rejectStorageCopy()", "rejectStorageCopyArg()", "rejectStorageLocal()", "rejectStorageParam()", "rejectMapStorage()", "rejectStorWholeWrite()", "rejectStorTupleWrite()")
     v2_rej = ("rejectExtMemParam(Single)", "rejectPubMemParam(Single)", "rejectExtCdParam(Single)", "rejectExtMemRet()", "rejectPubMemRet()", "rejectExtTupRet()", "rejectEventStruct()", "rejectEventStructIdx()")
     rejects = [(V1, s, "does not support type struct") for s in s_rej] + [(V2, s, "does not support type struct") for s in v2_rej] + [
         (V1, "rejectDelete()", "memory struct delete is outside"), (V1, "rejectDeleteField()", "memory struct delete is outside"),

@@ -46,7 +46,7 @@ contract LegacyMemoryStructs is LegacyMemBase {
     function rejectCtorDiv(uint256 a, uint256 b) external pure returns (uint8) { return Single(uint8(a / b)).only; } function rejectStorageCopy() external view returns (uint8) { Single memory s = storedSingle; return s.only; }
     function rejectStorageCopyArg() external view returns (uint8) { return ignoreParam(storedSingle); } function rejectStorageLocal() external view returns (uint8) { Single storage s = storedSingle; return s.only; }
     function takeStorage(Single storage s) internal view returns (uint8) { return s.only; } function rejectStorageParam() external view returns (uint8) { return takeStorage(storedSingle); }
-    function rejectMapStorage() external view returns (uint8) { mapping(uint256 => Single) storage m = storedMap; m; return 0; } function rejectStorFieldWrite() external { Single memory s = Single(1); storedSingle.only = s.only; }
+    function rejectMapStorage() external view returns (uint8) { mapping(uint256 => Single) storage m = storedMap; m; return 0; } function rejectStorWholeWrite() external { Single memory s = Single(1); storedSingle = s; } function rejectStorTupleWrite() external { Single memory s = Single(1); (storedSingle.only, storedMap[0].only) = (s.only, 2); }
     modifier badModParam(Single memory s) { require(s.only > 0); _; } function rejectModParam() external pure badModParam(Single(1)) returns (uint8) { return 1; }
     function rejectAsmMload(uint8 a) external pure returns (uint256 v) { Single memory s = Single(a); assembly { v := mload(s) } }
 }
@@ -59,5 +59,6 @@ contract LegacyMemoryStructsState {
     function step(Entry memory e) internal returns (uint8) { e.count += 1; total += e.count; emit Recorded(e.owner, e.count, total); return e.count; }
     function creditFromStored(uint8 x) public returns (uint8) { Entry memory m = Entry(stored.owner, stored.count + x); balances[m.owner] += m.count; return m.count; }
     function record(uint8 x, bool ok) external withMemGuard(x) returns (address, uint8, uint256) { Entry memory e = Entry(address(this), x); e.count += 1; uint8 b = step(e); small += creditFromStored(b); emit Recorded(e.owner, e.count, total); require(ok, "rb"); return (e.owner, e.count, total); }
+    function writeStoredFromMem(uint8 x) external returns (uint8) { Entry memory m = Entry(stored.owner, x); stored.count = m.count; return stored.count; }
     function state() external view returns (uint256, uint8, uint256) { return (total, small, balances[address(this)]); }
 }
