@@ -33804,12 +33804,12 @@ function type, or an initializer `immutableInitializer?` rejects, including ever
 that reads an immutable, since initializers run before the constructors) stays unbound, and
 its reads keep their located rejection. -/
 
-/-- Whether `j` refers to the declaration `svId` anywhere. -/
-private partial def mentionsDeclaration (svId : Nat) : Json → Bool
+/-- Whether `j` refers to the declaration `declId` anywhere (positive AST IDs or negative builtins). -/
+private partial def mentionsDeclaration (declId : Int) : Json → Bool
   | j@(.obj kvs) =>
-      ((field? j "referencedDeclaration").bind (·.getNat?.toOption)) == some svId ||
-        kvs.foldl (fun acc _ v => acc || mentionsDeclaration svId v) false
-  | .arr items => items.any (mentionsDeclaration svId)
+      ((field? j "referencedDeclaration").bind (·.getInt?.toOption)) == some declId ||
+        kvs.foldl (fun acc _ v => acc || mentionsDeclaration declId v) false
+  | .arr items => items.any (mentionsDeclaration declId)
   | _ => false
 
 /-- Every write that may change the state variable `svId` in `j`: an assignment whose
@@ -33824,7 +33824,7 @@ private partial def stateVarWrites (svId : Nat) : Json → Array Json
               field? j "subExpression"
             else none
         | _ => none
-      let here := if (target?.map (mentionsDeclaration svId)).getD false then #[j] else #[]
+      let here := if (target?.map (mentionsDeclaration (Int.ofNat svId))).getD false then #[j] else #[]
       kvs.foldl (fun acc _ v => acc ++ stateVarWrites svId v) here
   | .arr items => items.foldl (fun acc v => acc ++ stateVarWrites svId v) #[]
   | _ => #[]
@@ -33960,6 +33960,17 @@ private def immutableInitializer? (immutables : Array Nat) (decl : Json) (init :
   if let some sink := saved.unsupportedSink then sink.pending.set pending
   return result
 
+/-- Pick a fresh model name for an immutable, keeping `base` for the first occurrence and
+disambiguating collisions (`base__1`, `base__2`, …) away from `used` and `reserved`. -/
+private def freshImmutableName (used reserved : Array String) (base : String) : String :=
+  let rec go (fuel n : Nat) : String :=
+    match fuel with
+    | 0 => s!"{base}__{n}"
+    | fuel + 1 =>
+        let cand := s!"{base}__{n}"
+        if used.contains cand || reserved.contains cand then go fuel (n + 1) else cand
+  if used.contains base then go (used.size + reserved.size + 1) 1 else base
+
 /-- The immutables of the chain whose type is a supported value type, in declaration order,
 with their model type and binding; each is also bound for reads (`values`, `scalarTy`).
 An immutable with an inline initializer `immutableInitializer?` rejects and no constructor
@@ -33975,12 +33986,14 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
     if optStr svDecl "mutability" == some "immutable" &&
         (scope.map env.linearizedBases.contains).getD false then
       candidates := candidates.push (svId, svDecl)
+  let allNames := candidates.filterMap (fun (_, d) => optStr d "name")
+  let mut usedNames : Array String := #[]
   let mut out := #[]
   for (svId, svDecl) in candidates.qsort (fun a b => a.1 < b.1) do
     let ty ← mType svDecl
     let some pty := localParamType ty | continue
     if ty.startsWith "enum " then continue
-    let name ← mStr (← mField svDecl "name")
+    let rawName ← mStr (← mField svDecl "name")
     let init? := (field? svDecl "value").filter (!·.isNull)
     let writes := stateVarWrites svId code
     let binding? ← if !writes.isEmpty then
@@ -33995,12 +34008,21 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
             | some (value, false) => pure (some (.read value))
             | none => pure none
     let some binding := binding? | continue
+    let name := match binding with
+      | .read _ => rawName
+      | _ => freshImmutableName usedNames allNames rawName
     let value := match binding with
       | .read value => value
       | _ => Expr.immutable name
+    match binding with
+    | .read _ => pure ()
+    | _ => usedNames := usedNames.push name
     let isSelfInit := match binding with
       | .installed init => init.anyDeep fun | .contractAddress => true | _ => false
-      | _ => false
+      | .argument =>
+          init?.any (mentionsDeclaration (-28)) ||
+            writes.any fun w => (field? w "rightHandSide").any (mentionsDeclaration (-28))
+      | .read _ => false
     modify fun e =>
       { e with values := e.values.insert svId value, scalarTy := e.scalarTy.insert svId pty,
                selfAddressBindings := if isSelfInit then e.selfAddressBindings.push ("immutable:" ++ name) else e.selfAddressBindings }
@@ -34582,7 +34604,7 @@ private def isForwardedInterfaceTupleWrite (bytesId : Nat) (write dst rhs : Json
       (field? dst "isInlineArray").bind (·.getBool?.toOption) == some false do
     return false
   let some (.arr #[dst0, dst1]) := field? dst "components" | return false
-  if mentionsDeclaration bytesId dst0 then return false
+  if mentionsDeclaration (Int.ofNat bytesId) dst0 then return false
   unless optStr dst1 "nodeType" == some "Identifier" &&
       (field? dst1 "referencedDeclaration").bind (·.getInt?.toOption) == some (Int.ofNat bytesId) do
     return false
