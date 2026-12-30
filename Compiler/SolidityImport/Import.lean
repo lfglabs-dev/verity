@@ -11336,6 +11336,179 @@ private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites
             return some (idxBinding, arrLenExpr)
   return none
 
+private inductive IntervalUpdate where | lowMid | highMid | lowPlus1 | highMinus1
+/-- Path state for interval-narrowing search (`guard`: `0` none, `1` `lo<=hi`, `2` `lo<hi`, `3` `lo<mid<hi`). -/
+private structure IntervalPathState where
+  midId? : Option Nat := none
+  guard : Nat := 0
+  mustUpd : Bool := false
+  mayUpd : Bool := false
+  sawLowMid : Bool := false
+  sawNonStrictGap : Bool := false
+  sawNonEmptyOnly : Bool := false
+private def identNatIdOut? (raw : Json) : Option Nat :=
+  let j := stripParensOut raw; if optStr j "nodeType" == some "Identifier" then (field? j "referencedDeclaration").bind (·.getNat?.toOption) else none
+private def binOpPartsOut? (boundTy op : String) (raw : Json) : Option (Json × Json) :=
+  let j := stripParensOut raw
+  if optStr j "nodeType" == some "BinaryOperation" && isBuiltinOpOut j && optStr j "operator" == some op &&
+      (boundTy.isEmpty || ((field? j "typeDescriptions").bind (optStr · "typeString")) == some boundTy) then
+    some (stripParensOut ((field? j "leftExpression").getD .null), stripParensOut ((field? j "rightExpression").getD .null))
+  else none
+private def unwrapHalfOut? (env : Env) (boundTy : String) (raw : Json) : Option Json :=
+  (binOpPartsOut? boundTy "/" raw).bind (fun (l, r) => if parseNatConstOut env r == some 2 then some l else none) <|>
+  (binOpPartsOut? boundTy ">>" raw).bind (fun (l, r) => if parseNatConstOut env r == some 1 then some l else none)
+/-- Match `mid = floor((low + high) / 2)` in exact `boundTy`; rejects wrapping `unchecked` midpoints. -/
+private def matchIntervalMidpointOut? (env : Env) (st : Json) (lowId highId : Nat)
+    (boundTy : String) (inUnchk lowLeHighKnown : Bool) : Option Nat := do
+  let tyOk n := ((field? n "typeDescriptions").bind (optStr · "typeString")) == some boundTy
+  let symBin op e := (binOpPartsOut? boundTy op e).any fun (l, r) =>
+    tyOk l && tyOk r && ((isIdentRefOut l lowId && isIdentRefOut r highId) || (isIdentRefOut l highId && isIdentRefOut r lowId))
+  let (midId, rhsRaw) ← match optStr st "nodeType" with
+    | some "VariableDeclarationStatement" =>
+        let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
+        let initVal := (field? st "initialValue").getD .null
+        guard (decls.size == 1 && !decls[0]!.isNull && !initVal.isNull && tyOk decls[0]!)
+        some (← (field? decls[0]! "id").bind (·.getNat?.toOption), initVal)
+    | some "ExpressionStatement" =>
+        let e := stripParensOut ((field? st "expression").getD .null)
+        guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+        let lhs := stripParensOut ((field? e "leftHandSide").getD .null)
+        let mid ← identNatIdOut? lhs; guard (tyOk lhs && (env.writableLocals.find? mid).isSome)
+        some (mid, (field? e "rightHandSide").getD .null)
+    | _ => none
+  let rhs := stripParensOut rhsRaw; guard (midId != lowId && midId != highId && tyOk rhs)
+  let directSumHalf := !inUnchk && (unwrapHalfOut? env boundTy rhs).any (symBin "+")
+  let addMatch := (binOpPartsOut? boundTy "+" rhs).any fun (rl, rr) =>
+    let isDiff e := (unwrapHalfOut? env boundTy e).any fun d =>
+      (binOpPartsOut? boundTy "-" d).any fun (dl, dr) => isIdentRefOut dl highId && isIdentRefOut dr lowId
+    let isXor e := (unwrapHalfOut? env boundTy e).any (symBin "^")
+    ((!inUnchk || lowLeHighKnown) && ((isIdentRefOut rl lowId && isDiff rr) || (isDiff rl && isIdentRefOut rr lowId))) ||
+      (symBin "&" rl && isXor rr) || (isXor rl && symBin "&" rr)
+  guard (directSumHalf || addMatch); some midId
+private def refineIntervalGuardOut (lowId highId : Nat) (midId? : Option Nat) (cond : Json) (pol : Bool) (g : Nat) : Nat :=
+  (expandGuardConjunctsGo 8 cond pol).foldl (fun acc (c, p) => match normalizedGuardRel? c p with
+    | some (a, b, "<=") => if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 1 else acc
+    | some (a, b, "<") =>
+        if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 2
+        else if midId?.any (fun m => isIdentRefOut a lowId && isIdentRefOut b m) then Nat.max acc 3
+        else if midId?.any (fun m => isIdentRefOut a m && isIdentRefOut b highId) then Nat.max acc 2 else acc
+    | _ => acc) g
+private def matchIntervalUpdateOut? (env : Env) (st : Json) (lowId highId midId : Nat)
+    (boundTy : String) (bits : Nat) (inUnchk : Bool) : Option (IntervalUpdate × Bool) := do
+  guard (optStr st "nodeType" == some "ExpressionStatement" && !stmtHasNarrowingStepCastGo 8 st bits)
+  let e := stripParensOut ((field? st "expression").getD .null)
+  guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+  let lhs := stripParensOut ((field? e "leftHandSide").getD .null); let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+  guard (((field? lhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy &&
+         ((field? rhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy)
+  let isUnit op := (binOpPartsOut? boundTy op rhs).any fun (rl, rr) =>
+    (isIdentRefOut rl midId && parseNatConstOut env rr == some 1) ||
+      (op == "+" && parseNatConstOut env rl == some 1 && isIdentRefOut rr midId)
+  if isIdentRefOut lhs lowId && isIdentRefOut rhs midId then some (.lowMid, inUnchk)
+  else if isIdentRefOut lhs highId && isIdentRefOut rhs midId then some (.highMid, inUnchk)
+  else if isIdentRefOut lhs lowId && isUnit "+" then some (.lowPlus1, inUnchk)
+  else if isIdentRefOut lhs highId && isUnit "-" then some (.highMinus1, inUnchk) else none
+private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=
+  if g == 0 then none
+  else match upd with
+  | .lowMid => if g ≥ 3 then some (true, false, false) else none
+  | .highMid => if g ≥ 2 then some (false, g < 3, false) else none
+  | .lowPlus1 => if g ≥ 2 then some (false, g < 3, false) else if !stepUnchk then some (false, true, true) else none
+  | .highMinus1 => if g ≥ 3 then some (false, false, false) else if !stepUnchk then some (false, true, g < 2) else none
+private def countIntervalWritesOut (lowId highId : Nat) (midId? : Option Nat) (node : Json) : Nat :=
+  countTargetWritesInNodeGo 64 (isIdentRefOut · lowId) (some lowId) node + countTargetWritesInNodeGo 64 (isIdentRefOut · highId) (some highId) node +
+    (midId?.map (fun m => countTargetWritesInNodeGo 64 (isIdentRefOut · m) (some m) node)).getD 0
+private def joinIntervalPathStates (a? b? : Option IntervalPathState) : Option IntervalPathState :=
+  match a?, b? with
+  | some a, some b => some ⟨if a.midId? == b.midId? then a.midId? else none, Nat.min a.guard b.guard,
+      a.mustUpd && b.mustUpd, a.mayUpd || b.mayUpd, a.sawLowMid || b.sawLowMid,
+      a.sawNonStrictGap || b.sawNonStrictGap, a.sawNonEmptyOnly || b.sawNonEmptyOnly⟩
+  | a?, b? => a? <|> b?
+/-- Path-sensitive interval-narrowing verification across blocks, branches, jumps, and guards. -/
+private def verifyIntervalPathsGo : Nat → Env → Nat → Nat → String → Nat → Bool → Option IntervalPathState → List Json →
+    (Bool × Bool × Option IntervalPathState × Option IntervalPathState)
+  | 0, _, _, _, _, _, _, _, _ => (false, false, none, none)
+  | _, _, _, _, _, _, _, cur, [] => (true, false, none, cur)
+  | fuel + 1, env, lowId, highId, boundTy, bits, inUnchk, cur, st :: rest =>
+      let go := verifyIntervalPathsGo fuel env lowId highId boundTy bits
+      match cur with
+      | none => go inUnchk none rest
+      | some ps =>
+          if !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env rest then (true, false, none, none)
+          else match optStr st "nodeType" with
+          | some "Block" | some "UncheckedBlock" =>
+              let (ok1, sk1, c1, cur1) := go (inUnchk || optStr st "nodeType" == some "UncheckedBlock") cur ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+              if !ok1 then (false, sk1, none, none) else let (ok2, sk2, c2, cur2) := go inUnchk cur1 rest; (ok2, sk1 || sk2, joinIntervalPathStates c1 c2, cur2)
+          | some "Continue" =>
+              if !ps.mustUpd then (false, true, none, none) else let (ok2, sk2, c2, cur2) := go inUnchk none rest; (ok2, sk2, joinIntervalPathStates (some ps) c2, cur2)
+          | some "Break" | some "Return" | some "RevertStatement" => go inUnchk none rest
+          | some "IfStatement" =>
+              let cond := (field? st "condition").getD .null
+              if countIntervalWritesOut lowId highId ps.midId? cond > 0 then (false, false, none, none) else
+                let refG pol := if ps.mayUpd then ps else { ps with guard := refineIntervalGuardOut lowId highId ps.midId? cond pol ps.guard }
+                let toL k := let b := (field? st k).getD .null; if b.isNull then [] else [b]
+                let (okT, skT, cT, curT) := go inUnchk (some (refG true)) (toL "trueBody")
+                if !okT then (false, skT, none, none) else
+                  let (okF, skF, cF, curF) := go inUnchk (some (refG false)) (toL "falseBody")
+                  if !okF then (false, skT || skF, none, none) else
+                    let (okR, skR, cR, curR) := go inUnchk (joinIntervalPathStates curT curF) rest
+                    (okR, skT || skF || skR, joinIntervalPathStates (joinIntervalPathStates cT cF) cR, curR)
+          | _ =>
+              let hasCont := stmtContainsJumpGo 64 "Continue" st
+              if hasCont || stmtContainsJumpGo 64 "Break" st then (false, hasCont && !ps.mustUpd, none, none)
+              else if stmtAlwaysExitsLoopGo 16 env st then go inUnchk none rest
+              else match if !ps.mayUpd && ps.midId?.isNone then matchIntervalMidpointOut? env st lowId highId boundTy inUnchk (ps.guard ≥ 1) else none with
+              | some midId => go inUnchk (some { ps with midId? := some midId }) rest
+              | none =>
+                  let writes := countIntervalWritesOut lowId highId ps.midId? st
+                  if writes == 0 then
+                    let nextPs := if !ps.mayUpd && optStr st "nodeType" == some "ExpressionStatement" then
+                        let e := stripParensOut ((field? st "expression").getD .null)
+                        let refId := ((field? e "expression").bind (field? · "referencedDeclaration")).bind (·.getInt?.toOption)
+                        let args := (field? e "arguments").bind (·.getArr?.toOption) |>.getD #[]
+                        if optStr e "nodeType" == some "FunctionCall" && optStr e "kind" == some "functionCall" &&
+                            (refId == some (-18) || refId == some (-3)) && args.size ≥ 1 then
+                          { ps with guard := refineIntervalGuardOut lowId highId ps.midId? args[0]! true ps.guard } else ps
+                      else ps
+                    go inUnchk (some nextPs) rest
+                  else if writes == 1 && !ps.mayUpd then
+                    match ps.midId?.bind (matchIntervalUpdateOut? env st lowId highId · boundTy bits inUnchk) with
+                    | some (upd, stepUnchk) => match checkIntervalUpdateGuardOut ps.guard upd stepUnchk with
+                        | some (isLm, isNsg, isNeo) => go inUnchk (some ⟨ps.midId?, ps.guard, true, true,
+                            ps.sawLowMid || isLm, ps.sawNonStrictGap || isNsg, ps.sawNonEmptyOnly || isNeo⟩) rest
+                        | none => (false, false, none, none)
+                    | none => (false, false, none, none)
+                  else (false, false, none, none)
+private def collectIntervalCandidatesGo : Nat → Json → List (Nat × Nat)
+  | 0, _ => []
+  | fuel + 1, .arr xs => xs.toList.flatMap (collectIntervalCandidatesGo fuel)
+  | fuel + 1, j@(.obj o) =>
+      let k := optStr j "nodeType"
+      if k == some "ForStatement" || k == some "WhileStatement" then [] else
+        let own := if k == some "BinaryOperation" && ["+", "-", "&"].contains (optStr j "operator" |>.getD "") then
+            match identNatIdOut? ((field? j "leftExpression").getD .null), identNatIdOut? ((field? j "rightExpression").getD .null) with
+            | some a, some b => if a != b then [(a, b), (b, a)] else [] | _, _ => [] else []
+        o.foldl (fun acc _ v => acc ++ collectIntervalCandidatesGo fuel v) own
+  | _, _ => []
+/-- Verify a bounded interval-narrowing search over candidate `(lowId, highId)` pairs. -/
+private def findIntervalSearchBoundOut? (env : Env) (body : Json)
+    (candidates : List (Nat × Nat)) (initGuard : Nat) (isWhileTrue : Bool) : (Option Nat × Bool) := Id.run do
+  let mut sawContSkip := false
+  for (lowId, highId) in candidates.eraseDups do
+    if lowId == highId || (env.writableLocals.find? lowId).isNone || (env.writableLocals.find? highId).isNone then continue
+    let some (boundTy, bits) := (match env.scalarTy.find? lowId, env.scalarTy.find? highId with
+      | some .uint256, some .uint256 => some ("uint256", 256)
+      | some (.uintN w1), some (.uintN w2) => if w1 == w2 && w1 > 0 && w1 ≤ 256 then some (s!"uint{w1}", w1) else none | _, _ => none) | continue
+    let (ok, contSkip, contSum?, fallSum?) := verifyIntervalPathsGo 128 env lowId highId boundTy bits env.unchecked (some { guard := initGuard }) [body]
+    if contSkip then sawContSkip := true
+    if ok then if let some finalS := joinIntervalPathStates contSum? fallSum? then if finalS.mustUpd then
+      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +
+        (if finalS.sawNonEmptyOnly then 1 else 0)
+      let needsInnerExit := (initGuard < 2 && !finalS.sawNonEmptyOnly) || (finalS.sawLowMid && !finalS.sawNonStrictGap)
+      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)
+      return (some maxIters, false)
+  return (none, sawContSkip)
+
 /--Proven bound plans for general `while (cond)` loops (`#2709`, `#3045`). -/
 private inductive ProvenWhilePlan where
   | linear (varNode boundNode : Json) (varTy boundTy : String) (bits k : Nat)
@@ -11343,6 +11516,7 @@ private inductive ProvenWhilePlan where
   | sentinelDec (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (checked : Bool)
   | sentinelInc (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (narrowCap : Bool)
   | logBits (bits : Nat)
+  | intervalSearch (maxIters : Nat)
   | checkedDec (varBinding varTy : String) (k : Nat)
   | arrayIndex (idxBinding : String) (arrLenExpr : Expr)
   | rejectAt (atNode : Json) (msg : String)
@@ -11508,6 +11682,22 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
               linSum.hasUncheckedStep linSum.varStrideNode?)
         else if linSum.continueSkipsProgress && pendingRejection?.isNone then
           pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+  -- Bounded interval-narrowing `while (low <= high)` / `while (low < high)` with jumps or multi-statement body
+  if postStepBody?.isNone && forIterPost?.isNone then
+    if let some (lowId, highId, isStrict) := (do
+        let c := stripParensOut cond
+        guard (optStr c "nodeType" == some "BinaryOperation" && isBuiltinOpOut c)
+        let a ← identNatIdOut? ((field? c "leftExpression").getD .null)
+        let b ← identNatIdOut? ((field? c "rightExpression").getD .null)
+        match optStr c "operator" with
+        | some "<=" => some (a, b, false) | some ">=" => some (b, a, false)
+        | some "<" => some (a, b, true) | some ">" => some (b, a, true) | _ => none) then
+      if !isStrict || stmtContainsJumpGo 64 "Break" body || stmtContainsJumpGo 64 "Continue" body ||
+          stmtContainsReturnGo 64 body || (unwrapBlockOut body).size != 2 then
+        let (maxIters?, contSkip) := findIntervalSearchBoundOut? env body [(lowId, highId)] (if isStrict then 2 else 1) false
+        if let some maxIters := maxIters? then return some (.intervalSearch maxIters)
+        if contSkip && pendingRejection?.isNone then
+          pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
   -- Array-index witness (`while (cur != SENTINEL) { arr[idx] = cur; ... idx++; }`, #2709)
   let isSafeCondForWitness :=
     match optStr cond "nodeType" with
@@ -11663,6 +11853,7 @@ private def matchBidirectionalStepStmtGo :
 /-- Proven bound plans for general `while (true)` loops (`#3045 (2a, 2b)`). -/
 private inductive ProvenWhileTruePlan where
   | singleIter
+  | intervalSearch (maxIters : Nat)
   | checkedDec (varBinding varTy : String) (k : Nat) (extraIters : Nat)
   | arrayIndex (idxBinding : String) (arrLenExpr : Expr) (extraIters : Nat)
   | linearToTarget (curBinding : String) (initCurOverride? : Option (Nat × Json))
@@ -11911,6 +12102,11 @@ private def findProvenWhileTruePlanOut? (env : Env) (loopNode body : Json)
   -- 3. Direct guarded linear or bidirectional `while (true)` (`#3045 (2a-2)`)
   if let some plan := findSeqWhileTruePlanOut? env facts body bodyWrites initUnchk topStmts none 0 then
     return some plan
+  -- 3b. Guarded interval-narrowing `while (true)` search (`mid = floor((low + high) / 2)` with narrowing `break`/`continue`)
+  if forIterPost?.isNone then
+    let (maxIters?, intContSkip) := findIntervalSearchBoundOut? env body (collectIntervalCandidatesGo 64 body) 0 true
+    if let some maxIters := maxIters? then return some (.intervalSearch maxIters)
+    if intContSkip then pendingContSkip := true
   -- 4. Two-phase state machine `if (phase == 0) { initBranch } else { stepBranch }` (`#3045 (2a-1)`)
   let flat := flattenStmtsOut topStmts initUnchk
   for splitIdx in [:flat.size] do
@@ -12195,6 +12391,10 @@ private def lowerProvenWhilePlan (plan : ProvenWhilePlan) (cond body : Json) (bo
       let stmts ← emitBoundedWhileLoop cond body bodyWrites #[] (.literal bits) 0
         earlyExitGuard lowerExprFn lowerBody
       return some stmts
+  | .intervalSearch maxIters =>
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites #[] (.literal maxIters) 0
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
   | .checkedDec varBinding varTy k =>
       let countBinding ← fresh
       let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }
@@ -12392,6 +12592,8 @@ private def lowerProvenWhileTruePlan (plan : ProvenWhileTruePlan) (body : Json)
   | .rejectAt atN msg => failAt atN msg
   | .singleIter =>
       some <$> emitTrueLoops #[] (.literal 1) 0
+  | .intervalSearch maxIters =>
+      some <$> emitTrueLoops #[] (.literal maxIters) 0
   | .checkedDec varBinding varTy k extra =>
       let countBinding ← fresh
       let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }

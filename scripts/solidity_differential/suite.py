@@ -865,6 +865,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   floor=320))
     checks.extend(pipeline_checks(output, 'root-loop-jump', 'check_root_loop_jump', transactions,
                                   seed, 400, floor=300))
+    checks.extend(pipeline_checks(output, 'interval-search', 'check_interval_search', transactions,
+                                  seed, 64, floor=36))
     checks.extend(pipeline_checks(output, 'interface-string-return', 'check_interface_string_return',
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'value-call-options', 'check_value_call_options',
