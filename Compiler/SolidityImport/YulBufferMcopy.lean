@@ -63,6 +63,12 @@ structure BytePtrSite where
   (srcPtrVar srcSizeVar newLenVar dstPtrVar : String) (offVars : List String) (litOff : Nat)
   (node : Json) (file : String) (stack : List Nat)
 
+/-- Metadata for a lowered byte-buffer/cursor `keccak256` awaiting exact-`Nat` payload-slice
+proof (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` with `size < 2^128`). -/
+structure ByteKeccakSite where
+  (ptrVar lenVar sizeVar : String) (offVars : List String) (litOff : Nat)
+  (node : Json) (file : String) (stack : List Nat)
+
 /-- Classification of why a lowered buffer `mcopy` site was rejected after whole-root analysis. -/
 inductive McopyFailureKind where
   | unprovedBounds
@@ -661,10 +667,28 @@ private def bytePtrProvenAt (st : AbsState) (site : BytePtrSite) : Bool :=
     evalUpper st (.localVar site.srcSizeVar) < 2 ^ 128 &&
       proveLeq st (.ofConst 32) ptrOff &&
       proveLeq st (ptrOff.add newLen) (expandAff st (.ofVar (.prog site.srcSizeVar)))
+
+/-- Verify `len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` in exact `Nat` (`size < 2^128`). -/
+private def byteKeccakProvenAt (st : AbsState) (site : ByteKeccakSite) : Bool :=
+  if st.unreachable then true
+  else if proveLeq st (.ofVar (.prog site.lenVar)) (.ofConst 0) then true
+  else
+    let stPos := applyFact st (.leq (.ofConst 1) (expandAff st (.ofVar (.prog site.lenVar))))
+    if stPos.unreachable then true
+    else
+      let rawOff := site.offVars.foldl
+        (fun acc v => acc.add (expandAff stPos (.ofVar (.prog v)))) (.ofConst site.litOff)
+      let lenAff := expandAff stPos (.ofVar (.prog site.lenVar))
+      evalUpper stPos (.localVar site.sizeVar) < 2 ^ 128 &&
+        proveLeq stPos (.ofConst 32) rawOff &&
+        proveLeq stPos (rawOff.add lenAff)
+          ((expandAff stPos (.ofVar (.prog site.sizeVar))).add (.ofConst 32))
+
 private inductive BufferSite where
   | mcopy (s : McopySite)
   | load (s : ByteLoadSite)
   | ptr (s : BytePtrSite)
+  | keccak (s : ByteKeccakSite)
 
 /-- Structural equality on scalar `Expr` trees used in `checkedAdd`, `checkedSub`, `checkedMul`,
 and lowered short-circuit `&&` / `||` pattern matching. -/
@@ -737,6 +761,7 @@ mutual
           | .mcopy site => site.srcSizeVar == name && !siteProvenAt st2 site
           | .load site => site.sizeVar == name && !byteLoadProvenAt st2 site
           | .ptr site => site.newLenVar == name && !bytePtrProvenAt st2 site
+          | .keccak site => site.sizeVar == name && !byteKeccakProvenAt st2 site
         (st2, failed)
     | .assignVar name val => (stepVarBind st name val false, #[])
     | .require cond _ | .requireError cond _ _ =>
@@ -1029,6 +1054,12 @@ def unprovedBytePtrSites (stmts : List Stmt) (sites : Array BytePtrSite)
     (shortStringPtrVars : Array String := #[]) : Array (BytePtrSite × McopyFailureKind) :=
   checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.srcPtrVar)
     .ptr (fun | .ptr s => some s | _ => none)
+
+/-- Return all `ByteKeccakSite`s touching `ShortStrings` or lacking a payload-slice proof. -/
+def unprovedByteKeccakSites (stmts : List Stmt) (sites : Array ByteKeccakSite)
+    (shortStringPtrVars : Array String := #[]) : Array (ByteKeccakSite × McopyFailureKind) :=
+  checkBufferSites stmts sites shortStringPtrVars (fun ts k => ts.contains k.ptrVar)
+    .keccak (fun | .keccak k => some k | _ => none)
 
 /-- Whole-root forward pointer taint closure from `seeds` across assignments and expressions. -/
 def ptrTaintClosure (stmts : List Stmt) (seeds : Array String) : List String :=

@@ -2673,6 +2673,23 @@ loop back-edges via `repointedBytePtrVars`) fail closed; proved non-empty sites 
 defaults (`size = 0`). Agreement with `solc` 0.8.34 (via-IR/legacy) and Denote is differential evidence
 (`check_yul_byte_pointer_reassign`, `YulBytePointerReassign`, `import-yul-byte-ptr-*` mutants), not a proof.
 
+### Imported bounded Yul byte-buffer cursor `mload` and `keccak256`
+
+`solidity_import` extends `yulDynamicByteBufferLoad?` (and `yulNarrowedByteBufferLoad?`) and adds
+`yulDynamicByteBufferKeccak?` to admit un-reassigned `YulBufferCursor` bindings (`let cur := add(buf, add(off, 0x20))`
+and commuted/chained forms, snapshotting `buf.pointer`, `buf.size`, and dynamic offset summands into fresh SSA
+bindings at declaration so subsequent overwrites of offset locals or pointer reassignments of `buf` do not alter
+`cur`) for `mload(cur)` / `mload(add(cur, c))` and `keccak256(addr, len)` over `bytes`/`string memory` payloads
+(via cursor or direct `add(buf, ...)`). Every `mload` site continues to be proved in exact non-wrapping `Nat` by
+`unprovedByteLoadSites` and checked by `checkYulByteWordLoads` / `checkLinkedReturnByteWordLoads`; every
+`keccak256` site is proved by `unprovedByteKeccakSites` (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` with
+`size < 2^128`) and excludes `ShortStrings` allocations via `shortStringPtrVars` taint closure. Unmasked Yul
+assignments of `keccak256` to narrow `address` locals remain via-IR-only via `cleanYulNarrowWord?` and
+`checkYulCleanedNarrowReads` (rejected on legacy). Unproved/wrapping/below-`0x20` ranges, reassigned or escaping
+cursors, and `ShortStrings` fail closed with located diagnostics. Agreement with `solc` 0.8.34 (via-IR/legacy) and
+Denote is differential evidence (`check_yul_bytes_cursor_load_keccak`, `YulBytesCursorLoadKeccak`,
+`import-yul-bytes-{cursor,keccak}-*` mutants), not a proof.
+
 ### Imported typed external calls without return values
 
 `solidity_import` admits `I(a).f(args...)` as a whole expression statement when `f` is

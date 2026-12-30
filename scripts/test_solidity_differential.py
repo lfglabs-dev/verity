@@ -520,6 +520,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-constant-binding",
     "yul-buffer-cursor-sum",
     "yul-byte-pointer-reassign",
+    "yul-bytes-cursor-load-keccak",
     "fallback-root-rejections",
     "fallback-root",
     "nonpayable-fallback",

@@ -116,6 +116,8 @@ EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 HAZARDS = 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean'
 BYTE_PTR = ('solidity_differential.check_yul_byte_pointer_reassign', '--pipeline', 'via-ir',
             'Contracts.SolidityImportSmoke.YulBytePointerReassignModel')
+BYTE_CURSOR_KECCAK = ('solidity_differential.check_yul_bytes_cursor_load_keccak', '--pipeline', 'via-ir',
+                      'Contracts.SolidityImportSmoke.YulBytesCursorLoadKeccakModel')
 
 SCRATCH_OUTPUT = 'Contracts/SolidityImportSmoke/ScratchOutputCallChecks.lean'
 SCRATCH_BATCH = 'Contracts/SolidityImportSmoke/ScratchOutputBatchChecks.lean'
@@ -1143,6 +1145,31 @@ MUTANTS = {
         '      some ((resolveInContracts env env.linearizedBases.toList id).getD id)\n',
         ('rejection', 'solidity_differential.check_overload_dispatch',
          'foreign-call-of-implemented-interface')),
+    # Bounded Yul byte-buffer cursor `mload` and `keccak256`.
+    'import-yul-bytes-cursor-snapshot-drop': (IMPORT,
+        '          let snapBuf : EncodedBytes :=\n            { buf with pointer := .localVar ptrSnap, size := .localVar sizeSnap }\n          let cur : YulBufferCursor :=\n            { declId, buffer := snapBuf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }',
+        '          let cur : YulBufferCursor :=\n            { declId, buffer := buf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-cursor-offset-drop': (IMPORT,
+        '  let (pre, extraOffVars) ← lowerYulByteOffVars addrNode others lowerYulFn\n  let offVars := cursorOffVars ++ extraOffVars',
+        '  let (pre, extraOffVars) ← lowerYulByteOffVars addrNode others lowerYulFn\n  let offVars := extraOffVars',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-keccak-offset-drop': (IMPORT,
+        '    if rawLitOff ≥ 32 then\n      Expr.add (.localVar bufPtrVar) (buildMcopyOffsetExpr (rawLitOff - 32) hashOffVars)',
+        '    if rawLitOff ≥ 32 then\n      Expr.add (.localVar bufPtrVar) (buildMcopyOffsetExpr rawLitOff hashOffVars)',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-keccak-bounds-guard': (YUL_MCOPY,
+        '        proveLeq stPos (rawOff.add lenAff)\n          ((expandAff stPos (.ofVar (.prog site.sizeVar))).add (.ofConst 32))',
+        '        true',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-off-by-one')),
+    'import-yul-bytes-keccak-header-guard': (YUL_MCOPY,
+        '        proveLeq stPos (.ofConst 32) rawOff &&\n',
+        '        proveLeq stPos (.ofConst 0) rawOff &&\n',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-dynamic-below-header')),
+    'import-yul-bytes-keccak-short-string-taint': (YUL_MCOPY,
+        '  checkBufferSites stmts sites shortStringPtrVars (fun ts k => ts.contains k.ptrVar)',
+        '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-short-string')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
