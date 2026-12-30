@@ -9065,6 +9065,13 @@ private def astCallCountToFnGo : Nat → Json → Nat → Nat
           o.foldl (fun acc _ v => acc + astCallCountToFnGo fuel v targetFnId) own
       | _ => 0
 
+/-- The flat memory struct local that the whole-struct reference `j` names. -/
+private def flatStructLocal? (j : Json) : M (Option FlatStructLocal) := do
+  unless (← mKind j) == "Identifier" && (← mType j).startsWith "struct " do return none
+  let id ← refInt j
+  if id < 0 then return none
+  return (← get).flatStructs.find? id.toNat
+
 private def isMutableLocalBinding (env : Env) (name : String) : Bool :=
   env.writableLocals.toList.any (fun (_, b) => b == name) ||
     env.flatStructs.toList.any (fun (_, f) => f.members.any (fun (_, _, b) => b == name)) ||
@@ -27949,14 +27956,17 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                   vals := vals.push (.localVar snap)
                   resIdx := resIdx + 1
                 else
-                  let refs ← structValueRefIds c
-                  if refs.any structRefs.contains then
-                    failAt c "returning one memory struct in two tuple components (an alias) is outside this slice"
-                  structRefs := structRefs ++ refs
-                  if ← refersToByRefStruct c then
-                    failAt c "returning a memory struct parameter (an alias) is outside this slice"
-                  if ← refersToMemoryStructElement c then
-                    failAt c "returning a memory struct array element (an alias) is outside this slice"
+                  -- An alias handed to a caller, which may write through it. A root's results
+                  -- are encoded right after its `return`, so there a copy is exact.
+                  if (← get).rootStructTupleReturn.isNone || (← get).stack.length > 1 then
+                    let refs ← structValueRefIds c
+                    if refs.any structRefs.contains then
+                      failAt c "returning one memory struct in two tuple components (an alias) is outside this slice"
+                    structRefs := structRefs ++ refs
+                    if ← refersToByRefStruct c then
+                      failAt c "returning a memory struct parameter (an alias) is outside this slice"
+                    if ← refersToMemoryStructElement c then
+                      failAt c "returning a memory struct array element (an alias) is outside this slice"
                   if cTy.endsWith " memory" && !(← isStructValueSource c) &&
                       (cs.extract (i + 1) cs.size).any (memoryWriteIn · (← get)) then
                     failAt c "memory struct multi-return component before a memory-writing sibling is outside this slice"
@@ -29863,6 +29873,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           expectedTypes := expectedTypes.push none |>.push none
         else if ← hasBytesStructType c then
           expectedTypes := expectedTypes.push none
+        else if let some flat ← flatStructLocal? c then
+          for (_, mTy, _) in flat.members do
+            expectedTypes := expectedTypes.push (some mTy)
         else
           expectedTypes := expectedTypes.push (some cty)
     let (callPre, retExprs) ← if (← mKind right) == "TupleExpression" then
@@ -29880,6 +29893,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     let mut seenFlatBindings : Array String := #[]
     let mut lvalPre : Array Stmt := #[]
     let mut deferredTargetWrites : Array Stmt := #[]
+    let mut structRebinds : Array Stmt := #[]
     let mut assigns : Array Stmt := #[]
     for k in [:cs.size] do
       let c := cs[k]!
@@ -29908,6 +29922,21 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let (.localVar ptrBinding, .localVar sizeBinding) := (buf.pointer, buf.size)
           | failAt c "only a rebindable string/bytes local can be a tuple assignment target"
         assigns := assigns ++ #[.assignVar ptrBinding ptrExpr, .assignVar sizeBinding sizeExpr]
+        continue
+      if let some flat ← flatStructLocal? c then
+        -- Rebind a flat struct local to the fresh struct in its slots. A member target of the
+        -- same tuple (`(s, s.m) = ...`) was resolved in the old struct, so the rebind comes last.
+        let cid := (← refInt c).toNat
+        if seenIds.contains cid then failAt c "duplicate or invalid target in tuple assignment"
+        seenIds := seenIds.push cid
+        let cursors := (← get).cursorState
+        if cursors.byRefFlatStructs.contains cid || cursors.mutableByRefFlatStructs.contains cid then
+          failAt c "reassigned flat struct parameters are outside this slice"
+        for ((_, mTy, binding), idx) in flat.members.zipIdx do
+          let (retExpr, retTy) := retExprs.getD (i + idx) (.literal 0, "")
+          let converted ← atom (← convert mTy retTy { pre := #[], expr := retExpr } c)
+          lvalPre := lvalPre ++ converted.pre
+          structRebinds := structRebinds.push (.assignVar binding converted.expr)
         continue
       if (← mKind c) == "MemberAccess" then
         let (retExpr, retTy) := retExprs.getD i (.literal 0, "")
@@ -30029,7 +30058,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           markField name
           let storedExpr := cleanHelperResultExpr cty converted
           assigns := assigns ++ pre ++ converted.pre |>.push (.setStorage name storedExpr)
-    return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse
+    return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse ++ structRebinds
   if (← mKind target) == "Identifier" then
     let id ← refInt target
     if id ≥ 0 then
@@ -33488,11 +33517,10 @@ private partial def flatStructLeaves? (sid : Nat) (fuel : Nat := 8) :
       return none
   return some out
 
-private def functionFlatStructReturnType? (fn : Json) :
+/-- A `S memory` return parameter of a flat struct (static members only, nested static
+structs flattened to their leaves): struct id and name, parameter name and id, leaves. -/
+private def flatStructReturnParam? (r : Json) :
     M (Option (Nat × String × String × Nat × Array (String × String × ParamType))) := do
-  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
-  unless rets.size == 1 do return none
-  let r := rets[0]!
   let loc := optStr r "storageLocation" |>.getD "default"
   unless loc == "memory" do return none
   let rty ← mType r
@@ -33509,6 +33537,51 @@ private def functionFlatStructReturnType? (fn : Json) :
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   return some (retSid, retStructName, rname, rid, memberSpecs)
+
+/-- The memory words solc allocates for a zeroed flat struct with these leaves: one per leaf,
+and one pointer word per nested struct (a dotted prefix of its leaves' names). -/
+private def flatStructAllocWords (leaves : Array String) : Nat := Id.run do
+  let mut nested : Array String := #[]
+  for leaf in leaves do
+    let parts := leaf.splitOn "."
+    for depth in [1:parts.length] do
+      let path := ".".intercalate (parts.take depth)
+      unless nested.contains path do nested := nested.push path
+  return leaves.size + nested.size
+
+private def functionFlatStructReturnType? (fn : Json) :
+    M (Option (Nat × String × String × Nat × Array (String × String × ParamType))) := do
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size == 1 do return none
+  flatStructReturnParam? rets[0]!
+
+/-- The result to report when `r` has no root lowering: `r`, unless it is a flat struct, which is
+supported beside other results; then the first result whose type is what is unsupported. -/
+private def unsupportedReturnComponent (returns : Array Json) (r : Json) : M Json := do
+  if (← flatStructReturnParam? r).isNone then return r
+  for c in returns do
+    let ty ← mType c
+    let supported := (paramType ty).isSome || (scalarArrayElement? ty).isSome ||
+      ty == "bytes" || ty == "string"
+    if !supported && (← flatStructReturnParam? c).isNone then return c
+  return r
+
+/-- The model return types of a root with several results, all static and at least one of them
+a flat `S memory` (`flatStructReturnParam?`): every struct is inlined, one word per leaf, as
+solc's ABI encodes a static tuple. -/
+private def functionStaticStructTupleReturn? (fn : Json) : M (Option (Array ParamType)) := do
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size > 1 do return none
+  let mut types : Array ParamType := #[]
+  let mut hasStruct := false
+  for r in rets do
+    if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+      types := types ++ leaves.map (·.2.2)
+      hasStruct := true
+    else
+      let some pty := paramType (← mType r) | return none
+      types := types.push pty
+  return if hasStruct then some types else none
 
 /-- `returns (S memory)` of a struct that is not flat and whose complete schema
 `AbiMemoryDecode` supports: its declaration id, schema, and optional named-return
@@ -33545,7 +33618,7 @@ private def functionDynamicStructReturn? (fn : Json) :
 /-- The model return types of a root whose ABI return tuple has a dynamic
 component: a scalar `T[] memory` array, or `bytes`/`string memory` beside other
 components (a lone `bytes`/`string` result is `functionDynamicBytesReturn?`).
-Every other component must be an ABI scalar. `return` ABI-encodes the tuple into
+Every other component must be an ABI scalar or a flat struct. `return` ABI-encodes the tuple into
 memory (`lowerAbiEncodeArgs`, as `abi.encode`) and returns it through the closed
 memory `return` transport. Empty-body roots keep `functionEmptyBodyArrayReturnType?`. -/
 private def functionDynamicTupleReturn? (fn : Json) : M (Option (Array ParamType)) := do
@@ -33564,6 +33637,8 @@ private def functionDynamicTupleReturn? (fn : Json) : M (Option (Array ParamType
       unless loc == "memory" && rets.size > 1 do return none
       types := types.push (if rty == "bytes" then .bytes else .string)
       dynamic := true
+    else if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+      types := types.push (.tuple (leaves.map (·.2.2)).toList)
     else
       let some pty := paramType rty | return none
       types := types.push pty
@@ -33624,11 +33699,35 @@ private def returnParamIdentifier (r : Json) : M Json := do
   return Json.mkObj [("nodeType", Json.str "Identifier"), ("name", name), ("referencedDeclaration", id),
     ("typeDescriptions", ← mField r "typeDescriptions"), ("src", (field? r "src").getD Json.null)]
 
+/-- Bind a flat `S memory` root result to one zeroed local per leaf (solc allocates and zeroes
+every struct result at entry): the declarations and the leaves with their bindings. -/
+private def bindRootFlatStructResult
+    (spec : Nat × String × String × Nat × Array (String × String × ParamType)) :
+    M (Array Stmt × Array (String × String × String)) := do
+  let (sid, structName, rname, rid, leaves) := spec
+  let mut pre : Array Stmt := #[]
+  let mut members : Array (String × String × String) := #[]
+  for (mName, mTy, _) in leaves do
+    let binding ← freshFor s!"{if rname == "" then "ret_struct" else rname}_{mName}"
+    pre := pre.push (.letVar binding (.literal 0))
+    members := members.push (mName, mTy, binding)
+  if let some (_, _, b0) := members[0]? then
+    noteFlatStructAlloc b0 (members.map (·.2.2))
+  if rname != "" then
+    modify fun e =>
+      { e with flatStructs := e.flatStructs.insert rid { structId := sid, structName, members },
+               yulNames := e.yulNames.erase rname,
+               yulMemoryArrays := e.yulMemoryArrays.erase rname,
+               yulMemoryStructs := e.yulMemoryStructs.insert rname rid }
+  return (pre, members)
+
 /-- Bind the named component `r` of a dynamic root return tuple to its zero
 value: a `T[] memory` result is solc's zero-length array at `0x60` (reassignable,
 as a `T[] memory x;` local), a `bytes`/`string` result an empty buffer rebound by
 assignment (as a named `bytes` result), and a scalar result `0`. -/
 private def bindRootDynamicTupleResult (r : Json) : M (Array Stmt) := do
+  if let some spec ← flatStructReturnParam? r then
+    return (← bindRootFlatStructResult spec).1
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let rty ← mType r
@@ -34969,6 +35068,14 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             unless arr.elementType == elemStr do
               failAt expr "nested array return value differs from the return type"
             out := out ++ valPre ++ (← lowerNestedArrayReturn arr)
+          else if let some results := env.rootStructTupleReturn then
+            -- As in solc, `return` assigns the result variables; the modifier code after `_;`
+            -- and the encoding follow (`lowerVoidHelperFrom`, as an inlined helper's `return`).
+            modify fun e => { e with multiHelperResults := some results, helperPost := env.rootPost }
+            let assigned ← lowerVoidHelperFrom [s] (pure #[])
+            modify fun e =>
+              { e with multiHelperResults := env.multiHelperResults, helperPost := env.helperPost }
+            out := (out ++ assigned).push (.returnValues env.rootReturns.toList)
           else if let some retDecls := env.rootDynamicTupleReturn then
             let isTuple ← if (← mKind expr) == "TupleExpression" then
                 pure !(← mBool (← mField expr "isInlineArray"))
@@ -35751,6 +35858,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     pure (rets.size == 1 && optStr rets[0]! "storageLocation" == some "memory")
   let dynamicStructRet? ← functionDynamicStructReturn? fn
   let dynamicTupleRet? ← functionDynamicTupleReturn? fn
+  let structTupleRet? ← functionStaticStructTupleReturn? fn
+  let mut structTupleResults : Array (String × String × Bool) := #[]
   let structArrayRet? ← functionStructArrayReturn? fn
   let nestedArrayRet? ← functionNestedArrayReturn? fn
   let rootReturnTypes ← returns.mapM mType
@@ -35857,6 +35966,33 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     for r in returns do
       if (← mStr (← mField r "name")) != "" then
         rootInit := rootInit ++ (← bindRootDynamicTupleResult r)
+  else if structTupleRet?.isSome then
+    -- Every result, named or not, has a zeroed binding: `return` assigns them and falling
+    -- off the end returns them.
+    for r in returns do
+      let rname ← mStr (← mField r "name")
+      if let some spec ← flatStructReturnParam? r then
+        let (pre, members) ← bindRootFlatStructResult spec
+        rootInit := rootInit ++ pre
+        for (_, mTy, binding) in members do
+          structTupleResults := structTupleResults.push (binding, mTy, rname != "")
+          rootRetExprs := rootRetExprs.push (.localVar binding)
+      else
+        let rty ← mType r
+        let rbinding ← if rname != "" then pure none else some <$> fresh
+        let binding ← match rbinding with
+          | some b => do
+              discard (validateEnumTypeIfNeeded r rty)
+              rootInit := rootInit.push (.letVar b (.literal 0))
+              pure b
+          | none => do
+              rootInit := rootInit ++ (← bindRootDynamicTupleResult r)
+              let some b := (← get).writableLocals.find? (← mNat (← mField r "id"))
+                | failAt r "missing named return binding"
+              pure b
+        structTupleResults := structTupleResults.push (binding, rty, rname != "")
+        rootRetExprs := rootRetExprs.push
+          (cleanHelperResultExpr rty { pre := #[], expr := .localVar binding })
   else if emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && !msgDataRet && dynamicBytesRet?.isNone then
     for r in returns do
       let rty ← mType r
@@ -35867,7 +36003,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       else
         let rid ← mNat (← mField r "id")
         let some scalar := paramType rty
-          | failAt r s!"unsupported named root return type {rty}"
+          | let bad ← unsupportedReturnComponent returns r
+            failAt bad s!"unsupported named root return type {← mType bad}"
         let rbinding ← freshFor rname
         let rexpr := Expr.localVar rbinding
         rootInit := rootInit ++ #[.letVar rbinding (.literal 0)]
@@ -35882,7 +36019,9 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   modify fun e =>
     { e with bodyAssigned := bodyAssignedIds body,
              rootIsVoid := returns.isEmpty,
-             rootReturns := if allNamedScalar || (flatStructRet?.isSome && !rootRetExprs.isEmpty) then rootRetExprs else #[],
+             rootStructTupleReturn := structTupleRet?.map fun _ => structTupleResults,
+             rootReturns := if allNamedScalar || structTupleRet?.isSome ||
+                 (flatStructRet?.isSome && !rootRetExprs.isEmpty) then rootRetExprs else #[],
              rootReturnTypes := rootReturnTypes,
              rootNamedReturn := if allNamedScalar then rootNamedReturn? else none,
              rootFixedArrayReturn := fixedArrayRet?,
@@ -35902,7 +36041,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     let forwardingTuple := (← get).forwardingBytesTuple
     unless (emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && flatStructRet?.isNone &&
         !msgDataRet && dynamicBytesRet?.isNone && dynamicStructRet?.isNone &&
-        dynamicTupleRet?.isNone && structArrayRet?.isNone && nestedArrayRet?.isNone) || forwardingTuple do
+        dynamicTupleRet?.isNone && structTupleRet?.isNone &&
+        structArrayRet?.isNone && nestedArrayRet?.isNone) || forwardingTuple do
       failAt fn "a function whose modifier has _; in a branch or repeated must return scalar values"
     if containsNodeKind "InlineAssembly" body then
       failAt fn "inline assembly in a function whose modifier has _; in a branch or repeated is outside this slice"
@@ -36065,6 +36205,17 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       out := out ++ #[.returnValues zeroReturns]
     else
       failAt fn "an explicit root return is required"
+  -- solc allocates every struct result at entry. The model keeps them in locals, so a root that
+  -- uses the free pointer (`importSlice` then initializes it) first advances it past them: later
+  -- allocation bounds depend on it.
+  if structTupleRet?.isSome || dynamicTupleRet?.isSome then
+    let mut words := 0
+    for r in returns do
+      if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+        words := words + flatStructAllocWords (leaves.map (·.1))
+    if words > 0 && ((← get).explicitAbi || (← get).encodingMemory ||
+        stmtListRequiresFreePointerInit out.toList) then
+      out := #[.mstore (.literal 64) (.add (.mload (.literal 64)) (.literal (32 * words)))] ++ out
   pure (out, srcParams)
 
 /-- `lowerRoot`, then the whole-body recheck of its code-read operands
@@ -37668,6 +37819,8 @@ def importSlice
         if ← functionStorageStructReturn? fn then
           return #[.uint256]
         if let some tys ← functionDynamicTupleReturn? fn then
+          return tys
+        if let some tys ← functionStaticStructTupleReturn? fn then
           return tys
         if let some (sid, schema?, _) ← functionStructArrayReturn? fn then
           return #[← structArrayReturnType sid schema? fn]
