@@ -33853,6 +33853,7 @@ private def isAddressOfThis (j : Json) : Bool :=
   let thisArg := match field? j "arguments" with
     | some (.arr #[arg]) =>
         optStr arg "nodeType" == some "Identifier" && optStr arg "name" == some "this" &&
+          (field? arg "referencedDeclaration").bind (·.getInt?.toOption) == some (-28) &&
           ((typeString arg).map (·.startsWith "contract ")).getD false
     | _ => false
   optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "typeConversion" &&
@@ -33997,8 +33998,12 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
     let value := match binding with
       | .read value => value
       | _ => Expr.immutable name
+    let isSelfInit := match binding with
+      | .installed init => init.anyDeep fun | .contractAddress => true | _ => false
+      | _ => false
     modify fun e =>
-      { e with values := e.values.insert svId value, scalarTy := e.scalarTy.insert svId pty }
+      { e with values := e.values.insert svId value, scalarTy := e.scalarTy.insert svId pty,
+               selfAddressBindings := if isSelfInit then e.selfAddressBindings.push ("immutable:" ++ name) else e.selfAddressBindings }
     out := out.push (svId, name, pty, binding)
   return out
 
