@@ -5,13 +5,14 @@ import Compiler.CompilationModel.TrustSurface
 import Verity.Core.Model.ByteCallStorageFrames
 
 /-!
-Array-valued mapping members of a namespaced (raw-slot) storage struct read after a typed
-external call (`NamespacedMappingArrayPostCall.sol`). The reads are raw storage-array words, so
-the post-call classifiers must see them: each function carries the open post-call window
+Array-valued, three-key and `bytes`-valued mapping members of a namespaced (raw-slot) storage
+struct accessed after a typed external call (`NamespacedMappingArrayPostCall.sol`). The accesses
+are raw storage-array words, so the post-call classifiers must see them: each function carries the open post-call window
 (`reentrancyAdversarial`, NOT `reentrancyTrusted`, plus `solidity_post_call_state_access`), and
 Denote runs the reads against the world the callee committed. A callee that re-enters `add`
 during the call makes the outer `.length` and element reads see the pushed entry. The A/B/C
-campaign for the members themselves is `NamespacedMappingArraySequence`.
+campaigns for the members themselves are `NamespacedMappingArraySequence`,
+`NamespacedMappingKeysSequence` and `NamespacedMappingBytesSequence`.
 -/
 namespace SolidityImportSmoke.NamespacedMappingArrayChecks
 open Compiler.CompilationModel Compiler.CompilationModel.SolidityImport
@@ -24,6 +25,13 @@ solidity_import postCallIr from "Contracts/SolidityImportSmoke"
   function add(uint256,address)
   function pingThenLength(address,uint256)
   function pingThenLast(address,uint256)
+  function store(uint256,uint256)
+  function pingThenCube(address,uint256)
+  function pingThenBlobLength(address,uint256)
+  function pingThenBlob(address,uint256)
+  function pingThenSetCube(address,uint256)
+  function pingThenSetBlob(address,uint256)
+  function pingThenDeleteBlob(address,uint256)
 
 solidity_import postCallLegacy from "Contracts/SolidityImportSmoke"
   entry "NamespacedMappingArrayPostCall.sol"
@@ -32,6 +40,13 @@ solidity_import postCallLegacy from "Contracts/SolidityImportSmoke"
   function add(uint256,address)
   function pingThenLength(address,uint256)
   function pingThenLast(address,uint256)
+  function store(uint256,uint256)
+  function pingThenCube(address,uint256)
+  function pingThenBlobLength(address,uint256)
+  function pingThenBlob(address,uint256)
+  function pingThenSetCube(address,uint256)
+  function pingThenSetBlob(address,uint256)
+  function pingThenDeleteBlob(address,uint256)
 
 private def ir : CompilationModel := postCallIr.model
 private def legacy : CompilationModel := postCallLegacy.model
@@ -46,14 +61,30 @@ private def postCallRead : Option (Bool × Bool × Bool × List String) :=
   some (true, false, true,
     ["solidity_scalar_abi_entry", "solidity_closed_transport_cei", "solidity_post_call_state_access"])
 
+/-- A write after the call also breaks the checks-effects-interactions order, so the function
+does not carry the obligation that only the transport itself does. -/
+private def postCallWrite : Option (Bool × Bool × Bool × List String) :=
+  some (true, false, true, ["solidity_scalar_abi_entry", "solidity_post_call_state_access"])
+
 -- Reads of `members[id].length` and of a two-key `uint64[]` element after the call.
 #guard flags ir "pingThenLength" == postCallRead
 #guard flags ir "pingThenLast" == postCallRead
 #guard flags legacy "pingThenLength" == postCallRead
 #guard flags legacy "pingThenLast" == postCallRead
+-- Reads and writes of a three-key value and of a `bytes` value after the call.
+#guard flags ir "pingThenCube" == postCallRead
+#guard flags ir "pingThenBlobLength" == postCallRead
+#guard flags ir "pingThenBlob" == postCallRead
+#guard flags ir "pingThenSetCube" == postCallWrite
+#guard flags ir "pingThenSetBlob" == postCallWrite
+#guard flags ir "pingThenDeleteBlob" == postCallWrite
+#guard ["pingThenCube", "pingThenBlobLength", "pingThenBlob"].all (flags legacy · == postCallRead)
+#guard ["pingThenSetCube", "pingThenSetBlob", "pingThenDeleteBlob"].all
+  (flags legacy · == postCallWrite)
 #guard (collectStaticOptOuts ir).all (·.optOut != "reentrancy_trusted")
 -- No call: no flag.
 #guard flags ir "add" == some (false, false, false, ["solidity_scalar_abi_entry"])
+#guard flags ir "store" == some (false, false, false, ["solidity_scalar_abi_entry"])
 
 private def self : Nat := 0xc0ffee
 private def user : Nat := 0x1111
@@ -143,5 +174,33 @@ private def seeded (model : CompilationModel) (id who : Nat) : Verity.ContractSt
   (reenter ir "add" [8, 0x55])) == word (1000 + 0x44)
 #guard returned (frame legacy "pingThenLast" [callee, 7] (seeded legacy 7 0x44)
   (reenter legacy "add" [7, 0x55])) == word (2000 + 0x55)
+
+/-- The world after `store(id, v)` ran once. -/
+private def stored (model : CompilationModel) (id v : Nat) : Verity.ContractState :=
+  match frame model "store" [id, v] world0 inert with
+  | .ok r => r.world
+  | .error _ => world0
+
+-- A callback's `store(7, _)` is seen by the outer frame's reads of `cube[7][8][9]` and
+-- `blobs[7]` (header word and data slot); one under another key is not.
+#guard returned (frame ir "pingThenCube" [callee, 7] (stored ir 7 5) inert) == word 5
+#guard returned (frame ir "pingThenCube" [callee, 7] (stored ir 7 5)
+  (reenter ir "store" [7, 6])) == word 6
+#guard returned (frame ir "pingThenCube" [callee, 7] (stored ir 7 5)
+  (reenter ir "store" [8, 6])) == word 5
+#guard returned (frame ir "pingThenBlobLength" [callee, 7] world0 inert) == word 0
+#guard returned (frame ir "pingThenBlobLength" [callee, 7] world0
+  (reenter ir "store" [7, 6])) == word 32
+#guard returned (frame ir "pingThenBlob" [callee, 7] (stored ir 7 5)
+  (reenter ir "store" [7, 6])) == word 6
+#guard returned (frame legacy "pingThenBlob" [callee, 7] (stored legacy 7 5)
+  (reenter legacy "store" [7, 6])) == word 6
+-- The post-call writes land after the callback's.
+#guard (match frame ir "pingThenSetBlob" [callee, 7] world0 (reenter ir "store" [7, 6]) with
+  | .ok r => returned (frame ir "pingThenBlobLength" [callee, 7] r.world inert)
+  | .error _ => none) == word 2
+#guard (match frame ir "pingThenSetCube" [callee, 7] world0 (reenter ir "store" [7, 6]) with
+  | .ok r => returned (frame ir "pingThenCube" [callee, 7] r.world inert)
+  | .error _ => none) == word 9
 
 end SolidityImportSmoke.NamespacedMappingArrayChecks
