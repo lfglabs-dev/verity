@@ -4674,8 +4674,15 @@ private def isBytesMemoryDecl (decl : Json) : Bool :=
   optStr decl "storageLocation" == some "memory" &&
     (declTypeStr decl == "bytes" || declTypeStr decl == "bytes memory")
 
+/-- The Yul name under which every pass sees a reference to the constant `name` declared by
+AST node `id` (`declarationKeyedConstants`). Two declarations never share it, and no Solidity
+or Yul identifier contains `@`, so no other binding can stand in for the constant (#3289). -/
+def yulConstantName (name : String) (id : Nat) : String :=
+  s!"{name}@{id}"
+
 /-- The external references of a block by Yul name, each to a plain (suffix-free,
-single-word) declaration: a local of the closure body (`false`) or a constant (`true`).
+single-word) declaration: a local of the closure body (`false`) or a constant (`true`). A constant
+goes under its `yulConstantName`, the name the block's Yul AST has for it.
 State variables that are not constants, transient variables, `.slot` and `.offset`
 references make it `none`. -/
 private def plainExternalRefs? (decls constants : RBMap Nat Json compare) (asm : Json) :
@@ -4697,7 +4704,8 @@ private def plainExternalRefs? (decls constants : RBMap Nat Json compare) (asm :
       | none, some c => some (c, true)
       | none, none => none
     guard (optStr decl "mutability" != some "transient")
-    let name ← optStr decl "name"
+    let declared ← optStr decl "name"
+    let name := if isConst then yulConstantName declared id else declared
     match acc.find? name with
     | some (prev, _) =>
         guard ((field? prev "id").bind (·.getNat?.toOption) == some id)
