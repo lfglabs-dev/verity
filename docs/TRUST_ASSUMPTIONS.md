@@ -362,8 +362,9 @@ the offset, header, `uint64` length bound, and payload tail bound at entry and
 expose `.length`. An overloaded function reference is accepted in `refInt` when the
 declaration `solc` names in `referencedDeclaration` is one of the candidates in
 `overloadedDeclarations` and every candidate is a function, in one contract or several;
-overloaded events are rejected. Virtual and `super` calls dispatch by name and parameter
-types, as `solc` does. Custom-error arguments accept pure compile-time
+overloaded events are rejected. Virtual and `super` calls of the contract's own bases dispatch
+by name and parameter types, as `solc` does; library, free and foreign functions run as named.
+Custom-error arguments accept pure compile-time
 constant scalar expressions (`address(0)`, `type(T).max`/`min`, and named numeric
 constants) that lower to canonical literals with empty preludes alongside direct
 scalar bindings and literals. Conditional tuple expressions (`cond ? (...) : (...)`)

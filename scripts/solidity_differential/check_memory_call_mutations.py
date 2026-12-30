@@ -897,13 +897,30 @@ MUTANTS = {
         OVERLOAD_DISPATCH),
     # The declaration the call names, not its most derived override.
     'import-overload-override-skipped': (EXPR_HELPERS,
-        '  candId == targetId ||\n    (name? candId == name? targetId &&\n',
-        '  candId == targetId ||\n    (false && name? candId == name? targetId &&\n',
+        '  candId == targetId ||\n    (inherited && name? candId',
+        '  candId == targetId ||\n    (false && name? candId',
         OVERLOAD_DISPATCH),
     # `super` that follows `baseFunctions` only skips a base the named function is unrelated to.
     'import-super-signature-dispatch': (EXPR_HELPERS,
         '      ((signature? targetId).isSome && signature? candId',
         '      (false && signature? candId', OVERLOAD_DISPATCH),
+    # A library function judged by the contract's function of the same signature.
+    'import-overload-library-target': (EXPR_HELPERS,
+        '  let inherited := (env.funContractId.find? targetId).any env.linearizedBases.contains\n',
+        '  let inherited := true\n',
+        ('solidity_differential.check_overload_dispatch', '--pipeline', 'legacy',
+         'Contracts.SolidityImportSmoke.OverloadDispatchModel')),
+    # `function (bytes calldata)` and `function (bytes memory)` parameters taken as one type.
+    'import-overload-function-type-location': (EXPR_HELPERS,
+        '    pure (declared, optStr p "storageLocation" == some "storage")\n',
+        '    pure (declared.replace "_calldata_ptr" "_memory_ptr",\n'
+        '      optStr p "storageLocation" == some "storage")\n', OVERLOAD_DISPATCH),
+    # A call of another contract judged by this contract's function of the same signature.
+    'import-overload-foreign-call-target': (EXPR_HELPERS,
+        '      -- that is known, whatever this contract declares under the same signature.\n      some id\n',
+        '      some ((resolveInContracts env env.linearizedBases.toList id).getD id)\n',
+        ('rejection', 'solidity_differential.check_overload_dispatch',
+         'foreign-call-of-implemented-interface')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',

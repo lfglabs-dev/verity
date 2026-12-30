@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
+struct Cell {
+    uint256 v;
+}
+
+library Cells {
+    // The contract declares a view `bump(Cell storage)` of its own.
+    function bump(Cell storage c) internal returns (uint256) {
+        unchecked {
+            c.v += 7;
+        }
+        return c.v;
+    }
+}
+
 /// Overloads that take the same arguments, so a wrong choice still imports and runs.
 abstract contract Trail {
     uint256 internal trail;
@@ -35,10 +49,20 @@ abstract contract MoreTurn is PlainTurn {
         super.turn(a);
     }
 
+    function sizeOf(bytes calldata) internal pure returns (uint256) {
+        return 1;
+    }
+
+    // Another signature than `take(function (bytes memory) ...)` below.
+    function take(function(bytes calldata) internal pure returns (uint256)) internal {
+        mark(7, 0);
+    }
+
     // `turn` names `MoreTurn.turn` here and runs the most derived override.
     function callsFromBase(uint256 a) internal {
         pick(address(uint160(a)));
         turn(a);
+        take(sizeOf);
     }
 }
 
@@ -49,6 +73,24 @@ contract OverloadDispatch is PlainTurn, OtherTurn, MoreTurn {
 
     function turn(uint256 a) internal override(PlainTurn, OtherTurn, MoreTurn) {
         mark(6, a);
+    }
+
+    Cell internal cell;
+
+    function bump(Cell storage c) internal view returns (uint256) {
+        return c.v;
+    }
+
+    function take(function(bytes memory) internal pure returns (uint256)) internal {
+        mark(8, 0);
+    }
+
+    // The library function runs and writes `cell.v`, not the view function above.
+    function libraryBesideRead(uint256 a) external returns (uint256) {
+        unchecked {
+            cell.v = a;
+            return Cells.bump(cell) + cell.v * 3 + bump(cell);
+        }
     }
 
     // solc binds `pick` to the inherited `pick(address)`, listed after `pick(address payable)`.

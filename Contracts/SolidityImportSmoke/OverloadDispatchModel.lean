@@ -10,6 +10,7 @@ open Compiler.CompilationModel
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "OverloadDispatch.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
   contract OverloadDispatch
+  function libraryBesideRead(uint256)
   function chosen(uint256)
   function overridden(uint256)
   function nextInOrder(uint256)
