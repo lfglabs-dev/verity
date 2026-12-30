@@ -66,6 +66,15 @@ def if_copy(i):
 
 
 COPIED = 'the statements after this one are copied into each of its 2 branches that fall through'
+STRUCT = """    struct Point {{ uint256 a; uint256 b; }}
+    function _point(address target, uint256 value) internal returns (Point memory) {{
+        {}
+    }}
+    function run(address target, uint256 value) external {{
+        Point memory p = _point(target, value);
+        last = p.a + p.b;
+    }}
+"""
 NEXT = 'try ITarget(target).next(value) returns (uint256 v) '
 # name, contract members, expected: None (positive control) or (marker, construct, message)
 CASES = [
@@ -74,6 +83,15 @@ CASES = [
     ('unnamed-falls-through', helper(NEXT + '{ return v; } catch { last = 1; }'),
      (NEXT, 'TryStatement', 'inlined helper does not return on every path')),
     ('unnamed-continues', helper(NEXT + '{ return v; } catch { last = 1; } return 2;'), None),
+    ('assembly-clause-continues', helper(NEXT + '{ return v; } catch { assembly { sstore(0, 7) } } '
+                                         'return 2;'),
+     ('return 2;', 'Return', 'statement after helper result')),
+    ('assembly-clause-named', helper(NEXT + '{ return v; } catch { assembly { sstore(0, 7) } } '
+                                     'return 2;', 'uint256 r'), None),
+    ('struct-result', STRUCT.format(NEXT + '{ return Point(v, 1); } catch { return Point(value, 2); }'),
+     None),
+    ('struct-falls-through', STRUCT.format(NEXT + '{ return Point(v, 1); } catch { last = 1; }'),
+     ('function _point', 'FunctionDefinition', 'inlined struct helper does not return on every path')),
     ('six-try-copies', helper(copies(6, try_copy), 'uint256 r'), None),
     ('eight-try-copies', helper(copies(8, try_copy), 'uint256 r'),
      (try_copy(1), 'TryStatement', COPIED)),
