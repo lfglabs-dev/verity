@@ -1961,12 +1961,6 @@ private def yulMaskedScratchMload? (env : Env) (fname : String) (args : Array Js
           some (.bitAnd (.mload (.literal off)) (.literal m)))
   | _, _ => none
 
-/-- The Yul name under which every pass sees a reference to the constant `name` declared by
-AST node `id` (`declarationKeyedConstants`). Two declarations never share it, and no Solidity
-or Yul identifier contains `@`, so no other binding can stand in for the constant (#3289). -/
-private def yulConstantName (name : String) (id : Nat) : String :=
-  s!"{name}@{id}"
-
 /-- The `yulNames` key of a `<p>.offset` reference at Yul source position `src`
 (`bindYulExternalConstants`). No Yul identifier contains `@`, so an ordinary identifier
 lookup never sees it. -/
