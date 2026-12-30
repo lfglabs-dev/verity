@@ -473,9 +473,12 @@ mutual
             -- as after a `break`, is still there when the loop ends.
             let mut moving : List PathState := []
             for s in cur do
-              if entered.contains s.facts && (← iterate [s]).map (·.facts) == [s.facts] then
-                out := s :: out
-              else moving := s :: moving
+              -- Only a path that entered an earlier iteration may run again: for any other, this
+              -- would be an iteration the loop does not have.
+              let mut still := false
+              if entered.contains s.facts then
+                still := (← iterate [s]).map (·.facts) == [s.facts]
+              if still then out := s :: out else moving := s :: moving
             entered := cur.foldl (fun seen s => seen.insert s.facts) entered
             cur := moving
         out := cur ++ out
