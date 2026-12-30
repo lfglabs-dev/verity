@@ -787,9 +787,9 @@ MUTANTS = {
         '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
         '  ]\n\n/-- Allocate', BYTE_LOAD),
     # A constant keyed by its bare name is any other binding of that name in scope (#3289).
-    'import-yul-constant-declaration-key': (IMPORT,
-        '  s!"{name}@{id}"\n\n/-- The `yulNames` key of a `<p>.offset` reference',
-        '  let _ := id; name\n\n/-- The `yulNames` key of a `<p>.offset` reference', YUL_CONSTANT),
+    'import-yul-constant-declaration-key': (EXPR_HELPERS,
+        '  s!"{name}@{id}"\n\n/-- The external references of a block by Yul name',
+        '  let _ := id; name\n\n/-- The external references of a block by Yul name', YUL_CONSTANT),
     # `mstore8` outside the memory the model tracks (#3290).
     'import-yul-mstore8-fixed-address-guard': (IMPORT,
         '            if off < 0x40 then\n              modify fun e =>\n'
