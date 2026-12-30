@@ -325,6 +325,7 @@ inductive CallArg where
   | stringBuffer (buffer : EncodedBytes)
   | calldataBytes (descriptor : CalldataBytesParam) (pre : Array Stmt)
   | storagePath (structId : Nat) (path : SPath) (pre : Array Stmt)
+      (allowStorageParam : Bool := true)
   /-- `byRef`: the argument is a caller's own memory struct local, not a struct built in the
   argument, so the helper must not write or return it (see `Env.byRefFlatStructs`).
   When `byRefBindings` is `some members`, the caller opted into scoped in-place mutation
@@ -364,6 +365,7 @@ structure FieldInfo where
   thirdKeyMapping : Option StructMappingInfo := none
   fixedArrayLength : Option Nat := none
   fixedArrayType : String := ""
+  fixedArrayStructId : Option Nat := none
 
 structure FnRec where
   contract : String
