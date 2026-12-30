@@ -73,6 +73,9 @@ EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'or
 CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', 'assign',
                '--cell', '0.8.28-legacy', '--transactions', '288', '--seed', '3265',
                'Compiler.SolidityImport.ReentrantCallResponderMocks')
+TRY_IN_HELPER = ('solidity_differential.check_try_in_helper', '--case', 'helper',
+                 '--cell', '0.8.28-legacy', '--transactions', '337', '--seed', '3265',
+                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -742,6 +745,29 @@ MUTANTS = {
     'import-encoded-call-index-guard': (IMPORT,
         '  rejectEncodedInterfaceCall index\n', '',
         ('rejection', 'solidity_differential.check_encoded_call_argument_rejections', 'index')),
+    # `try` inside an internal helper with a result (#3265).
+    # 1. The rest of the helper also runs after a clause that returned (`named`).
+    'import-try-helper-return-falls-through': (IMPORT,
+        '          pure (#[.letVar dest (.literal 0)] ++ pre, some (.localVar dest))\n',
+        '          let (tail, result) ← lowerHelperFrom rest retName inTail\n'
+        '          let again := match result with\n'
+        '            | some expr => tail.push (.assignVar dest expr)\n'
+        '            | none => #[]\n'
+        '          pure (#[.letVar dest (.literal 0)] ++ pre ++ again, some (.localVar dest))\n',
+        TRY_IN_HELPER),
+    # 2. `return true` and `return false` give the other clause's result (`condition`).
+    'import-try-helper-other-clause-result': (IMPORT,
+        '            pure (clausePre.push (.assignVar dest expr))\n',
+        '            let other := match expr with\n'
+        '              | .literal n => Expr.literal (1 - n)\n'
+        '              | expr => expr\n'
+        '            pure (clausePre.push (.assignVar dest other))\n', TRY_IN_HELPER),
+    # 3. The callee that re-enters and then reverts keeps its writes and the callback's. A failed
+    # response carries no world, so the mutant commits it as a success with no data.
+    'reentrant-callback-revert-commits': (REENTRANT_MOCK,
+        '            else if isRevertAfter world account then .revert [] touched',
+        '            else if isRevertAfter world account then\n'
+        '              .success (commitCallback counted result.world) [] touched', TRY_IN_HELPER),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
