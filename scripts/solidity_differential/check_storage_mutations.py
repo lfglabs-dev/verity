@@ -230,6 +230,19 @@ MUTANTS.update({
     'import-namespaced-mapping-bytes-copy-direction': (
         'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)',
         'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage srcSlot slotExpr)')})
+# A storage `bytes`/`string` value copied to memory before a later helper argument (via-IR) or a
+# later component of a returned tuple has run (StorageBytesConversionOrderSequence).
+MUTANTS.update({
+    'import-storage-bytes-conversion-argument': (
+        '    | (.storageBytes _ _, i) => args.size > 1 &&\n',
+        '    | (.storageBytes _ _, i) => args.size > 1 && false &&\n'),
+    'import-storage-bytes-conversion-tuple': (
+        '                    pre := pre ++ refPre\n'
+        '                    copies := copies.push (ptrSnap, sizeSnap, rty == "bytes", name, slot, c)\n',
+        '                    let rawBuf ← lowerStorageBytesRead #[] name slot c\n'
+        '                    let buf ← if rty == "bytes" then ensureHeaderedBytes rawBuf else pure rawBuf\n'
+        '                    pre := pre ++ refPre ++ buf.pre ++\n'
+        '                      #[.letVar ptrSnap buf.pointer, .letVar sizeSnap buf.size]\n')})
 # Fixed-size array members of a raw-slot (ERC-7201) struct: each takes ceil(N / perWord)
 # words from a fresh slot, its elements sit at a computed word and lane, and an index >= N
 # raises Panic(0x32) (StructFixedArrayMemberSequence).
@@ -2088,6 +2101,8 @@ def run(directory, output, name):
         fixture = "NamespacedMappingKeysSequence"
     if name.startswith("import-namespaced-mapping-bytes-"):
         fixture = "NamespacedMappingBytesSequence"
+    if name.startswith("import-storage-bytes-conversion-"):
+        fixture = "StorageBytesConversionOrderSequence"
     if name.startswith("import-raw-fixed-array-"):
         fixture = "StructFixedArrayMemberSequence"
     if name.startswith("import-dividing-while-"):
@@ -2345,6 +2360,11 @@ def run(directory, output, name):
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '2', '--change-prefix', *map(str, [
             30 * 7, 30 * 4, 30 * 7, 2, 1 + 30 * 7, 2 + 30, 10 + 30 * 7, 5 + 30 * 10])])
+    if fixture == 'StorageBytesConversionOrderSequence':
+        # Every case with an invalid header, dividing by zero (`Panic(0x12)`, never `Panic(0x22)`).
+        argv[argv.index('--transactions') + 1] = '16'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, range(24, 36))])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'

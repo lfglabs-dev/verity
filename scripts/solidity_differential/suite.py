@@ -689,6 +689,17 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--transactions', str(max(count, transactions)), '--seed', str(seed), '--senders', '2', *extra,
             '--change-prefix', *map(str, prefix),
             '--output', str(output / name)]))
+    # Storage `bytes` / `string` values converted to memory beside an expression that can panic
+    # (via-IR and legacy): the prefix runs every case with every divisor and form of the values.
+    for name, driver, extra in (
+            ('storage-bytes-conversion-order', 'StorageBytesConversionOrderSequenceModel', []),
+            ('storage-bytes-conversion-order-legacy', 'StorageBytesConversionOrderLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/StorageBytesConversionOrderSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(110, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, range(96)),
+            '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.
     checks.append(('struct-copy-write-order', ['-m', 'solidity_differential.check_stateful',

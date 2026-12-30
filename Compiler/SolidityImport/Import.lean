@@ -15733,7 +15733,8 @@ private partial def lowerPackedArgument (j : Json) : M EncodedBytes := do
   lowerEncodedBytes j (encodeOnly := true)
 
 /-- A storage `bytes` / `string` argument `args[idx]` of a multi-argument encoding
-(`abi.encode`, `abi.encodePacked`, `bytes.concat`, `string.concat`). Both solc 0.8.34 pipelines
+(`abi.encode`, `abi.encodePacked`, `bytes.concat`, `string.concat`), or such a component of a
+returned tuple. Both solc 0.8.34 pipelines
 evaluate such a reference (its keys, index checks, storage-pointer local) at its position but
 read the bytes (length, Panic 0x22 on a corrupt encoding, data) only while encoding, after
 every argument has run. Returns the reference prelude and the field and slot of the read the
@@ -21230,9 +21231,13 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
   -- solc converts calldata `bytes`/`string` arguments for memory parameters after
   -- evaluating every argument: under via-IR, a binding that may run the conversion
   -- check (`calldataBytesConversionGuard`) runs after all argument effects.
-  let convertsLate := (← get).viaIR && args.any fun
-    | .byteBuffer buf | .stringBuffer buf => buf.conversionCheck.isSome
-    | .calldataBytes desc _ => desc.signedTail
+  -- So does a storage `bytes`/`string` argument copied to memory (`Panic(0x22)` on an invalid
+  -- header word).
+  let convertsLate := (← get).viaIR && args.zipIdx.any fun
+    | (.byteBuffer buf, _) | (.stringBuffer buf, _) => buf.conversionCheck.isSome
+    | (.calldataBytes desc _, _) => desc.signedTail
+    | (.storageBytes _ _, i) => args.size > 1 &&
+        (params[i]?.bind (optStr · "storageLocation")) == some "memory"
     | _ => false
   let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
   let mut pre : Array Stmt := atomPre
@@ -27768,6 +27773,9 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             let mut vals : Array Expr := #[]
             let mut resIdx : Nat := 0
             let mut structRefs : Array Nat := #[]
+            -- Storage `bytes`/`string` components, copied to memory once every component has run:
+            -- the pointer and size bindings, whether `bytes`, and the source.
+            let mut copies : Array (String × String × Bool × String × Expr × Json) := #[]
             let orderedComps := orderedScalarSiblings cs (← get)
             for i in [:cs.size] do
               let c := cs[i]!
@@ -27820,6 +27828,14 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                   -- captured here, in component order, into fresh bindings.
                   unless resIdx + 1 < results.size do
                     failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
+                  if let some (refPre, name, slot) ← deferredStorageBytesArgument? cs i then
+                    let ptrSnap ← fresh
+                    let sizeSnap ← fresh
+                    pre := pre ++ refPre
+                    copies := copies.push (ptrSnap, sizeSnap, rty == "bytes", name, slot, c)
+                    vals := vals.push (.localVar ptrSnap) |>.push (.localVar sizeSnap)
+                    resIdx := resIdx + 2
+                    continue
                   let rawBuf ← lowerEncodedBytes c
                   let buf ← if rty == "bytes" then ensureHeaderedBytes rawBuf else pure rawBuf
                   let ptrSnap ← fresh
@@ -27863,6 +27879,10 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                 resIdx := resIdx + 1
             unless resIdx == results.size do
               failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
+            for (pointer, size, isBytes, name, slot, c) in copies do
+              let rawBuf ← lowerStorageBytesRead #[] name slot c
+              let buf ← if isBytes then ensureHeaderedBytes rawBuf else pure rawBuf
+              pre := pre ++ buf.pre ++ #[.letVar pointer buf.pointer, .letVar size buf.size]
             for i in [:results.size] do
               let (binding, _, _) := results[i]!
               pre := pre.push (.assignVar binding (vals.getD i (.literal 0)))

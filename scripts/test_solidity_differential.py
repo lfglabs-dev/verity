@@ -353,6 +353,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "storage-bytes",
     "storage-bytes-array-param",
     "storage-bytes-concat-rebind-encode-call",
+    "storage-bytes-conversion-order",
+    "storage-bytes-conversion-order-legacy",
     "storage-calldata-bytes-wrapped-offset",
     "storage-memory-struct-array-signed",
     "storage-bytes-named-return-slice-struct",
