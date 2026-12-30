@@ -697,8 +697,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         checks.append((name, ['-m', 'solidity_differential.check_stateful',
             '--source-fixture', 'Contracts/SolidityImportSmoke/StorageBytesConversionOrderSequence.sol',
             '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
-            '--transactions', str(max(110, transactions)), '--seed', str(seed), '--senders', '2', *extra,
-            '--change-prefix', *map(str, range(96)),
+            '--transactions', str(max(134, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, range(120)),
             '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.

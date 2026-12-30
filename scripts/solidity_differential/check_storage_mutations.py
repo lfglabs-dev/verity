@@ -234,8 +234,11 @@ MUTANTS.update({
 # later component of a returned tuple has run (StorageBytesConversionOrderSequence).
 MUTANTS.update({
     'import-storage-bytes-conversion-argument': (
-        '    | (.storageBytes _ _, i) => args.size > 1 &&\n',
-        '    | (.storageBytes _ _, i) => args.size > 1 && false &&\n'),
+        '    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&\n',
+        '    | (.storageBytes _ _, i) => args.size > 1 && false && !(receiverFirst && i == 0) &&\n'),
+    # Under via-IR the receiver of an attached call is converted late, like the other arguments.
+    'import-storage-bytes-conversion-receiver': (
+        '  let receiverFirst := (← get).viaIR && attached\n', '  let receiverFirst := false\n'),
     'import-storage-bytes-conversion-tuple': (
         '                    pre := pre ++ refPre\n'
         '                    copies := copies.push (ptrSnap, sizeSnap, rty == "bytes", name, slot, c)\n',
@@ -2361,10 +2364,11 @@ def run(directory, output, name):
         argv.extend(['--senders', '2', '--change-prefix', *map(str, [
             30 * 7, 30 * 4, 30 * 7, 2, 1 + 30 * 7, 2 + 30, 10 + 30 * 7, 5 + 30 * 10])])
     if fixture == 'StorageBytesConversionOrderSequence':
-        # Every case with an invalid header, dividing by zero (`Panic(0x12)`, never `Panic(0x22)`).
-        argv[argv.index('--transactions') + 1] = '16'
+        # Every case with an invalid header, dividing by zero: `Panic(0x12)`, but `Panic(0x22)`
+        # where a receiver has the invalid header.
+        argv[argv.index('--transactions') + 1] = '19'
         argv[argv.index('--seed') + 1] = '2490'
-        argv.extend(['--senders', '2', '--change-prefix', *map(str, range(24, 36))])
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, range(30, 45))])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'
