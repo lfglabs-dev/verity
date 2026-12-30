@@ -3535,19 +3535,21 @@ private partial def yulFreePointerUses (name : String) : Json → Nat
         else acc + yulFreePointerUses name items[i]!) 0
   | _ => 0
 
+private def yulLitVal? (e : Json) : Option Nat :=
+  if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then
+    (optStr e "value").bind fun r => Compiler.Hex.parseHexNat? r <|> r.toNat?
+  else none
+
 /-- Whether any `mstore` inside `ast` writes to `0x40` (hex or decimal `64`). -/
 private def yulAstWritesFreePointer : Nat → Json → Bool
   | 0, _ => false
   | fuel + 1, .arr xs => xs.any (yulAstWritesFreePointer fuel)
   | fuel + 1, j@(.obj kvs) =>
-      let isLit64 (e : Json) : Bool :=
-        optStr e "nodeType" == some "YulLiteral" &&
-          ((optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40
       let here :=
         optStr j "nodeType" == some "YulFunctionCall" &&
           (field? j "functionName").bind (optStr · "name") == some "mstore" &&
           match field? j "arguments" with
-          | some (.arr #[a, _]) => isLit64 a
+          | some (.arr #[a, _]) => yulLitVal? a == some 0x40
           | _ => false
       here || kvs.foldl (fun acc _ v => acc || yulAstWritesFreePointer fuel v) false
   | _ + 1, _ => false
@@ -3565,11 +3567,6 @@ private def yulAstHasKeccakFor (name : String) : Nat → Json → Bool
           | _ => false
       here || kvs.foldl (fun acc _ v => acc || yulAstHasKeccakFor name fuel v) false
   | _ + 1, _ => false
-
-private def yulLitVal? (e : Json) : Option Nat :=
-  if optStr e "nodeType" == some "YulLiteral" then
-    (optStr e "value").bind fun r => Compiler.Hex.parseHexNat? r <|> r.toNat?
-  else none
 
 private def yulReturndataRevertAt? (items : Array Json) (i : Nat) :
     Option (Json × Array Json × Json × Array Json × Option (Json × Json) × Nat) :=
@@ -3596,11 +3593,12 @@ private def yulAstHasReturndataRevertFor (name : String) : Nat → Json → Bool
       kvs.foldl (fun acc _ v => acc || yulAstHasReturndataRevertFor name fuel v) false
   | _ + 1, _ => false
 
-private def isYulScratchRevertStmt (name : String) (stmt : Json) : Bool :=
+private def isYulScratchRevertStmt (name : String) (stmt : Json) (nonZero : Bool := false) : Bool :=
   match yulExprCallArgs? stmt "revert" with
   | some #[off, sz] =>
       let k := optStr sz "nodeType"
-      yulAstMentionsIdent name 64 off && (k == some "YulLiteral" || k == some "YulIdentifier")
+      yulAstMentionsIdent name 64 off && (k == some "YulLiteral" || k == some "YulIdentifier") &&
+        (!nonZero || yulLitVal? sz != some 0)
   | _ => false
 
 private def yulAstHasScratchRevertFor (name : String) : Nat → Json → Bool
@@ -3615,7 +3613,7 @@ private def yulTailRevertsScratch (name : String) (stmts : Array Json) (start : 
   Id.run do
     for idx in [start:stmts.size] do
       let s := stmts[idx]!
-      if isYulScratchRevertStmt name s then return true
+      if isYulScratchRevertStmt name s (nonZero := true) then return true
       match yulExprCallArgs? s "mstore" with
       | some #[dst, _] => if !yulAstMentionsIdent name 64 dst then return false
       | _ => return false
@@ -3656,8 +3654,7 @@ private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulF
   unless optStr value "nodeType" == some "YulFunctionCall" &&
       (field? value "functionName").bind (optStr · "name") == some "mload" do return .none
   let .arr #[addr] := (field? value "arguments").getD .null | return .none
-  unless optStr addr "nodeType" == some "YulLiteral" &&
-      ((optStr addr "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40 do
+  unless yulLitVal? addr == some 0x40 do
     return .none
   let ast := (field? j "AST").getD .null
   if yulIdentifierUses name ast == yulFreePointerUses name ast then
@@ -4389,7 +4386,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     (retName : String) (atRootAbiExit := false)
     (outerLocals : RBMap String String compare := RBMap.empty)
     (outerFreePointerSaves : Array String := #[])
-    (isContinuation : Bool := false) (allowFunDefs : Bool := true) :
+    (isContinuation : Bool := false) (allowFunDefs : Bool := true)
+    (callerScratchBase : Bool := false) :
     M (Array Stmt × RBMap String String compare) := do
   -- Inline a call to a user-defined Yul function visible in this block, `none` when `fname` is not
   -- one. The importer has no Yul call stack, so a body is emitted as statements of the call site:
@@ -4481,6 +4479,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     -- `function inner` inside the body is visible to the statements around it.
     let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
       calleeLocals #[] (isContinuation := false)
+      (callerScratchBase := callerScratchBase || callerEnv.arenaState.yulScratchBase.isSome)
     -- Back to the caller's scope. The whole-root facts the body recorded (raw storage, memory
     -- encoding, copy/create2/code-read sites, the fresh-name counters) describe this root, not the
     -- path taken, so they stay.
@@ -5197,7 +5196,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           if size == 0 then continue
           if freePointerDirty || (← get).arenaState.yulFreePointerDirty then
             failAt expr "Yul extcodecopy cannot run while the free-memory pointer is dirtied"
-          if (← get).arenaState.yulScratchBase.isSome then
+          if callerScratchBase || (← get).arenaState.yulScratchBase.isSome then
             failAt expr "Yul extcodecopy cannot run while an unbumped scratch-base pointer is active"
           let firstWord := codeOff / 32
           let lastWord := (codeOff + size - 1) / 32
@@ -5246,7 +5245,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let bodyStmts ← mArr (← mField bodyNode "statements")
         let before ← get
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-          atRootAbiExit yulLocals freePointerSaves
+          atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
         -- The body may not run, so nothing it declares or writes holds after the `if`: a `let`
         -- in the body stays scoped to it, and its scratch writes do not count as written.
         modify fun e => restoreYulBlockScope before e
@@ -5311,7 +5310,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let bodyStmts ← mArr (← mField (← mField c "body") "statements")
           rewind
           let (armOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-            atRootAbiExit yulLocals freePointerSaves
+            atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
           if let (some baseSb, some armSb) := (base.arenaState.yulScratchBase, (← get).arenaState.yulScratchBase) then
             if armSb.binding == baseSb.binding then
               armSawKeccak := armSawKeccak || armSb.sawKeccak
@@ -5385,7 +5384,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               loopLocals := loopLocals.insert hoistName hoistBinding
           | none => preKept := preKept.push stmtPre
         let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preKept refs retName
-          atRootAbiExit loopLocals freePointerSaves
+          atRootAbiExit loopLocals freePointerSaves (callerScratchBase := callerScratchBase)
         let afterPre ← get
         let condVal ← lowerYul condNode hook
         if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
@@ -5414,13 +5413,13 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- `body` and `post` are lowered unconditionally, so an unsupported statement inside a
         -- loop that would run zero times still fails closed at its own node.
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase)
         -- `body` and `post` may not run at all, so the block-scoped Yul state they leave does
         -- not hold after the loop: rewind it to the state `init` left before lowering `post`.
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := none }
         let (postOut, _) ← lowerYulStmtSliceWithLocals j postStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase)
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := outerLoopExit }
         let some boundExpr ← yulForLoopBound? condNode condVal.expr postStmts bodyStmts bodyOut
@@ -5565,7 +5564,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let innerStmts ← mArr (← mField stmt "statements")
         let before ← get
         let (innerOut, _) ← lowerYulStmtSliceWithLocals j innerStmts refs retName atRootAbiExit
-          yulLocals freePointerSaves
+          yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
         modify fun e => restoreYulBlockScope before e
         out := out ++ innerOut
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
@@ -5599,7 +5598,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let restStmts := stmts.extract (i + 1) stmts.size
         let beforeRest ← get
         let (restOut, _) ← lowerYulStmtSliceWithLocals j restStmts refs retName atRootAbiExit
-          yulLocals freePointerSaves (isContinuation := true)
+          yulLocals freePointerSaves (isContinuation := true) (callerScratchBase := callerScratchBase)
         modify fun e => restoreYulBlockScope beforeRest e
         out := out.push (.ite guard restOut.toList [])
         break
