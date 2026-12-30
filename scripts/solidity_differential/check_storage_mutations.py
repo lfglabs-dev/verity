@@ -1667,6 +1667,35 @@ MUTANTS.update({
         '  return { entries := entries,'
         ' fallback := modelFallback.map (fun fn => { fn with isPayable := true }) }\n'),
 })
+MUTANTS.update({
+    # Static struct parameters beside dynamic ones (`check_mixed_struct_params`).
+    # A static struct counted as one head word: the parameters behind it are read too early.
+    'import-mixed-struct-params-one-head-word': (
+        '            let headWord := (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0 / 32\n',
+        '            let headWord := mem.rootArrayWord.getD i\n'),
+    # The static struct's checks run after every dynamic parameter's: the wrong parameter
+    # rejects first (an empty revert against `Panic(0x41)`).
+    'import-mixed-struct-params-static-checks-last': (
+        '      for p in srcParams do\n'
+        '        if let some mem := env.mems.find? p.id then\n'
+        '          if let some schema := mem.schema then\n'
+        '            let some i :=',
+        '      let isStatic := fun (p : SrcParam) => (env.mems.find? p.id).any (·.staticTypes.isSome)\n'
+        '      for p in srcParams.filter (fun p => !isStatic p) ++ srcParams.filter isStatic do\n'
+        '        if let some mem := env.mems.find? p.id then\n'
+        '          if let some schema := mem.schema then\n'
+        '            let some i :='),
+    # The static `memory` struct is not allocated: a later length at the allocation bound passes.
+    'import-mixed-struct-params-free-pointer': (
+        '            if env.explicitAbi && !mem.calldataLocation then\n',
+        '            if false && !mem.calldataLocation then\n'),
+    # `calldata` members validated at entry instead of at their reads.
+    'import-mixed-struct-params-calldata-eager': (
+        '            unless mem.calldataLocation do\n'
+        '              for (ty, j) in types.zipIdx do\n',
+        '            unless false do\n'
+        '              for (ty, j) in types.zipIdx do\n'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1701,6 +1730,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
+    'import-mixed-struct-params-': ('check_mixed_struct_params', 1397, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
 }

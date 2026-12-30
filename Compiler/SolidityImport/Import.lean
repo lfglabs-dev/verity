@@ -1508,7 +1508,9 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
         if 0 < bits && bits < 256 && bits % 8 == 0 then
           pre := pre.push (.ite
             (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord)) [] [.revertEmpty])
-    let expr := if (← get).explicitAbi then Expr.localVar modelParam else Expr.param modelParam
+    -- With an explicit prelude the model parameter is not bound at entry, and its name
+    -- cannot be reused for a local, so the member is its (immutable) calldata head word.
+    let expr := if (← get).explicitAbi then rawWord else Expr.param modelParam
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
 
@@ -34128,9 +34130,14 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
         let bytes4Params := if ty == "bytes4" then e.bytes4Params.push id else e.bytes4Params
         let yulNames := if rawName == "" then e.yulNames else e.yulNames.insert rawName (.param name)
         { e with values, scalarTy, enumBounds, bytes4Params, yulNames }
+    -- A static struct sits inline (one word per member) whether it was lowered
+    -- from `staticTypes` or from a schema (`enum`, `bytesN` or UDVT members); a
+    -- dynamic struct and a root array occupy one offset word.
     headWord := headWord + match (← get).fixedMemArrays.find? id, (← get).mems.find? id with
       | some arr, _ => arr.length
       | none, some { staticTypes := some types, .. } => paramHeadSize (.tuple types) / 32
+      | none, some { schema := some schema, rootArrayWord := none, .. } =>
+          paramHeadSize (AbiSchema.paramType schema) / 32
       | _, _ => 1
   -- A `T[N] memory` root parameter has no Denote/compiler parameter loader,
   -- so its function decodes its whole ABI head explicitly.
@@ -34139,11 +34146,9 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
   if explicitAbi then
     for p in params do
       let id ← mNat (← mField p "id")
-      if let some mem := (← get).mems.find? id then
-        if mem.staticTypes.isSome && (← get).mems.toList.any (fun (_, m) => m.schema.isSome) then
-          failAt p "mixed static and dynamic struct parameters require explicit static-root lowering"
-      else if !(← get).calldataBytes.contains id && !(← get).scalarArrays.contains id &&
-          !(← get).fixedMemArrays.contains id && !(← get).nestedMemArrays.contains id then
+      unless (← get).mems.contains id || (← get).calldataBytes.contains id ||
+          (← get).scalarArrays.contains id || (← get).fixedMemArrays.contains id ||
+          (← get).nestedMemArrays.contains id do
         let rawName ← mStr (← mField p "name")
         let binding ← fresh
         modify fun e =>
@@ -37124,6 +37129,13 @@ def importSlice
                 (.lt .calldatasize (.literal (offset + 32 * types.length)))
                 [.revertEmpty] [])
             abiGuards := abiGuards.push (.letVar mem.headBinding (.literal offset))
+            -- solc allocates a static `memory` struct before it decodes the next
+            -- parameter. Its members are read from calldata here, but the free
+            -- pointer must advance: the allocation bound (`Panic(0x41)`) of a later
+            -- dynamic parameter depends on it.
+            if env.explicitAbi && !mem.calldataLocation then
+              abiGuards := abiGuards.push (.mstore (.literal 64)
+                (.add (.mload (.literal 64)) (.literal (32 * types.length))))
             unless mem.calldataLocation do
               for (ty, j) in types.zipIdx do
                 let limit := match ty with
@@ -37141,9 +37153,6 @@ def importSlice
                     abiGuards := abiGuards.push (.ite
                       (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord))
                       [] [.revertEmpty])
-            if env.explicitAbi then
-              for (_, j) in types.zipIdx do
-                abiGuards := abiGuards.push (.letVar s!"{p.name}_{j}" (Expr.calldataload (.literal (offset + 32*j))))
         if let some cb := env.calldataBytes.find? p.id then
           let some i := modelParamNames.findIdx? (· == p.name)
             | throwError "missing calldata bytes model parameter {p.name}"

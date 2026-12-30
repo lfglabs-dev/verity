@@ -36,7 +36,19 @@ variants.append(('computed-index',interface,computed,'f(NestedRecord, uint256)',
 assign_computed=computed.replace('i + 1','i += 1')
 variants.append(('assignment-index',interface,assign_computed,'f(NestedRecord, uint256)','compound assignment expressions are outside this slice'))
 mixed=contract.replace('contract C','struct Tiny { uint256 value; }\ncontract C').replace('NestedRecord memory record','NestedRecord memory record, Tiny memory other')
-variants.append(('mixed-structs',interface,mixed,'f(NestedRecord, Tiny)','mixed static and dynamic struct parameters'))
+# A static struct beside a dynamic one is imported (A/B/C parity in `mixed-struct-params`); a
+# static struct whose member is a struct or a fixed array, and an array of static structs, are not.
+variants.append(('mixed-structs',interface,mixed,'f(NestedRecord, Tiny)',None))
+variants.append(('mixed-structs-static-first',interface,
+    mixed.replace('NestedRecord memory record, Tiny memory other','Tiny calldata other, NestedRecord memory record'),
+    'f(Tiny, NestedRecord)',None))
+variants.append(('mixed-static-nested-struct',interface,
+    mixed.replace('struct Tiny { uint256 value; }','struct Leaf { uint256 value; }\nstruct Tiny { Leaf leaf; }'),
+    'f(NestedRecord, Tiny)','static nested structs inside dynamic structs are outside this slice'))
+variants.append(('mixed-static-array-member',interface,
+    mixed.replace('uint256 value;','uint256[2] value;'),'f(NestedRecord, Tiny)','fixed arrays are unsupported'))
+variants.append(('mixed-static-struct-fixed-array',interface,
+    mixed.replace('Tiny memory other','Tiny[2] memory other'),'f(NestedRecord, «Tiny[2]»)','unsupported parameter type'))
 results=[]
 project_parent=repo/'.lake/imported-nested-struct-rejections'
 project_parent.mkdir(parents=True,exist_ok=True)
