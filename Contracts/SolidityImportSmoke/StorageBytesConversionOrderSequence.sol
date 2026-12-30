@@ -3,10 +3,28 @@ pragma solidity 0.8.34;
 
 /// Storage `bytes` / `string` values converted to memory beside an expression that can panic: as
 /// arguments of an internal helper (via-IR converts them once every argument has run, legacy each
-/// at its position) and as components of a returned tuple (both pipelines convert them last). The
+/// at its position), as the receiver of an attached call (converted first under via-IR, last on
+/// legacy) and as components of a returned tuple (both pipelines convert them last). The
 /// sources are a mapping value and a member of a namespaced struct, a cast, and a state variable;
 /// their header words are valid or invalid (`Panic(0x22)`).
+library Attached {
+    function mixed(bytes memory data, uint256 k) internal pure returns (uint256) {
+        return uint256(keccak256(data)) ^ k;
+    }
+
+    function mixedText(string memory data, uint256 k) internal pure returns (uint256) {
+        return uint256(keccak256(bytes(data))) ^ k;
+    }
+
+    function mixedTwo(bytes memory data, uint256 k, string memory b) internal pure returns (uint256) {
+        return uint256(keccak256(data)) ^ uint256(keccak256(bytes(b))) ^ k;
+    }
+}
+
 contract SequenceFixture {
+    using Attached for bytes;
+    using Attached for string;
+
     struct Layout {
         uint256 counter;
         bytes plain;
@@ -16,6 +34,7 @@ contract SequenceFixture {
 
     uint256 private gap;
     bytes private top;
+    bytes private sound;
 
     function _layout() private pure returns (Layout storage $) {
         assembly {
@@ -59,13 +78,13 @@ contract SequenceFixture {
         return (_layout().blobs[1], abi.encode(100 / v, v));
     }
 
-    /// x = c + 12 * v + 24 * h runs case c, dividing by v, over values that are empty (h = 0),
+    /// x = c + 15 * v + 30 * h runs case c, dividing by v, over values that are empty (h = 0),
     /// have an invalid header (1), or take the short (2) or long (3) form.
     function change(uint256 x) external returns (uint256) {
         Layout storage $ = _layout();
-        uint256 c = x % 12;
-        uint256 v = (x / 12) % 2;
-        uint256 h = (x / 24) % 4;
+        uint256 c = x % 15;
+        uint256 v = (x / 15) % 2;
+        uint256 h = (x / 30) % 4;
         _set(h);
         uint256 out;
         if (c == 0) {
@@ -93,6 +112,13 @@ contract SequenceFixture {
         } else if (c == 10) {
             (bytes memory data, uint256 q) = _variable(v);
             out = uint256(keccak256(data)) ^ q;
+        } else if (c == 11) {
+            out = top.mixed(100 / v);
+        } else if (c == 12) {
+            out = $.names[1].mixedText(100 / v);
+        } else if (c == 13) {
+            // The receiver is valid: only the argument behind it can have an invalid header.
+            out = sound.mixedTwo(100 / v, $.names[1]);
         } else {
             (bytes memory data, bytes memory fresh) = _besideFresh(v);
             out = uint256(keccak256(data)) ^ uint256(keccak256(fresh));
@@ -113,6 +139,7 @@ contract SequenceFixture {
         $.names[1] = string(_value(h));
         $.plain = _value(h);
         top = _value(h);
+        sound = _value(2);
         if (h == 1) _corrupt();
     }
 

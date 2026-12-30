@@ -18583,6 +18583,13 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
         return some (pre ++ slotStmts, "", slotExpr, dynInfo.elemType, dynInfo.modelElemType, dynInfo.abiKind, dynInfo.elemStructId)
   | _ => return none
 
+/-- Refuse a storage `bytes`/`string` argument read at its position beside a later argument that
+can revert or write. -/
+private partial def rejectBeforeEffects (arg : Json) (later : Array Json) : M Unit := do
+  for sibling in later do
+    unless ← orderInert sibling do
+      failAt arg "storage bytes/string conditional argument before a sibling that can revert or write is unsupported under via-IR"
+
 private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (directHelper : Bool := false) : M (Array CallArg) := do
   let args ← mArr (← mField j "arguments")
@@ -18668,8 +18675,13 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     field? j "reorderedScalarArguments" != some (.bool true) && receiver?.isNone &&
     orderedScalarSiblings nodes env
   let mut vals : Array CallArg := #[]
-  for arg in nodes do
+  for (arg, argIdx) in nodes.zipIdx do
     let argTy ← mType arg
+    -- A storage `bytes`/`string` argument that does not resolve to one reference (a conditional)
+    -- is copied to memory at its position. Under via-IR solc copies it after every argument has
+    -- run, unless it is the receiver.
+    let copiedAtPosition := env.viaIR && (receiver?.isNone || argIdx > 0) &&
+      (argTy.splitOn " storage").length > 1
     let pointerCall := directHelper && nodes.size > 1 && (← mKind arg) == "FunctionCall" &&
       argTy.startsWith "struct " && (argTy.endsWith " storage pointer" || argTy.endsWith " storage ref") &&
       nodes.all (fun n => n == arg || (scalarLeaf n && (optStr n "nodeType" == some "Literal" ||
@@ -18960,6 +18972,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (cpre, cb) ← signedTailCalldataBytes? arg then
         vals := vals.push (.calldataBytes cb cpre)
         continue
+      if copiedAtPosition then rejectBeforeEffects arg (nodes.extract (argIdx + 1) nodes.size)
       let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.stringBuffer buf)
     else if argTy == "bytes calldata slice" then
@@ -19010,6 +19023,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (cpre, cb) ← signedTailCalldataBytes? arg then
         vals := vals.push (.calldataBytes cb cpre)
         continue
+      if copiedAtPosition then rejectBeforeEffects arg (nodes.extract (argIdx + 1) nodes.size)
       let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.byteBuffer buf)
     else if calldataBytesArrayTyped arg && (← rootBytesArrayParam? arg).isSome then
@@ -21233,26 +21247,38 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
   -- check (`calldataBytesConversionGuard`) runs after all argument effects.
   -- So does a storage `bytes`/`string` argument copied to memory (`Panic(0x22)` on an invalid
   -- header word).
+  -- An attached call (`x.f(a, b)`, one more parameter than call arguments) converts its receiver
+  -- before it evaluates the other arguments: `receiverFirst` keeps it out of the late group.
+  let attached := !linkedCall && params.size > 1 &&
+    ((field? at_ "arguments").bind (·.getArr?.toOption)).any (·.size + 1 == params.size)
+  let receiverFirst := (← get).viaIR && attached
   let convertsLate := (← get).viaIR && args.zipIdx.any fun
     | (.byteBuffer buf, _) | (.stringBuffer buf, _) => buf.conversionCheck.isSome
     | (.calldataBytes desc _, _) => desc.signedTail
-    | (.storageBytes _ _, i) => args.size > 1 &&
+    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&
         (params[i]?.bind (optStr · "storageLocation")) == some "memory"
     | _ => false
-  let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
+  let (atomPre, args) ← if linkedCall || (convertsLate && !receiverFirst) then atomizeCallArgs args
+    else pure (#[], args)
+  -- The other arguments' own statements, placed behind the receiver's conversion below.
+  let (behindReceiver, args) ← if convertsLate && receiverFirst then do
+      let (rest, atomic) ← atomizeCallArgs (args.extract 1 args.size)
+      pure (rest, args.extract 0 1 ++ atomic)
+    else pure (#[], args)
   let mut pre : Array Stmt := atomPre
-  -- An attached call (`x.f(a, b)`, one more parameter than call arguments) evaluates and
-  -- converts its receiver first on via-IR, but after every converted argument on legacy
-  -- (solc 0.8.24, 0.8.28 and 0.8.34). Both orders bind the same names; `receiverEnd` marks
-  -- the end of the receiver's statements, which legacy moves behind the arguments' below.
-  let receiverLast := !(← get).viaIR && !linkedCall && params.size > 1 &&
-    ((field? at_ "arguments").bind (·.getArr?.toOption)).any (·.size + 1 == params.size)
+  -- An attached call evaluates and converts its receiver first on via-IR, but after every
+  -- converted argument on legacy (solc 0.8.24, 0.8.28 and 0.8.34). Both orders bind the same
+  -- names; `receiverEnd` marks the end of the receiver's statements, which legacy moves behind
+  -- the arguments' below.
+  let receiverLast := !(← get).viaIR && attached
   let mut receiverEnd := pre.size
   -- Caller parameters and locals are never in scope inside a helper's inline assembly;
   -- only this callee's parameters and per-block external references enter `yulNames`.
   let mut yul : RBMap String Expr compare := RBMap.empty
   for i in [:params.size] do
-    if i == 1 then receiverEnd := pre.size
+    if i == 1 then
+      receiverEnd := pre.size
+      pre := pre ++ behindReceiver
     let p := params[i]!
     let pname ← mStr (← mField p "name")
     let pid ← mNat (← mField p "id")

@@ -568,6 +568,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-namespaced-mapping-bytes-delete-tail",
                    "import-namespaced-mapping-bytes-copy-direction",
                    "import-storage-bytes-conversion-argument",
+                   "import-storage-bytes-conversion-receiver",
                    "import-storage-bytes-conversion-tuple",
                    'import-mapping-layout',
                    'import-mapping-read-one',
