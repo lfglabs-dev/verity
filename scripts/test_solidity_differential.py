@@ -200,6 +200,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "hashing-rejections",
     "immutable-lowering",
     "immutable-self-address-proxy",
+    "immutable-self-address-proxy-legacy",
     "interface-multi-return-and-receiver",
     "interface-multi-return-and-receiver-legacy",
     "interface-static-call",
