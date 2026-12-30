@@ -18,6 +18,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulConstant
   function types(uint256)
   function inherited(uint256)
   function aliases(uint256)
+  function aliasBesideLocal(uint256)
   function yulFunction(uint256)
   function branches(uint256)
   function loop(uint256)
