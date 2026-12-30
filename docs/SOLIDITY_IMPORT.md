@@ -764,8 +764,13 @@ An `address` immutable whose only write in deployment code is a top-level
 `Expr.contractAddress` (which would falsely satisfy `address(this) == NAME`
 guards behind a `DELEGATECALL` proxy). Instead, like an inline `= address(this)`
 initializer, it reads as `Expr.immutable NAME` and the synthesized constructor
-installs `Expr.contractAddress` at deployment. Other immutables are explicit
-parameters, installed initializers, or values the source fixes.
+installs `Expr.contractAddress` at deployment. Because `Denote` takes immutable
+values from its caller (defaulting to `0`), proofs and callers of such contracts
+must supply the deployment address for `NAME`; code reads (`.code.length`,
+`.codehash`, `.code`) on any `address(this)`-installed immutable (or its aliases)
+remain rejected because the deployed and compiled bytecodes differ. Other
+immutables are explicit parameters, installed initializers, or values the source
+fixes.
 
 Consumers should re-elaborate in CI, check the fresh model is `rfl`-equal to
 the compiled import, and keep a reviewed inventory (`report.toText`) and a
