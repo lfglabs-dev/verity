@@ -140,7 +140,7 @@ def run_rejections(output, rows, only=None):
             (d / 'check.log').write_text(log)
             if message is None:
                 if result.returncode or not artifact.exists():
-                    raise SystemExit(f'{name}: positive control must import ({pipeline})\n{log}')
+                    raise SystemExit(f'{name}: positive control failed [{pipeline}]\n{log}')
                 continue
             located = any(f'F.sol:{line}:{column}' in row and message in row
                           for row in log.splitlines())
