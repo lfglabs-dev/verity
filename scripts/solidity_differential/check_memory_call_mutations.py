@@ -91,6 +91,8 @@ THIS_VALUE = (
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
 BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
              'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
+OVERLOAD_DISPATCH = ('solidity_differential.check_overload_dispatch', '--pipeline', 'via-ir',
+                     'Contracts.SolidityImportSmoke.OverloadDispatchModel')
 YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
                 'Contracts.SolidityImportSmoke.YulConstantBindingModel')
 SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
@@ -888,6 +890,20 @@ MUTANTS = {
     'import-yul-byte-ptr-memload-invalidation': (YUL_MCOPY, 'private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=\n  if dirty then { st with memLoads := #[] } else st', 'private def clearMemIf (_dirty : Bool) (st : AbsState) : AbsState :=\n  st', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'stale-memload-after-mstore')),
     'import-yul-byte-ptr-offset-drop': (IMPORT, '    .letVar newDataVar (.add (.localVar hdrVar) (.literal 32))] ++ assignStmts)', '    .letVar newDataVar (.localVar hdrVar)] ++ assignStmts)', BYTE_PTR),
     'import-yul-byte-ptr-unguarded-mload': (IMPORT, '      if !env.repointedBytePtrVars.isEmpty then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', '      if false then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'unguarded-mload-loop-backedge')),
+    # The first overload solc lists, not the one it chose (#3265).
+    'import-overload-first-candidate': (EXPR_HELPERS,
+        '        failAt j "ambiguous declaration"\n  pure i\n',
+        '        failAt j "ambiguous declaration"\n      return candidates[0]!\n  pure i\n',
+        OVERLOAD_DISPATCH),
+    # The declaration the call names, not its most derived override.
+    'import-overload-override-skipped': (EXPR_HELPERS,
+        '  candId == targetId ||\n    (name? candId == name? targetId &&\n',
+        '  candId == targetId ||\n    (false && name? candId == name? targetId &&\n',
+        OVERLOAD_DISPATCH),
+    # `super` that follows `baseFunctions` only skips a base the named function is unrelated to.
+    'import-super-signature-dispatch': (EXPR_HELPERS,
+        '      ((signature? targetId).isSome && signature? candId',
+        '      (false && signature? candId', OVERLOAD_DISPATCH),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
