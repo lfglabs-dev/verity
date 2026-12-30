@@ -806,6 +806,11 @@ MUTANTS = {
         "          s == s' && (k + (wordMod - k')) % wordMod < min (st3.range n).1 (2 ^ 64)",
         "          s == s' && (k + (wordMod - k')) % wordMod ≤ min (st3.range n).1 (2 ^ 64)",
         ('rejection', 'solidity_differential.check_yul_byte_store', 'payload-past-end')),
+    # One iteration more than the loop has writes below a payload that is filled exactly.
+    'import-yul-mstore8-loop-extra-iteration': (YUL_BYTE_STORE,
+        '              if entered.contains s.facts then\n', '              if true then\n',
+        positive_case('solidity_differential.check_yul_byte_store', 'payload-cursor-exact',
+                      "must be proved inside a byte buffer's payload")),
     # Without the single pass every iteration splits `a` again, until the work limit refuses.
     'import-yul-mstore8-loop-one-pass': (YUL_BYTE_STORE,
         '    if once && !assigned.any keep.contains then\n', '    if false then\n',
