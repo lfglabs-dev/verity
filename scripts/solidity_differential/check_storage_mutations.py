@@ -1771,6 +1771,50 @@ MUTANTS.update({
         '            unless false do\n'
         '              for (ty, j) in types.zipIdx do\n'),
 })
+MUTANTS.update({
+    # Several results with static structs (`check_static_struct_tuple_return`).
+    # The results of an explicit `return` are encoded last to first: two structs swap.
+    'import-static-struct-tuple-return-return-order': (
+        'out := (out ++ assigned).push (.returnValues env.rootReturns.toList)',
+        'out := (out ++ assigned).push (.returnValues env.rootReturns.toList.reverse)'),
+    # `return (b, a)` assigns `a` before it reads it for `b`: one result takes the other's words.
+    'import-static-struct-tuple-return-return-snapshot': (
+        '                          if isMutableLocalBinding (← get) name then\n'
+        '                            let snap ← fresh\n'
+        '                            pre := pre.push (.letVar snap (.localVar name))\n'
+        '                            pure (.localVar snap)\n'
+        '                          else\n'
+        '                            pure mExpr\n'
+        '                      | _ => pure mExpr\n'
+        '                    vals := vals.push finalExpr\n',
+        '                          pure (.localVar name)\n'
+        '                      | _ => pure mExpr\n'
+        '                    vals := vals.push finalExpr\n'),
+    # A helper that fills a struct result through its parameter writes to a copy.
+    'import-static-struct-tuple-return-helper-alias': (
+        'if let some refMembers := byRefBindings then\n',
+        'if let some shared := byRefBindings then\n'
+        '          let refMembers ← shared.mapM fun (name, ty, binding) => do\n'
+        '            return (name, ty, ← freshFor binding)\n'
+        '          pre := pre ++ (refMembers.zip shared).map fun (copy, original) =>\n'
+        '            .letVar copy.2.2 (.localVar original.2.2)\n'),
+    # `(s, s.m) = f()` rebinds `s` first, so the member write reaches the new struct.
+    'import-static-struct-tuple-return-rebind-first': (
+        'return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse ++ structRebinds',
+        'return callPre ++ lvalPre ++ assigns ++ structRebinds ++ deferredTargetWrites.reverse'),
+    # The code after `_;` does not run on an explicit `return`.
+    'import-static-struct-tuple-return-modifier-post': (
+        'multiHelperResults := some results, helperPost := env.rootPost }',
+        'multiHelperResults := some results, helperPost := #[] }'),
+    # The struct results are not allocated: a later length at the allocation bound passes.
+    'import-static-struct-tuple-return-free-pointer': (
+        '    if words > 0 && ((← get).explicitAbi',
+        '    if words > 1000000 && ((← get).explicitAbi'),
+    # The pointer word of a nested struct is not allocated.
+    'import-static-struct-tuple-return-nested-pointer-word': (
+        'return leaves.size + nested.size',
+        'return leaves.size'),
+})
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
     'import-synthetic-nested-mapping-member-slot': 'SyntheticNestedMappingSequence',
@@ -1806,6 +1850,8 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
     'import-mixed-struct-params-': ('check_mixed_struct_params', 1397, 2449),
+    'import-static-struct-tuple-return-': (
+        'check_static_struct_tuple_return', 595, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
 }
