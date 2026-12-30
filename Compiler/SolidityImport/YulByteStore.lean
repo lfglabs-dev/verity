@@ -13,15 +13,18 @@ abstract words:
 
 * a word is a known constant or `⌊((s + k) mod 2^256) / d⌋` for a word `s` of known range;
 * a comparison of such a word with a constant splits the state and narrows the range of `s` on each
-  side, after separating the values of `s` for which `s + k` wraps from the others, so the length chosen by a digit-counting ladder and the number of
-  divisions its writing loop performs stay related to the same `s`;
-* a loop with a known count runs iteration by iteration, any other loop runs once from a state
-  that forgets everything it assigns.
+  side, after separating the values of `s` for which `s + k` wraps from the others, so the length
+  chosen by a digit-counting ladder and the number of divisions its writing loop performs stay
+  related to the same `s`;
+* a loop runs once from a state that forgets everything it assigns, which covers all its iterations.
+  When that does not prove its sites, or a later site depends on what it assigns, a loop with a
+  known count runs iteration by iteration instead.
 
 Every other statement forgets what it assigns, and an unknown word is a fresh `s` of full range.
 Dropping facts is always sound; a site that is not reached, or not proved in one reachable state,
 is reported. Each site is proved for one buffer at a time, so the lengths of unrelated buffers never
-multiply the states: a function may format any number of independent values.
+multiply the states: a function may format any number of independent values. The work spent on one
+root is bounded (`maxWork`); a site not proved by then is reported.
 -/
 
 namespace Compiler.CompilationModel.SolidityImport
@@ -50,6 +53,13 @@ private def wordMod : Nat := 2 ^ 256
 analysis forgets instead. -/
 private def maxLoopIterations : Nat := 1024
 private def maxPathStates : Nat := 1024
+
+/-- Statements run on one path, over all sites of a root, before the analysis gives up. -/
+private def maxWork : Nat := 400000
+
+/-- One proof attempt, over the work left for the root. It ends at the first write it cannot prove,
+or when no work is left. -/
+private abbrev Attempt := ExceptT Unit (StateM Nat)
 
 /-- An abstract word over the symbols of its `PathState`: `n`, or `⌊((s + k) % 2^256) / d⌋` with
 `0 < d`. -/
@@ -201,11 +211,12 @@ private def binaryWord (st : PathState) (e : Expr) (a b : AbsWord) : PathState �
   | none, .bitAnd _ _, .const m, _ | none, .bitAnd _ _, _, .const m => st.unknown m
   | none, _, _, _ => st.unknown
 
-/-- The value of `e` on every path it splits `st` into. -/
+/-- The value of `e` on every path it splits `st` into, unknown when these are too many. -/
 private partial def evalPaths (st : PathState) (e : Expr) : List (PathState × AbsWord) :=
   let both (a b : Expr) (f : PathState → AbsWord → AbsWord → List (PathState × AbsWord)) :=
-    (evalPaths st a).flatMap fun (st1, x) => (evalPaths st1 b).flatMap fun (st2, y) =>
+    let paths := (evalPaths st a).flatMap fun (st1, x) => (evalPaths st1 b).flatMap fun (st2, y) =>
       f st2 (st2.simplify x) y
+    if paths.length > maxPathStates then [st.unknown] else paths
   let less (a b : Expr) := both a b fun s x y => (splitLt s x y).map boolResult
   let negated (rs : List (PathState × Option Bool)) :=
     rs.map fun (s, r) => boolResult (s, r.map (!·))
@@ -380,58 +391,69 @@ private def knownCount? : AbsWord → Option Nat
   | _ => none
 
 mutual
-  /-- Run a statement on every path; the second component lists the sites not proved. -/
-  private partial def runStep (sites : Array ByteStoreSite) (sts : List PathState) (step : Step) :
-      List PathState × List Nat :=
-    match step with
-    | .mk s here assigned _ keep blocks =>
-      if endsFrame s then ([], [])
-      else if !step.matters then (sts.map (·.forget assigned), [])
-      else match s, blocks with
-        | .letVar v e, _ | .assignVar v e, _ =>
-            (sts.flatMap fun st => (evalPaths st e).map fun (st1, w) =>
-              { st1 with vars := st1.vars.insert v w }, [])
-        | .mstore _ _, _ => (sts, here.filter fun i => !sts.all (siteProved sites[i]!))
-        | .ite c _ _, [yes, no] =>
-            let arms := sts.flatMap fun st => (evalPaths st c).flatMap fun (st1, w) =>
-              splitNonzero st1 w
-            let (yesOut, f1) := runSteps sites
-              (arms.filterMap fun (st, r) => if r == some false then none else some st) yes
-            let (noOut, f2) := runSteps sites
-              (arms.filterMap fun (st, r) => if r == some true then none else some st) no
-            (yesOut ++ noOut, f1 ++ f2)
-        | .unsafeBlock _ _, [body] => runSteps sites sts body
-        | .forEach v count _, [[head], body] =>
-            runLoop sites sts v count none head body assigned keep
-        | .forEachWhile v count guard _, [[head], body] =>
-            runLoop sites sts v count (some guard) head body assigned keep
-        | _, _ => (sts.map (·.forget assigned), here)
+  /-- Run a statement on every path. `once` lets a loop be proved by a single pass, which keeps
+  nothing it learns about the state after it. -/
+  private partial def runStep (once : Bool) (sites : Array ByteStoreSite) (sts : List PathState)
+      (step : Step) : Attempt (List PathState) := do
+    let .mk s here assigned _ keep blocks := step
+    if endsFrame s then return []
+    if !step.matters then return sts.map (·.forget assigned)
+    if (← get) < sts.length then
+      set 0
+      throw ()
+    modify (· - sts.length)
+    match s, blocks with
+    | .letVar v e, _ | .assignVar v e, _ =>
+        return sts.flatMap fun st => (evalPaths st e).map fun (st1, w) =>
+          { st1 with vars := st1.vars.insert v w }
+    | .mstore _ _, _ =>
+        unless here.all fun i => sts.all (siteProved sites[i]!) do throw ()
+        return sts
+    | .ite c _ _, [yes, no] =>
+        let arms := sts.flatMap fun st => (evalPaths st c).flatMap fun (st1, w) =>
+          splitNonzero st1 w
+        let yesOut ← runSteps once sites
+          (arms.filterMap fun (st, r) => if r == some false then none else some st) yes
+        let noOut ← runSteps once sites
+          (arms.filterMap fun (st, r) => if r == some true then none else some st) no
+        return yesOut ++ noOut
+    | .unsafeBlock _ _, [body] => runSteps once sites sts body
+    | .forEach v count _, [[head], body] =>
+        runLoop once sites sts v count none head body assigned keep
+    | .forEachWhile v count guard _, [[head], body] =>
+        runLoop once sites sts v count (some guard) head body assigned keep
+    | _, _ =>
+        unless here.isEmpty do throw ()
+        return sts.map (·.forget assigned)
 
-  private partial def runSteps (sites : Array ByteStoreSite) (sts : List PathState) :
-      List Step → List PathState × List Nat
-    | [] => (sts, [])
-    | s :: rest =>
-        let (sts1, f1) := runStep sites sts s
-        let sts1 := if sts1.length > sts.length then mergePaths s.keep sts1 else sts1
-        let (sts2, f2) := runSteps sites sts1 rest
-        (sts2, f1 ++ f2)
+  private partial def runSteps (once : Bool) (sites : Array ByteStoreSite) (sts : List PathState) :
+      List Step → Attempt (List PathState)
+    | [] => return sts
+    | s :: rest => do
+        let sts1 ← runStep once sites sts s
+        runSteps once sites
+          (if sts1.length > sts.length then mergePaths s.keep sts1 else sts1) rest
 
   /-- `head` carries what an iteration needs from the previous one, and the index if it is
   read. -/
-  private partial def runLoop (sites : Array ByteStoreSite) (sts : List PathState) (v : String)
-      (count : Expr) (guard? : Option Expr) (head : Step) (body : List Step)
-      (assigned : List String) (keep : Names) : List PathState × List Nat := Id.run do
+  private partial def runLoop (once : Bool) (sites : Array ByteStoreSite) (sts : List PathState)
+      (v : String) (count : Expr) (guard? : Option Expr) (head : Step) (body : List Step)
+      (assigned : List String) (keep : Names) : Attempt (List PathState) := do
     let needed := head.keep
-    let iterate (sts : List PathState) : List PathState × List Nat :=
-      let (next, f) := runSteps sites sts body
-      (mergePaths needed (next.map (·.forget [v])), f)
+    let iterate (sts : List PathState) : Attempt (List PathState) := do
+      return mergePaths needed ((← runSteps once sites sts body).map (·.forget [v]))
+    if once && !assigned.any keep.contains then
+      -- Every iteration starts in one of these states.
+      let anywhere := sts.map (·.forget assigned)
+      let proved ← tryCatch (do discard <| iterate (mergePaths needed anywhere); return true)
+        fun _ => return false
+      if proved then return mergePaths keep anywhere
     let mut out : List PathState := []
-    let mut failed : List Nat := []
     for st in sts do
       for (st0, n) in evalPaths st count do
         let some n := knownCount? n
           | let anywhere := st0.forget assigned
-            failed := (iterate [anywhere]).2 ++ failed
+            discard <| iterate [anywhere]
             out := anywhere :: out
             continue
         let mut cur := [st0]
@@ -445,36 +467,39 @@ mutual
               if r == some true then none else some (s.forget [v])) ++ out
             cur := checked.filterMap fun (s, r) => if r == some false then none else some s
           if cur.isEmpty then break
-          let (next, f) := iterate cur
-          failed := f ++ failed
-          cur := next
+          cur ← iterate cur
           if head.assigned.isEmpty && guard?.isNone then
             -- Without the index every iteration does the same, so a path the body maps to itself,
             -- as after a `break`, is still there when the loop ends.
             let mut moving : List PathState := []
             for s in cur do
-              if entered.contains s.facts && (iterate [s]).1.map (·.facts) == [s.facts] then
+              if entered.contains s.facts && (← iterate [s]).map (·.facts) == [s.facts] then
                 out := s :: out
               else moving := s :: moving
             entered := cur.foldl (fun seen s => seen.insert s.facts) entered
             cur := moving
         out := cur ++ out
-    return (mergePaths keep out, failed)
+    return mergePaths keep out
 end
 
 /-- Whether every reachable `mstore8` of `site` is proved to lie in this one buffer. Only what this
 address and this buffer depend on is tracked. -/
 private def staysInBuffer (stmts : List Stmt) (site : ByteStoreSite) (buffer : Expr × Expr) :
-    Bool :=
+    StateM Nat Bool := do
   let sites := #[{ site with buffers := [buffer] }]
   let (steps, _) := annotateList sites {} stmts
-  !(steps.flatMap Step.sites).isEmpty && (runSteps sites [{}] steps).2.isEmpty
+  if (steps.flatMap Step.sites).isEmpty then return false
+  let proved (once : Bool) : StateM Nat Bool :=
+    return (← (runSteps once sites [{}] steps).run).isOk
+  proved true <||> proved false
 
 /-- The `mstore8` sites whose byte is not proved to lie in one of their buffers, over the root's
 complete lowered body. The buffer must be the same on every path. The latest one is tried first: it
 is usually the one being written. -/
 def unprovedByteStoreSites (stmts : List Stmt) (sites : Array ByteStoreSite) :
     Array ByteStoreSite :=
-  sites.filter fun site => !site.buffers.reverse.any (staysInBuffer stmts site)
+  let run : StateM Nat (Array ByteStoreSite) := sites.filterM fun site =>
+    return !(← site.buffers.reverse.anyM (staysInBuffer stmts site))
+  (run.run maxWork).1
 
 end Compiler.CompilationModel.SolidityImport

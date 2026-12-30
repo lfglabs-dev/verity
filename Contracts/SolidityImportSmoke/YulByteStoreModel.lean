@@ -22,6 +22,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulByteStor
   function decimalNeighbours(uint256)
   function decimalNext(uint256)
   function decimalList(uint256)
+  function decimalSeries(uint256)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end SolidityImportSmoke.YulByteStoreModel

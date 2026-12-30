@@ -113,7 +113,8 @@ def campaign(directory, pipeline, contract, sources, words, shrink_attempts=0):
 
 
 def run_rejections(output, rows, only=None):
-    """Each source must be refused at the exact position of its marker, on both pipelines."""
+    """Each source must be refused at the exact position of its marker, on both pipelines; one
+    without a message is a positive control and must import."""
     cases = [row for row in rows if only is None or row[0] == only]
     if not cases:
         raise HarnessError(f'unknown rejection case: {only}')
@@ -137,6 +138,10 @@ def run_rejections(output, rows, only=None):
                                     text=True, capture_output=True, timeout=600)
             log = result.stdout + result.stderr
             (d / 'check.log').write_text(log)
+            if message is None:
+                if result.returncode or not artifact.exists():
+                    raise SystemExit(f'{name}: positive control must import ({pipeline})\n{log}')
+                continue
             located = any(f'F.sol:{line}:{column}' in row and message in row
                           for row in log.splitlines())
             if result.returncode == 0 or artifact.exists() or not located:

@@ -41,6 +41,16 @@ def loop(count):
                        '            }\n')
 
 
+def split_loop(size, offset):
+    """1,000 iterations that each compare `a` with other constants, then write at `offset`."""
+    return buffered(size, '            for (uint256 i = 0; i < 1000; i++) {\n'
+                          f'                uint256 k = {offset};\n'
+                          '                if (a > i * 1000) { k += 1; }\n'
+                          '                if (a < i * 500) { k += 2; }\n'
+                          '                assembly { mstore8(add(add(b, 32), k), a) }\n'
+                          '            }\n')
+
+
 def row(name, source, message):
     return name, source, 'f(uint256)', 'mstore8(', message
 
@@ -63,6 +73,10 @@ REJECTIONS = [
     row('payload-possibly-empty', assembly('mstore8(add(b, 32), a)', 'a & 7'), PAYLOAD),
     row('payload-argument-offset', assembly('mstore8(add(add(b, 32), a), 1)', 4), PAYLOAD),
     row('payload-loop-past-end', loop(5), PAYLOAD),
+    # One pass proves the first. The second needs its index, so every iteration, and has too many
+    # paths: it is refused although the write is in bounds.
+    row('payload-loop-one-pass', split_loop(4, 0), None),
+    row('payload-loop-work-limit', split_loop(1100, 'i'), PAYLOAD),
 ]
 
 
