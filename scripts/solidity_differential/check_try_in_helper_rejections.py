@@ -6,7 +6,9 @@ with one scalar result, in its loops, and around a returned `string memory` when
 beside its accepted twin and fails with an exact `Fixture.sol:line:column` diagnostic: an unnamed
 result with a clause that falls off the end of the helper (solc returns zero), a self-call, several
 return values, a reassigned reason, a returning clause in a helper with a `string memory` result, and
-a helper with a `try` beside a sibling that reads what the call can change.
+a helper with a `try` beside a sibling that reads what the call can change. Statements copied into
+the branches of consecutive `if` or `try` statements are rejected above a size bound, at the
+statement that exceeds it, instead of exhausting Lean's recursion depth without a location.
 """
 import argparse
 import hashlib
@@ -44,6 +46,26 @@ def text_helper(body):
             '        emit Text(_text(target, value));\n    }\n')
 
 
+def void_helper(body):
+    return (f'    function _run(uint256 value) internal {{\n        {body}\n    }}\n'
+            '    function run(address, uint256 value) external {\n        _run(value);\n    }\n')
+
+
+def copies(count, statement):
+    """`count` statements in a row, each copying what follows into its two branches."""
+    return ' '.join(statement(i) for i in range(count))
+
+
+def try_copy(i):
+    return (f'try ITarget(target).next(value + {i}) returns (uint256 v) '
+            f'{{ if (v == 7) return {i}; r += v; }} catch {{ r += {i}; }}')
+
+
+def if_copy(i):
+    return f'if (value > {i}) {{ if (value == {100 + i}) return; last += {i}; }} else {{ last += 2; }}'
+
+
+COPIED = 'the statements after this one are copied into each of its 2 branches that fall through'
 NEXT = 'try ITarget(target).next(value) returns (uint256 v) '
 # name, contract members, expected: None (positive control) or (marker, construct, message)
 CASES = [
@@ -52,6 +74,12 @@ CASES = [
     ('unnamed-falls-through', helper(NEXT + '{ return v; } catch { last = 1; }'),
      (NEXT, 'TryStatement', 'inlined helper does not return on every path')),
     ('unnamed-continues', helper(NEXT + '{ return v; } catch { last = 1; } return 2;'), None),
+    ('six-try-copies', helper(copies(6, try_copy), 'uint256 r'), None),
+    ('eight-try-copies', helper(copies(8, try_copy), 'uint256 r'),
+     (try_copy(1), 'TryStatement', COPIED)),
+    ('eight-if-copies', void_helper(copies(8, if_copy)), None),
+    ('ten-if-copies', void_helper(copies(10, if_copy)),
+     (if_copy(1), 'IfStatement', COPIED)),
     ('self-call', helper('try this.next(value) returns (uint256 v) { return v; } catch { return 0; }')
      + '    function next(uint256 x) external pure returns (uint256) { return x; }\n',
      ('try this.next', 'TryStatement', 'try/catch of an external self-call `this.f(...)` '
