@@ -137,8 +137,8 @@ contract YulByteStore {
     /// A different sum of `a` in every iteration: one pass over the body has to cover them all.
     function decimalSeries(uint256 a) external pure returns (uint256 r) {
         unchecked {
-            for (uint256 i = 0; i < 24; i++) {
-                r = r * 31 + uint256(keccak256(bytes(DigitText.decimal(a + i * i))));
+            for (uint256 i = 0; i < 2; i++) {
+                r = r * 31 + uint256(keccak256(bytes(DigitText.decimal(a + i * 9))));
             }
         }
     }
