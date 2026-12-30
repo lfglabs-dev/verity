@@ -468,15 +468,22 @@ FIXED_MEMORY_ARRAY_PREFIX = [0, 1, 2, 3, 6, 7, 11, 13, 34, 41, 0x5a00000003,
 SIGNED_COMPOUND_PREFIX = [0x800000, 0, 0xffffff, (1 << 40) | 0xffffff, (1 << 40) | 0x800000,
                           (255 << 24) | 0x800000, (1 << 32) | 0x800000, (255 << 248) | 0x800000,
                           (1 << 256) - 1, 0x80000000, 0x800000fa, 0x808000f2,
-                          (1 << 248) | 0x80800000, (0x123 << 88) | (5 << 64) | (128 << 24) | 0x800000]
+                          (1 << 248) | 0x80800000, (0x123 << 88) | (5 << 64) | (128 << 24) | 0x800000,
+                          # Bits 41-42 = 1 multiply by bits 43-54 minus 0x800: by zero, by -3 (from
+                          # 5), then past the int24 range (Panic(0x11)).
+                          (1 << 41) | (0x800 << 43) | 0x800000, (1 << 41) | (0x7fd << 43) | 0x800005,
+                          (1 << 41) | (0xfff << 43) | 0x8fffff]
 # After change(7), fail(), read(): bit 16 stores t = -5, s = -5, u = -300 (negative members, a
 # narrower signed right-hand side); bit 17 puts t near type(int24).max, so `+= d` overflows for
 # d > 100 (Panic(0x11)); bit 18 wraps u in an unchecked block; k = x % length visits every cell.
+# Bits 19-20 = 1 run the `*=` block: t = -5 times -3 times -5, then t near the maximum times 2.
 SIGNED_STRUCT_COMPOUND_PREFIX = [(1 << 16) | (128 << 8) | 1, (1 << 16) | (128 << 8) | 2,
                                  (1 << 16) | (127 << 24) | (130 << 8) | 3,
                                  (1 << 16) | (1 << 18) | (128 << 8) | 4, (1 << 17) | (127 << 8) | 5,
                                  (1 << 17) | (255 << 8) | 6, (1 << 16) | (1 << 17) | (128 << 8) | 7,
-                                 (255 << 8) | 8, (1 << 16) | 9, (1 << 256) - 1]
+                                 (255 << 8) | 8, (1 << 16) | 9, (1 << 256) - 1,
+                                 (1 << 19) | (1 << 16) | (125 << 8) | 1,
+                                 (1 << 19) | (1 << 17) | (130 << 8) | 2]
 # Covers negative/positive/min/max writes across int8..int256, 2-key nested mappings,
 # checked +=/-=/*= overflows (incl. int248.min * int248.min wrapping mod 2^256 to 0),
 # prefix/postfix ++/-- on negative slots, unchecked wrapping, delete, inner-mapping alias,

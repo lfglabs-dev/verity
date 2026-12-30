@@ -3,7 +3,7 @@ pragma solidity 0.8.34;
 // Compound assignment and increment/decrement on narrow signed members of structs held in a
 // storage array, including negative stored values: through an indexed element, a storage
 // reference and a memory copy; the values of a postfix and a prefix increment; a narrower signed
-// member on the right-hand side; checked overflow at the int24 range end and an unchecked wrap.
+// member on the right-hand side; `*=` on all three; checked overflow at the int24 range end and an unchecked wrap.
 // One state variable in the whole file, so the import does not depend on the number of state
 // variables.
 contract SequenceFixture {
@@ -28,6 +28,15 @@ contract SequenceFixture {
         }
         if (((x >> 17) & 1) == 1) {
             cells[k].t = type(int24).max - 100;
+        }
+        if (((x >> 19) & 3) == 1) {
+            cells[k].t *= d;
+            cells[k].t *= cells[k].s;
+            Cell storage r = cells[(k + 1) % cells.length];
+            r.u *= int16(-3);
+            Cell memory n = cells[k];
+            n.u *= 2;
+            cells[k].u = n.u;
         }
         cells[k].t += d;
         int24 old = cells[k].t++;

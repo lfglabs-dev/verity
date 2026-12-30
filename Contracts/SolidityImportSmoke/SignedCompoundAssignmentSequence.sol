@@ -31,6 +31,12 @@ contract SequenceFixture {
         if (((x >> 40) & 1) == 1) {
             a++;
         }
+        if (((x >> 41) & 3) == 1) {
+            a *= int24(int256((x >> 43) & 0xfff) - 0x800);
+            unchecked {
+                w *= d;
+            }
+        }
         acc = a;
         wrapped = w;
         count += uint256(int256(small) + 128) + uint256(int256(dirty) + 0x800001);
