@@ -76,6 +76,9 @@ CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', '
 TRY_IN_HELPER = ('solidity_differential.check_try_in_helper', '--case', 'helper',
                  '--cell', '0.8.28-legacy', '--transactions', '337', '--seed', '3265',
                  'Compiler.SolidityImport.ReentrantCallResponderMocks')
+UNCHECKED_BRANCH = ('solidity_differential.check_try_in_helper', '--case', 'unchecked',
+                    '--cell', '0.8.34-via-ir', '--transactions', '301', '--seed', '3265',
+                    'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -768,6 +771,11 @@ MUTANTS = {
         '            else if isRevertAfter world account then .revert [] touched',
         '            else if isRevertAfter world account then\n'
         '              .success (commitCallback counted result.world) [] touched', TRY_IN_HELPER),
+    # The next branch of an `if` or a `try` in a helper keeps the arithmetic mode the previous one
+    # ended with: `unchecked` is lost, or leaks into checked code (#3300).
+    'import-helper-branch-unchecked-scope': (IMPORT,
+        '             yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }\n',
+        '             yulMemoryStructs := saved.yulMemoryStructs }\n', UNCHECKED_BRANCH),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',

@@ -13,6 +13,11 @@ helper (`peek`), and an argument with effects (`ordered`) or that itself fails (
 of `&&` and `||`, a conditional expression, an assignment, two results, no result, and a modifier
 whose body has the `try`.
 
+`UncheckedHelperBranches.sol` (#3300) checks the arithmetic mode of the branches of an `if` or a
+`try` when one of them returns, in helpers with no result, two results, a memory struct and a
+memory array: a branch after one that left the `unchecked` block still wraps, and a branch after
+one that returned from its own `unchecked` block still panics.
+
 The caller writes storage before the call, so a caught failure must keep that write and drop the
 callee's own. Callees (`ReentrantCallbackHook` accounts, an account without code, the sender EOA)
 return exact, short, long, dirty and empty data, revert with no data, and call the fixture back:
@@ -56,6 +61,9 @@ def entry(name, value):
 
 
 POSITION_HOOKS = nonview.WORD_HOOKS + HOOKS[-2:]
+BRANCH_FUNCTIONS = ('voidTryLost', 'voidIfLost', 'nestedLost', 'pairIfLost', 'pairTryLost',
+                    'pointIfLost', 'pointTryLost', 'wordsIfLost', 'voidIfLeak', 'voidTryLeak',
+                    'nestedLeak', 'pairIfLeak', 'pairTryLeak', 'pointIfLeak', 'pointTryLeak')
 CASES = {
     # Slots: total 0, seen 1, tail 2, spare 3. The witness `condition` against the re-entering
     # hook: `poke(77)` writes `total`, the helper returns true and the caller adds 1.
@@ -83,6 +91,15 @@ CASES = {
         ],
         'callbacks': [nonview.POKE, nonview.REFUSE], 'hooks': POSITION_HOOKS, 'poke': True,
         'witness': nonview.slot_check((0, POKED), (1, 1), (2, 1)),
+    },
+    # Slots: total 0, seen 1, tail 2. `x - 100` and the like wrap for 3 and not for 300. The
+    # witness `voidTryLost` against the re-entering hook: the success clause and `seen += 5`.
+    'unchecked': {
+        'fixture': 'Contracts/SolidityImportSmoke/UncheckedHelperBranches.sol',
+        'contract': 'UncheckedHelperBranches',
+        'entry_points': [entry(name, value) for name in BRANCH_FUNCTIONS for value in (3, 300)],
+        'callbacks': [nonview.POKE, nonview.REFUSE], 'hooks': nonview.WORD_HOOKS[:7], 'poke': True,
+        'witness': nonview.slot_check((0, POKED), (1, 6)),
     },
 }
 

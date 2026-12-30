@@ -7334,8 +7334,8 @@ private structure TryParts where
   and `no` is unused. -/
   bubble : Bool := false
 
-/-- Restores the lexical scope `saved` at the end of a `try` clause, keeping fresh names and
-discovered dependencies. -/
+/-- Restores the lexical scope `saved`, with its arithmetic mode, at the end of an `if` branch or
+a `try` clause, keeping fresh names and discovered dependencies. -/
 private def restoreClauseScope (saved : Env) : M Unit :=
   modify fun e =>
     { e with values := saved.values, writableLocals := saved.writableLocals,
@@ -28121,10 +28121,10 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
           parts.arms.foldlM (fun any arm => do pure (any || (← listContainsReturn arm.body)))
             fallbackAny)
         let saved ← get
-        let restore : M Unit := modify fun e =>
-          { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, mutableStoragePtrs := saved.mutableStoragePtrs, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
-                   scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
+        -- A branch that falls through lowers its continuation past the end of an enclosing
+        -- `unchecked` block, and one that returns may leave from inside its own: the next
+        -- branch and each continuation start from the scope and arithmetic mode of the statement.
+        let restore : M Unit := restoreClauseScope saved
         if !yesAny && !noAny then
           let yesSetup ← parts.yesSetup
           let yesStmts ← lowerVoidHelperFrom yes.toList (pure #[])
