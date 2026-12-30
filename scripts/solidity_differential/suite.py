@@ -474,6 +474,16 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('call-result-assignment-rejections', ['-m',
         'solidity_differential.check_call_result_assignment_rejections',
         '--output', str(output / 'call-result-assignment-rejections')]))
+    # `try` inside an internal helper that returns a value (#3265): eight solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.27-via-ir', '0.8.27-legacy',
+                 '0.8.28-via-ir', '0.8.28-legacy', '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'try-in-helper-{cell}', ['-m',
+            'solidity_differential.check_try_in_helper', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_try_in_helper'))),
+            '--seed', str(seed), '--output', str(output / f'try-in-helper-{cell}')]))
+    checks.append(('try-in-helper-rejections', ['-m',
+        'solidity_differential.check_try_in_helper_rejections',
+        '--output', str(output / 'try-in-helper-rejections')]))
     # Typed non-static interface calls discarding a `bytes memory` result: scalar
     # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
     for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
