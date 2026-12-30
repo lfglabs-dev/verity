@@ -766,6 +766,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             'solidity_differential.check_low_level_delegatecall', *flags,
             '--transactions', str(capped('check_low_level_delegatecall', transactions, 160)),
             '--seed', str(seed), '--output', str(output / f'low-level-delegatecall{suffix}')]))
+        checks.append((f'post-delegatecall-events{suffix}', ['-m',
+            'solidity_differential.check_low_level_delegatecall', '--variant', 'post-events',
+            *flags, '--transactions', str(capped('check_low_level_delegatecall', transactions, 160)),
+            '--seed', str(seed), '--output', str(output / f'post-delegatecall-events{suffix}')]))
     checks.append(('ecrecover', ['-m', 'solidity_differential.check_ecrecover',
         '--transactions', str(max(200, min(transactions, 240))), '--seed', str(seed),
         '--output', str(output / 'ecrecover')]))

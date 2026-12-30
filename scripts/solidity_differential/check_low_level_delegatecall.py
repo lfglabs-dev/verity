@@ -348,8 +348,88 @@ def campaign(directory, routes, transactions, seed, shrink_attempts):
     return 0, result
 
 
+POST_EVENTS_SIGS = [
+    'delegateOnly(address,bytes,bool)', 'highLevelDelegate(address,bytes,bool)',
+    'branchExec(address,uint256,bytes,bool,bool)', 'emitAndRevert()',
+    'serial()', 'scratchA()', 'lastCaller()', 'lastValue()',
+]
+POST_EVENTS_TYPES = {POST_EVENTS_SIGS[0]: ['address', 'bytes', 'bool'],
+                     POST_EVENTS_SIGS[1]: ['address', 'bytes', 'bool'],
+                     POST_EVENTS_SIGS[2]: ['address', 'uint256', 'bytes', 'bool', 'bool'],
+                     **{s: [] for s in POST_EVENTS_SIGS[3:]}}
+
+
+def run_post_events(output, args):
+    if args.transactions < 48:
+        raise SystemExit('post-events requires at least 48 transactions')
+    _, solc = source_compiler({'solc': COMPILERS[args.solc]})
+    evm = 'cancun' if args.solc == '0.8.28' else 'osaka'
+    source = (ROOT / 'Contracts/SolidityImportSmoke/PostDelegatecallEventSequence.sol').read_text()
+    (output / 'Sequence.sol').write_text(
+        source.replace('emit Outcome(t, ok, sz);', 'emit Outcome(t, !ok, sz);', 1) if args.negative_control else source)
+    sf = f'solc := "{COMPILERS[args.solc]}", ' if args.solc != '0.8.34' else ''
+    prof = f'using {{ {sf}evmVersion := "{evm}", viaIR := {"false" if args.legacy else "true"}, optimizerRuns := some 200, bytecodeHash := "none" }}'
+    drv = output / 'Driver.lean'
+    drv.write_text((ROOT / 'Contracts/SolidityImportSmoke/PostDelegatecallEventSequenceModel.lean').read_text()
+                   .replace('from "Contracts/SolidityImportSmoke"\n  entry "PostDelegatecallEventSequence.sol"', f'from "{output}" entry "Sequence.sol"')
+                   .replace(PROFILE, prof).replace('.osaka)', f'.{evm})'))
+    cfg = {'evmVersion': evm, 'viaIR': not args.legacy, 'optimizer': {'enabled': True, 'runs': 200}, 'metadata': {'bytecodeHash': 'none'},
+           'outputSelection': {'*': {'*': ['evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers']}}}
+    comp = solc_compile({'language': 'Solidity', 'sources': {'Sequence.sol': {'content': source}, 'Target.sol': {'content': (ROOT / FIXTURE).read_text()}}, 'settings': cfg}, output, output / 'solc', solc=solc)['contracts']
+    c_evm, tgt = comp['Sequence.sol']['PostDelegatecallEventFixture']['evm'], comp['Target.sol'][TARGET]['evm']
+    write_json(output / 'selectors.json', [int(c_evm['methodIdentifiers'][s], 16) for s in POST_EVENTS_SIGS])
+    command(['lake', 'env', 'lean', '--run', drv, 'compile', output / 'selectors.json', output / 'model.yul'], timeout=1200, log=output / 'compile.log')
+    gen = solc_compile({'language': 'Yul', 'sources': {'M.yul': {'content': (output / 'model.yul').read_text()}},
+        'settings': {'evmVersion': evm, 'optimizer': {'enabled': True, 'runs': 200}, 'outputSelection': {'*': {'*': ['evm.bytecode.object']}}}},
+        output, output / 'compiled-solc', solc=solc)['contracts']['M.yul']
+    caller, good, bad = create_address(0), create_address(1), create_address(2)
+    d, h, b, crev = POST_EVENTS_SIGS[0], POST_EVENTS_SIGS[1], POST_EVENTS_SIGS[2], keccak(text='emitAndRevert()')[:4]
+    rows = [
+        (d, [good, op(1, 1, 42), False], 0), ('scratchA()', [], 0), (d, [good, op(5, UPGRADED_TOPIC, 0xabc), False], 0),
+        (d, [good, op(3, 33), False], 0), (d, [good, op(2, 4), False], 0), (d, [good, op(7), False], 0),
+        (d, [good, op(4), False], 7), ('lastCaller()', [], 0), ('lastValue()', [], 0), (d, [good, op(1, 1, 999), True], 0),
+        ('scratchA()', [], 0), (d, [good, op(5, UPGRADED_TOPIC, 0xdef), True], 0), (d, [caller, crev, False], 0),
+        (d, [EMPTY, b'', False], 0), (d, [SENDER, b'', False], 0), (h, [good, op(3, 33), False], 0),
+        (h, [good, op(2, 33), False], 0), (h, [good, op(5, UPGRADED_TOPIC, 0x55), False], 0), (h, [caller, crev, False], 0),
+        (h, [good, op(1, 1, 777), True], 0), (b, [good, 0, op(5, UPGRADED_TOPIC, 0x77), True, False], 0),
+        (b, [good, 0, op(1, 1, 55), True, False], 0), (b, [good, 0, op(1, 1, 88), False, False], 0),
+        (b, [good, 5, op(4), False, False], 5), (b, [good, 99999, op(0), False, False], 0), (b, [good, 0, op(2, 4), True, False], 0),
+        (b, [good, 0, op(7), True, False], 0), (b, [good, 0, op(1, 1, 666), True, True], 0),
+        (b, [good, 0, op(1, 1, 666), False, True], 0), (b, [caller, 0, crev, True, False], 0), ('serial()', [], 0),
+    ]
+    rng, pls = random.Random(args.seed), [b'', op(1, 1, 11), op(2, 4), op(3, 17), op(4), op(5, UPGRADED_TOPIC, 9), op(7)]
+    while len(rows) < args.transactions:
+        fn, t, late = rng.choice(POST_EVENTS_SIGS[:3]), rng.choice([good, good, bad, EMPTY, SENDER, caller]), rng.choice([False, False, True])
+        pl = crev if t == caller else rng.choice(pls)
+        if fn == b:
+            is_d = True if t == caller else rng.choice([True, False])
+            pl, amt = (op(1, 1, 19) if not is_d and pl.startswith(b'\x05') else pl), (0 if is_d else rng.choice([0, 3, 50000]))
+            rows.append((fn, [t, amt, pl, is_d, late], amt if amt < 100 else 0))
+        else:
+            rows.append((fn, [t, pl, late], rng.choice([0, 2])))
+    calls = [{'id': str(i), 'function': sig[:sig.index('(')], 'args': [int.from_bytes(enc[k:k + 32], 'big') for k in range(0, len(enc), 32)],
+              'sender': SENDER, 'target': caller, 'data': '0x' + keccak(text=sig)[:4].hex() + enc.hex(), 'value': hex(val), 'timestamp': 1000000100 + i, 'blockNumber': 4 + i}
+             for i, (sig, cargs, val) in enumerate(rows) for enc in [encode(POST_EVENTS_TYPES[sig], cargs) if POST_EVENTS_TYPES[sig] else b'']]
+    env = {'program': 'delegate-target-responder-v1', 'gas': str(GAS), 'targets': [{'account': str(int(good, 16)), 'word': str(0x1111)}, {'account': str(int(bad, 16)), 'word': str(0xbad)}],
+           'emptyAccounts': [str(int(EMPTY, 16)), str(int(SENDER, 16))], 'viewSelector': str(int.from_bytes(VIEW_SELECTOR, 'big')), 'logEvent': 'Starting'}
+    tail, rt = ['0x' + tgt['bytecode']['object'] + w.to_bytes(32, 'big').hex() for w in (0x1111, 0xbad)], '0x' + tgt['deployedBytecode']['object']
+    adapters = {'source': EVM(output / 'A', ['0x' + c_evm['bytecode']['object'], *tail]),
+                'model': Denote(output / 'B', drv, caller, byte_call_environment=env, account_code=[(good, rt), (bad, rt)], timeout=1200),
+                'compiled': EVM(output / 'C', ['0x' + next(iter(gen.values()))['evm']['bytecode']['object'], *tail])}
+    res = replay_three_routes(calls, adapters)
+    write_json(output / 'campaign.json', {'transactions': calls, **res})
+    if res['divergences']:
+        write_json(output / 'reduced.json', shrink_sequence(calls, lambda txs: replay_three_routes(txs, adapters)['divergences'], max_attempts=args.shrink_attempts))
+        return 1, source
+    obs = res['observations']['source']
+    if {r['status'] for r in obs} != {'ok', 'revert'} or not any(r['status'] == 'ok' and len(r['events']) >= 3 for r in obs) or not any(r['status'] == 'revert' and not r['events'] for r in obs):
+        raise HarnessError('post-events campaign missed required log/rollback observations')
+    return 0, source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--variant', choices=('uups', 'post-events'), default='uups')
     parser.add_argument('--transactions', type=int, default=160)
     parser.add_argument('--seed', type=int, default=3265)
     parser.add_argument('--shrink-attempts', type=int, default=60)
@@ -358,18 +438,21 @@ def main():
     parser.add_argument('--negative-control', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    if args.transactions < MINIMUM_TRANSACTIONS:
-        parser.error(f'at least {MINIMUM_TRANSACTIONS} transactions cover the deterministic prefix')
-    if len(deterministic_prefix()) >= MINIMUM_TRANSACTIONS:
-        raise SystemExit('the deterministic prefix leaves no random tail at the minimum')
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='low-level-delegatecall-', dir=ROOT / '.lake')).resolve())
     output.mkdir(parents=True, exist_ok=True)
-    source = (ROOT / FIXTURE).read_text()
-    routes = compile_routes(output, source, (ROOT / DRIVER).read_text(), args.solc, args.legacy,
-                            args.negative_control)
-    code, _ = campaign(output, routes, args.transactions, args.seed, args.shrink_attempts)
     pipeline = 'legacy' if args.legacy else 'via-IR'
+    if args.variant == 'post-events':
+        code, source = run_post_events(output, args)
+    else:
+        if args.transactions < MINIMUM_TRANSACTIONS:
+            parser.error(f'at least {MINIMUM_TRANSACTIONS} transactions cover the deterministic prefix')
+        if len(deterministic_prefix()) >= MINIMUM_TRANSACTIONS:
+            raise SystemExit('the deterministic prefix leaves no random tail at the minimum')
+        source = (ROOT / FIXTURE).read_text()
+        routes = compile_routes(output, source, (ROOT / DRIVER).read_text(), args.solc, args.legacy,
+                                args.negative_control)
+        code, _ = campaign(output, routes, args.transactions, args.seed, args.shrink_attempts)
     if args.negative_control:
         if not code:
             raise SystemExit(f'low-level delegatecall negative control did not diverge: {output}')
@@ -378,13 +461,11 @@ def main():
     if code:
         raise SystemExit(f'low-level delegatecall divergence ({args.solc}, {pipeline}): {output}')
     write_json(output / 'summary.json', {
-        'passed': True, 'transactions': args.transactions, 'seed': args.seed,
+        'passed': True, 'variant': args.variant, 'transactions': args.transactions, 'seed': args.seed,
         'solc': args.solc, 'pipeline': pipeline,
         'sourceSha256': hashlib.sha256(source.encode()).hexdigest(),
-        'scope': 'low-level target.delegatecall behind a delegating proxy: '
-                 'source EVM / Denote / compiled model',
     })
-    print(f'low-level delegatecall A/B/C agree ({args.solc}, {pipeline}): {output}')
+    print(f'low-level delegatecall ({args.variant}) A/B/C agree ({args.solc}, {pipeline}): {output}')
     return 0
 
 

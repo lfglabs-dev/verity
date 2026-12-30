@@ -560,6 +560,90 @@ def onlySelfDelegatePostCheckWindows (body : List Stmt)
     (Compiler.CompilationModel.stmtListCEIViolation erasedSelf false).isNone &&
     !erasedSelf.any Compiler.CompilationModel.stmtOpensReentrancyWindow
 
+/-- True when `s` is a closed `YulMemoryDelegateCall` transport (any target). -/
+def isClosedDelegateCallStmt : Stmt → Bool
+  | .ecm mod _ => isClosedSelfDelegateCall mod
+  | _ => false
+
+/-- True when `s` or any nested body contains a closed `YulMemoryDelegateCall`. -/
+def stmtContainsClosedDelegateCall (s : Stmt) : Bool := Stmt.anyDeep isClosedDelegateCallStmt s
+
+mutual
+/-- Storage-free statements and event logs (`Stmt.emit`, `SolidityLog`) allowed after a closed
+`YulMemoryDelegateCall` (no storage/transient access, balance/codehash, or follow-up calls). -/
+def stmtAfterDelegateLog : Stmt → Bool
+  | .letVar _ v | .assignVar _ v | .require v _ | .return v | .panicCode v => exprStorageFree v
+  | .mstore a v | .revertMemory a v => exprStorageFree a && exprStorageFree v
+  | .calldatacopy d s n | .returndataCopy d s n =>
+      exprStorageFree d && exprStorageFree s && exprStorageFree n
+  | .requireError c _ args => exprStorageFree c && args.all exprStorageFree
+  | .revertError _ args | .returnValues args => args.all exprStorageFree
+  | .ite c y n => exprStorageFree c && stmtListAfterDelegateLog y && stmtListAfterDelegateLog n
+  | .forEach _ n b => exprStorageFree n && stmtListAfterDelegateLog b
+  | .emit _ values => values.all exprStorageFree
+  | .ecm mod args => (isClosedLog mod || isClosedExtCodeSize mod ||
+      isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+  | .returnBytes _ | .revertEmpty | .revertReturndata | .panic _ | .stop => true
+  | _ => false
+def stmtListAfterDelegateLog : List Stmt → Bool
+  | [] => true
+  | s :: rest => stmtAfterDelegateLog s && stmtListAfterDelegateLog rest
+end
+
+mutual
+/-- True when only `stmtAfterDelegateLog` runs after any closed `YulMemoryDelegateCall` and
+no loop body contains a closed `YulMemoryDelegateCall`. -/
+def onlyLogAfterDelegateList (seen : Bool) : List Stmt → Bool
+  | [] => true
+  | s :: rest =>
+      if seen then stmtAfterDelegateLog s && onlyLogAfterDelegateList true rest
+      else
+        let ok := match s with
+          | .ite _ y n => onlyLogAfterDelegateList false y && onlyLogAfterDelegateList false n
+          | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b =>
+              !b.any stmtContainsClosedDelegateCall && onlyLogAfterDelegateList false b
+          | .unsafeBlock _ b => onlyLogAfterDelegateList false b
+          | .matchAdt _ _ bs => onlyLogAfterDelegateBranches bs
+          | _ => true
+        ok && onlyLogAfterDelegateList (stmtContainsClosedDelegateCall s) rest
+def onlyLogAfterDelegateBranches : List (String × List String × List Stmt) → Bool
+  | [] => true
+  | (_, _, b) :: rest => onlyLogAfterDelegateList false b && onlyLogAfterDelegateBranches rest
+end
+
+mutual
+/-- Erase closed transports, closed `CALL`s, and closed `YulMemoryDelegateCall`s (any target). -/
+def eraseClosedDelegate : Stmt → Stmt
+  | s@(.ecm mod _) =>
+      if isClosedDelegateCallStmt s then .letVar (mod.resultVars.headD "") (.literal 0)
+      else eraseClosedInteractions s
+  | .ite c y n => .ite c (eraseClosedDelegateList y) (eraseClosedDelegateList n)
+  | .forEach n c b => .forEach n c (eraseClosedDelegateList b)
+  | .forEachSetBit n b body => .forEachSetBit n b (eraseClosedDelegateList body)
+  | .forEachWhile n c g b => .forEachWhile n c g (eraseClosedDelegateList b)
+  | .unsafeBlock r b => .unsafeBlock r (eraseClosedDelegateList b)
+  | .matchAdt a s bs => .matchAdt a s (eraseClosedDelegateBranches bs)
+  | statement => eraseClosedTransports statement
+def eraseClosedDelegateList : List Stmt → List Stmt
+  | [] => []
+  | s :: rest => eraseClosedDelegate s :: eraseClosedDelegateList rest
+def eraseClosedDelegateBranches :
+    List (String × List String × List Stmt) → List (String × List String × List Stmt)
+  | [] => []
+  | (tag, names, b) :: rest =>
+      (tag, names, eraseClosedDelegateList b) :: eraseClosedDelegateBranches rest
+end
+
+/-- Body with a closed `YulMemoryDelegateCall` (any target) followed only by storage-free
+statements and logs (`Stmt.emit` / `SolidityLog`), no delegatecall loops, and all interactions
+closed. Admitted functions carry `reentrancyAdversarial` and `solidity_post_call_state_access`. -/
+def onlyClosedPostDelegateLogWindows (body : List Stmt) : Bool :=
+  let erasedDelegate := eraseClosedDelegateList body
+  body.any stmtContainsClosedDelegateCall &&
+    onlyLogAfterDelegateList false body &&
+    (Compiler.CompilationModel.stmtListCEIViolation erasedDelegate false).isNone &&
+    !erasedDelegate.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
 /-- True when an external call module uses a closed byte-transport descriptor
 that may read or advance the Solidity free-memory pointer at address `0x40`. -/
 def ecmRequiresFreePointerInit (mod : Compiler.ECM.ExternalCallModule) : Bool :=

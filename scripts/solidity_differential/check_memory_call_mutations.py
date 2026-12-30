@@ -538,6 +538,23 @@ MUTANTS = {
         'if isClosedSelfDelegateCall mod then .letVar (mod.resultVars.headD "") (.literal 0)',
         guard_check_case('Contracts/SolidityImportSmoke/SelfDelegateBatchChecks.lean',
                          '!onlySelfDelegatePostCheckWindows')),
+    # Post-delegatecall storage-free log window guards (`onlyClosedPostDelegateLogWindows`):
+    'transport-post-delegate-log-window': (TRANSPORT,
+        'onlyLogAfterDelegateList false body &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-storage-guard': (TRANSPORT,
+        '| .emit _ values => values.all exprStorageFree', '| .emit _ _ => true',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-loop-guard': (TRANSPORT,
+        '!b.any stmtContainsClosedDelegateCall &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-cei-guard': (TRANSPORT,
+        '(Compiler.CompilationModel.stmtListCEIViolation erasedDelegate false).isNone &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
     # External `try` with typed catch clauses (#2700): each mutant must fail an Anvil-derived
     # observation `#guard` of `TryCatchClauseChecks.lean`.
     # `Error(string)` decoding starts at 0x43 bytes instead of 0x44 (a 67-byte payload with a

@@ -2795,6 +2795,19 @@ Trust boundary changes:
   campaign `check_self_delegate_batch` (`0.8.34`/`0.8.38` × `via-IR`/`legacy` + negative
   control).
 
+### Imported storage-free events after arbitrary-target `delegatecall`
+
+`solidity_import` admits storage-free event logs (`Stmt.emit` and `SolidityLog`) and late
+`require`/revert/return statements after a closed `YulMemoryDelegateCall` to any target
+(inline-assembly `delegatecall(gas(), ...)`, Solidity `target.delegatecall(data)`, and
+conditional `delegatecall`/`call` branches) under `onlyClosedPostDelegateLogWindows`
+(`TransportBarriers.lean`, checked by the importer, not proved). Post-delegatecall storage
+reads/writes, transient writes, `selfBalance`/`codehash` reads, follow-up calls, and
+`delegatecall` loops stay rejected; admitted functions carry `reentrancyAdversarial` (never
+`reentrancyTrusted`), `solidity_post_call_state_access`, and `--deny-proxy-upgradeability`
+visibility, with no new axiom, ECM, or Denote change (`PostDelegatecallEventChecks`,
+`check_low_level_delegatecall --variant post-events`, `transport-post-delegate-log-*`).
+
 ### Imported raw transaction dispatch and its assumed ECMs
 
 `Verity/Core/Model/DenoteRawDispatch.lean` runs a transaction whose calldata is raw bytes rather
