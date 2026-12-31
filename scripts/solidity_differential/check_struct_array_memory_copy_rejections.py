@@ -1,6 +1,7 @@
 """Located rejections around `S[] calldata` arguments of `S[] memory` parameters.
 
-Every case is a neighbour of a shape `check_struct_array_memory_copy` accepts, and is checked on
+Also of `S[] calldata` values assigned to `S[] memory` variables. Every case is a neighbour of a
+shape `check_struct_array_memory_copy` or `check_struct_array_memory_assign` accepts, checked on
 both pipelines (`viaIR` on and off) where the compiler release has both.
 """
 import argparse
@@ -88,6 +89,38 @@ CASES = [
         return Counter.count(x);
     }''',
      '«Counter.Item[]»', 'external library calls are outside this slice'),
+    ('copied-element-read', '', f'''
+    {ITEM}
+    function entry(Item[] calldata x) external pure returns (uint256) {{
+        Item[] memory m = x;
+        return m[0].a;
+    }}''',
+     '«Item[]»', 'an element of a memory struct array whose struct has string or bytes members is '
+     'outside this slice (only whole-element assignment from storage)'),
+    ('slice-initializer', '', f'''
+    {FLAT}
+    function entry(Flat[] calldata x) external pure returns (uint256) {{
+        Flat[] memory m = x[1:];
+        return m.length;
+    }}''',
+     '«Flat[]»', 'unsupported reference IndexRangeAccess'),
+    ('tuple-initializer', '', f'''
+    {FLAT}
+    function entry(Flat[] calldata x, uint256 n) external pure returns (uint256) {{
+        (Flat[] memory m, uint256 k) = (x, n);
+        return m.length + k;
+    }}''',
+     '«Flat[]», uint256', 'storage or memory path used as a value'),
+    ('tuple-result', '', f'''
+    {FLAT}
+    function entry(Flat[] calldata x) external pure returns (Flat[] memory, uint256) {{
+        return (x, 1);
+    }}''',
+     '«Flat[]»', 'storage or memory path used as a value'),
+    ('returned-signed-beside-bytes-member', '', f'''
+    struct Mixed {{ int32 a; bytes data; }}
+    function entry(Mixed[] calldata x) external pure returns (Mixed[] memory) {{ return x; }}''',
+     '«Mixed[]»', 'storage or memory path used as a value'),
 ]
 
 
