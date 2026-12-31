@@ -20951,7 +20951,7 @@ through the closed `YulMemoryDelegateCall` transport: the callee runs with the c
 storage, balance, `msg.sender` and `msg.value`, and Denote sends the request to the explicit
 byte-call adversary with the whole pre-world, so a success may commit any world (any storage
 or transient slot, balances, logs) and a failure keeps the pre-world with its exact revert
-data. That transport stays trailing-only (`TransportBarriers`). -/
+data. Post-call rules are checked in `TransportBarriers` (`onlyClosedPostDelegateLogWindows`). -/
 private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
     (mode : CallResultBinding) (init member : Json) (delegate : Bool := false) :
     M (Array Stmt) := do
@@ -38029,6 +38029,8 @@ def importSlice
                 "post-call window is open and modelled adversarially (without asserting trusted " ++
                 "callees), and a proof about this function must assume a callee hypothesis " ++
                 "(`Denote.CallKeepsCallerStorage`) or account for re-entry (`ReentrantCallees`). " ++
+                (if body.toList.any stmtContainsClosedDelegateCall then
+                  "A closed delegatecall target may write any storage slot and emit any log of this contract directly. " else "") ++
                 "That every interaction is closed is checked by the importer, not proved."
               proofStatus := .unchecked }] else []) ++
             (if env.rootLinkedLibraryCalls.isEmpty then [] else [{

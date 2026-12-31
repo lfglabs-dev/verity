@@ -32,6 +32,8 @@ contract PostDelegatecallEventFixture {
         ok = invoke(t, amt, inp, del); assembly { sz := returndatasize() }
         emit Outcome(t, ok, sz); require(!late, "LATE");
     }
+    function callWriteThenDelegate(address t, bytes memory inp) external payable returns (bool ok) {
+        (ok, ) = t.call(inp); serial += 1; (ok, ) = t.delegatecall(inp); }
     function emitAndRevert() external payable {
         serial += 10; emit Starting(msg.sender, serial); revert("CHILD");
     }
