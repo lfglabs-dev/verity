@@ -182,6 +182,24 @@ def element_campaign(case, *entries):
             '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
 
 
+def block_hash_campaign(case, *entries):
+    """The A/B/C campaign of #3265's `blockhash(n)`, restricted to `entries`."""
+    return ('solidity_differential.check_blockhash', '--case', case, '--cell', '0.8.34-via-ir',
+            *(option for entry in entries for option in ('--only', entry)),
+            '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
+# The model's answer to `blockhash(n)`, and the same with other window bounds (`DenoteBlockHash`
+# proves the window, so its own definition cannot be mutated).
+BLOCK_HASH_READ = ('  let some hash := DenoteBlockHash.blockHashWord? state.world (wordNormalize number)\n'
+                   '    | throw "block hash was not supplied"\n')
+
+
+def block_hash_window(condition):
+    return ('  let n := wordNormalize number\n  let current := state.world.blockNumber.val\n'
+            f'  let hash := if {condition} then ((state.world.blockHashes n).map (·.val)).getD 0 else 0\n')
+
+
 def guard_check_case(lean_file, expected_expr):
     """A Lean `#guard` classifier check: `lean_file` must elaborate unmodified and fail on a
     `#guard` assertion mentioning `expected_expr` when mutated."""
@@ -798,6 +816,33 @@ MUTANTS = {
         '  if hasElementArg && env.abiCoderV1 then\n', '  if hasElementArg && false then\n',
         ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
          'coder-v1-memory-element')),
+    # `blockhash(n)` (#3265).
+    # 1-4. The 256-block window: one block too long, one too short, the current block included, no window.
+    'denote-block-hash-window-long': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 257'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-window-short': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 255'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-current-block': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n ≤ current ∧ current ≤ n + 256'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-no-window': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('True'), block_hash_campaign('builtin', 'hashOf')),
+    # 5. A hash the world does not supply reads as `0`.
+    'denote-block-hash-missing-is-zero': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 256'),
+        ('campaign_failure', 'solidity_differential.check_blockhash',
+         ('--case', 'builtin', '--cell', '0.8.34-via-ir', '--only', 'hashOf'),
+         'a missing block hash was answered', ['Compiler.SolidityImport.CallResponderMocks'])),
+    # 6. The block number runs after the other packed arguments: the wrong failure wins.
+    'import-block-hash-late-argument': (IMPORT,
+        '    pre := pre ++ buffer.pre\n    buffers := buffers.set! idx buffer\n'
+        '  for (idx, name, slot, arg) in deferred do\n',
+        '    pre := if (field? arg "expression").bind (optStr · "name") == some "blockhash" then\n'
+        '      pre ++ buffer.pre else buffer.pre ++ pre\n    buffers := buffers.set! idx buffer\n'
+        '  for (idx, name, slot, arg) in deferred do\n',
+        block_hash_campaign('builtin', 'hashThenDivision')),
+    # 7. A user function named `blockhash` is taken for the builtin.
+    'import-block-hash-by-name': (IMPORT, '      if calleeId == -5 then\n',
+        '      if optStr callee "name" == some "blockhash" then\n', block_hash_campaign('shadow')),
     # `try` inside an internal helper with a result (#3265).
     # 1. The rest of the helper also runs after a clause that returned (`named`).
     'import-try-helper-return-falls-through': (IMPORT,

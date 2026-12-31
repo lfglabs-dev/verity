@@ -161,7 +161,7 @@ def callBytesBoolCovered (mod : Compiler.ECM.ExternalCallModule) (args : List Ex
 
 /-- The closed byte transports admitted by the importer: the typed-interface
 `staticcall`, `create2` over physical memory, ABI event logs, the optional-bool
-low-level `call`, `<address>.code.length`, `<address>.code` and the memory
+low-level `call`, `<address>.code.length`, `<address>.code`, `blockhash` and the memory
 `return`. Each has a dedicated Denote arm whose metadata must equal its
 canonical module. -/
 def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) : Bool :=
@@ -189,6 +189,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
         exprListCovered args
   | some (.extCodeHash resultVar) =>
       mod == Compiler.ECM.SolidityExtCodeHash.module resultVar && args.length == 1 &&
+        exprListCovered args
+  | some (.blockHash resultVar) =>
+      mod == Compiler.ECM.SolidityBlockHash.module resultVar && args.length == 1 &&
         exprListCovered args
   | some (.extCodeCopy resultVar) =>
       mod == Compiler.ECM.SolidityExtCodeCopy.module resultVar && args.length == 1 &&
@@ -563,6 +566,16 @@ theorem execStmt_ecm_extCodeHash_arm (oracle : DenoteOracle) (fields : List Fiel
     execStmt oracle fields state (.ecm (Compiler.ECM.SolidityExtCodeHash.module resultVar) args) =
       (match executeByteExtCodeHash oracle fields state
           (Compiler.ECM.SolidityExtCodeHash.module resultVar) resultVar args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed block-hash arm reads the supplied hashes through the 256-block window; an
+instrumentation error (a hash in the window that was not supplied) is a payload-free `.revert`. -/
+theorem execStmt_ecm_blockHash_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.SolidityBlockHash.module resultVar) args) =
+      (match executeByteBlockHash oracle fields state
+          (Compiler.ECM.SolidityBlockHash.module resultVar) resultVar args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 

@@ -238,7 +238,7 @@ IMPORTER_JSON_KEYS = {
     # Lake `lake-manifest.json` schema keys and dependency types (`SourceDigest.lean`).
     "dir", "git", "packages", "packagesDir", "path", "subDir",
     # Differential driver and sequence-runner input (`args`, `observe`, account setup, mocks).
-    "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
+    "accountBalance", "accountCode", "accountNonce", "args", "blockHashes", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
     "raw", "selfBalance", "selfCode", "transactions",
     # A call that selects no function of the model, and the zero length of its empty calldata.

@@ -30,7 +30,7 @@ open Denote DenoteByteExternalCalls ByteExternalCall Transactions
 
 /-- The world a callee model sees, built from the empty state: its plain slots are
 the account's contract-qualified words and its balance is the account's; the
-account world (code, balances, nonces) and the block's fee environment are the
+account world (code, balances, nonces), the block's fee environment and the block hashes are the
 caller's; every other storage channel, including storage arrays, starts empty.
 Sender, origin, address and the remaining block fields come from the request's
 transaction context. -/
@@ -41,6 +41,7 @@ def calleeWorld (world : Verity.ContractState) (account : Nat) : Verity.Contract
       codeSize := world.codeSize
       baseFee := world.baseFee
       gasPrice := world.gasPrice
+      blockHashes := world.blockHashes
       selfBalance := (world.accountWorld (Verity.Core.Address.ofNat account)).balance }
   fresh.withStorageWords fun key =>
     match key with

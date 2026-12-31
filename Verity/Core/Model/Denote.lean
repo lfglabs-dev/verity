@@ -8,6 +8,7 @@ import Verity.Core.Model.PhysicalMemory
 import Verity.Core.Model.ByteExternalCall
 import Verity.Core.Model.Create2Opcode
 import Verity.Core.Model.DenoteExternalCode
+import Verity.Core.Model.DenoteBlockHash
 
 
 /-!
@@ -1899,6 +1900,20 @@ def executeByteExtCodeHash (oracle : DenoteOracle) (fields : List Field)
     (Verity.Core.Address.ofNat target)
   return .continue { state with bindings := bindValue state.bindings resultVar hash }
 
+/-- The closed `blockhash(n)` transport: the hash of block `n` as supplied with the world, through
+the EVM's 256-block window (`DenoteBlockHash.blockHashWord?`). A hash inside the window that was
+not supplied is an instrumentation error, never `0`. -/
+def executeByteBlockHash (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (resultVar : String)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.SolidityBlockHash.module resultVar do
+    throw "closed block hash metadata differs"
+  let some [number] := evalExprList oracle fields state args
+    | throw "block hash argument evaluation unsupported"
+  let some hash := DenoteBlockHash.blockHashWord? state.world (wordNormalize number)
+    | throw "block hash was not supplied"
+  return .continue { state with bindings := bindValue state.bindings resultVar hash }
+
 /-- The closed read of a scratch word the source block did not write. The word is the byte-call
 adversary's `leftoverWord` for the frame's entry and this occurrence, so a statement about every
 adversary holds for every word; without a word or a recorded entry the read is an instrumentation
@@ -2663,6 +2678,10 @@ mutual
             | .error _ => .revert
         | some (.extCodeHash resultVar) =>
             match executeByteExtCodeHash oracle fields state mod resultVar args with
+            | .ok outcome => outcome
+            | .error _ => .revert
+        | some (.blockHash resultVar) =>
+            match executeByteBlockHash oracle fields state mod resultVar args with
             | .ok outcome => outcome
             | .error _ => .revert
         | some (.extCodeCopy resultVar) =>

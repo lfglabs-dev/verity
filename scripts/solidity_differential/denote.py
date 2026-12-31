@@ -99,7 +99,8 @@ def _convert_transaction(tx, slots):
 class SequenceAdapter:
     def __init__(self, directory, driver, account, initial_storage=(), identity=None, byte_call_environment=None,
                  lean_command=('lake', 'env', 'lean', '--run'), account_nonce=None, timeout=600,
-                 account_code=(), account_balance=(), foreign_nonce=(), immutables=(), self_balance=None, self_code=None):
+                 account_code=(), account_balance=(), foreign_nonce=(), immutables=(), self_balance=None, self_code=None,
+                 block_hashes=()):
         self.directory = Path(directory).resolve()
         self.driver = Path(driver).resolve()
         if not isinstance(lean_command, (list, tuple)) or not lean_command or any(
@@ -172,9 +173,18 @@ class SequenceAdapter:
             self.immutables.append([name, str(value)])
         if len({name for name, _ in self.immutables}) != len(self.immutables):
             raise HarnessError('duplicate immutable value')
+        # Block hashes by number, as the EVM routes' chain has them (observed by `blockhash`
+        # reads); a read of a hash inside the EVM's window that is missing here fails the replay.
+        self.set_block_hashes(block_hashes)
         self.digest = hashlib.sha256(self.driver.read_bytes()).hexdigest()
         self.identity = identity or ImplementationIdentity(self.driver)
         self.runs = 0
+
+    def set_block_hashes(self, block_hashes):
+        self.block_hashes = [[_uint(number), str(int(_bytes(value, 32), 16))]
+                             for number, value in block_hashes]
+        if len({number for number, _ in self.block_hashes}) != len(self.block_hashes):
+            raise HarnessError('duplicate block hash')
 
     def __call__(self, transactions, plan):
         self.identity.verify()
@@ -204,6 +214,8 @@ class SequenceAdapter:
             payload['accountBalance'] = self.account_balance
         if self.foreign_nonce:
             payload['foreignNonce'] = self.foreign_nonce
+        if self.block_hashes:
+            payload['blockHashes'] = self.block_hashes
         if self.immutables:
             payload['immutables'] = self.immutables
         write_json(directory / 'input.json', payload)

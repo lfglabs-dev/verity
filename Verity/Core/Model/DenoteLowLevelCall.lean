@@ -8,6 +8,8 @@ optional-bool low-level `.call(bytes)` to the byte-exact boundary of
 * The code-length arm binds exactly `DenoteExternalCode.extCodeSize`.
 * The code-hash arm binds exactly `DenoteExternalCode.extCodeHash` under the
   model Keccak oracle (`oracleBytesHash`).
+* The block-hash arm binds exactly `DenoteBlockHash.blockHashWord?` and refuses a hash in the
+  window that was not supplied.
 * The request the low-level call transport hands to the adversary is a
   `DenoteByteExternalCalls.callBytesRequest` from the prepared frame.
 * The transport continues with result `1` exactly when
@@ -82,6 +84,39 @@ theorem executeByteExtCodeHash_of_accountEmpty (oracle : DenoteOracle) (fields :
       .ok (.continue { state with bindings := bindValue state.bindings resultVar 0 }) := by
   rw [executeByteExtCodeHash_eq oracle fields state resultVar target address htarget,
     DenoteExternalCode.extCodeHash_of_accountEmpty _ _ _ hempty]
+
+/-! ## Block hash -/
+
+theorem blockHash_module_beq_self (resultVar : String) :
+    (Compiler.ECM.SolidityBlockHash.module resultVar ==
+      Compiler.ECM.SolidityBlockHash.module resultVar) = true := by
+  simp [BEq.beq, Compiler.ECM.SolidityBlockHash.module, List.beq]
+  exact ⟨beq_self_eq_true (some (Compiler.ECM.ByteTransport.blockHash resultVar)),
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem executeByteBlockHash_eq (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (number : Expr) (block hash : Nat)
+    (hnumber : evalExprList oracle fields state [number] = some [block])
+    (hhash : DenoteBlockHash.blockHashWord? state.world (wordNormalize block) = some hash) :
+    executeByteBlockHash oracle fields state
+        (Compiler.ECM.SolidityBlockHash.module resultVar) resultVar [number] =
+      .ok (.continue { state with bindings := bindValue state.bindings resultVar hash }) := by
+  simp [executeByteBlockHash, hnumber, hhash, blockHash_module_beq_self]
+  rfl
+
+/-- A hash in the window that the world does not supply is an instrumentation error. -/
+theorem executeByteBlockHash_of_missing (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (number : Expr) (block : Nat)
+    (hnumber : evalExprList oracle fields state [number] = some [block])
+    (hbefore : wordNormalize block < state.world.blockNumber.val)
+    (hrecent : state.world.blockNumber.val ≤ wordNormalize block + 256)
+    (hmissing : state.world.blockHashes (wordNormalize block) = none) :
+    executeByteBlockHash oracle fields state
+        (Compiler.ECM.SolidityBlockHash.module resultVar) resultVar [number] =
+      .error "block hash was not supplied" := by
+  simp [executeByteBlockHash, hnumber, blockHash_module_beq_self, hmissing,
+    DenoteBlockHash.blockHashWord?_of_mem_window _ _ hbefore hrecent]
+  rfl
 
 /-! ## Request shape -/
 

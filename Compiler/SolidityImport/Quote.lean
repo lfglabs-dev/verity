@@ -175,6 +175,11 @@ partial def quoteStmt : Stmt → m Term
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm
             (Compiler.ECM.SolidityExtCodeHash.module $(quote resultVar)) $quotedArgs)
+      | some (.blockHash resultVar) =>
+          unless module == Compiler.ECM.SolidityBlockHash.module resultVar do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm
+            (Compiler.ECM.SolidityBlockHash.module $(quote resultVar)) $quotedArgs)
       | some (.extCodeCopy resultVar) =>
           unless module == Compiler.ECM.SolidityExtCodeCopy.module resultVar do
             throwError "internal: closed ECM metadata differs from its descriptor"

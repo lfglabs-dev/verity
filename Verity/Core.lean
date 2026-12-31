@@ -454,6 +454,12 @@ structure ContractState where
       (`Contracts.returnReturndata`: the last call's returndata, any length) instead of an
       ABI return value. `none` means no such statement ran. -/
   rawReturn : Option (List UInt8) := none
+  /-- The hash of the block with a given number, an input from the chain like `blockTimestamp`.
+      `BLOCKHASH` reads it through its 256-block window (`DenoteBlockHash.blockHashWord?`), which
+      does not consult this field outside the window. `none` (the default) means the hash was not
+      supplied: a read of it is refused, never answered with `0`. Nothing says that a supplied
+      hash is nonzero, unpredictable or different from another block's. -/
+  blockHashes : Nat → Option Uint256 := fun _ => none
 
 namespace ContractState
 
@@ -3063,12 +3069,13 @@ theorem Contract.hopCallView_getMapping2 (callee : Address)
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata rawReturn : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8)) (blockHashes : Nat → Option Uint256)
     (slot : StorageSlot Uint256) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata rawReturn).readUint slot = s.readUint slot :=
+      codeSize accountWorld returndata rawReturndata rawReturn blockHashes).readUint slot =
+        s.readUint slot :=
   ContractState.readUint_writeMap s n k v slot
 
 @[simp] theorem ContractState.readAddr_mk_writeMap
@@ -3081,12 +3088,13 @@ theorem Contract.hopCallView_getMapping2 (callee : Address)
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata rawReturn : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8)) (blockHashes : Nat → Option Uint256)
     (slot : StorageSlot Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata rawReturn).readAddr slot = s.readAddr slot :=
+      codeSize accountWorld returndata rawReturndata rawReturn blockHashes).readAddr slot =
+        s.readAddr slot :=
   ContractState.readAddr_writeMap s n k v slot
 
 @[simp] theorem ContractState.readMap_mk_writeMap
@@ -3099,12 +3107,12 @@ theorem Contract.hopCallView_getMapping2 (callee : Address)
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata rawReturn : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8)) (blockHashes : Nat → Option Uint256)
     (slot : StorageSlot (Address → Uint256)) (k' : Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata rawReturn).readMap slot k' =
+      codeSize accountWorld returndata rawReturndata rawReturn blockHashes).readMap slot k' =
         (s.writeMap n k v).readMap slot k' := rfl
 
 @[simp] theorem ContractState.readMap2_mk_writeMap
@@ -3117,12 +3125,12 @@ theorem Contract.hopCallView_getMapping2 (callee : Address)
     (knownAddresses : Nat → FiniteAddressSet) (events : List Event)
     (calls : List ExternalCall) (codeSize : Nat → Uint256)
     (accountWorld : Verity.Core.AccountWorld) (returndata : List Nat)
-    (rawReturndata rawReturn : Option (List UInt8))
+    (rawReturndata rawReturn : Option (List UInt8)) (blockHashes : Nat → Option Uint256)
     (slot : StorageSlot (Address → Address → Uint256)) (k1 k2 : Address) :
     (ContractState.mk (s.writeMap n k v).storageWords storageArray sender thisAddress txOrigin
       msgValue selfBalance blockTimestamp blockNumber chainId blobBaseFee baseFee gasPrice
       calldataSize calldata selector memory byteMemory knownAddresses events calls
-      codeSize accountWorld returndata rawReturndata rawReturn).readMap2 slot k1 k2 =
+      codeSize accountWorld returndata rawReturndata rawReturn blockHashes).readMap2 slot k1 k2 =
         s.readMap2 slot k1 k2 :=
   ContractState.readMap2_writeMap s n k v slot k1 k2
 

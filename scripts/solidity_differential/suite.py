@@ -534,6 +534,14 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('calldata-element-call-argument-rejections', ['-m',
         'solidity_differential.check_calldata_element_call_argument_rejections',
         '--output', str(output / 'calldata-element-call-argument-rejections')]))
+    # `blockhash(n)` (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'blockhash-{cell}', ['-m', 'solidity_differential.check_blockhash', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_blockhash'))),
+            '--seed', str(seed), '--output', str(output / f'blockhash-{cell}')]))
+    checks.append(('blockhash-rejections', ['-m', 'solidity_differential.check_blockhash_rejections',
+        '--output', str(output / 'blockhash-rejections')]))
     # `try` inside an internal helper that returns a value (#3265): eight solc/pipeline cells.
     for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.27-via-ir', '0.8.27-legacy',
                  '0.8.28-via-ir', '0.8.28-legacy', '0.8.34-via-ir', '0.8.34-legacy'):

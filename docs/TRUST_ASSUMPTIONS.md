@@ -3229,6 +3229,38 @@ Trust boundary changes:
   address), not a proof. `DenoteAgreement` excludes
   every closed byte transport.
 
+### Imported `blockhash(n)`
+
+`solidity_import` admits the global `blockhash(n)`. It lowers to a new closed byte
+transport, `SolidityBlockHash.module` (`let r := blockhash(n)`), whose Denote arm is
+pinned by `execStmt_ecm_blockHash_arm` and admitted by `closedTransportCovered`.
+
+Trust boundary changes:
+- **New environment input.** `ContractState.blockHashes : Nat → Option Uint256` gives
+  the hash of a block by its number, an input of the world like `blockTimestamp`. The
+  default supplies no hash. Nothing is assumed about the values: not that a hash is
+  nonzero, unpredictable, or different from another block's. A theorem over every world
+  covers every assignment of hashes; one that needs more has to say so as a hypothesis.
+- The 256-block window is computed by the model, not assumed of the input:
+  `DenoteBlockHash.blockHashWord?` answers the supplied hash exactly when
+  `block.number - 256 <= n < block.number`, over natural numbers, and `0` otherwise
+  (`blockHashWord?_of_mem_window`, `_of_le`, `_of_old`), whatever was supplied for a
+  block outside it.
+- A hash inside the window that the world does not supply is never read as `0`. It is an
+  instrumentation error of the traced runner, and in the public semantics, like every
+  instrumentation error, a payload-free `.revert`. A statement that a call reverts
+  therefore needs the hashes it reads to be supplied to say anything about the EVM.
+- The hash is fixed for the transaction and the read hands control to no account:
+  `eraseClosedTransports` erases it for the CEI check, it opens no reentrancy window, and
+  `blockHashWord?_congr` proves that it depends on the block number and the hashes alone.
+  `commitCalleeWorld` keeps the caller's hashes across an external call. As for
+  `block.timestamp`, the world an adversarial callee returns is not otherwise constrained
+  to keep the block's fields.
+- Compilation keeps `proofStatus := .assumed`; agreement of the compiled model with solc
+  and Denote is differential evidence (`check_blockhash.py`: both contracts on one chain,
+  its hashes read by RPC and given to Denote), not a proof. `DenoteAgreement` excludes
+  every closed byte transport.
+
 ### Imported zero tests of `address(this).code.length`
 
 `solidity_import` now admits `address(this).code.length` compared with zero
