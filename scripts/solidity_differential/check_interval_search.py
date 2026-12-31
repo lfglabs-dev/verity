@@ -5,7 +5,7 @@ from . import two_route_campaign as t
 
 FIXTURE, DRIVER = Path('Contracts/SolidityImportSmoke/IntervalSearchSequence.sol'), Path('Contracts/SolidityImportSmoke/IntervalSearchSequenceModel.lean')
 CONTRACT = 'IntervalSearchFixture'
-MINIMUM_TRANSACTIONS = 42
+MINIMUM_TRANSACTIONS = 50
 MUTANT = ('if (mid == 255 - skip) { hi = mid - 1; continue; }', 'if (mid == 255 - skip) { hi = mid - 1; break; }')
 
 
@@ -24,12 +24,14 @@ def plan(count, seed, target, accounts, aligned):
             (50, 10, 20, 0), ((1 << 255), (1 << 255) + 10, (1 << 255) + 5, 0), (10, 500, 1, 255), (0, 1000, 0, 500))),
         ('mixedLowMidSearch(uint8,uint8,uint8)', ['uint8'] * 3, ((0, 255, 255), (0, 255, 0), (0, 1, 0), (10, 10, 5))),
         ('innerExitCondSearch(uint8,uint8,uint8)', ['uint8'] * 3, ((0, 255, 255), (0, 255, 0), (0, 2, 1), (10, 10, 5))),
+        ('wrappingTargetWalk(uint256,uint256,uint256)', ['uint256'] * 3, (
+            (0, (1 << 256) - 3, 10), (0, (1 << 256) - 3, 3), (0, (1 << 256) - 3, 2), (2, 9, 5), (9, 2, 7), (9, 2, 20), (9, 2, 0), (4, 4, 6))),
     )
     for sig, tys, rows in specs:
         for row in rows: built.add(sig, tys, list(row))
     built.add('readState()', [], [])
     while len(built.calls) < count:
-        sig, tys, _ = specs[rng.randrange(6)]
+        sig, tys, _ = specs[rng.randrange(len(specs))]
         hi = 128 if sig.startswith('guarded') else 256 if tys[0] == 'uint8' else 200
         built.add(sig, tys, [rng.randrange(hi if i < 2 else (256 if tys[0] == 'uint8' else 200)) for i in range(len(tys))])
     return built.calls
