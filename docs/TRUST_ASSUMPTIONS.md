@@ -2635,12 +2635,19 @@ does not alias a `ShortStrings` 32-byte allocation (`shortStringPtrVars`). For a
 gas of the trailing unused bytes is outside the model, as for all other `mload`s). Low-level
 `staticcall` return data, `0x60`-default or struct `bytes` buffers (`checkYulByteWordLoads`),
 linked-library `bytes` returns (`checkLinkedReturnByteWordLoads`), cursor bindings, unproved or
-wrapping offsets, and offsets below `0x20` fail closed with located diagnostics. Root
+wrapping offsets, and non-literal offsets below `0x20` fail closed with located diagnostics.
+A literal offset `0 < k < 32` reads `size << 8k | payload >> (256 - 8k)`, and the payload bytes
+it observes need the same proof (`yulHeaderStraddlingLoad`). One source of bytes past the
+payload is accepted without it: the root's last `memory` parameter, at a literal offset up to
+`0x1000`, when no node the root reaches writes or allocates heap memory
+(`Lowering.readsFreshParamTail`). That these bytes are zero in `solc` (the store at
+`data + length`, then memory nothing has written) is read off its ABI decoder and tested, for
+empty payloads too, by `check_yul_header_word_load`; it is not proved. Root
 `bytes`/`string memory` decoding (`AbiLowering.bytesMemoryHead`) also emits `solc`'s trailing
 32-byte zero store at `data + length` so dirty calldata padding bytes match `solc` (matching
 `AbiLowering.memoryBytesAt`). Agreement with `solc` 0.8.34 (via-IR and legacy) and Denote is
 differential evidence (`check_yul_byte_buffer_load`, `YulByteBufferLoad`, and the
-`import-yul-byte-load-*` / `import-bytes-memory-head-tail-zero` mutants), not a proof.
+`import-yul-byte-load-*` / `import-yul-header-load-*` / `import-bytes-memory-head-tail-zero` mutants), not a proof.
 
 ### Imported bounded Yul `bytes memory` pointer reassignment
 
