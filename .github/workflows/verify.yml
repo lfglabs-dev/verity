@@ -1284,7 +1284,8 @@ jobs:
       - name: Seed compiler ccache from GitHub cache fallback
         if: env.VERIFY_CLEAN_BUILD != 'true'
         run: |
-          if find "$CCACHE_DIR" -mindepth 1 -print -quit | grep -q .; then
+          # The trailing slash follows the symlink `mount` creates.
+          if find "$CCACHE_DIR/" -mindepth 1 -type f -print -quit | grep -q .; then
             exit 0
           fi
           if ! find "$RUNNER_TEMP/compiler-ccache-cache" -mindepth 1 -print -quit | grep -q .; then
@@ -1348,18 +1349,21 @@ jobs:
       # `.c` files, so `lake build difftest-interpreter` elaborated ~3,000 Mathlib modules
       # again on every run (12-20 min, over an hour on a slow machine). Mathlib's own cache
       # has both. `get!` is needed: the cones' traces make a plain `get` skip every module.
-      # On failure Lake builds the modules from source, as before.
+      # On failure, and in clean builds, Lake builds the modules from source.
+      # `timeout` stops the whole process group; a step limit would leave the download
+      # running and writing next to the build.
       - name: Restore Mathlib's generated C files
+        if: env.VERIFY_CLEAN_BUILD != 'true'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
-          # Every Mathlib module imports `Mathlib.Init`.
+          # `get!` writes this file with the others; the cones never hold it.
           if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
             echo "Mathlib's generated C files are already present"
             exit 0
           fi
           for attempt in 1 2; do
-            if lake exe cache get! Contracts.Interpreter; then
+            if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then
               exit 0
             fi
             echo "::warning::lake exe cache get! failed (attempt ${attempt} of 2)"
@@ -1429,17 +1433,25 @@ jobs:
 
       # actions/cache only matches an entry saved under the same path as the restore step,
       # and `$CCACHE_DIR` can be a symlink, which it would archive without following.
+      # An empty entry is never saved: the next run would prefer it to `main`'s.
       - name: Stage compiler ccache for the fallback cache
+        id: stage-ccache
         if: always() && (failure() || steps.setup-lean.outputs.using-sticky-disks != 'true')
         continue-on-error: true
         run: |
-          ccache --evict-older-than 7d || true
           rm -rf "$RUNNER_TEMP/compiler-ccache-cache"
+          # ccache names compiled results `<hash>R`; statistics alone are not worth saving.
+          if ! find "$CCACHE_DIR/" -type f -name '*R' -print -quit | grep -q .; then
+            echo "The compiler ccache is empty; nothing to save"
+            exit 0
+          fi
+          ccache --evict-older-than 7d || true
           mkdir -p "$RUNNER_TEMP/compiler-ccache-cache"
           cp -a "$CCACHE_DIR/." "$RUNNER_TEMP/compiler-ccache-cache/"
+          echo "staged=true" >> "$GITHUB_OUTPUT"
 
       - name: Save compiler ccache fallback cache
-        if: always() && (failure() || steps.setup-lean.outputs.using-sticky-disks != 'true')
+        if: always() && steps.stage-ccache.outputs.staged == 'true'
         continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:

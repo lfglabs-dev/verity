@@ -406,8 +406,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                                    'path': 'lean-workspace-compiler-build.tar.zst'}},
                                                          {'name': 'Save compiler ccache fallback cache',
                                                           'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
-                                                          'if': 'always() && (failure() || '
-                                                                "steps.setup-lean.outputs.using-sticky-disks != 'true')",
+                                                          'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
                                                           'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
                                                                    'key': 'compiler-ccache-cache-${{ '
                                                                           'env.VERIFY_CACHE_BUCKET '
@@ -914,13 +913,14 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
     {'name': 'Download prepared Lean workspace build', 'if': "steps.local-restore-lean-workspace.outcome != 'success'", 'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131', 'with': {'name': 'lean-workspace-build'}},
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
     {'name': "Restore Mathlib's generated C files",
-     'run': '''# Every Mathlib module imports `Mathlib.Init`.
+     'if': "env.VERIFY_CLEAN_BUILD != 'true'",
+     'run': '''# `get!` writes this file with the others; the cones never hold it.
 if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
   echo "Mathlib's generated C files are already present"
   exit 0
 fi
 for attempt in 1 2; do
-  if lake exe cache get! Contracts.Interpreter; then
+  if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then
     exit 0
   fi
   echo "::warning::lake exe cache get! failed (attempt ${attempt} of 2)"
@@ -930,7 +930,7 @@ echo "::warning::Mathlib's cache is unavailable; Lake builds the missing modules
     {'name': 'Build gas-report', 'uses': './.github/actions/build-compiler-target'},
     # The save must use the restore step's path: the path is part of a cache entry's identity.
     {'name': 'Save compiler ccache fallback cache',
-     'if': "always() && (failure() || steps.setup-lean.outputs.using-sticky-disks != 'true')",
+     'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
      'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
      'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
               'key': "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"}},

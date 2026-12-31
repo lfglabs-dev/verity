@@ -187,7 +187,7 @@ jobs:
       - name: Import restored .tlpack CAS bundle and cas.lean.ci modules/cones
         shell: bash
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |
