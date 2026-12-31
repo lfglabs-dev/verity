@@ -38,6 +38,7 @@ lean_lib «Verity» where
     .one `Verity.Core.Model.Create2Opcode,
     .one `Verity.Core.Model.Create2ParentGas,
     .one `Verity.Core.Model.Denote,
+    .one `Verity.Core.Model.DenoteBlockHash,
     .one `Verity.Core.Model.DenoteCreate2,
     .one `Verity.Core.Model.DenoteExternalCalls,
     .one `Verity.Core.Model.DenoteExternalCode,
