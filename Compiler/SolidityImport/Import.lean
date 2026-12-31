@@ -29888,6 +29888,10 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         if cs.any (·.isNull) then
           failAt expression "an elided string/bytes tuple component is outside this slice"
         failAt expression "a string/bytes helper result requires a string memory or bytes memory local target"
+      -- A flat struct takes one slot per leaf, but only a struct local is a target that expands to them.
+      for c in cs do
+        if !c.isNull && (← mType c).startsWith "struct " && (← flatStructLocal? c).isNone then
+          failAt c "only a memory struct local or result can be a struct target of a tuple assignment"
       failAt expression s!"tuple assignment arity {cs.size} does not match helper return arity {retExprs.size}"
     let mut seenIds : Array Nat := #[]
     let mut seenFlatBindings : Array String := #[]
