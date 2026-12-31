@@ -151,4 +151,27 @@ solidity_import fixedArray from "Contracts/SolidityImportSmoke" entry "StaticStr
   contract StaticStructTupleReturnRejections
   function fixedArray(uint256)
 
+-- Struct targets that are not a memory local: a root parameter, a storage struct.
+/--
+error: StaticStructTupleReturnRejections.sol:102:10: Identifier: [solidity-import:unsupported] only a memory struct local or result can be a struct target of a tuple assignment
+closure: StaticStructTupleReturnRejections.rootParameterRebind
+target
+-/
+#guard_msgs in
+solidity_import rootParameterRebind from "Contracts/SolidityImportSmoke" entry "StaticStructTupleReturnRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract StaticStructTupleReturnRejections
+  function rootParameterRebind((uint256,uint256),uint256)
+
+/--
+error: StaticStructTupleReturnRejections.sol:109:10: Identifier: [solidity-import:unsupported] only a memory struct local or result can be a struct target of a tuple assignment
+closure: StaticStructTupleReturnRejections.storageTarget
+stored
+-/
+#guard_msgs in
+solidity_import storageTarget from "Contracts/SolidityImportSmoke" entry "StaticStructTupleReturnRejections.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract StaticStructTupleReturnRejections
+  function storageTarget(uint256)
+
 end SolidityImportSmoke.StaticStructTupleReturnChecks

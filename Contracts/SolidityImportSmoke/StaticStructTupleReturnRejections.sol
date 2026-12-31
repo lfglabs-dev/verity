@@ -97,4 +97,15 @@ contract StaticStructTupleReturnRejections {
         limit.lo = x;
         pair[0] = x;
     }
+
+    function rootParameterRebind(Limit memory target, uint256 x) external pure returns (uint256 y) {
+        (target, y) = _pair(x);
+        y += target.lo;
+    }
+
+    Limit internal stored;
+
+    function storageTarget(uint256 x) external returns (uint256 y) {
+        (stored, y) = _pair(x);
+    }
 }
