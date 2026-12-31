@@ -543,6 +543,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-scratch-calldatacopy-negative",
     "yul-scratch-calldatacopy-rejections",
     "yul-scratch-calldatacopy-solc0834",
+    "yul-guarded-staticcall-scratch",
+    "yul-guarded-staticcall-scratch-legacy",
     "yul-scratch-keccak",
     "yul-scratch-keccak-legacy",
     "yul-scratch-position-key",
