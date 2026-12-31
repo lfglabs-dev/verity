@@ -284,7 +284,7 @@ contract YulHeaderWordLoadFixture {
     function counted(bytes memory p) external returns (uint256) {
         require(p.length >= 2, "short");
         uint16 kind = _kind(p);
-        counts[uint256(kind)] += 5;
+        counts[uint256(kind)] = counts[uint256(kind)] + 5;
         return counts[uint256(kind)];
     }
 
