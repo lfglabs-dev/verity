@@ -520,6 +520,17 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('encoded-call-argument-rejections', ['-m',
         'solidity_differential.check_encoded_call_argument_rejections',
         '--output', str(output / 'encoded-call-argument-rejections')]))
+    # Calldata elements and members as typed call arguments (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'calldata-element-call-argument-{cell}', ['-m',
+            'solidity_differential.check_calldata_element_call_argument', '--cell', cell,
+            '--transactions',
+            str(max(transactions, campaign_minimum('check_calldata_element_call_argument'))),
+            '--seed', str(seed), '--output', str(output / f'calldata-element-call-argument-{cell}')]))
+    checks.append(('calldata-element-call-argument-rejections', ['-m',
+        'solidity_differential.check_calldata_element_call_argument_rejections',
+        '--output', str(output / 'calldata-element-call-argument-rejections')]))
     # `try` inside an internal helper that returns a value (#3265): eight solc/pipeline cells.
     for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.27-via-ir', '0.8.27-legacy',
                  '0.8.28-via-ir', '0.8.28-legacy', '0.8.34-via-ir', '0.8.34-legacy'):
