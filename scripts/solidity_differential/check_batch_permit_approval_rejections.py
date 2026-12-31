@@ -1,7 +1,7 @@
 """Located near-miss rejections for batch permit approval forwarding and packed dynamic arrays.
 
 Verifies fail-closed located diagnostics for unsupported near-misses:
-1. Forwarding `S[] calldata` to an `S[] memory` parameter (`reference argument location conversion is unsupported`);
+1. Forwarding a decoded `S[] memory` root parameter to an `S[] memory` parameter (`memory struct arrays require a struct whose members are unsigned scalars, address, bool or bytes32`);
 2. Reassigning a forwarded `S[] calldata` parameter (`reassigned calldata struct array parameter is outside this slice`);
 3. Reassigning a forwarded `S calldata` dynamic struct-array element parameter (`reassigned calldata struct parameter is outside this slice`);
 4. Converting a dynamic struct-array element `S calldata` to `S memory` (`calldata-to-memory conversion of a dynamic struct-array element is outside this slice`);
@@ -19,12 +19,12 @@ from .engine import WORKSPACE, HarnessError, write_json
 
 CASES = [
     (
-        'struct-array-calldata-to-memory',
+        'struct-array-memory-to-memory',
         '''// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 contract RejectFixture {
     struct Item { uint256 a; bytes data; }
-    function entry(Item[] calldata items) external pure returns (uint256) {
+    function entry(Item[] memory items) external pure returns (uint256) {
         return _takeMem(items);
     }
     function _takeMem(Item[] memory items) private pure returns (uint256) {
@@ -33,7 +33,7 @@ contract RejectFixture {
 }
 ''',
         'function entry(«Item[]»)',
-        '[solidity-import:unsupported] reference argument location conversion is unsupported',
+        '[solidity-import:unsupported] memory struct arrays require a struct whose members are unsigned scalars, address, bool or bytes32',
     ),
     (
         'reassigned-calldata-struct-array-param',

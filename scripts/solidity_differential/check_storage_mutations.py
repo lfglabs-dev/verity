@@ -1373,8 +1373,8 @@ MUTANTS.update({
         '(.literal (32*fields.length - 1))',
         '(.literal 31)'),
     'import-root-param-lowering-dynamic-struct-offset-bound': (
-        '[guard (.le relative (.literal (2^64-1))),\n              .letVar source',
-        '[guard (.le relative (.literal (2^256-1))),\n              .letVar source'),
+        '[guard (.le relative (.literal (2^64-1))),\n        .letVar source',
+        '[guard (.le relative (.literal (2^256-1))),\n        .letVar source'),
     # A `bytes` field of a dynamic struct-array element not marked signed-tail:
     # via-IR's conversion check is lost for `keccak256(xs[i].f)`.
     'import-root-param-dynamic-struct-field-signed-tail': (
@@ -1821,6 +1821,23 @@ MUTANTS.update({
     'import-static-struct-tuple-return-nested-pointer-word': (
         'return leaves.size + nested.size',
         'return leaves.size'),
+    # `S[] calldata` bound to an `S[] memory` parameter (`check_struct_array_memory_copy`).
+    # The end of the payload is not compared with `calldatasize`: an array member whose tail starts
+    # past the end is copied as empty where via-IR's conversion reverts.
+    'import-struct-array-memory-copy-payload-bound': (
+        '       guard (.le (.add data (.mul (.literal (32*elementWords)) length)) .calldatasize)]\n',
+        '       guard (.literal 1)]\n'),
+    # Static elements never advance the free pointer: all of them share the first allocation.
+    'import-struct-array-memory-copy-shared-element': (
+        '      , .mstore (.literal 64) (.localVar next)\n'
+        '      , .mstore (.add (.add arrayPointer (.literal 32))\n',
+        '      , .mstore (.add (.add arrayPointer (.literal 32))\n'),
+    # Under via-IR the copy runs at the argument's position instead of after every argument.
+    'import-struct-array-memory-copy-position': (
+        '        desc.calldataLocation && desc.rootArrayStructId.isSome &&\n'
+        '        (params[i]?.bind',
+        '        false && desc.rootArrayStructId.isSome &&\n'
+        '        (params[i]?.bind'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
@@ -1859,6 +1876,7 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-mixed-struct-params-': ('check_mixed_struct_params', 1397, 2449),
     'import-static-struct-tuple-return-': (
         'check_static_struct_tuple_return', 595, 2449),
+    'import-struct-array-memory-copy-': ('check_struct_array_memory_copy', 426, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
 }
@@ -3984,6 +4002,8 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/Quote.lean' if name == 'import-modulo-quote'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-empty-array-bytes-calldata-tail-bound'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith(('import-narrow-copy-clean-', 'import-abi-scalar-validation-'))
+                                  else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-struct-array-memory-copy-shared-element'
+                                  else 'Compiler/SolidityImport/AbiRootLowering.lean' if name == 'import-struct-array-memory-copy-payload-bound'
                                   else 'Compiler/SolidityImport/AbiRootLowering.lean' if name.startswith('import-root-param-lowering-')
                                   else 'Verity/Core/Model/Denote.lean' if name.startswith('denote-')
                                   else 'Compiler/SolidityImport/StorageLayout.lean' if name in ('import-namespaced-opaque-slot',
