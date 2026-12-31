@@ -980,6 +980,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('struct-array-memory-copy-rejections', ['-m',
         'solidity_differential.check_struct_array_memory_copy_rejections',
         '--output', str(output / 'struct-array-memory-copy-rejections')]))
+    # `S[] calldata` values initializing, assigned to or returned as `S[] memory` (#3188).
+    checks.extend(pipeline_checks(output, 'struct-array-memory-assign',
+                                  'check_struct_array_memory_assign', transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
