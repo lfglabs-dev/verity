@@ -635,6 +635,15 @@
         "uses": "./.github/actions/build-compiler-target"
       },
       {
+        "name": "Save compiler ccache fallback cache",
+        "if": "always() && steps.stage-compiler-ccache.outcome == 'success'",
+        "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+        "with": {
+          "path": "${{ runner.temp }}/compiler-ccache-cache",
+          "key": "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"
+        }
+      },
+      {
         "name": "Upload difftest interpreter",
         "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
         "with": {

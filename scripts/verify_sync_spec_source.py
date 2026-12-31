@@ -915,6 +915,12 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build difftest-interpreter', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build gas-report', 'uses': './.github/actions/build-compiler-target'},
+    # Saved from the path it is restored to; a cache is not found under another one.
+    {'name': 'Save compiler ccache fallback cache',
+     'if': "always() && steps.stage-compiler-ccache.outcome == 'success'",
+     'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
+     'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
+              'key': "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"}},
     {'name': 'Upload difftest interpreter', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'difftest-interpreter', 'path': '.lake/build/bin/difftest-interpreter'}},
     {'name': 'Upload compiler binaries', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'verity-compiler-binaries', 'path': 'compiler/bin', 'compression-level': '0'}},
     {'name': 'Upload compiler workspace build', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'lean-workspace-compiler-build', 'path': 'lean-workspace-compiler-build.tar.zst', 'compression-level': '0'}},
