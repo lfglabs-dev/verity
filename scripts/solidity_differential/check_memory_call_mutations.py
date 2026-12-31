@@ -23,7 +23,7 @@ from solidity_differential.mutations import release, snapshot
 IMPORT = 'Compiler/SolidityImport/Import.lean'
 SLICE_CONCAT = ('solidity_differential.check_calldata_slice_concat', '--transactions', '520',
                 '--seed', '3265', 'Contracts.SolidityImportSmoke.CalldataSliceConcatSequenceModel')
-HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '618',
+HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '697',
                '--seed', '3265', 'Contracts.SolidityImportSmoke.YulHeaderWordLoadSequenceModel')
 FRESH_TAIL = 'Compiler/SolidityImport/Lowering/FreshParamTail.lean'
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
@@ -928,11 +928,28 @@ MUTANTS = {
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
          'header-not-last-parameter')),
     'import-yul-header-load-heap-untouched': (FRESH_TAIL,
-        '      (field? fn "body").any (leavesHeapAlone env true [((field? fn "id").bind\n'
-        '        (·.getNat?.toOption)).getD 0])\n',
-        '      (field? fn "body").isSome\n',
+        '      leavesHeapAlone env true names last [((field? fn "id").bind (·.getNat?.toOption)).getD 0]\n'
+        '        code &&\n', '',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
-         'header-after-encoding')),
+         'header-after-struct')),
+    # The two conditions for those zeros: a `bytes` constant is copied to memory by solc only, and
+    # the lowered root must not write memory before the load, whatever the source looks like.
+    'import-yul-header-load-reference-expression': (FRESH_TAIL,
+        '  if (field? j "typeDescriptions").isSome && isReferenceType (typeOf j) then isNameOf names j else\n',
+        '',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-constant-statement')),
+    'import-yul-header-load-lowered-write': (FRESH_TAIL,
+        '        code &&\n'
+        '      loadBeforeAnyWrite body cb.memoryPointer cb.lengthBinding site.sizeVar\n',
+        '        code\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-payload-write')),
+    # via-IR compares the uncleaned index with the length of a storage array.
+    'import-yul-header-load-storage-index': (IMPORT,
+        '      if env.viaIR && readsPastPayload then\n', '      if false then\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'narrow-index-fixed-read')),
     'import-yul-header-load-narrow-cleanup': (IMPORT,
         '                  | .literal n => .literal (n % 2 ^ width)\n'
         '                  | _ => Expr.bitAnd v.expr (.literal (2^width-1))\n',

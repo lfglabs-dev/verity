@@ -14,6 +14,7 @@ contract YulHeaderWordLoadFixture {
     mapping(uint16 => uint256) internal byKind;
     mapping(uint32 => mapping(uint16 => bytes)) internal options;
     bytes internal blob;
+    uint256[3] internal counts;
 
     function store(bytes calldata value) external {
         blob = value;
@@ -140,12 +141,25 @@ contract YulHeaderWordLoadFixture {
     }
 
     function stored(bytes memory p) external {
+        require(p.length >= 2, "short");
         uint16 kind;
         assembly {
             kind := mload(add(p, 2))
         }
         low = kind;
         byKind[kind] = byKind[kind] + kind;
+    }
+
+    // No guard: what these run before the load writes no memory, in solc or in the model.
+    function untouched(bytes calldata c, uint256 x, bytes memory p) external returns (uint256 r, uint256 n) {
+        bytes memory q = p;
+        low = uint16(x);
+        if (c.length > 3) n = uint8(c[3]);
+        if (x == 9) revert InvalidKind(abi.encode(x));
+        for (uint256 i = 0; i < 2; i++) {
+            n += q.length + low;
+            r ^= _raw(q) >> i;
+        }
     }
 
     function secondBlock(bytes memory p) external pure returns (uint256 dirty, uint256 clean) {
@@ -264,6 +278,14 @@ contract YulHeaderWordLoadFixture {
     function asserted(bytes memory p) external pure returns (uint256) {
         _assertKind(p);
         return p.length;
+    }
+
+    // `counts[kind]` is refused through via-IR, which checks the bounds on the uncleaned word.
+    function counted(bytes memory p) external returns (uint256) {
+        require(p.length >= 2, "short");
+        uint16 kind = _kind(p);
+        counts[uint256(kind)] += 5;
+        return counts[uint256(kind)];
     }
 
     function combine(uint32 a, uint16 k, bytes calldata extra) external view returns (bytes memory) {

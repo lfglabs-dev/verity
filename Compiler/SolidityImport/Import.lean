@@ -17,6 +17,7 @@ import Compiler.SolidityImport.ExprHelpers
 import Compiler.SolidityImport.Lowering.EvalOrderHazards
 import Compiler.SolidityImport.Lowering.ArrayLengthShrink
 import Compiler.SolidityImport.Lowering.FreshParamTail
+import Compiler.SolidityImport.Lowering.NarrowStorageIndex
 import Compiler.SolidityImport.StorageLayout
 import Compiler.SolidityImport.InlineAssemblyShims
 import Compiler.SolidityImport.SourceDigest
@@ -2206,7 +2207,7 @@ private def yulHeaderStraddlingLoad (mloadNode : Json) (buf : EncodedBytes) (k r
     #[{ ptrVar, offVars := [], litOff := 32, readEnd := payloadEnd, sizeVar,
         node := mloadNode, file := env.currentFile, stack := env.stack : ByteLoadSite }]
   modify fun e =>
-    { e with encodingMemory := true,
+    { e with encodingMemory := true, yulHeaderLoads := true,
              yulByteWordLoadSites := e.yulByteWordLoadSites.push
                (buf.pointer, mloadNode, e.currentFile, e.stack, payloadEnd != 0),
              yulByteLoadSites := e.yulByteLoadSites ++ sites }
@@ -37566,7 +37567,7 @@ def importSlice
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
                         projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
-                        yulBytePtrSites := #[], repointedBytePtrVars := #[], repointedByteDecls := #[],
+                        yulBytePtrSites := #[], repointedBytePtrVars := #[], repointedByteDecls := #[], yulHeaderLoads := false,
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
                         yulCursorOnlyNames := #[], shortStringBuffers := #[],
@@ -37808,15 +37809,25 @@ def importSlice
                 "both buffers' lengths"
         (recoverAt bad.node () (failAt bad.node msg)).run'
           { env with currentFile := bad.file, stack := bad.stack }
+      let mut readsPastPayload := env.yulHeaderLoads
       for (bad, kind) in
           unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
         if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
+          readsPastPayload := true
           continue
         let detail := match kind with
           | .shortStringBuffer => "ShortStrings byte buffer"
           | .unprovedBounds => "byte-buffer read range is not proved within the payload"
         (recoverAt bad.node () (failAt bad.node s!"unsupported Yul builtin mload: {detail}")).run'
           { env with currentFile := bad.file, stack := bad.stack }
+      -- via-IR checks the bounds of a storage array on the uncleaned index.
+      if env.viaIR && readsPastPayload then
+        for (index, stack) in Lowering.narrowStorageIndexes env fn do
+          let file := (stack.head?.bind env.nodeFile.find?).getD env.currentFile
+          (recoverAt index () (failAt index ("storage array index narrower than uint256 in a " ++
+            "function that loads a word across the length word of a byte buffer or past its " ++
+            "payload in assembly: via-IR compares the uncleaned index with the array length"))).run'
+            { env with currentFile := file, stack := stack }
       for bad in unprovedByteStoreSites body.toList env.arenaState.byteStores do
         let msg := if bad.buffers.isEmpty then "Yul mstore8 requires a fixed address below 0x40"
           else "Yul mstore8 at a computed address must be proved inside a byte buffer's payload " ++

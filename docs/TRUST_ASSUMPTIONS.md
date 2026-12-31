@@ -2638,10 +2638,18 @@ wrapping offsets, and non-literal offsets below `0x20` fail closed with located 
 A literal offset `0 < k < 32` reads `size << 8k | payload >> (256 - 8k)`, and the payload bytes
 it observes need the same proof (`yulHeaderStraddlingLoad`). One source of bytes past the
 payload is accepted without it: the root's last `memory` parameter, at a literal offset up to
-`0x1000`, when no node the root reaches writes or allocates heap memory
-(`Lowering.readsFreshParamTail`). That these bytes are zero in `solc` (the store at
-`data + length`, then memory nothing has written) is read off its ABI decoder and tested, for
-empty payloads too, by `check_yul_header_word_load`; it is not proved. Root
+`0x1000`, when two independent conditions hold (`Lowering.readsFreshParamTail`). (1) For `solc`,
+on the source: every node the root reaches is of a listed kind, and the only expressions of a
+reference type are names of the root's parameters, names of the `bytes memory` parameters of the
+helpers they are passed to, and locals of the root declared once as that last parameter and never
+assigned; any other one is refused wherever it stands, except in a value whose evaluation ends
+the execution and calls no function. (2) For the model, on the lowered root
+(`loadBeforeAnyWrite`): from the end of that parameter's decoding to the load, on every path that
+reaches it and with a loop around it counted whole, there are only listed `Stmt` and `Expr` forms,
+none of which writes memory at or above `0x40` or moves the free memory pointer. That these bytes
+are then zero in `solc` (the store at `data + length`, then memory nothing has written) is read
+off its ABI decoder, and that the listed source forms write no heap memory is read off its code
+generators; both are tested, for empty payloads too, by `check_yul_header_word_load`, not proved. Root
 `bytes`/`string memory` decoding (`AbiLowering.bytesMemoryHead`) also emits `solc`'s trailing
 32-byte zero store at `data + length` so dirty calldata padding bytes match `solc` (matching
 `AbiLowering.memoryBytesAt`). Agreement with `solc` 0.8.34 (via-IR and legacy) and Denote is
