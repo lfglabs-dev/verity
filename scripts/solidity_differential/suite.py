@@ -986,6 +986,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     # `bytes.concat` with calldata slices (#3265): every order of two failures is in the minimum.
     checks.extend(pipeline_checks(output, 'calldata-slice-concat', 'check_calldata_slice_concat',
                                   transactions, seed, 0))
+    # `mload(add(p, k))` over the length word and dirty narrow locals (#3265).
+    checks.extend(pipeline_checks(output, 'yul-header-word-load', 'check_yul_header_word_load',
+                                  transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',

@@ -16,6 +16,7 @@ import Compiler.SolidityImport.Legacy
 import Compiler.SolidityImport.ExprHelpers
 import Compiler.SolidityImport.Lowering.EvalOrderHazards
 import Compiler.SolidityImport.Lowering.ArrayLengthShrink
+import Compiler.SolidityImport.Lowering.FreshParamTail
 import Compiler.SolidityImport.StorageLayout
 import Compiler.SolidityImport.InlineAssemblyShims
 import Compiler.SolidityImport.SourceDigest
@@ -2193,12 +2194,35 @@ private def lowerYulByteOffVars (parentNode : Json) (others : Array Json)
     let v ← fresh; pre := pre ++ ov.pre |>.push (.letVar v ov.expr); offVars := offVars ++ [v]
   return (pre, offVars)
 
+/-- `mload(add(buf, k))` with a literal `0 < k < 32`, observing bytes `[0, readEnd)`: the low
+`32 - k` bytes of the length word, then the first `k` payload bytes. The payload bytes observed
+are a load at offset 32 that must be proved like any other (`unprovedByteLoadSites`). -/
+private def yulHeaderStraddlingLoad (mloadNode : Json) (buf : EncodedBytes) (k readEnd : Nat) :
+    M Val := do
+  let ptrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
+  let payloadEnd := readEnd + k - 32
+  let env ← get
+  let sites := if payloadEnd == 0 then #[] else
+    #[{ ptrVar, offVars := [], litOff := 32, readEnd := payloadEnd, sizeVar,
+        node := mloadNode, file := env.currentFile, stack := env.stack : ByteLoadSite }]
+  modify fun e =>
+    { e with encodingMemory := true,
+             yulByteWordLoadSites := e.yulByteWordLoadSites.push
+               (buf.pointer, mloadNode, e.currentFile, e.stack, payloadEnd != 0),
+             yulByteLoadSites := e.yulByteLoadSites ++ sites }
+  let word := Expr.bitOr (.shl (.literal (8 * k)) (.localVar sizeVar))
+    (.shr (.literal (256 - 8 * k)) (.mload (.localVar ptrVar)))
+  return { pre := #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size, .letVar resVar word],
+           expr := .localVar resVar }
+
 /-- Lower `mload(add(buf, ...))` on a modelled `bytes`/`string memory` buffer observing bytes
 `[0, readEnd)`, deferring the exact-`Nat` payload proof to `unprovedByteLoadSites`. -/
 private def yulDynamicByteBufferLoad? (mloadNode addrNode : Json) (readEnd : Nat)
     (lowerYulFn : Json → M Val) : M (Option Val) := do
   let some (_, buf, litSum, others) ← parseYulByteAddTerms? false addrNode | return none
-  if others.isEmpty && litSum < 32 then return none
+  if others.isEmpty && litSum == 0 then return none
+  if others.isEmpty && litSum < 32 then
+    return some (← yulHeaderStraddlingLoad mloadNode buf litSum readEnd)
   let savedEnv ← get
   unless others.all (yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256) do
     return none
@@ -37914,6 +37938,8 @@ def importSlice
           { env with currentFile := bad.file, stack := bad.stack }
       for (bad, kind) in
           unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
+        if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
+          continue
         let detail := match kind with
           | .shortStringBuffer => "ShortStrings byte buffer"
           | .unprovedBounds => "byte-buffer read range is not proved within the payload"
