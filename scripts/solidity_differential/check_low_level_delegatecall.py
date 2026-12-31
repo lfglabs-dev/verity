@@ -15,8 +15,8 @@ forwards back to the implementation, which B runs as the model's own self-dispat
 the fixture's own roots (views, writes under the outer sender, a nested delegate, reverts with and
 without data, an unknown selector).
 
-Not expressible here: a delegate that writes transient storage. The barrier keeps the transport
-trailing-only, so nothing in the transaction reads the slot after the call, transient storage is
+Not expressible here: a delegate that writes transient storage. No post-delegatecall storage or
+transient read is admitted, so nothing in the transaction reads the slot after the call, transient storage is
 gone at the end of the transaction, and no route observes it.
 
 The upgrade root covers the proxy-only and admin checks, the `try` view call and its two
@@ -350,13 +350,13 @@ def campaign(directory, routes, transactions, seed, shrink_attempts):
 
 POST_EVENTS_SIGS = [
     'delegateOnly(address,bytes,bool)', 'highLevelDelegate(address,bytes,bool)',
-    'branchExec(address,uint256,bytes,bool,bool)', 'emitAndRevert()',
+    'branchExec(address,uint256,bytes,bool,bool)', 'callWriteThenDelegate(address,bytes)', 'emitAndRevert()',
     'serial()', 'scratchA()', 'lastCaller()', 'lastValue()',
 ]
 POST_EVENTS_TYPES = {POST_EVENTS_SIGS[0]: ['address', 'bytes', 'bool'],
                      POST_EVENTS_SIGS[1]: ['address', 'bytes', 'bool'],
                      POST_EVENTS_SIGS[2]: ['address', 'uint256', 'bytes', 'bool', 'bool'],
-                     **{s: [] for s in POST_EVENTS_SIGS[3:]}}
+                     POST_EVENTS_SIGS[3]: ['address', 'bytes'], **{s: [] for s in POST_EVENTS_SIGS[4:]}}
 
 
 def run_post_events(output, args):
@@ -383,7 +383,7 @@ def run_post_events(output, args):
         'settings': {'evmVersion': evm, 'optimizer': {'enabled': True, 'runs': 200}, 'outputSelection': {'*': {'*': ['evm.bytecode.object']}}}},
         output, output / 'compiled-solc', solc=solc)['contracts']['M.yul']
     caller, good, bad = create_address(0), create_address(1), create_address(2)
-    d, h, b, crev = POST_EVENTS_SIGS[0], POST_EVENTS_SIGS[1], POST_EVENTS_SIGS[2], keccak(text='emitAndRevert()')[:4]
+    d, h, b, cw, crev = POST_EVENTS_SIGS[0], POST_EVENTS_SIGS[1], POST_EVENTS_SIGS[2], POST_EVENTS_SIGS[3], keccak(text='emitAndRevert()')[:4]
     rows = [
         (d, [good, op(1, 1, 42), False], 0), ('scratchA()', [], 0), (d, [good, op(5, UPGRADED_TOPIC, 0xabc), False], 0),
         (d, [good, op(3, 33), False], 0), (d, [good, op(2, 4), False], 0), (d, [good, op(7), False], 0),
@@ -395,13 +395,17 @@ def run_post_events(output, args):
         (b, [good, 0, op(1, 1, 55), True, False], 0), (b, [good, 0, op(1, 1, 88), False, False], 0),
         (b, [good, 5, op(4), False, False], 5), (b, [good, 99999, op(0), False, False], 0), (b, [good, 0, op(2, 4), True, False], 0),
         (b, [good, 0, op(7), True, False], 0), (b, [good, 0, op(1, 1, 666), True, True], 0),
-        (b, [good, 0, op(1, 1, 666), False, True], 0), (b, [caller, 0, crev, True, False], 0), ('serial()', [], 0),
+        (b, [good, 0, op(1, 1, 666), False, True], 0), (b, [caller, 0, crev, True, False], 0),
+        (cw, [good, op(1, 1, 33)], 0), ('scratchA()', [], 0), (cw, [good, op(2, 4)], 0), (cw, [EMPTY, b''], 0), ('serial()', [], 0),
     ]
     rng, pls = random.Random(args.seed), [b'', op(1, 1, 11), op(2, 4), op(3, 17), op(4), op(5, UPGRADED_TOPIC, 9), op(7)]
     while len(rows) < args.transactions:
-        fn, t, late = rng.choice(POST_EVENTS_SIGS[:3]), rng.choice([good, good, bad, EMPTY, SENDER, caller]), rng.choice([False, False, True])
+        fn, t, late = rng.choice(POST_EVENTS_SIGS[:4]), rng.choice([good, good, bad, EMPTY, SENDER, caller]), rng.choice([False, False, True])
         pl = crev if t == caller else rng.choice(pls)
-        if fn == b:
+        if fn == cw:
+            t_cw = good if t == caller else t
+            rows.append((cw, [t_cw, op(1, 1, 19) if pl.startswith(b'\x05') else pl], rng.choice([0, 2])))
+        elif fn == b:
             is_d = True if t == caller else rng.choice([True, False])
             pl, amt = (op(1, 1, 19) if not is_d and pl.startswith(b'\x05') else pl), (0 if is_d else rng.choice([0, 3, 50000]))
             rows.append((fn, [t, amt, pl, is_d, late], amt if amt < 100 else 0))

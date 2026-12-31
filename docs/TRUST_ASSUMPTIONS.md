@@ -2724,8 +2724,8 @@ Trust boundary changes:
   `delegatecall` is not part of that value-call family: an inline-assembly
   `delegatecall(gas(), target, in, inSize, out, outSize)` lowers through
   `YulMemoryDelegateCall.module` and runs against the explicit byte-call adversary with the
-  caller, `msg.value` and storage context preserved, while the Solidity-level external
-  `target.delegatecall(...)` stays rejected.
+  caller, `msg.value` and storage context preserved, and Solidity-level
+  `target.delegatecall(...)` lowers through the same closed transport (see below).
 - Compilation keeps `proofStatus := .assumed`. The evidence is `LowLevelReturnDataChecks`
   and the A/B/C campaign `check_low_level_returndata.py` (solc bytecode, Lean Denote,
   Verity Yul) against recording, reverting, underfunded and empty-code targets; it is
@@ -2769,7 +2769,7 @@ Trust boundary changes:
     failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
 - `payable` callers containing a self-delegatecall are rejected at import: a `payable` batch
   loop reuses `msg.value` across every sub-call, which the lowering does not model.
-- Solidity-level external targets (`target.delegatecall(...)`, a `delegatecall` on anything other than `address(this)`) and call options (`{gas: ...}`) reject.
+- Call options (`{gas: ...}`) on `delegatecall` reject; Solidity-level `target.delegatecall(...)` lowers through the same closed `YulMemoryDelegateCall` transport (see below).
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
   a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
   (`stmtAfterTrailingSelfDelegate` / `stmtAfterTrailingCall`).
@@ -2779,9 +2779,10 @@ Trust boundary changes:
   `onlySelfDelegatePostCheckWindows` (checked by the importer, not proved). Such functions
   carry `reentrancyAdversarial` (never `reentrancyTrusted`), `allowPostInteractionWrites`, and
   the unchecked obligation `solidity_post_call_state_access`. An arbitrary-target
-  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it is admitted only
-  in terminal forwarding shapes through inline assembly, never with post-call state checks), and
-  persistent `SSTORE` writes or logs after a self-delegatecall stay rejected.
+  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it never gains
+  post-delegatecall storage or transient reads/writes), and persistent `SSTORE` writes after any
+  delegatecall stay rejected (storage-free event logs after a delegatecall to any target,
+  including `address(this)`, are admitted separately under `onlyClosedPostDelegateLogWindows` below).
 - Parameterized `tload`/`tstore` wrappers (such as UDVT `TransientSlot` libraries used by
   `ReentrancyGuardTransient`) are admitted in closures with Solidity `transient` state
   variables only when the lowered slot expression resolves to a hashed constant base
@@ -2795,18 +2796,20 @@ Trust boundary changes:
   campaign `check_self_delegate_batch` (`0.8.34`/`0.8.38` × `via-IR`/`legacy` + negative
   control).
 
-### Imported storage-free events after arbitrary-target `delegatecall`
+### Imported storage-free events and pre-delegatecall closed calls with `delegatecall`
 
-`solidity_import` admits storage-free event logs (`Stmt.emit` and `SolidityLog`) and late
-`require`/revert/return statements after a closed `YulMemoryDelegateCall` to any target
-(inline-assembly `delegatecall(gas(), ...)`, Solidity `target.delegatecall(data)`, and
-conditional `delegatecall`/`call` branches) under `onlyClosedPostDelegateLogWindows`
-(`TransportBarriers.lean`, checked by the importer, not proved). Post-delegatecall storage
-reads/writes, transient writes, `selfBalance`/`codehash` reads, follow-up calls, and
-`delegatecall` loops stay rejected; admitted functions carry `reentrancyAdversarial` (never
-`reentrancyTrusted`), `solidity_post_call_state_access`, and `--deny-proxy-upgradeability`
-visibility, with no new axiom, ECM, or Denote change (`PostDelegatecallEventChecks`,
-`check_low_level_delegatecall --variant post-events`, `transport-post-delegate-log-*`).
+`solidity_import` admits storage-free event logs (`Stmt.emit`, `SolidityLog`) and late
+`require`/revert/return after a closed `YulMemoryDelegateCall` to any target — including
+`address(this)` — (inline-assembly `delegatecall(gas(), ...)`, Solidity `target.delegatecall(data)`,
+conditional `delegatecall`/`call` branches), as well as earlier closed `CALL`s with storage
+reads/writes, logs, or value calls before the `delegatecall` (even with no post-delegatecall
+event), under `onlyClosedPostDelegateLogWindows` (`TransportBarriers.lean`, checked by the
+importer, not proved). A `delegatecall` target runs in the caller's frame and may write any
+storage slot and emit any log of this contract directly (not bounded by `ReentrantCallees`).
+Post-delegatecall storage reads/writes, transient writes, `selfBalance`/`codehash` reads,
+follow-up calls, and `delegatecall` loops stay rejected; admitted functions carry `reentrancyAdversarial`,
+`solidity_post_call_state_access`, and `--deny-proxy-upgradeability` visibility, with no new axiom,
+ECM, or Denote change (`PostDelegatecallEventChecks`, `check_low_level_delegatecall --variant post-events`, `transport-post-delegate-log-*`).
 
 ### Imported raw transaction dispatch and its assumed ECMs
 

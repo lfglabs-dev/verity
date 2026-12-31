@@ -13,7 +13,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 200, bytecodeHash := "none" }
   contract PostDelegatecallEventFixture
   function delegateOnly(address,bytes,bool) function highLevelDelegate(address,bytes,bool)
-  function branchExec(address,uint256,bytes,bool,bool) function emitAndRevert()
+  function branchExec(address,uint256,bytes,bool,bool) function callWriteThenDelegate(address,bytes) function emitAndRevert()
   function serial() function scratchA() function lastCaller() function lastValue()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle

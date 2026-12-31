@@ -46,7 +46,7 @@ def isClosedSelfDelegateCallTo (mod : Compiler.ECM.ExternalCallModule) (args : L
      | _ => false)
 
 /-- Closed value-free low-level `CALL` transports emitted by the importer (excludes
-value-bearing `YulMemoryValueCall` and `YulMemoryDelegateCall`, which stay trailing-only). -/
+value-bearing `YulMemoryValueCall` and `YulMemoryDelegateCall`). -/
 def isClosedValueFreeLowLevelCall (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some (.optionalBoolCall resultVar selector numWordArgs) =>
@@ -66,7 +66,7 @@ def isClosedCreate2Dynamic (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | _ => false
 
 /-- Closed `CALL` transports (value-free or value-bearing) emitted by the importer
-(excludes `YulMemoryDelegateCall`, which stays trailing-only). -/
+(excludes `YulMemoryDelegateCall`). -/
 def isClosedCallTransport (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   isClosedValueFreeLowLevelCall mod || isClosedCreate2Dynamic mod ||
     match mod.byteTransport with
@@ -436,7 +436,7 @@ def onlySelfDelegateLoopCEIClean (body : List Stmt) : Bool :=
 
 /-- `eraseClosedTransports`, and additionally replace each closed `CALL` transport
 (value-free or value-bearing `YulMemoryValueCall`) by its zero-initialised result binding.
-`YulMemoryDelegateCall` stays unerased so self-delegatecall remains trailing-only. What remains
+`YulMemoryDelegateCall` stays unerased here (handled by the delegatecall window checks). What remains
 after erasure is every interaction not admitted for post-CALL state access. -/
 partial def eraseClosedInteractions : Stmt → Stmt
   | .ecm mod args =>
@@ -634,9 +634,9 @@ def eraseClosedDelegateBranches :
       (tag, names, eraseClosedDelegateList b) :: eraseClosedDelegateBranches rest
 end
 
-/-- Body with a closed `YulMemoryDelegateCall` (any target) followed only by storage-free
-statements and logs (`Stmt.emit` / `SolidityLog`), no delegatecall loops, and all interactions
-closed. Admitted functions carry `reentrancyAdversarial` and `solidity_post_call_state_access`. -/
+/-- Body with a closed `YulMemoryDelegateCall` (any target, including `address(this)`) followed
+only by storage-free statements/logs, optionally preceded by closed `CALL`s with state effects
+(even without a post-delegatecall log), and no delegatecall loops. Carries `reentrancyAdversarial`. -/
 def onlyClosedPostDelegateLogWindows (body : List Stmt) : Bool :=
   let erasedDelegate := eraseClosedDelegateList body
   body.any stmtContainsClosedDelegateCall &&
