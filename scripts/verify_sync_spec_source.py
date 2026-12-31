@@ -913,7 +913,6 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
     {'name': 'Download prepared Lean workspace build', 'if': "steps.local-restore-lean-workspace.outcome != 'success'", 'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131', 'with': {'name': 'lean-workspace-build'}},
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
     {'name': "Restore Mathlib's generated C files",
-     'if': "env.VERIFY_CLEAN_BUILD != 'true'",
      'run': '''# `get!` writes this file with the others; the cones never hold it.
 if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
   echo "Mathlib's generated C files are already present"

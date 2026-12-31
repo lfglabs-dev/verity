@@ -1349,11 +1349,11 @@ jobs:
       # `.c` files, so `lake build difftest-interpreter` elaborated ~3,000 Mathlib modules
       # again on every run (12-20 min, over an hour on a slow machine). Mathlib's own cache
       # has both. `get!` is needed: the cones' traces make a plain `get` skip every module.
-      # On failure, and in clean builds, Lake builds the modules from source.
+      # On failure Lake builds the modules from source, as before. Clean builds already
+      # have the files: `setup-lean` fetched them.
       # `timeout` stops the whole process group; a step limit would leave the download
       # running and writing next to the build.
       - name: Restore Mathlib's generated C files
-        if: env.VERIFY_CLEAN_BUILD != 'true'
         continue-on-error: true
         timeout-minutes: 25
         run: |
@@ -1440,12 +1440,12 @@ jobs:
         continue-on-error: true
         run: |
           rm -rf "$RUNNER_TEMP/compiler-ccache-cache"
+          ccache --evict-older-than 7d || true
           # ccache names compiled results `<hash>R`; statistics alone are not worth saving.
           if ! find "$CCACHE_DIR/" -type f -name '*R' -print -quit | grep -q .; then
             echo "The compiler ccache is empty; nothing to save"
             exit 0
           fi
-          ccache --evict-older-than 7d || true
           mkdir -p "$RUNNER_TEMP/compiler-ccache-cache"
           cp -a "$CCACHE_DIR/." "$RUNNER_TEMP/compiler-ccache-cache/"
           echo "staged=true" >> "$GITHUB_OUTPUT"
