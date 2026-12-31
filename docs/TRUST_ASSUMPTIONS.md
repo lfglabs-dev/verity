@@ -3266,6 +3266,9 @@ Trust boundary changes:
   instrumentation error of the traced runner, and in the public semantics, like every
   instrumentation error, a payload-free `.revert`. A statement that a call reverts
   therefore needs the hashes it reads to be supplied to say anything about the EVM.
+  This holds for Denote. The proof-side evaluators of `SourceSemantics` answer the read
+  from their external-call oracle, like every closed transport except `extCodeSize`, with
+  neither the window nor `blockHashes`; `DenoteAgreement` excludes such statements.
 - The hash is fixed for the transaction and the read hands control to no account:
   `eraseClosedTransports` erases it for the CEI check, it opens no reentrancy window, and
   `blockHashWord?_congr` proves that it depends on the block number and the hashes alone.
