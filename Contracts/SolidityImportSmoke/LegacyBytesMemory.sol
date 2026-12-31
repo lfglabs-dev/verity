@@ -18,6 +18,7 @@ contract LegacyBytesMemory {
     modifier bumpAfter() { _; stored += 1; }
 
     function lengthExt(bytes memory data) external pure returns (uint256) { return data.length; }
+    function firstWord(bytes memory data) external pure returns (uint256 word) { assembly { word := mload(add(data, 32)) } }
     function lengthPub(bytes memory data) public pure returns (uint256) { return data.length; }
     function unusedParam(bytes memory, uint256 x) external pure returns (uint256) { return x + 1; }
     function aliasAndRebind(bytes memory a, bytes memory b, bool pick) external pure returns (uint256, uint256) {

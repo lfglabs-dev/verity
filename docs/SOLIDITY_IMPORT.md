@@ -275,7 +275,10 @@ forms, read-only Istanbul inline assembly (reusing the shared Yul lowering;
 see below), and (under ABI coder v1 only) `pure`/`view`/`nonpayable`
 `bytes memory` root parameters, initialized local aliases and reassignments from
 existing `bytes memory` buffers, `.length`, and forwarding `bytes memory` buffers
-to internal helpers (including `using ... for bytes` internal library helpers).
+to internal helpers (including `using ... for bytes` internal library helpers); in
+`pure` and `view` functions, read-only assembly may also read such a buffer with
+`mload` at a constant offset and make one `bytes memory` variable point to another's
+buffer (`x := e`).
 Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
