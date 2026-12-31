@@ -83,4 +83,51 @@ solidity_import anAddress from "Contracts/SolidityImportSmoke" entry "YulHeaderW
   contract YulHeaderWordLoadRejections
   function anAddress(bytes)
 
+-- The model's side of the rule for bytes past the payload, on lowered statements alone: nothing
+-- between the end of the parameter's decoding and the load may write memory above `0x3f`.
+section LoweredRoot
+open SolidityImport.Lowering
+
+private def decoded : List Stmt :=
+  [.mstore (.literal 64) (.localVar "end"),
+   .mstore (.add (.add (.localVar "p") (.literal 32)) (.localVar "n")) (.literal 0)]
+private def load : List Stmt :=
+  [.letVar "size" (.localVar "n"), .letVar "w" (.mload (.localVar "p"))]
+private def write : Stmt := .mstore (.mload (.literal 64)) (.literal 1)
+private def quiet (between : List Stmt) : Bool :=
+  loadBeforeAnyWrite (decoded ++ between) "p" "n" "size"
+
+#guard quiet load
+#guard quiet (.mstore (.literal 0) (.literal 1) :: .mstore (.literal 32) (.literal 1) :: load)
+#guard quiet (.setStorage "x" (.literal 1) :: .require (.localVar "n") "m" :: load)
+#guard quiet (load ++ [write])
+-- A branch that ends the execution may write; one that continues, or holds the load, may not.
+#guard quiet (.ite (.localVar "c") [write, .revertEmpty] [] :: load)
+#guard quiet [.ite (.localVar "c") load [write]]
+#guard !quiet (.ite (.localVar "c") [write] [] :: load)
+#guard !quiet [.ite (.localVar "c") (write :: load ++ [.stop]) []]
+-- An iteration before the load's may have run what follows it.
+#guard quiet [.forEach "i" (.literal 2) load]
+#guard !quiet [.forEach "i" (.literal 2) (load ++ [write])]
+#guard !quiet [.forEach "i" (.literal 2) [.ite (.localVar "c") (write :: load ++ [.stop]) []]]
+#guard !quiet [.forEachWhile "i" (.literal 2) (.localVar "c") (load ++ [write])]
+#guard !quiet (.forEach "i" (.literal 2) [write] :: load)
+-- Moving the free memory pointer, writing across `0x40`, and every other memory writer.
+#guard !quiet (.mstore (.literal 64) (.literal 128) :: load)
+#guard !quiet (.mstore (.literal 33) (.literal 1) :: load)
+#guard !quiet (.mstore (.localVar "x") (.literal 1) :: load)
+#guard !quiet (.calldatacopy (.literal 0) (.literal 0) (.literal 32) :: load)
+#guard !quiet (.returndataCopy (.literal 0) (.literal 0) (.literal 32) :: load)
+#guard !quiet (.emit "E" [] :: load)
+#guard !quiet (.rawLog [] (.literal 0) (.literal 0) :: load)
+#guard !quiet (.internalCall "f" [] :: load)
+#guard !quiet (.letVar "y" (.internalCall "f" []) :: load)
+#guard !quiet (.letVar "y" (.call (.literal 0) (.literal 0) (.literal 0) (.literal 0) (.literal 0)
+  (.literal 0) (.literal 0)) :: load)
+-- Neither the decoding nor the load is found.
+#guard !loadBeforeAnyWrite (decoded ++ load) "q" "n" "size"
+#guard !quiet []
+
+end LoweredRoot
+
 end SolidityImportSmoke.YulHeaderWordLoadChecks

@@ -208,6 +208,8 @@ structure BytesStructEnv where
   yulBytePtrSites : Array BytePtrSite := #[]
   repointedBytePtrVars : Array String := #[]
   repointedByteDecls : Array Nat := #[]
+  /-- The root loads a word across the length word of a buffer (`yulHeaderStraddlingLoad`). -/
+  yulHeaderLoads : Bool := false
   /-- `(srcPtr, siteNode, file, stack, isLinkedCopy)` of every memory-to-memory
       `copyLinkedBytesBuffer` (`true`) or memory-backed byte-index read `b[i]` (`false`)
       in the current root, rechecked against `shortStringPtrVars`. -/
