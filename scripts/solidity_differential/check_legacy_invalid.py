@@ -25,10 +25,15 @@ FLOOR_VALUE = 10
 SIGNATURES = {
     'assertGe': ('assertGe(uint256,uint256)', ['uint256', 'uint256']),
     'helperAssert': ('helperAssert(uint256,uint256)', ['uint256', 'uint256']),
+    'helperWriteAssert': ('helperWriteAssert(uint256)', ['uint256']),
     'requireThenAssert': ('requireThenAssert(uint256,uint256)', ['uint256', 'uint256']),
     'assertThenRequire': ('assertThenRequire(uint256,uint256)', ['uint256', 'uint256']),
     'viewAssert': ('viewAssert(uint256)', ['uint256']),
     'modifierAssert': ('modifierAssert(uint256)', ['uint256']),
+    'modifierHelperAssert': ('modifierHelperAssert(uint256)', ['uint256']),
+    'sideEffectAssert': ('sideEffectAssert(uint256)', ['uint256']),
+    'shortCircuitOrAssert': ('shortCircuitOrAssert(bool,uint256)', ['bool', 'uint256']),
+    'shortCircuitAndAssert': ('shortCircuitAndAssert(bool,uint256)', ['bool', 'uint256']),
 }
 DRIVER_TEMPLATE = '''import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
@@ -45,10 +50,15 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "LegacyAsser
   contract LegacyAssertInvalid
   function assertGe(uint256, uint256)
   function helperAssert(uint256, uint256)
+  function helperWriteAssert(uint256)
   function requireThenAssert(uint256, uint256)
   function assertThenRequire(uint256, uint256)
   function viewAssert(uint256)
   function modifierAssert(uint256)
+  function modifierHelperAssert(uint256)
+  function sideEffectAssert(uint256)
+  function shortCircuitOrAssert(bool, uint256)
+  function shortCircuitAndAssert(bool, uint256)
 end LegacyInvalidDriver
 
 def main (args : List String) : IO UInt32 := do
@@ -107,19 +117,31 @@ def _transactions(count: int, seed: int, target: str) -> list[dict]:
                       'target': target, 'data': _calldata(fn, args), 'value': '0x0',
                       'timestamp': 1000000100 + i, 'blockNumber': 2 + i})
 
-    # Deterministic matrix covering ok, INVALID (0xfe), Error(string) (0xfd), and empty REVERT (0xfd).
+    # Deterministic matrix covering ok, INVALID (0xfe), Error(string) (0xfd), empty REVERT (0xfd),
+    # helper/modifier storage rollback, side-effecting assert conditions, and short-circuit conditions.
     for fn, args in (('assertGe', [5, 3]), ('assertGe', [2, 3]), ('helperAssert', [(1 << 256) - 1, 5]),
-                     ('helperAssert', [1, 2]), ('requireThenAssert', [0, 0]), ('requireThenAssert', [2, 5]),
+                     ('helperAssert', [1, 2]), ('helperWriteAssert', [5]), ('helperWriteAssert', [14]),
+                     ('requireThenAssert', [0, 0]), ('requireThenAssert', [2, 5]),
                      ('requireThenAssert', [7, 4]), ('assertThenRequire', [1, 2]),
                      ('assertThenRequire', [2, 0]), ('assertThenRequire', [2, 3]),
-                     ('viewAssert', [9]), ('viewAssert', [12]),
-                     ('modifierAssert', [0]), ('modifierAssert', [5]), ('modifierAssert', [12])):
+                     ('viewAssert', [9]), ('viewAssert', [15]),
+                     ('modifierAssert', [0]), ('modifierAssert', [5]), ('modifierAssert', [12]),
+                     ('modifierHelperAssert', [4]), ('modifierHelperAssert', [15]),
+                     ('sideEffectAssert', [3]), ('sideEffectAssert', [16]),
+                     ('shortCircuitOrAssert', [1, 3]), ('shortCircuitOrAssert', [0, 3]),
+                     ('shortCircuitOrAssert', [0, 17]), ('shortCircuitAndAssert', [0, 18]),
+                     ('shortCircuitAndAssert', [1, 3]), ('shortCircuitAndAssert', [1, 18])):
         add(fn, args)
     edge = [0, 1, 2, 9, 10, 11, (1 << 256) - 1]
     while len(calls) < count:
         fn = rng.choice(sorted(SIGNATURES))
-        arity = len(SIGNATURES[fn][1])
-        add(fn, [rng.choice(edge) if rng.randrange(2) == 0 else rng.randrange(0, 32) for _ in range(arity)])
+        types = SIGNATURES[fn][1]
+        args = [
+            rng.randrange(0, 2) if ty == 'bool'
+            else (rng.choice(edge) if rng.randrange(2) == 0 else rng.randrange(0, 32))
+            for ty in types
+        ]
+        add(fn, args)
     return calls
 
 
@@ -147,7 +169,7 @@ def compile_routes(directory: Path) -> dict:
             'compiled': '0x' + next(iter(generated.values()))['evm']['bytecode']['object']}
 
 
-def run_campaign(output: Path, count: int = 24, seed: int = 7601, shrink_attempts: int = 40) -> dict:
+def run_campaign(output: Path, count: int = 36, seed: int = 7601, shrink_attempts: int = 40) -> dict:
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     routes = compile_routes(output)
@@ -232,8 +254,14 @@ def mutation_campaign(output: Path, selected: list[str] | None = None) -> dict:
                 entry = {'divergence': json.loads((mut_out / 'divergence.json').read_text())}
             else:
                 code, log = _check_gasleft_rejection(directory, directory / '.lake/mutated-reject')
-                if code != 0 and 'Solidity 0.7.6 builtin call is outside the scalar slice' in log:
-                    raise HarnessError(f'{name}: guard removal did not bypass Legacy.lean builtin guard')
+                bypassed = (code == 0) or (
+                    'Solidity 0.7.6 builtin call is outside the scalar slice' not in log
+                    and 'builtin call is outside this slice' in log
+                )
+                if not bypassed:
+                    raise HarnessError(
+                        f'{name}: guard removal did not reach downstream builtin rejection: {log[-1000:]}'
+                    )
                 entry = {'kind': 'unsupported-admission', 'case': 'gasLeft'}
         finally:
             release(directory)
@@ -247,7 +275,7 @@ def mutation_campaign(output: Path, selected: list[str] | None = None) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--transactions', type=int, default=24)
+    parser.add_argument('--transactions', type=int, default=36)
     parser.add_argument('--seed', type=int, default=7601)
     parser.add_argument('--shrink-attempts', type=int, default=40)
     parser.add_argument('--mutate', action='store_true')

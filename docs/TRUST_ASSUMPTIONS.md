@@ -3589,8 +3589,18 @@ Trust boundary changes:
   Self-`delegatecall` child frames (`selfDelegateChildOutcome`) fail closed on
   `.invalid` rather than conflating child `INVALID` with `REVERT`.
 - `SolidityInvalid.module` models the gas-free halt kind (`0xfe` vs `0xfd`) and
-  frame rollback, not gas consumption. It keeps `proofStatus := .assumed` and
-  `axioms := []`; `DenoteAgreement` excludes every closed byte transport.
+  frame rollback, not gas consumption. When one imported model answers another
+  model's call (`ModelResponders`, `ReentrantCallResponderMocks`), an inner
+  `INVALID` surfaces to the caller as a failed call with empty return data
+  without debiting forwarded gas from the caller. It keeps
+  `proofStatus := .assumed` and `axioms := []`; `DenoteAgreement` excludes every
+  closed byte transport.
+- Verity's conservative CEI checker treats every ECM statement (including
+  `SolidityInvalid.module`) as an interaction barrier, so a function with a
+  storage write after a `0.7.6` `assert` carries `allowPostInteractionWrites`
+  with the unchecked `solidity_closed_transport_cei` obligation; `INVALID` hands
+  control to no account and halts the frame, so erasing it leaves a CEI-clean
+  body (checked by the importer, not proved).
 - Three-route A/B/C differential evidence (`check_legacy_invalid`, opt-in
   `allow_invalid=True` on `Anvil.observe` requiring exact `invalid opcode: INVALID`,
   `structLogs[-1].op == 'INVALID'`, `depth == 1`, and `gasUsed == tx.gas`, while

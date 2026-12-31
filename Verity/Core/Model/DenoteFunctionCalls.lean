@@ -19,7 +19,8 @@ attempt). No keccak injectivity, no new axiom.
 
 The read of a leftover scratch word (`YulScratchLeftover`) is not a call and is refused with a
 payload-free `.revert`: use the runners of `Denote` or `Transactions`, which record the frame entry
-that chooses the word.
+that chooses the word. Frame-local `INVALID` (`SolidityInvalid`) halts via `execStmt` directly
+without journaling an external call or continuing execution.
 -/
 
 namespace Compiler.CompilationModel.DenoteFunctionCalls
@@ -475,6 +476,8 @@ mutual
         -- Not a call, and this fragment has neither a leftover word nor a recorded frame entry:
         -- refuse it before it can be journaled as a call to address 0.
         | some (.scratchLeftover _) => .revert
+        -- Frame-local EVM `INVALID` (`0xfe`) halt: never journal an external call or continue.
+        | some .invalid => execStmt env.oracle fields state (.ecm mod args)
         | _ =>
         match evalExprCallList env fields state args with
         | some (argWords, post) =>
