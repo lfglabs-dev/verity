@@ -966,6 +966,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     # Several results with static structs (#3265); the minimum covers every root and shape.
     checks.extend(pipeline_checks(output, 'static-struct-tuple-return',
                                   'check_static_struct_tuple_return', transactions, seed, 0))
+    # `bytes.concat` with calldata slices (#3265): every order of two failures is in the minimum.
+    checks.extend(pipeline_checks(output, 'calldata-slice-concat', 'check_calldata_slice_concat',
+                                  transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',

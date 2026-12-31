@@ -17802,7 +17802,9 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
       if tname == "bytes" then
         for arg in args do
           let argTy ← mType arg
+          -- A slice checks its bounds where it stands, as in `abi.encodePacked` (`lowerCalldataSlice?`).
           unless argTy == "bytes" || argTy == "bytes memory" || argTy == "bytes calldata" ||
+              argTy == "bytes calldata slice" ||
               argTy == "bytes storage ref" || argTy == "bytes storage pointer" ||
               argTy == "bytes32" || argTy == "bytes4" || argTy == "bytes1" || argTy.startsWith "literal_string " do
             failAt arg s!"unsupported bytes.concat argument type {argTy}"
