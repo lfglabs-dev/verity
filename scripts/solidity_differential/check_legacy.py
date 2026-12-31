@@ -648,6 +648,9 @@ def _bytes_v1_rows(ids, slot0):
             if sig != "lengthExt(bytes)" and n not in (0, 1, 32, 33): continue
             for p in (encode(["bytes"], [data]), _w(32) + _w(n) + data, _w(32) + _w(n) + data + b"\xff" * 33, *([_w(32) + _w(n) + data[:-1]] if n else [])):
                 add(sig, p, 1, (0,), lambda d: _w(len(d[0])))
+        # Reads the payload's first word: bytes past the length must be zero, whatever calldata holds there.
+        for pad in (b"", b"\xff" * 33):
+            add("firstWord(bytes)", _w(32) + _w(n) + data + pad, 1, (0,), lambda d: d[0][:32].ljust(32, b"\0"))
     for s in (b"", b"\x00" * 31, _w(32), _w(32) + b"\x00" * 31): add("lengthExt(bytes)", s, 1, (0,), lambda d: _w(len(d[0])))
     for off in (0, 1, 16, 31, 32, 33, 64, 65, 2**32, 2**32 + 1, 2**64 - 1, 2**64, _MOD - 32, _MOD - 4, _MOD - 1):
         for tail in (b"", _w(0), _w(3) + b"abc"): add("lengthExt(bytes)", _w(off) + tail, 1, (0,), lambda d: _w(len(d[0])))
