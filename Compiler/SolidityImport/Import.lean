@@ -38001,6 +38001,7 @@ def importSlice
       for (bad, kind) in
           unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
         if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
+          -- A second defence: `readsFreshParamTail` refuses a root that indexes a storage array.
           readsPastPayload := true
           continue
         let detail := match kind with
