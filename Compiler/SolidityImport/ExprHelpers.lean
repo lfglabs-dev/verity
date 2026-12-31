@@ -986,6 +986,23 @@ def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     return (checks, { descriptor with calldataLocation := false, originAbiStem := originStem })
   failAt at_ "struct reference has no supported complete ABI schema"
 
+/-- The memory copy of an `S[] calldata` value (a `rootArrayWord` view whose `<stem>_data` and
+`<stem>_length` are bound and validated): the conversion's statements and the memory view. -/
+def convertStructArrayCalldataToMemory (descriptor : MemParam) (at_ : Json) :
+    M (Array Stmt × MemParam) := do
+  let some schema := descriptor.schema | failAt at_ "missing ABI schema"
+  let some word := descriptor.rootArrayWord | failAt at_ "expected a struct array value"
+  let some member := schema[word]? | failAt at_ "missing ABI schema member"
+  let legacyStatic := !(← get).viaIR && (member matches .structArray ..)
+  let copyStem ← freshAbiStem schema true (rootArray := true)
+  let body := AbiRootLowering.convertArrayFromCalldata (.localVar (descriptor.abiStem ++ "_data"))
+    (.localVar (descriptor.abiStem ++ "_length")) copyStem word member legacyStatic
+  modify fun e =>
+    { e with encodingMemory := true,
+             usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember schema }
+  return (body.toArray,
+    { descriptor with calldataLocation := false, abiStem := copyStem, originAbiStem := copyStem })
+
 /-- An expression that `atom` leaves unbound and a consumer may place later than its source
 position: a literal, a binding, or a constant of the transaction. A read of state that a call can
 change is not, `address(this).balance` (`Expr.selfBalance`) included, since a callee can pay the

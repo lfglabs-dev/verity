@@ -949,6 +949,12 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     # campaign's own minimum (every malformed encoding of every root) is also its cap.
     checks.extend(pipeline_checks(output, 'mixed-struct-params', 'check_mixed_struct_params',
                                   transactions, seed, 0))
+    # `S[] calldata` arguments of `S[] memory` parameters (#3265).
+    checks.extend(pipeline_checks(output, 'struct-array-memory-copy', 'check_struct_array_memory_copy',
+                                  transactions, seed, 0))
+    checks.append(('struct-array-memory-copy-rejections', ['-m',
+        'solidity_differential.check_struct_array_memory_copy_rejections',
+        '--output', str(output / 'struct-array-memory-copy-rejections')]))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',

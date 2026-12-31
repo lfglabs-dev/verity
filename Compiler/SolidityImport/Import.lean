@@ -7874,6 +7874,26 @@ private def memArrayElementOf? (node : Json) :
     return some (structMemArrayTag sid, .uint256, .uint ⟨31, by decide⟩, some (sid, fields))
   return none
 
+/-- The `S[] memory` descriptor of a fresh copy of the `S[] calldata` value `source` (elements of
+declaration `sid` and array schema `member`), after `effects`. -/
+private def copyStructArrayToMemory (source : MemParam) (sid : Nat)
+    (member : AbiSchema.Member) (effects : Array Stmt) (at_ : Json) :
+    M (Array Stmt × ScalarArrayParam) := do
+  let (copy, view) ← convertStructArrayCalldataToMemory source at_
+  let some word := view.rootArrayWord | failAt at_ "expected a struct array value"
+  let pointer := AbiRootLowering.memberArrayMemoryPointer view.abiStem word
+  let length ← fresh
+  return ((effects ++ copy).push (.letVar length (.mload (.localVar pointer))),
+    { param := "", elementType := structMemArrayTag sid, modelElementType := .uint256,
+      abiKind := .uint ⟨31, by decide⟩, inMemory := true, lengthBinding := length,
+      memoryPointer := pointer, elemStructId := some sid,
+      elemFields := match member with
+        | .structArray _ fields => fields
+        | _ => [],
+      elemDynMembers := match member with
+        | .dynamicStructArray _ fields => some fields
+        | _ => none })
+
 private partial def resolveStructDeclFromType (j : Json) : M (Nat × Json) := do
   if let some tn := field? j "typeName" then
     let sid ← refInt tn
@@ -18899,9 +18919,12 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let .abiArray id memberIndex pre := ref then
         let some mem := (← get).mems.find? id
           | failAt arg "unknown struct dynamic array argument"
-        unless mem.calldataLocation && mem.rootArrayWord == some memberIndex && mem.rootArrayStructId.isSome do
-          failAt arg "only calldata root or storage struct dynamic array arguments are supported"
-        vals := vals.push (.memory mem pre)
+        if mem.calldataLocation && mem.rootArrayWord == some memberIndex && mem.rootArrayStructId.isSome then
+          vals := vals.push (.memory mem pre)
+        else
+          let some (view, viewPre) ← calldataMemberStructArray? mem memberIndex arg
+            | failAt arg "only calldata root or storage struct dynamic array arguments are supported"
+          vals := vals.push (.memory view (pre ++ viewPre))
       else if let some (pre, fieldName, slotExpr, elemTy, _, _, some elemSid) ← resolveStorageDynamicArrayTarget ref arg then
         let (spre, frozenSlot) ← do
           let env ← get
@@ -19119,6 +19142,31 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         | .scalar s => .scalar { s with pre := if idx == firstIdx then orderedArgPre else #[] }
         | other => other
   pure vals
+
+/-- An `S[]` member of a calldata struct as an `S[] calldata` value of its own: solc's
+`access_calldata_tail` checks run here, at the member access, and bind the data pointer and the
+length the value consists of. The view shares the parent's tuple pointer (ABI offsets are relative
+to it), like the root array view `MemParam.rootArrayWord`. -/
+private partial def calldataMemberStructArray? (mem : MemParam) (memberIndex : Nat) (at_ : Json) :
+    M (Option (MemParam × Array Stmt)) := do
+  unless mem.calldataLocation && mem.rootArrayWord.isNone do return none
+  let some member := mem.schema.bind (·[memberIndex]?) | return none
+  let elementWords ← match member with
+    | .structArray _ fields => pure fields.length
+    | .dynamicStructArray _ _ => pure 1
+    | _ => return none
+  let sid ← abiElementStructId mem memberIndex at_
+  unless sid ≥ 0 do return none
+  let schema := AbiRootLowering.rootArraySchema memberIndex member
+  let stem ← freshAbiStem schema false (rootArray := true)
+  let tuple := stem ++ "_calldata"
+  let view : MemParam :=
+    { structId := 0, param := "", structName := "", members := #[], calldataLocation := true,
+      schema := some schema, abiStem := stem, rootArrayWord := some memberIndex,
+      rootArrayStructId := some sid.toNat }
+  return some (view, #[Stmt.letVar tuple (.localVar (mem.abiStem ++ "_calldata"))] ++
+    (AbiLowering.staticArrayHead (.localVar tuple) memberIndex elementWords (stem ++ "_header")
+      (stem ++ "_length") (stem ++ "_data")).toArray)
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
   let mut pre : Array Stmt := #[]
@@ -21301,7 +21349,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
   -- evaluating every argument: under via-IR, a binding that may run the conversion
   -- check (`calldataBytesConversionGuard`) runs after all argument effects.
   -- So does a storage `bytes`/`string` argument copied to memory (`Panic(0x22)` on an invalid
-  -- header word).
+  -- header word), and an `S[] calldata` argument copied to memory (its elements are decoded and
+  -- validated by the conversion).
   -- An attached call (`x.f(a, b)`, one more parameter than call arguments) converts its receiver
   -- before it evaluates the other arguments: `receiverFirst` keeps it out of the late group.
   let attached := !linkedCall && params.size > 1 &&
@@ -21311,6 +21360,9 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | (.byteBuffer buf, _) | (.stringBuffer buf, _) => buf.conversionCheck.isSome
     | (.calldataBytes desc _, _) => desc.signedTail
     | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&
+        (params[i]?.bind (optStr · "storageLocation")) == some "memory"
+    | (.memory desc _, i) => args.size > 1 && !(receiverFirst && i == 0) &&
+        desc.calldataLocation && desc.rootArrayStructId.isSome &&
         (params[i]?.bind (optStr · "storageLocation")) == some "memory"
     | _ => false
   let (atomPre, args) ← if linkedCall || (convertsLate && !receiverFirst) then atomizeCallArgs args
@@ -21362,6 +21414,17 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           match ← fixedBytesStringLiteral? pty argNode with
           | some word => pure (CallArg.scalar word)
           | none => pure arg
+      -- `S[] calldata` of a flat scalar struct to `S[] memory`: a fresh `S[] memory` value.
+      -- Its element struct is checked against the parameter's below.
+      | .memory desc effects =>
+          match desc.rootArrayStructId, desc.rootArrayWord.bind fun w => desc.schema.bind (·[w]?) with
+          | some sid, some member@(.structArray _ _) =>
+              if desc.calldataLocation && !linkedCall &&
+                  optStr p "storageLocation" == some "memory" then
+                let (copy, array) ← copyStructArrayToMemory desc sid member effects argNode
+                pure (CallArg.scalarArray array copy)
+              else pure arg
+          | _, _ => pure arg
       | _ => pure arg
     if pname != "" then
       modify fun e =>
@@ -21407,8 +21470,22 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           unless sid >= 0 && sid.toNat == elemSid do
             failAt p "reference argument struct declaration differs"
           let location := optStr p "storageLocation" |>.getD "default"
+          if descriptor.calldataLocation && location == "memory" then
+            -- `S[] calldata` to `S[] memory`: the parameter owns a fresh copy.
+            if linkedCall then
+              failAt argNode "a calldata struct array argument of a memory parameter of an external library function is outside this slice"
+            if (bodyAssignedIds body).contains pid then
+              failAt p "reassigned memory struct array parameter whose struct has string or bytes members is outside this slice"
+            let (copy, view) ← convertStructArrayCalldataToMemory descriptor p
+            pre := pre ++ effects ++ copy
+            modify fun e => { e with mems := e.mems.insert pid { view with param := pname } }
+            if pname != "" then
+              yul := yul.erase pname
+            continue
           unless descriptor.calldataLocation && location == "calldata" do
             failAt p "reference argument location conversion is unsupported"
+          if (unparenJson argNode |> (optStr · "nodeType")) == some "MemberAccess" then
+            failAt argNode "a struct array member of a calldata struct passed to a calldata parameter is outside this slice"
           if (bodyDirectAssignedIds body).contains pid then
             failAt p "reassigned calldata struct array parameter is outside this slice"
           pre := pre ++ effects
