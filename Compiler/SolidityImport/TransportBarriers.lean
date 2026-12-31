@@ -9,7 +9,7 @@ set_option autoImplicit false
 Construct-generic classifiers over `CompilationModel.Stmt` and
 `Compiler.ECM.ExternalCallModule` used by `Compiler.SolidityImport.Import`:
 * Closed byte-transport recognizers (`isClosedLowLevelCall`, `isClosedExtCodeSize`,
-  `isClosedExtCodeHash`,
+  `isClosedExtCodeHash`, `isClosedBlockHash`,
   `isClosedExtCodeCopy`, `isClosedReturnMemory`, `isClosedRevertMemory`, `isClosedStaticCall`,
   `isClosedCreate2`, `isClosedLog`)
 * CEI and reentrancy barrier erasure / window classifiers (`eraseClosedStaticCalls`,
@@ -92,6 +92,13 @@ def isClosedExtCodeSize (mod : Compiler.ECM.ExternalCallModule) : Bool :=
 def isClosedExtCodeHash (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some (.extCodeHash resultVar) => mod == Compiler.ECM.SolidityExtCodeHash.module resultVar
+  | _ => false
+
+/-- The closed `blockhash(n)` transport emitted by the importer. The hash is fixed for the whole
+transaction and the read hands control to no account, so it is no interaction. -/
+def isClosedBlockHash (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.blockHash resultVar) => mod == Compiler.ECM.SolidityBlockHash.module resultVar
   | _ => false
 
 /-- The closed `<address>.code` transport emitted by the importer. -/
@@ -182,14 +189,14 @@ def isClosedLog (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | _ => false
 
 /-- Replace every closed transport except the low-level `CALL` by a call-free
-statement: a staticcall, `create2`, code length, code hash or code copy by its
+statement: a staticcall, `create2`, code length, code hash, code copy or block hash by its
 zero-initialised result binding, a log by an empty branch, a memory return by
 `stop`, a memory revert by an empty revert. -/
 partial def eraseClosedTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
           isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod ||
-          isClosedScratchLeftover mod then
+          isClosedScratchLeftover mod || isClosedBlockHash mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
@@ -209,13 +216,14 @@ partial def eraseClosedTransports : Stmt → Stmt
 
 abbrev eraseNonCallClosedTransports := eraseClosedTransports
 
-/-- Replace the closed transports that change no account (code reads, staticcalls, logs,
-memory returns) by call-free statements. Every other interaction, including a low-level
+/-- Replace the closed transports that change no account (code and block-hash reads, staticcalls,
+logs, memory returns) by call-free statements. Every other interaction, including a low-level
 `CALL` and `create2`, is kept. -/
 partial def eraseAccountPreservingTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
-          isClosedExtCodeCopy mod || isClosedPaddedInput mod || isClosedScratchLeftover mod then
+          isClosedExtCodeCopy mod || isClosedPaddedInput mod || isClosedScratchLeftover mod ||
+          isClosedBlockHash mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
@@ -328,8 +336,8 @@ partial def stmtAfterTrailingCall : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
       ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod || isClosedInvalid mod) &&
-          args.all exprStorageFree
+        isClosedBlockHash mod || isClosedReturnMemory mod || isClosedRevertMemory mod ||
+          isClosedInvalid mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -356,8 +364,8 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
       (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod || isClosedInvalid mod) &&
-          args.all exprStorageFree
+        isClosedBlockHash mod || isClosedReturnMemory mod || isClosedRevertMemory mod ||
+          isClosedInvalid mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true

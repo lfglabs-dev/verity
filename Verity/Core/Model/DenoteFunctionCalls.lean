@@ -478,6 +478,8 @@ mutual
         | some (.scratchLeftover _) => .revert
         -- Frame-local EVM `INVALID` (`0xfe`) halt: never journal an external call or continue.
         | some .invalid => execStmt env.oracle fields state (.ecm mod args)
+        -- Not a call either: refuse it, rather than answer it from a call adversary.
+        | some (.blockHash _) => .revert
         | _ =>
         match evalExprCallList env fields state args with
         | some (argWords, post) =>

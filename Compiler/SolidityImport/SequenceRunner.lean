@@ -267,6 +267,17 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     world := { world.writeAccount (Address.ofNat account)
       { current with balance := Uint256.ofNat bal } with
       selfBalance := Uint256.ofNat bal }
+  -- Block hashes as the EVM routes' chain has them, by block number. The model applies the
+  -- 256-block window itself, so hashes outside it may be given too; a read of a hash inside the
+  -- window that is missing here is an instrumentation error.
+  if let .ok rows := input.getObjVal? "blockHashes" then
+    let hashes ← (← rows.getArr?).toList.mapM pair
+    unless (hashes.map Prod.fst).eraseDups.length == hashes.length do
+      throw "duplicate block hash"
+    unless hashes.all (fun row => row.1 < 2^256 && row.2 < 2^256) do
+      throw "block number or hash exceeds 256 bits"
+    world := { world with blockHashes := fun number =>
+      (hashes.find? (·.1 == number)).map fun row => Uint256.ofNat row.2 }
   -- The deployment's immutables, by name: the same values for every transaction.
   let immutableRows ← match input.getObjVal? "immutables" with
     | .error _ => pure []

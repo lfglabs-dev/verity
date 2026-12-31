@@ -145,6 +145,9 @@ inductive ByteTransport where
   /-- `resultVar := extcodehash(target)`: the EIP-1052 code hash of an account
   (`0` for an empty account, otherwise the Keccak-256 of its runtime code). -/
   | extCodeHash (resultVar : String)
+  /-- `resultVar := blockhash(n)`: the hash of block `n` when it is one of the 256 blocks before
+  the current one, otherwise `0`. -/
+  | blockHash (resultVar : String)
   /-- `resultVar := <target>.code`: `extcodesize` then `extcodecopy` of the runtime
   code into a fresh `bytes memory` allocation (length word, then the bytes). -/
   | extCodeCopy (resultVar : String)
@@ -951,6 +954,30 @@ def module (resultVar : String) : ExternalCallModule where
 
 end SolidityExtCodeHash
 
+namespace SolidityBlockHash
+
+/-- `blockhash(n)` of an atomic block number. -/
+def compile (resultVar : String) (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [number] => pure [.let_ resultVar (.call "blockhash" [number])]
+  | _ => throw "Solidity block hash expects one block number"
+
+def module (resultVar : String) : ExternalCallModule where
+  name := "solidityBlockHash"
+  numArgs := 1
+  resultVars := [resultVar]
+  writesState := false
+  readsState := true
+  compile := fun _ args => compile resultVar args
+  byteTransport := some (.blockHash resultVar)
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_block_hash"
+  -- Reading a block hash hands control to no account.
+  summaryMutability := .staticcall
+
+end SolidityBlockHash
+
 namespace YulMemoryCall
 
 /-- `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`, or the
@@ -1359,6 +1386,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityExtCodeHash.module resultVar do
         throw "closed Solidity code hash transport metadata differs"
       SolidityExtCodeHash.compile resultVar args
+  | some (.blockHash resultVar) =>
+      unless module == SolidityBlockHash.module resultVar do
+        throw "closed Solidity block hash transport metadata differs"
+      SolidityBlockHash.compile resultVar args
   | some (.extCodeCopy resultVar) =>
       unless module == SolidityExtCodeCopy.module resultVar do
         throw "closed Solidity external code transport metadata differs"

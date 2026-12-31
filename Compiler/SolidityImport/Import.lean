@@ -15399,6 +15399,10 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
               failAt j "effectful ABI encoding argument is unsupported"
             if storageEnumReadIn (← get) j then
               failAt j "effectful ABI encoding argument is unsupported"
+          else if refId == some (-5) && (← mKind callee) == "Identifier" && args.size == 1 then
+            -- `blockhash(n)` reads a value no sibling can change; only `n` can have an effect,
+            -- which runs at the argument's position (`lowerBlockHash`).
+            checkEncodingScalar args[0]! ordered
           else if let some id := refId then
             unless id >= 0 do
               failAt j "effectful ABI encoding argument is unsupported"
@@ -20418,6 +20422,22 @@ private partial def lowerExtCodeHash (member : Json) : M Val := do
   let read := Stmt.ecm (Compiler.ECM.SolidityExtCodeHash.module result) [target.expr]
   pure { pre := target.pre.push read, expr := .localVar result }
 
+/-- The global `blockhash(n)` as a `bytes32` word: `n` is evaluated at its position, with its own
+effects and checks, then `BLOCKHASH` runs through the closed block-hash transport. Denote answers
+it from the hashes supplied with the world, through the 256-block window
+(`DenoteBlockHash.blockHashWord?`). The hash is fixed for the transaction, so no later statement
+can change what was read. -/
+private partial def lowerBlockHash (j callee : Json) : M Val := do
+  unless optStr callee "name" == some "blockhash" &&
+      (← mType callee) == "function (uint256) view returns (bytes32)" do
+    failAt callee "blockhash must resolve to the global builtin"
+  let args ← mArr (← mField j "arguments")
+  unless args.size == 1 do failAt j "blockhash requires one block number"
+  let number ← atom (← convert "uint256" (← mType args[0]!) (← lowerExpr args[0]!) args[0]!)
+  let result ← fresh
+  let read := Stmt.ecm (Compiler.ECM.SolidityBlockHash.module result) [number.expr]
+  pure { pre := number.pre.push read, expr := .localVar result }
+
 /-- `<address>.code` of an address-typed account, as a fresh `bytes memory` buffer:
 `EXTCODESIZE` and `EXTCODECOPY` through the closed code-copy transport, which Denote
 answers from the account world (`DenoteExternalCode.accountCode`). The buffer's data
@@ -21241,6 +21261,8 @@ private partial def lowerCall (j : Json) : M Val := do
         return { pre := pre.push modCheck ++ modVal.pre, expr := modVal.expr }
       if calleeId == -6 then
         return ← lowerEcrecover j callee
+      if calleeId == -5 then
+        return ← lowerBlockHash j callee
       if calleeId ≥ 0 then
         if let some ptr := (← get).fnPtrs.find? calleeId.toNat then
           let vals ← lowerCallArgs j none
@@ -32076,6 +32098,8 @@ private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
       return true
     unless reorderedReadOnly || calldataBytesRead || (value.pre.all (fun
         | .letVar _ _ | .assignVar _ _ => true
+        -- A block-hash read is total, and no other argument can change its answer.
+        | .ecm read _ => isClosedBlockHash read
         | s => isScratch s || isGuard s) && ownWritesOnly value.pre) do
       failAt argument "event arguments currently require total scalar expressions"
     if !calldataBytesRead && value.pre.any isGuard then
@@ -32193,6 +32217,7 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
       let value ← convert ty (← mType argument) (← lowerExpr argument) argument
       unless value.pre.all (fun
           | .letVar _ _ => true
+          | .ecm read _ => isClosedBlockHash read
           | .ite _ [.revertEmpty] _ | .ite _ _ [.revertEmpty] => true
           | .ite _ [.panic _] _ | .ite _ _ [.panic _] => true
           | .ite _ [.panicCode (.literal _)] _ | .ite _ _ [.panicCode (.literal _)] => true
@@ -37906,8 +37931,9 @@ def importSlice
                 onlyClosedTransportCEIBarriers body.toList then [{
               name := "solidity_closed_transport_cei"
               obligation := "State writes follow only closed STATICCALL, CREATE2, LOG, " ++
-                "EXTCODESIZE, EXTCODECOPY, EXTCODEHASH and frame-local halt/memory transports " ++
-                "(including INVALID). A LOG, code read or local halt hands " ++
+                "EXTCODESIZE, EXTCODECOPY, EXTCODEHASH, BLOCKHASH and frame-local " ++
+                "halt/memory transports (including INVALID). A LOG, code read, block-hash read " ++
+                "or local halt hands " ++
                 "control to no account, and " ++
                 "Denote executes CREATE2 " ++
                 "only for checked initcode templates that copy and return their payload " ++
