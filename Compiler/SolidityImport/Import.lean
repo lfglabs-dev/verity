@@ -19938,6 +19938,21 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     retExprs := retExprs.push (.localVar wordVar, rawRTy)
   return (pre, retExprs)
 
+/-- `a[i]`, `s.m` and chains of them over a variable held in calldata or memory. The read
+checks its index and, in calldata, the word it loads. As a typed call's argument it is lowered
+and bound at its own position: both solc pipelines evaluate the callee's address, then the
+arguments left to right, before the encoding, any code check and the call (#3265). A storage
+element and any other base are not included. -/
+private partial def locatedElementRead (j : Json) : Bool :=
+  let base? := match optStr j "nodeType" with
+    | some "IndexAccess" => field? j "baseExpression"
+    | some "MemberAccess" => field? j "expression"
+    | _ => none
+  base?.any fun base =>
+    (((field? base "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
+      ty.endsWith " calldata" || ty.endsWith " memory") &&
+    (optStr base "nodeType" == some "Identifier" || locatedElementRead base)
+
 /-- `I(a).f(args...)` for a `view` interface function returning a single
 `uint256`, `int256`, `bytes32`, `bytes4`, `bool`, `address` or `uint8`..`uint248` (and, under
 ABI coder v2, `int8`..`int248`, `bytes1`..`bytes31` or an `enum`; under ABI coder v1 only
@@ -20075,16 +20090,19 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   -- short-circuit operands only on their branch, assignments right-hand side first).
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
-  -- A converted argument, or a computed one whose lowering needs a prelude, is converted
-  -- and cleaned below; any other argument takes the word path. The trial lowering runs on
-  -- a copy of the state without the unsupported-construct sink, then the state is restored.
+  -- A converted argument, or a computed one (or an array element or struct member read from
+  -- calldata or memory, #3265) whose lowering needs a prelude, is converted and cleaned
+  -- below, at its own position; any other argument takes the word path. The trial lowering
+  -- runs on a copy of the state without the unsupported-construct sink, then the state is
+  -- restored.
   let hasExtendedArg ← (args.zip paramTypes).anyM fun (arg, ty) => do
     let argTy ← mType arg
     if argTy != ty && !(ty == "uint256" && argTy.startsWith "int_const " && !argTy.startsWith "int_const -") then
       return true
     let k ← mKind arg
     unless k == "BinaryOperation" || k == "FunctionCall" || k == "Conditional" ||
-        k == "UnaryOperation" || k == "Assignment" || k == "TupleExpression" do return false
+        k == "UnaryOperation" || k == "Assignment" || k == "TupleExpression" ||
+        locatedElementRead arg do return false
     let saved ← get
     set { saved with unsupportedSink := none }
     let needsPrelude ← try pure !(← lowerExpr arg).pre.isEmpty catch e =>

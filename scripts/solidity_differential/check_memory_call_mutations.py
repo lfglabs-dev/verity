@@ -121,6 +121,10 @@ SCRATCH_CURRENT_WORLD = (DENOTE,
 CALL_ASSIGN_RETURN = '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n'
 
 
+# The end of `lowerInterfaceStaticCall`'s ordered argument path.
+ELEMENT_CALL = '    let callPre := pre.push (.ecm mod (target.expr :: words.toList))\n'
+
+
 def call_assign_early_target(selected):
     """`lowerHoistedAssignment`'s result with the target statements matching the Lean match arms
     `selected` moved before the call, when they depend on nothing that stays after it."""
@@ -167,6 +171,13 @@ def encoded_call_campaign(*entries, cell='0.8.34-via-ir'):
     """The A/B/C campaign of #3265's encoded view calls, restricted to `entries`."""
     return ('solidity_differential.check_encoded_call_argument', '--cell', cell,
             *(option for entry in entries for option in ('--only', entry)),
+            '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
+def element_campaign(case, *entries):
+    """The A/B/C campaign of #3265's calldata element arguments, restricted to `entries`."""
+    return ('solidity_differential.check_calldata_element_call_argument', '--case', case,
+            '--cell', '0.8.34-via-ir', *(option for entry in entries for option in ('--only', entry)),
             '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
 
 
@@ -751,6 +762,36 @@ MUTANTS = {
     'import-encoded-call-index-guard': (IMPORT,
         '  rejectEncodedInterfaceCall index\n', '',
         ('rejection', 'solidity_differential.check_encoded_call_argument_rejections', 'index')),
+    # Calldata elements as typed call arguments (#3265). 1. The arguments' checks (index bounds,
+    # dirty words, divisors) run after the call: a callee is entered, or its failure wins.
+    'import-element-argument-check-after-call': (IMPORT, ELEMENT_CALL,
+        '    let isCheck : Stmt → Bool := fun | .ite .. => true | _ => false\n'
+        '    let callPre := (pre.filter (!isCheck ·)).push (.ecm mod (target.expr :: words.toList)) ++\n'
+        '      pre.filter isCheck\n', element_campaign('view', 'word', 'narrowPair')),
+    # 2. The checks are lost: an index out of range reads past the array.
+    'import-element-argument-check-dropped': (IMPORT, ELEMENT_CALL,
+        '    let isCheck : Stmt → Bool := fun | .ite .. => true | _ => false\n'
+        '    let callPre := (pre.filter (!isCheck ·)).push (.ecm mod (target.expr :: words.toList))\n',
+        element_campaign('view', 'word')),
+    # 3. The arguments are evaluated right to left: the wrong failure wins.
+    'import-element-argument-order': (IMPORT,
+        '        pre := pre ++ word.pre\n        words := words.push word.expr\n',
+        '        pre := word.pre ++ pre\n        words := words.push word.expr\n',
+        element_campaign('view', 'indexThenDivision', 'divisionThenIndex')),
+    # 4. The callee's code is checked before the arguments of a call without return values.
+    'import-element-argument-after-code-check': (IMPORT,
+        '  let mut pre := target.pre\n  -- `I(a).f{value: v}(args)`: both pipelines',
+        '  let early ← fresh\n'
+        '  let mut pre := target.pre ++ (if codeCheck then #[\n'
+        '    .ecm (Compiler.ECM.SolidityExtCodeSize.module early) [target.expr],\n'
+        '    .ite (.eq (.localVar early) (.literal 0)) [.revertEmpty] []] else #[])\n'
+        '  -- `I(a).f{value: v}(args)`: both pipelines', element_campaign('call', 'note')),
+    # 5. A storage element is admitted with the calldata ones.
+    'import-element-argument-location-guard': (IMPORT,
+        '      ty.endsWith " calldata" || ty.endsWith " memory") &&\n',
+        '      ty.endsWith " calldata" || ty.contains " storage" || ty.endsWith " memory") &&\n',
+        ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
+         'storage-element')),
     # `try` inside an internal helper with a result (#3265).
     # 1. The rest of the helper also runs after a clause that returned (`named`).
     'import-try-helper-return-falls-through': (IMPORT,
