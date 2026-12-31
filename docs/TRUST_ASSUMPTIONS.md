@@ -396,12 +396,7 @@ search over `[128, 64, 32, 16, 8, 4, 2, 1]` returning `256` on zero, including `
 and `BitMapLib.msb`). Bounded unsigned `while` loops on a writable `uintN` local `v` (`v != 0` /
 `v > 0`) ending with a strictly decreasing bit-clearing (`v &= v - 1` or `msb(v)` + `clearBit`)
 or positive constant right-shift (`v >>= k`) update lower to `Stmt.forEach` with bound `bits`
-and per-iteration condition check; guarded interval-narrowing `while (true)` and `while (lo <= hi)` /
-`while (lo < hi)` loops over two equal-width writable `uintN` locals `(lo, hi)` computing floor
-midpoint `mid` (`(lo+hi)/2`, `lo+(hi-lo)/2`, `>> 1`, or overflow-free `(lo&hi)+((lo^hi)>>1)`) with
-a dominating order guard before every non-exiting narrowing update (`break`/`continue`/`return`
-supported; wrapping `unchecked` midpoints/steps and unguarded or non-shrinking paths fail closed)
-lower to `Stmt.forEachWhile` with a proven constant upper bound of at most `bits + 3` iterations,
+and per-iteration condition check; guarded interval-narrowing `while (true)` (any equal-width writable `uintN` locals `(lo, hi)`, with `break`/`continue`/`return`) and conditional `while (lo <= hi)` / `while (lo < hi)` loops (`uint256` with `break`/`continue` or helper `return`; narrow `uintN` conditional `while` jumps stay rejected) computing floor midpoint `mid` (`(lo+hi)/2`, `lo+(hi-lo)/2`, `>> 1`, or `(lo&hi)+((lo^hi)>>1)`) with a dominating order guard before every non-exiting narrowing update (wrapping `unchecked` midpoints/steps and unguarded or non-shrinking paths fail closed) lower to `Stmt.forEachWhile` with an importer-checked (not Lean-proved) constant bound of at most `bits + 3` iterations: each update at least halves `hi - lo` (rounding up only for `lo = mid`), giving `bits` iterations, plus 1 for `lo = mid` mixed with a weaker guard, 1 for the single-element interval under `lo <= hi`, and 1 for the exit iteration,
 and `memory`/`calldata` struct locals and `calldata`-to-`memory`
 struct conversions materialize schema-checked structs and struct-array elements into memory
 while rejecting `memory`-to-`calldata` conversions, reassigned struct locals, and `immutable`

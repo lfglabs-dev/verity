@@ -1459,9 +1459,16 @@ MUTANTS.update({
         '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
         '        (if finalS.sawNonEmptyOnly then 1 else 0)',
         '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0)'),
+    'import-interval-search-iter-bound-mixed': (
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
+        '        (if finalS.sawNonEmptyOnly then 1 else 0)',
+        '      let bNonExit := bits + (if finalS.sawNonEmptyOnly then 1 else 0)'),
     'import-interval-search-iter-bound-exit': (
         '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
         '      let maxIters := bNonExit'),
+    'import-interval-search-iter-bound-inner-exit': (
+        '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
+        '      let maxIters := bNonExit + (if isWhileTrue then 1 else 0)'),
     'import-interval-search-unguarded-guard': (
         'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if g == 0 then none',
         'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if false then none'),
