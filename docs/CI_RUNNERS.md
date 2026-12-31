@@ -23,7 +23,6 @@ GitHub Actions for lfglabs-dev/verity
   |              lean-auto-max8c-max16g-ubuntu-2604,
   |              lean-auto-max16c-max32g-ubuntu-2604,
   |              lean-auto-max8c-max40g-ubuntu-2604,
-  |              lean-auto-min8c-max16c-min16g-max40g-ubuntu-2604,
   |              lean-auto-max16c-max24g-ubuntu-2604
   |
   |-- build-medium self-hosted runners (3 hosts)
@@ -53,7 +52,7 @@ runs-on: [self-hosted, linux, ARM64, dgx-spark, gpu]
 runs-on: [self-hosted, linux, x64, paloma-ocr]
 ```
 
-`turbo-lean-cache.yml` routes dynamically to `lean-auto-min8c-max16c-min16g-max40g-ubuntu-2604` on trusted
+`turbo-lean-cache.yml` routes dynamically to `lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604` on trusted
 same-repository runs (falling back to `ubuntu-latest` on forks). `lake-r2-cache.yml` (Lake `.olean`
 cache publishing to R2, called once a day by `snapshot-release.yml`, or by manual dispatch on `main`) runs on
 `lean-auto-max8c-max40g-ubuntu-2604`. Eight Verify jobs (`build-audits`, `importer-differential`, `import-mutations`,
