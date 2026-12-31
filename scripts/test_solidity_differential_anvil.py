@@ -166,9 +166,19 @@ class RealAnvilTests(unittest.TestCase):
             states = self.work / 'node/anvil-states'
             for _ in range(600):
                 node.rpc('anvil_mine', '0x1', '0x0')
+            # anvil writes a state in the background after it leaves memory, and answers
+            # `BlockOutOfRangeError` for its block until the file is complete.
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    oldest = node.rpc('eth_getBalance', SENDER, '0x1')
+                    break
+                except HarnessError as error:
+                    if 'BlockOutOfRangeError' not in str(error) or time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.1)
+            self.assertEqual(oldest, node.rpc('eth_getBalance', SENDER, 'latest'))
             self.assertTrue(any(path.is_file() for path in states.rglob('*')))
-            self.assertEqual(node.rpc('eth_getBalance', SENDER, '0x1'),
-                             node.rpc('eth_getBalance', SENDER, 'latest'))
         self.assertFalse(states.exists())
 
     def test_dead_node_fails_fast(self):
