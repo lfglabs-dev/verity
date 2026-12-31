@@ -108,6 +108,7 @@ SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
+HAZARDS = 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean'
 BYTE_PTR = ('solidity_differential.check_yul_byte_pointer_reassign', '--pipeline', 'via-ir',
             'Contracts.SolidityImportSmoke.YulBytePointerReassignModel')
 
@@ -924,6 +925,16 @@ MUTANTS = {
     'import-yul-constant-declaration-key': (EXPR_HELPERS,
         '  s!"{name}@{id}"\n\n/-- The external references of a block by Yul name',
         '  let _ := id; name\n\n/-- The external references of a block by Yul name', YUL_CONSTANT),
+    # A sum counts as a cursor into the fresh buffer whatever it adds (#3265): the write into
+    # another live buffer, or through two added pointers, no longer raises the hazard.
+    'import-yul-cursor-any-sum': (HAZARDS,
+        '  leaves.size ≥ 2 && (leaves.filter isBuffer).size == 1 &&\n'
+        '    leaves.all fun leaf => isBuffer leaf || isYulBufOffsetLeaf (baseBufs ++ pointers) leaf',
+        '  let _ := isBuffer; let _ := isYulBufOffsetLeaf pointers\n  leaves.size ≥ 2',
+        ('rejection', 'solidity_differential.check_yul_buffer_cursor_sum', 'other-buffer')),
+    'import-yul-cursor-second-pointer': (HAZARDS,
+        '      let pointers := memoryPointerNames 128 fn\n', '      let pointers := #[]\n',
+        ('rejection', 'solidity_differential.check_yul_buffer_cursor_sum', 'two-pointers')),
     # `mstore8` outside the memory the model tracks (#3290).
     'import-yul-mstore8-fixed-address-guard': (IMPORT,
         '            if off < 0x40 then\n              modify fun e =>\n'
