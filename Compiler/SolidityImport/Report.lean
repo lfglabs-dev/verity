@@ -143,12 +143,13 @@ def FunctionStatus.toText (st : FunctionStatus) : String :=
       s!"status {st.function} unsupported constructs {st.unsupported.length} denoteCovered false compilerProof {st.compilerProof.toText}" ::
       (st.unsupported.map UnsupportedConstruct.toText ++ shortcuts)
 
-/-- One certified ordinary entrypoint: the model function name, its four-byte selector, and the
-payability solc's own ABI reports for it. A raw transaction to a payable ordinary entrypoint may
-carry value, so the certificate has to carry that fact and the runner checks it against the
-model. -/
+/-- One certified ordinary entrypoint: the model function name, its canonical Solidity ABI
+signature (when populated by the importer), its four-byte selector, and the payability solc's own
+ABI reports for it. A raw transaction to a payable ordinary entrypoint may carry value, so the
+certificate has to carry that fact and the runner checks it against the model. -/
 structure CertifiedEntry where
   name : String
+  signature : Option String := none
   selector : Nat
   isPayable : Bool
   deriving Repr, BEq

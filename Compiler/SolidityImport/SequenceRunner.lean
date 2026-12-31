@@ -140,27 +140,32 @@ private def hexToBytes (s : String) : Except String (List UInt8) := do
   go digits
 
 /-- Build the raw dispatch surface from the *certified* table, refusing anything that does not
-match the model: an unresolved or duplicated name, a selector the model does not compute, a fallback
-whose presence or payability differs. Raw mode never falls back to `model.functions`. -/
+match the model: an unresolved or ambiguous entrypoint, a selector the model does not compute, a
+payability mismatch, a duplicate selector, or a fallback whose presence or payability differs. Raw
+mode never falls back to `model.functions`. -/
 def certifiedSourceDispatch (model : CompilationModel)
     (cert : CertifiedDispatch) : Except String Denote.SourceDispatch := do
   let externalFns := model.functions.filter fun fn =>
     !fn.isInternal && !isInteropEntrypointName fn.name
+  let modelOrdinary := externalFns.filter fun fn => fn.name != "fallback"
   let mut entries : List (Nat × FunctionSpec) := []
   let mut seen : List Nat := []
   for entry in cert.ordinary do
-    let candidates := externalFns.filter fun fn => fn.name == entry.name
-    let [fn] := candidates | throw s!"certified entrypoint {entry.name} does not resolve uniquely"
+    let label := entry.signature.getD entry.name
+    let candidates := match entry.signature with
+      | some sig =>
+          modelOrdinary.filter fun fn => fn.name == entry.name && functionSignature fn == sig
+      | none => modelOrdinary.filter fun fn => fn.name == entry.name
+    let [fn] := candidates | throw s!"certified entrypoint {label} does not resolve uniquely"
     let computed := (KeccakEngine.keccak256_selector (functionSignature fn)).toNat
     unless computed == entry.selector do
-      throw s!"certified selector for {entry.name} differs from the model's"
+      throw s!"certified selector for {label} differs from the model's"
     unless fn.isPayable == entry.isPayable do
-      throw s!"certified payability for {entry.name} differs from the model's"
+      throw s!"certified payability for {label} differs from the model's"
     if seen.contains entry.selector then
-      throw s!"certified selector for {entry.name} is duplicated"
+      throw s!"certified selector for {label} is duplicated"
     seen := entry.selector :: seen
     entries := entries ++ [(entry.selector, fn)]
-  let modelOrdinary := externalFns.filter fun fn => fn.name != "fallback"
   unless modelOrdinary.length == cert.ordinary.length do
     throw "certified surface omits an ordinary entrypoint"
   if model.functions.any (fun fn => !fn.isInternal && fn.name == "receive") then

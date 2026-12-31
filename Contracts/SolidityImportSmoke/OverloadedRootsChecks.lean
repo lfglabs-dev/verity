@@ -1,6 +1,7 @@
 import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.ModelResponders
+import Compiler.SolidityImport.SequenceRunner
 import Compiler.Codegen
 import Compiler.Yul.PrettyPrint
 
@@ -66,10 +67,16 @@ solidity_import exampleIr from "Contracts/SolidityImportSmoke" entry "Overloaded
   ["balances(address)", "credit(address,uint256)", "credit(address,uint256,uint256)"]
 #guard exampleIr.model.functions.map functionSignature ==
   ["balances(address)", "credit(address,uint256)", "credit(address,uint256,uint256)"]
--- Two `credit` roots share one bare model name, so no one-to-one certified surface exists: the
--- whole-contract import stays usable and claims no certificate instead of failing.
-#guard exampleLegacy.report.certifiedDispatch.isNone
-#guard exampleIr.report.certifiedDispatch.isNone
+-- Overloaded `credit` roots carry distinct canonical signatures and selectors, so whole-contract
+-- import certifies the dispatch surface and `SequenceRunner.certifiedSourceDispatch` accepts it.
+#guard exampleLegacy.report.certifiedDispatch.isSome
+#guard exampleIr.report.certifiedDispatch.isSome
+#guard (match exampleLegacy.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch exampleLegacy.model cert).isOk
+        | none => false)
+#guard (match exampleIr.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch exampleIr.model cert).isOk
+        | none => false)
 
 -- Non-overloaded `balances` keeps its exact bare Lean accessor name!
 example := @exampleIr.balances
@@ -101,9 +108,16 @@ solidity_import wholeOneIr from "Contracts/SolidityImportSmoke" entry "Overloade
   , "ledger()" ]
 #guard wholeOneLegacy.model.functions.map functionSignature ==
   wholeOneIr.model.functions.map functionSignature
--- The tuple overloads above are canonical in the model, the bare names still collide.
-#guard wholeOneIr.report.certifiedDispatch.isNone
-#guard wholeOneLegacy.report.certifiedDispatch.isNone
+-- Tuple and inherited overloads all have canonical model signatures and distinct selectors,
+-- so whole-contract import certifies the full 11-entrypoint surface.
+#guard wholeOneIr.report.certifiedDispatch.isSome
+#guard wholeOneLegacy.report.certifiedDispatch.isSome
+#guard (match wholeOneIr.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch wholeOneIr.model cert).isOk
+        | none => false)
+#guard (match wholeOneLegacy.report.certifiedDispatch with
+        | some cert => (SequenceRunner.certifiedSourceDispatch wholeOneLegacy.model cert).isOk
+        | none => false)
 
 -- 3. Explicit signature-qualified imports (including canonical tuple syntax `(uint256, address)`)
 --    on the 1-slot / 2-slot state-count-invariance pair under legacy and via-IR.

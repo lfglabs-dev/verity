@@ -46,13 +46,12 @@ CASES = [
      '}\n',
      ('fallback(bytes calldata data) external payable',
       'only a parameterless fallback() is supported', 'FunctionDefinition'), 'function fallback()'),
-    # A nonpayable fallback cannot receive the value the dispatch path assumes.
+    # A parameterless nonpayable fallback is admitted; nonzero value reverts `0x` in dispatch.
     ('fallback-nonpayable',
      'contract Fixture {\n'
      f'    fallback() external {{ {WORD_RETURN} }}\n'
      '}\n',
-     ('fallback() external {', 'fallback() must be payable for this dispatch path',
-      'FunctionDefinition'), 'function fallback()'),
+     None, 'function fallback()'),
     # `receive()` and `fallback()` route empty calldata differently on the EVM.
     ('fallback-with-receive',
      'contract Fixture {\n'
