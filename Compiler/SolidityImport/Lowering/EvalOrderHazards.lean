@@ -166,7 +166,10 @@ private def collectUninitScalarLocalDecls : Nat → Json → Array (Nat × Strin
   | _ + 1, _ => #[]
 
 /-- A leaf of a cursor sum other than the buffer: a small literal, or a Yul name that is not one
-of `pointers` (the buffers, every variable holding a memory reference, and other cursors). -/
+of `pointers` (the buffers, every variable holding a memory reference, and other cursors). The
+name may still hold a distance to another buffer (`let d := sub(p, buf)`): this rule only orders
+the write, and it is sound because the lowering of the write itself proves its place inside the
+buffer's payload or rejects it. -/
 private def isYulBufOffsetLeaf (pointers : Array String) (j : Json) : Bool :=
   (yulLitNat? j).any (· < 2 ^ 32) ||
     (optStr j "nodeType" == some "YulIdentifier" && (optStr j "name").any (!pointers.contains ·))

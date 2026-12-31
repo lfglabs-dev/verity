@@ -793,6 +793,11 @@ MUTANTS = {
         '      ty.endsWith " calldata" || ty.contains " storage" || ty.endsWith " memory") &&\n',
         ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
          'storage-element')),
+    # 6. Under ABI coder v1, elements whose word legacy code cleans are admitted too.
+    'import-element-argument-coder-v1': (IMPORT,
+        '  if hasElementArg && env.abiCoderV1 then\n', '  if hasElementArg && false then\n',
+        ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
+         'coder-v1-memory-element')),
     # `try` inside an internal helper with a result (#3265).
     # 1. The rest of the helper also runs after a clause that returned (`named`).
     'import-try-helper-return-falls-through': (IMPORT,

@@ -5,8 +5,9 @@ whole argument of a typed interface call (`check_calldata_element_call_argument.
 shapes A/B/C). The neighbouring shapes stay rejected with an exact `Fixture.sol:line:column`
 diagnostic: a storage element or a code length as the only argument that needs a prelude, an
 element of a helper's result, an index that makes an external call, assigns or
-calls a function that writes, an element assigned in the argument list, and an array element of a
-non-scalar type.
+calls a function that writes, an element assigned in the argument list, an array element of a
+non-scalar type, and, under ABI coder v1, a calldata or memory element whose
+word needs a check.
 """
 import argparse
 import hashlib
@@ -86,6 +87,54 @@ contract C {
 
 '''
 
+CODER_V1 = ('a calldata or memory element or member other than uint256, int256 and bytes32 as a typed call '
+            'argument is unsupported under ABI coder v1: legacy code cleans the word instead of reverting')
+# Under `pragma abicoder v1`: legacy code masks a dirty word where the importer's read, or its
+# decoder of a memory array, reverts.
+CODER_V1_CASES = [
+    ('coder-v1-word-element', 'last = view_.word(words[value], 1);', None),
+    ('coder-v1-address-element', 'last = view_.account(accounts[value], 1);',
+     ('accounts[value]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-bool-element', 'last = view_.flag(flags[value], 1);', ('flags[value]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-element-beside-word', 'last = view_.pair(words[value], accounts[value]);',
+     ('accounts[value]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-memory-word-element', 'last = view_.word(kept[value], 1);', None),
+    ('coder-v1-memory-element', 'last = view_.account(owners[value], 1);',
+     ('owners[value]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-memory-fixed-element', 'last = view_.account(three[value], 1);',
+     ('three[value]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-memory-element-helper', 'last = ask(view_, owners, value);',
+     ('xs[i]', 'IndexAccess', CODER_V1)),
+    ('coder-v1-decoded-element', 'address[] memory ys = abi.decode(data, (address[])); '
+     'last = view_.account(ys[value], 1);', ('ys[value]', 'IndexAccess', CODER_V1)),
+]
+CODER_V1_HEAD = '''// SPDX-License-Identifier: MIT
+pragma solidity 0.8.34;
+pragma abicoder v1;
+
+interface IElement {
+    function word(uint256 a, uint256 b) external view returns (uint256);
+    function account(address a, uint256 b) external view returns (uint256);
+    function flag(bool a, uint256 b) external view returns (uint256);
+    function pair(uint256 a, address b) external view returns (uint256);
+}
+
+contract C {
+    uint256 public last;
+
+'''
+
+
+def coder_v1_source(statements):
+    helper = '' if 'ask(' not in statements else (
+        '    function ask(IElement view_, address[] memory xs, uint256 i) internal view returns (uint256) {\n'
+        '        return view_.account(xs[i], 1);\n    }\n\n')
+    return (CODER_V1_HEAD + helper +
+            '    function run(IElement view_, uint256[] calldata words, address[] calldata accounts,\n'
+            '        bool[] calldata flags, uint256[] memory kept, address[] memory owners, address[3] memory three,\n'
+            '        bytes calldata data, uint256 value) external {\n'
+            f'        {statements}\n    }}\n}}\n')
+
 
 def source(statements):
     return (SOURCE_HEAD + '    function run(IElement view_, bytes32[] calldata handles, uint256[] calldata words,\n'
@@ -103,24 +152,28 @@ def main():
     output = (args.output.resolve() if args.output else
               Path(tempfile.mkdtemp(prefix='calldata-element-rejections-', dir=root / '.lake')))
     output.mkdir(parents=True, exist_ok=True)
-    if args.only and args.only not in {name for name, _, _ in CASES}:
+    signature = 'address,bytes32[],uint256[],(bytes32,address)[],uint256'
+    signature_v1 = 'address,uint256[],address[],bool[],uint256[],address[],address[3],bytes,uint256'
+    cases = ([(*case, source, signature) for case in CASES] +
+             [(*case, coder_v1_source, signature_v1) for case in CODER_V1_CASES])
+    if args.only and args.only not in {case[0] for case in cases}:
         parser.error(f'unknown case {args.only}')
     results, problems = [], []
-    for name, statements, expected in CASES:
+    for name, statements, expected, render, parameters in cases:
         if args.only and args.only != name:
             continue
         for via_ir in (True, False):
             pipeline = 'via-ir' if via_ir else 'legacy'
             directory = output / name / pipeline
             directory.mkdir(parents=True, exist_ok=True)
-            text = source(statements)
+            text = render(statements)
             (directory / 'Fixture.sol').write_text(text)
             driver = directory / 'Check.lean'
             driver.write_text(f'''import Compiler.SolidityImport.Import
 solidity_import tested from "{directory}" entry "Fixture.sol"
   using {{ evmVersion := "osaka", viaIR := {str(via_ir).lower()}, optimizerRuns := some 466, bytecodeHash := "none" }}
   contract C
-  function run(address,bytes32[],uint256[],(bytes32,address)[],uint256)
+  function run({parameters})
 ''')
             artifact = directory / 'Check.olean'
             result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],
