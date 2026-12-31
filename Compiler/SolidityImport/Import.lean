@@ -22998,11 +22998,32 @@ private partial def inlineNestedArrayFn (fnId : Nat) (args : Array CallArg) (exp
              scalarTy := saved.scalarTy }
   pure (boundPre ++ initPre ++ bodyStmts, result)
 
+/-- An `S[] calldata` value converted to `S[] memory` (an initializer, an assignment's right side
+or a returned value): a fresh copy, for the element type tag `elemStr` (`structMemArrayTag`). -/
+private partial def calldataStructArrayCopy? (j : Json) (elemStr : String) :
+    M (Option (Array Stmt × ScalarArrayParam)) := do
+  let j ← stripParens j
+  let ty ← mType j
+  unless ty.startsWith "struct " && ty.endsWith "[] calldata" do return none
+  let .abiArray id memberIndex pre ← lowerRef j | return none
+  let some mem := (← get).mems.find? id | failAt j "unknown struct dynamic array"
+  let (source, effects) ←
+    if mem.calldataLocation && mem.rootArrayWord == some memberIndex then pure (mem, pre)
+    else do
+      let some (view, viewPre) ← calldataMemberStructArray? mem memberIndex j | return none
+      pure (view, pre ++ viewPre)
+  let some member := source.schema.bind (·[memberIndex]?) | failAt j "missing ABI schema member"
+  let some sid := source.rootArrayStructId | return none
+  unless structMemArrayTag sid == elemStr do
+    failAt j "dynamic memory array element type differs"
+  return some (← copyStructArrayToMemory source sid member effects j)
+
 /-- An `S[] memory` value whose struct `S` has `string`/`bytes` members
 (`dynStructMemArrayOf?`): a binding of such an array (an alias, no copy) or
 `new S[](len)`. Helper results, `abi.decode` and other sources are rejected. -/
 private partial def lowerDynStructArrayValue (j : Json) (sid : Nat) (schema : List AbiSchema.Member) :
     M (Array Stmt × ScalarArrayParam) := do
+  if let some copy ← calldataStructArrayCopy? j (structMemArrayTag sid) then return copy
   let j ← stripParens j
   let unsupported := "a memory struct array whose struct has string or bytes members must be " ++
     "new S[](length) or a local or named result of that array type"
@@ -23032,6 +23053,7 @@ private partial def lowerDynArrayValue (j : Json) (elemStr : String) :
   if let some (sid, schema) ← dynStructMemArrayOf? j then
     unless elemStr == structMemArrayTag sid do failAt j "dynamic memory array element type differs"
     return ← lowerDynStructArrayValue j sid schema
+  if let some copy ← calldataStructArrayCopy? j elemStr then return copy
   let some (elem, elemPty, abiKind, elemStruct?) ← memArrayElementOf? j
     | failAt j s!"expected a dynamic memory array value, found {← mType j}"
   unless elem == elemStr do failAt j "dynamic memory array element type differs"
@@ -33037,7 +33059,9 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         return ((← memArrayElementOf? init).map (·.1)) == some elemStr
       let initTy ← mType init
       return initTy == (← mType d) || initTy == elemStr ++ "[] memory"
-    if (← get).bodyAssigned.contains id then
+    -- `S[] memory x = y;` copies an `S[] calldata` value `y`.
+    let copiesCalldata := elemStruct?.isSome && (← mType init).endsWith " calldata"
+    if copiesCalldata || (← get).bodyAssigned.contains id then
       -- A reassigned local owns mutable pointer/length bindings.
       let (valPre, value) ← lowerDynArrayValue init elemStr
       let (ownPre, owned) ← ownDynArray name value (.localVar value.memoryPointer)
