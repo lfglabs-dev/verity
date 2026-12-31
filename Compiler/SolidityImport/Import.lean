@@ -11584,10 +11584,8 @@ private def identNatIdOut? (raw : Json) : Option Nat :=
   let j := stripParensOut raw; if optStr j "nodeType" == some "Identifier" then (field? j "referencedDeclaration").bind (·.getNat?.toOption) else none
 private def binOpPartsOut? (boundTy op : String) (raw : Json) : Option (Json × Json) :=
   let j := stripParensOut raw
-  if optStr j "nodeType" == some "BinaryOperation" && isBuiltinOpOut j && optStr j "operator" == some op &&
-      (boundTy.isEmpty || ((field? j "typeDescriptions").bind (optStr · "typeString")) == some boundTy) then
-    some (stripParensOut ((field? j "leftExpression").getD .null), stripParensOut ((field? j "rightExpression").getD .null))
-  else none
+  if optStr j "nodeType" == some "BinaryOperation" && isBuiltinOpOut j && optStr j "operator" == some op && (boundTy.isEmpty || ((field? j "typeDescriptions").bind (optStr · "typeString")) == some boundTy) then
+    some (stripParensOut ((field? j "leftExpression").getD .null), stripParensOut ((field? j "rightExpression").getD .null)) else none
 private def unwrapHalfOut? (env : Env) (boundTy : String) (raw : Json) : Option Json :=
   (binOpPartsOut? boundTy "/" raw).bind (fun (l, r) => if parseNatConstOut env r == some 2 then some l else none) <|>
   (binOpPartsOut? boundTy ">>" raw).bind (fun (l, r) => if parseNatConstOut env r == some 1 then some l else none)
@@ -11599,15 +11597,11 @@ private def matchIntervalMidpointOut? (env : Env) (st : Json) (lowId highId : Na
     tyOk l && tyOk r && ((isIdentRefOut l lowId && isIdentRefOut r highId) || (isIdentRefOut l highId && isIdentRefOut r lowId))
   let (midId, rhsRaw) ← match optStr st "nodeType" with
     | some "VariableDeclarationStatement" =>
-        let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]
-        let initVal := (field? st "initialValue").getD .null
-        guard (decls.size == 1 && !decls[0]!.isNull && !initVal.isNull && tyOk decls[0]!)
-        some (← (field? decls[0]! "id").bind (·.getNat?.toOption), initVal)
+        let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]; let initVal := (field? st "initialValue").getD .null
+        guard (decls.size == 1 && !decls[0]!.isNull && !initVal.isNull && tyOk decls[0]!); some (← (field? decls[0]! "id").bind (·.getNat?.toOption), initVal)
     | some "ExpressionStatement" =>
-        let e := stripParensOut ((field? st "expression").getD .null)
-        guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
-        let lhs := stripParensOut ((field? e "leftHandSide").getD .null)
-        let mid ← identNatIdOut? lhs; guard (tyOk lhs && (env.writableLocals.find? mid).isSome)
+        let e := stripParensOut ((field? st "expression").getD .null); guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+        let lhs := stripParensOut ((field? e "leftHandSide").getD .null); let mid ← identNatIdOut? lhs; guard (tyOk lhs && (env.writableLocals.find? mid).isSome)
         some (mid, (field? e "rightHandSide").getD .null)
     | _ => none
   let rhs := stripParensOut rhsRaw; guard (midId != lowId && midId != highId && tyOk rhs)
@@ -11622,22 +11616,17 @@ private def matchIntervalMidpointOut? (env : Env) (st : Json) (lowId highId : Na
 private def refineIntervalGuardOut (lowId highId : Nat) (midId? : Option Nat) (cond : Json) (pol : Bool) (g : Nat) : Nat :=
   (expandGuardConjunctsGo 8 cond pol).foldl (fun acc (c, p) => match normalizedGuardRel? c p with
     | some (a, b, "<=") => if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 1 else acc
-    | some (a, b, "<") =>
-        if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 2
+    | some (a, b, "<") => if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 2
         else if midId?.any (fun m => isIdentRefOut a lowId && isIdentRefOut b m) then Nat.max acc 3
         else if midId?.any (fun m => isIdentRefOut a m && isIdentRefOut b highId) then Nat.max acc 2 else acc
     | _ => acc) g
-private def matchIntervalUpdateOut? (env : Env) (st : Json) (lowId highId midId : Nat)
-    (boundTy : String) (bits : Nat) (inUnchk : Bool) : Option (IntervalUpdate × Bool) := do
+private def matchIntervalUpdateOut? (env : Env) (st : Json) (lowId highId midId : Nat) (boundTy : String) (bits : Nat) (inUnchk : Bool) : Option (IntervalUpdate × Bool) := do
   guard (optStr st "nodeType" == some "ExpressionStatement" && !stmtHasNarrowingStepCastGo 8 st bits)
-  let e := stripParensOut ((field? st "expression").getD .null)
-  guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+  let e := stripParensOut ((field? st "expression").getD .null); guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
   let lhs := stripParensOut ((field? e "leftHandSide").getD .null); let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
-  guard (((field? lhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy &&
-         ((field? rhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy)
+  guard (((field? lhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy && ((field? rhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy)
   let isUnit op := (binOpPartsOut? boundTy op rhs).any fun (rl, rr) =>
-    (isIdentRefOut rl midId && parseNatConstOut env rr == some 1) ||
-      (op == "+" && parseNatConstOut env rl == some 1 && isIdentRefOut rr midId)
+    (isIdentRefOut rl midId && parseNatConstOut env rr == some 1) || (op == "+" && parseNatConstOut env rl == some 1 && isIdentRefOut rr midId)
   if isIdentRefOut lhs lowId && isIdentRefOut rhs midId then some (.lowMid, inUnchk)
   else if isIdentRefOut lhs highId && isIdentRefOut rhs midId then some (.highMid, inUnchk)
   else if isIdentRefOut lhs lowId && isUnit "+" then some (.lowPlus1, inUnchk)
@@ -11652,11 +11641,9 @@ private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUn
 private def countIntervalWritesOut (lowId highId : Nat) (midId? : Option Nat) (node : Json) : Nat :=
   countTargetWritesInNodeGo 64 (isIdentRefOut · lowId) (some lowId) node + countTargetWritesInNodeGo 64 (isIdentRefOut · highId) (some highId) node +
     (midId?.map (fun m => countTargetWritesInNodeGo 64 (isIdentRefOut · m) (some m) node)).getD 0
-private def joinIntervalPathStates (a? b? : Option IntervalPathState) : Option IntervalPathState :=
-  match a?, b? with
-  | some a, some b => some ⟨if a.midId? == b.midId? then a.midId? else none, Nat.min a.guard b.guard,
-      a.mustUpd && b.mustUpd, a.mayUpd || b.mayUpd, a.sawLowMid || b.sawLowMid,
-      a.sawNonStrictGap || b.sawNonStrictGap, a.sawNonEmptyOnly || b.sawNonEmptyOnly⟩
+private def joinIntervalPathStates : Option IntervalPathState → Option IntervalPathState → Option IntervalPathState
+  | some a, some b => some ⟨if a.midId? == b.midId? then a.midId? else none, Nat.min a.guard b.guard, a.mustUpd && b.mustUpd, a.mayUpd || b.mayUpd,
+      a.sawLowMid || b.sawLowMid, a.sawNonStrictGap || b.sawNonStrictGap, a.sawNonEmptyOnly || b.sawNonEmptyOnly⟩
   | a?, b? => a? <|> b?
 /-- Path-sensitive interval-narrowing verification across blocks, branches, jumps, and guards. -/
 private def verifyIntervalPathsGo : Nat → Env → Nat → Nat → String → Nat → Bool → Option IntervalPathState → List Json →
@@ -11724,9 +11711,7 @@ private def collectIntervalCandidatesGo : Nat → Json → List (Nat × Nat)
             | some a, some b => if a != b then [(a, b), (b, a)] else [] | _, _ => [] else []
         o.foldl (fun acc _ v => acc ++ collectIntervalCandidatesGo fuel v) own
   | _, _ => []
-/-- Verify a bounded interval-narrowing search over candidate `(lowId, highId)` pairs. -/
-private def findIntervalSearchBoundOut? (env : Env) (body : Json)
-    (candidates : List (Nat × Nat)) (initGuard : Nat) (isWhileTrue : Bool) : (Option Nat × Bool) := Id.run do
+private def findIntervalSearchBoundOut? (env : Env) (body : Json) (candidates : List (Nat × Nat)) (initGuard : Nat) (isWhileTrue : Bool) : (Option Nat × Bool) := Id.run do
   let mut sawContSkip := false
   for (lowId, highId) in candidates.eraseDups do
     if lowId == highId || (env.writableLocals.find? lowId).isNone || (env.writableLocals.find? highId).isNone then continue
@@ -27126,9 +27111,13 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
   let bodyForPlan ← mField s "body"
   let bodyWritesForPlan := bodyAssignedIds bodyForPlan
   let bodyUncheckedForPlan ← loopBodyUsesUnchecked bodyForPlan
+  let mut deferredReject? : Option (Json × String) := none
   if let some plan := findProvenWhilePlanOut? envForPlan s cond bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
-    if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
-      return stmts
+    match plan with
+    | .rejectAt atN msg => deferredReject? := some (atN, msg)
+    | _ =>
+      if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
+        return stmts
   if (← mKind cond) == "BinaryOperation" && (← stmtContainsLoopJump "Break" bodyForPlan) &&
       !statefulCallIn cond envForPlan && !assignmentIn cond && !memoryWriteIn cond envForPlan then
     let bodyStmtsForPlan ← unwrapLoopBodyStmts bodyForPlan
@@ -27136,6 +27125,8 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
       if let some truePlan := findProvenWhileTruePlanOut? envForPlan s bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
         if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
           return stmts
+  if let some (atN, msg) := deferredReject? then
+    failAt atN msg
   -- `while (!cond)` without a proven iteration bound is rejected in every contract.
   if (← mKind cond) == "UnaryOperation" && optStr cond "operator" == some "!" then
     if (← get).loopExit.isSome || earlyExitGuard.isSome then

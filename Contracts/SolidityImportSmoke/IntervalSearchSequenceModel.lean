@@ -14,6 +14,8 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "IntervalSea
   function rangeSearch8(uint8,uint8,uint8,uint8)
   function uncheckedBitwiseSearch(uint8,uint8,uint8)
   function helperAndWideSearch(uint256,uint256,uint256,uint256)
+  function mixedLowMidSearch(uint8,uint8,uint8)
+  function innerExitCondSearch(uint8,uint8,uint8)
   function readState()
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
