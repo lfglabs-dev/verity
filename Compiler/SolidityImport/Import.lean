@@ -37363,7 +37363,8 @@ def importSlice
                 onlyClosedTransportCEIBarriers body.toList then [{
               name := "solidity_closed_transport_cei"
               obligation := "State writes follow only closed STATICCALL, CREATE2, LOG, " ++
-                "EXTCODESIZE, EXTCODECOPY and EXTCODEHASH transports. A LOG or code read hands " ++
+                "EXTCODESIZE, EXTCODECOPY, EXTCODEHASH and frame-local halt/memory transports " ++
+                "(including INVALID). A LOG, code read or local halt hands " ++
                 "control to no account, and " ++
                 "Denote executes CREATE2 " ++
                 "only for checked initcode templates that copy and return their payload " ++
