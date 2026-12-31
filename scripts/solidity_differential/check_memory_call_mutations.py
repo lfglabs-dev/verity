@@ -959,7 +959,8 @@ MUTANTS = {
     'import-yul-byte-load-offset-drop': (IMPORT,
         '    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))',
         '    else Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr litSum offVars)', BYTE_LOAD),
-    # `bytes.concat` with calldata slices: a slice end past its base, or a start past its end.
+    # `bytes.concat` with calldata slices: a slice end past its base, or a start past its end
+    # read as an empty slice (without any check the length wraps and the model cannot run).
     'import-slice-concat-end-bound': (IMPORT,
         '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
         '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
@@ -970,6 +971,7 @@ MUTANTS = {
         '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
         '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
         '    .letVar offVar offExpr,\n',
+        '    .ite (.lt (.localVar endVar) (.localVar startVar)) [.assignVar startVar (.localVar endVar)] [],\n'
         '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
         '    .letVar offVar offExpr,\n', SLICE_CONCAT),
     # `mload(add(p, k))` over the length word: its part of the word, the proof of the payload
