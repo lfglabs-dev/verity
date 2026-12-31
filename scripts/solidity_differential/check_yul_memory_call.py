@@ -37,6 +37,10 @@ VALUE_FREE_DRIVER = Path('Contracts/SolidityImportSmoke/ValueFreeLowLevelCallSeq
 ASSIGN_FIXTURE = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequence.sol')
 ASSIGN_DRIVER = Path('Contracts/SolidityImportSmoke/LowLevelCallAssignmentSequenceModel.lean')
 RETURNDATA_FIXTURE = Path('Contracts/SolidityImportSmoke/YulReturndataCopySequence.sol')
+GUARDED_STATIC_FIXTURE = Path('Contracts/SolidityImportSmoke/GuardedStaticcallScratchSequence.sol')
+GUARDED_STATIC_DRIVER = Path('Contracts/SolidityImportSmoke/GuardedStaticcallScratchSequenceModel.lean')
+GUARDED_STATIC_ORACLE = Path('test/ByteExternalCall/RawStaticOracle.sol')
+GUARDED_STATIC_ORACLES = [(0, False, 0), (0, False, 1), (0, False, 31), (1, False, 31), (0, False, 32), (1, False, 32), (2, False, 32), (1, False, 64), (0, True, 0), (1, True, 32), (1, True, 64)]
 # `ping(uint256)` of the assignment fixture: the selector its `delegatecall` roots dispatch to.
 PING = keccak(text='ping(uint256)')[:4]
 # `noop()` of the assignment fixture: a void self-callee, so the delegatecall returns no data.
@@ -467,16 +471,61 @@ def returndata_copy_transactions_for(count, seed, caller, responders):
     return calls
 
 
+def guarded_staticcall_transactions_for(count, seed, caller, oracles):
+    targets, rng, calls, keys = [*oracles, EMPTY, SENDER], random.Random(seed), [], [1, 0x0101, 2, 0xdeadbeef]
+    payloads = [b'', b'\x00', b'\x00' * 31, *(v.to_bytes(32, 'big') for v in (0, 1, 2)), (1).to_bytes(32, 'big') + (9).to_bytes(32, 'big')]
+    def add(fn, types, vals):
+        idx, enc = len(calls), encode(types, vals)
+        calls.append({'id': str(idx), 'function': fn[:fn.index('(')], 'args': [int.from_bytes(enc[i:i + 32], 'big') for i in range(0, len(enc), 32)],
+                      'sender': SENDER, 'target': caller, 'value': '0x0', 'data': '0x' + keccak(text=fn)[:4].hex() + enc.hex(),
+                      'timestamp': 1000000100 + idx, 'blockNumber': len(oracles) + 2 + idx})
+    shapes = ('probeEqAnd(address,uint256,bytes)', 'probeGtIf(address,uint256,bytes)', 'probeIszeroLtAnd(address,uint256,bytes)', 'probeIfEqOverwrite(address,uint256,bytes)')
+    for i, target in enumerate(targets):
+        for s_idx, fn in enumerate(shapes): add(fn, ['address', 'uint256', 'bytes'], [target, keys[(i + s_idx) % len(keys)], payloads[i % len(payloads)]])
+        add('probeViewScratchIn(address,uint256)', ['address', 'uint256'], [target, keys[i % len(keys)]])
+    for i, p in enumerate(payloads): add('probeIdentity(uint256,bytes)', ['uint256', 'bytes'], [keys[i % 2], p])
+    add('read(uint256)', ['uint256'], [1]); add('read(uint256)', ['uint256'], [0x0101])
+    while len(calls) < count: add(rng.choice(shapes), ['address', 'uint256', 'bytes'], [rng.choice(targets), rng.choice(keys), rng.choice(payloads)])
+    return calls
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=('memory', 'value', 'value-free', 'assignment',
-                                              'returndata-copy'), default='memory')
+    parser.add_argument('--variant', choices=('memory', 'value', 'value-free', 'assignment', 'returndata-copy', 'guarded-staticcall'), default='memory')
     parser.add_argument('--legacy', action='store_true')
     parser.add_argument('--transactions', type=int, default=None)
     parser.add_argument('--seed', type=int, default=2531)
     parser.add_argument('--shrink-attempts', type=int, default=200)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if args.variant == 'guarded-staticcall':
+        txs = args.transactions if args.transactions is not None else 96
+        out = (args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='yul-guarded-staticcall-', dir='.lake')).resolve())
+        out.mkdir(parents=True, exist_ok=args.output is None)
+        code, report = campaign(out, GUARDED_STATIC_FIXTURE.read_text(), GUARDED_STATIC_DRIVER.read_text(), txs, args.seed, args.shrink_attempts,
+                                contract='GuardedStaticcallScratchFixture', anchor='from "Contracts/SolidityImportSmoke" entry "GuardedStaticcallScratchSequence.sol"',
+                                plan=guarded_staticcall_transactions_for, responder=GUARDED_STATIC_ORACLE, responder_contract='RawStaticOracle',
+                                parameters=GUARDED_STATIC_ORACLES, program='raw-static-oracle-v1', via_ir=not args.legacy)
+        if code: raise SystemExit(f'Yul guarded staticcall scratch divergence: {out}')
+        calls, caller, accounts = report['transactions'], address(0), [address(i + 1) for i in range(len(GUARDED_STATIC_ORACLES))]
+        initial = [(a, '0x' + s.to_bytes(32, 'big').hex(), '0x' + int(v).to_bytes(32, 'big').hex()) for a, ws in zip(accounts, GUARDED_STATIC_ORACLES, strict=True) for s, v in enumerate(ws)]
+        sc = json.loads((out / 'solc.output.json').read_text())['contracts']
+        rt = '0x' + sc[GUARDED_STATIC_ORACLE.name]['RawStaticOracle']['evm']['deployedBytecode']['object']
+        for tag, word in (('one', '1'), ('junk', str(0xaabb * 2**240 + 0xccdd))):
+            env = {'program': 'raw-static-oracle-v1', 'accounts': [str(int(a, 16)) for a in accounts], 'emptyAccounts': [str(int(EMPTY, 16)), str(int(SENDER, 16))], 'gas': '1000000', 'leftoverConstant': word}
+            obs = Denote(out / f'B-{tag}', out / 'Driver.lean', caller, initial, byte_call_environment=env, account_code=[(a, rt) for a in accounts])(calls, [[] for _ in calls])
+            if [(r['status'], r['data']) for r in obs] != [(r['status'], r['data']) for r in report['observations']['source']]:
+                raise SystemExit(f'guarded staticcall outcome depended on leftover word {tag}: {out}')
+        with Anvil(out / 'trace-A') as node:
+            s = node.rpc('eth_accounts')[0]
+            t = node.transact({'from': s, 'data': '0x' + sc['Sequence.sol']['GuardedStaticcallScratchFixture']['evm']['bytecode']['object'], 'gas': hex(5000000)})['receipt']['contractAddress']
+            o31 = node.transact({'from': s, 'data': '0x' + sc[GUARDED_STATIC_ORACLE.name]['RawStaticOracle']['evm']['bytecode']['object'] + encode(['uint256', 'bool', 'uint256'], [0, False, 31]).hex(), 'gas': hex(5000000)})['receipt']['contractAddress']
+            rec = node.transact({'from': s, 'to': t, 'gas': hex(5000000), 'data': '0x' + keccak(text='probeEqAnd(address,uint256,bytes)')[:4].hex() + encode(['address', 'uint256', 'bytes'], [o31, 1, b'']).hex()})
+            tr = node.rpc('debug_traceTransaction', rec['receipt']['transactionHash'], {'enableMemory': True, 'disableStorage': True})
+            words0 = [int(step['memory'][0], 16) for step in tr['structLogs'] if step['op'] == 'STATICCALL' and step.get('memory')]
+            if not any(w != 0 for w in words0) or rec['call'].get('output') != '0x' + '00' * 32:
+                raise SystemExit(f'expected nonzero leftover scratch at STATICCALL with false result: {words0} {rec["call"]}')
+        print(f'Yul guarded staticcall scratch A/B/C agree: {out}'); return 0
     if args.variant == 'returndata-copy':
         txs = args.transactions if args.transactions is not None else 145
         out = (args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='yul-returndata-copy-', dir='.lake')).resolve())
