@@ -76,7 +76,7 @@ SOLC_AST_NODE_TYPES = {
     "ArrayTypeName", "Assignment", "BinaryOperation", "Block", "Break", "Conditional", "Continue",
     "ContractDefinition", "ElementaryTypeName", "ElementaryTypeNameExpression", "EmitStatement",
     "DoWhileStatement", "EnumDefinition", "ErrorDefinition", "EventDefinition", "ExpressionStatement", "ForStatement",
-    "FunctionCall", "FunctionCallOptions", "FunctionDefinition", "FunctionTypeName", "Identifier",
+    "FunctionCall", "FunctionCallOptions", "FunctionDefinition", "FunctionTypeName", "Identifier", "IdentifierPath",
     "IfStatement", "IndexAccess", "IndexRangeAccess", "InlineAssembly", "Literal", "Mapping",
     "MemberAccess", "ModifierDefinition", "ModifierInvocation", "NewExpression",
     "OverrideSpecifier", "ParameterList", "PlaceholderStatement", "PragmaDirective",

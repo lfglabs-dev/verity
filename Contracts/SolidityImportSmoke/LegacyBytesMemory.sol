@@ -19,6 +19,11 @@ contract LegacyBytesMemory {
 
     function lengthExt(bytes memory data) external pure returns (uint256) { return data.length; }
     function firstWord(bytes memory data) external pure returns (uint256 word) { assembly { word := mload(add(data, 32)) } }
+    // The length word and the payload in one load, and a load past the payload.
+    function headerLoads(bytes memory data) external pure returns (uint16 kind, uint256 low, uint256 high, uint256 beyond, bool same) {
+        assembly { kind := mload(add(data, 2)) low := mload(add(data, 2)) high := mload(add(data, 31)) beyond := mload(add(data, 65)) }
+        same = kind == 0x1146;
+    }
     function lengthPub(bytes memory data) public pure returns (uint256) { return data.length; }
     function unusedParam(bytes memory, uint256 x) external pure returns (uint256) { return x + 1; }
     function aliasAndRebind(bytes memory a, bytes memory b, bool pick) external pure returns (uint256, uint256) {
@@ -49,6 +54,7 @@ contract LegacyBytesMemoryRejections {
     modifier modEmitBytes() { _; emit RawBytes(hex"01"); }
 
     function _id(bytes memory data) internal pure returns (bytes memory) { return data; }
+    function headerNotLast(bytes memory a, bytes memory b) external pure returns (uint256 word) { assembly { word := mload(add(a, 2)) } word += b.length; }
     function indexRead(bytes memory data, uint256 i) external pure returns (bytes32) { return data[i]; }
     function indexWrite(bytes memory data, uint256 i) external pure returns (uint256) { data[i] = 0x01; return data.length; }
     function returnBytes(bytes memory data) external pure returns (bytes memory) { return data; }

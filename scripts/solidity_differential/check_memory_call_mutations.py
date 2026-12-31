@@ -23,6 +23,9 @@ from solidity_differential.mutations import release, snapshot
 IMPORT = 'Compiler/SolidityImport/Import.lean'
 SLICE_CONCAT = ('solidity_differential.check_calldata_slice_concat', '--transactions', '520',
                 '--seed', '3265', 'Contracts.SolidityImportSmoke.CalldataSliceConcatSequenceModel')
+HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '618',
+               '--seed', '3265', 'Contracts.SolidityImportSmoke.YulHeaderWordLoadSequenceModel')
+FRESH_TAIL = 'Compiler/SolidityImport/Lowering/FreshParamTail.lean'
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
 YUL_BYTE_STORE = 'Compiler/SolidityImport/YulByteStore.lean'
@@ -907,6 +910,32 @@ MUTANTS = {
         '    .letVar offVar offExpr,\n',
         '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
         '    .letVar offVar offExpr,\n', SLICE_CONCAT),
+    # `mload(add(p, k))` over the length word: its part of the word, the proof of the payload
+    # bytes, the zeros after a parameter that is not the last one or is no longer followed by
+    # fresh memory, and the cleanup of the dirty narrow local at its uses.
+    'import-yul-header-load-length-part': (IMPORT,
+        '  let word := Expr.bitOr (.shl (.literal (8 * k)) (.localVar sizeVar))\n',
+        '  let word := Expr.bitOr (.literal 0)\n', HEADER_LOAD),
+    'import-yul-header-load-payload-proof': (IMPORT,
+        '  let sites := if payloadEnd == 0 then #[] else\n',
+        '  let sites := if payloadEnd < 32 then #[] else\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'header-packed-short')),
+    'import-yul-header-load-last-parameter': (FRESH_TAIL,
+        '    let some last := (params.filter (optStr · "storageLocation" == some "memory")).back?\n',
+        '    let some last := (params.filter (optStr · "storageLocation" == some "memory"))[0]?\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-not-last-parameter')),
+    'import-yul-header-load-heap-untouched': (FRESH_TAIL,
+        '      (field? fn "body").any (leavesHeapAlone env true [((field? fn "id").bind\n'
+        '        (·.getNat?.toOption)).getD 0])\n',
+        '      (field? fn "body").isSome\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-after-encoding')),
+    'import-yul-header-load-narrow-cleanup': (IMPORT,
+        '                  | .literal n => .literal (n % 2 ^ width)\n'
+        '                  | _ => Expr.bitAnd v.expr (.literal (2^width-1))\n',
+        '                  | .literal n => .literal (n % 2 ^ width)\n'
+        '                  | _ => v.expr\n', HEADER_LOAD),
     # Low-level `address.delegatecall(data)`: lowering it as a CALL, keeping the caller's
     # storage after a successful delegatecall, or dropping the revert data of a failed one
     # must each diverge against the A/B/C delegatecall campaign.
