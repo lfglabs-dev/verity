@@ -628,7 +628,6 @@
       },
       {
         "name": "Restore Mathlib's generated C files",
-        "if": "env.VERIFY_CLEAN_BUILD != 'true'",
         "run": "# `get!` writes this file with the others; the cones never hold it.\nif [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then\n  echo \"Mathlib's generated C files are already present\"\n  exit 0\nfi\nfor attempt in 1 2; do\n  if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then\n    exit 0\n  fi\n  echo \"::warning::lake exe cache get! failed (attempt ${attempt} of 2)\"\ndone\necho \"::warning::Mathlib's cache is unavailable; Lake builds the missing modules from source\""
       },
       {
