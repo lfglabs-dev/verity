@@ -20097,26 +20097,38 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   -- short-circuit operands only on their branch, assignments right-hand side first).
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
-  -- A converted argument, or a computed one (or an array element or struct member read from
-  -- calldata or memory, #3265) whose lowering needs a prelude, is converted and cleaned
-  -- below, at its own position; any other argument takes the word path. The trial lowering
-  -- runs on a copy of the state without the unsupported-construct sink, then the state is
-  -- restored.
+  -- A converted argument, or a computed one whose lowering needs a prelude, is converted
+  -- and cleaned below, at its own position; any other argument takes the word path. The trial
+  -- lowering runs on a copy of the state without the unsupported-construct sink, then the
+  -- state is restored.
+  let needsPrelude (arg : Json) : M Bool := do
+    let saved ← get
+    set { saved with unsupportedSink := none }
+    let needed ← try pure !(← lowerExpr arg).pre.isEmpty catch e =>
+      if e.isInterrupt || e.isRuntime then throw e else pure true
+    set saved
+    return needed
   let hasExtendedArg ← (args.zip paramTypes).anyM fun (arg, ty) => do
     let argTy ← mType arg
     if argTy != ty && !(ty == "uint256" && argTy.startsWith "int_const " && !argTy.startsWith "int_const -") then
       return true
     let k ← mKind arg
     unless k == "BinaryOperation" || k == "FunctionCall" || k == "Conditional" ||
-        k == "UnaryOperation" || k == "Assignment" || k == "TupleExpression" ||
-        locatedElementRead arg do return false
-    let saved ← get
-    set { saved with unsupportedSink := none }
-    let needsPrelude ← try pure !(← lowerExpr arg).pre.isEmpty catch e =>
-      if e.isInterrupt || e.isRuntime then throw e else pure true
-    set saved
-    return needsPrelude
-  if isNonpayableCallback || hasDynamicOrStructParam || hasExtendedScalarParam || hasExtendedArg then
+        k == "UnaryOperation" || k == "Assignment" || k == "TupleExpression" do return false
+    needsPrelude arg
+  let orderedCall := isNonpayableCallback || hasDynamicOrStructParam || hasExtendedScalarParam || hasExtendedArg
+  -- An array element or struct member read from calldata or memory (#3265) goes the same way.
+  -- Reads and array decoders revert on a word that does not fit its type, as ABI coder v2
+  -- does; legacy code under ABI coder v1 cleans the word and goes on, so a call that only
+  -- this rule admits takes elements of one-word types there (as return words, #3095).
+  let hasElementArg ← if orderedCall then pure false else
+    args.anyM fun arg => do return locatedElementRead arg && (← needsPrelude arg)
+  if hasElementArg && env.abiCoderV1 then
+    for arg in args do
+      if locatedElementRead arg && !coderV1ReturnWordExact (← mType arg) then
+        failAt arg ("a calldata or memory element or member other than uint256, int256 and bytes32 as a typed " ++
+          "call argument is unsupported under ABI coder v1: legacy code cleans the word instead of reverting")
+  if orderedCall || hasElementArg then
     let rawTarget ← lowerExpr receiver
     let boundTarget ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
     let envAtStatic ← get
