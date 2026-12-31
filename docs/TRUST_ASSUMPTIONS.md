@@ -2849,7 +2849,9 @@ event), under `onlyClosedPostDelegateLogWindows` (`TransportBarriers.lean`, chec
 importer, not proved). A `delegatecall` target runs in the caller's frame and may write any
 storage slot and emit any log of this contract directly (not bounded by `ReentrantCallees`).
 Post-delegatecall storage reads/writes, transient writes, `selfBalance`/`codehash` reads,
-follow-up calls, and `delegatecall` loops stay rejected; admitted functions carry `reentrancyAdversarial`,
+follow-up calls, and `delegatecall` loops stay rejected under this rule (after a
+self-delegatecall, `onlySelfDelegatePostCheckWindows` above admits storage and transient reads
+and closed calls); admitted functions carry `reentrancyAdversarial`,
 `solidity_post_call_state_access`, and `--deny-proxy-upgradeability` visibility, with no new axiom,
 ECM, or Denote change (`PostDelegatecallEventChecks`, `check_low_level_delegatecall --variant post-events`, `transport-post-delegate-log-*`).
 

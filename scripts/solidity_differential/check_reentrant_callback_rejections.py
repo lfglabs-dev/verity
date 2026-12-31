@@ -56,8 +56,9 @@ CASES = [
     ('value-call-then-write',
      '(bool ok, bytes memory data) = target.call{value: 1}("");\n'
      '        require(ok, Failed());\n        pending = value + data.length;', None),
-    # `target.delegatecall(data)` lowers to the closed delegatecall transport (#3265), which
-    # stays trailing-only: the storage write after it is rejected at the function definition.
+    # `target.delegatecall(data)` lowers to the closed delegatecall transport (#3265): only
+    # storage-free statements and logs may follow it, so the write after it is rejected at the
+    # function definition.
     ('delegatecall-then-write',
      '(bool ok,) = target.delegatecall("");\n        require(ok, Failed());\n        pending = value;',
      ('function checked', 'FunctionDefinition', 'post-call-barrier')),

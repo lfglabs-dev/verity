@@ -15,9 +15,9 @@ forwards back to the implementation, which B runs as the model's own self-dispat
 the fixture's own roots (views, writes under the outer sender, a nested delegate, reverts with and
 without data, an unknown selector).
 
-Not expressible here: a delegate that writes transient storage. No post-delegatecall storage or
-transient read is admitted, so nothing in the transaction reads the slot after the call, transient storage is
-gone at the end of the transaction, and no route observes it.
+Not expressible here: a delegate that writes transient storage. No storage or transient read is
+admitted after a delegatecall to an arbitrary target, so nothing in the transaction reads the slot
+after the call, transient storage is gone at the end of the transaction, and no route observes it.
 
 The upgrade root covers the proxy-only and admin checks, the `try` view call and its two
 failures, the code-length check, the implementation-slot write and its event before the call,
