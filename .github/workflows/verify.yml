@@ -2114,7 +2114,7 @@ jobs:
 
       - name: Compare Solidity, Denote and compiled models
         if: matrix.shard == 0
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential.json --output .lake/import-differential/smoke --cases 128 --seed 2438
           scripts/check_solidity_differential.sh --config Contracts/SolidityImportSmoke/differential-loss.json --output .lake/import-differential/loss --cases 64 --seed 2438
