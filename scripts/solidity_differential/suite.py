@@ -381,6 +381,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-constant-binding', ['-m',
         'solidity_differential.check_yul_constant_binding',
         '--output', str(output / 'yul-constant-binding')]))
+    checks.append(('yul-buffer-cursor-sum', ['-m',
+        'solidity_differential.check_yul_buffer_cursor_sum',
+        '--output', str(output / 'yul-buffer-cursor-sum')]))
     checks.append(('yul-byte-store', ['-m', 'solidity_differential.check_yul_byte_store',
         '--output', str(output / 'yul-byte-store')]))
     checks.append(('yul-byte-pointer-reassign', ['-m',

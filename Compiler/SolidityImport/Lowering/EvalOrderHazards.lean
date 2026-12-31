@@ -165,32 +165,33 @@ private def collectUninitScalarLocalDecls : Nat → Json → Array (Nat × Strin
         else acc) here
   | _ + 1, _ => #[]
 
-private def isSafeYulBufOffset (baseBufs : Array String) : Nat → Json → Bool
-  | 0, _ => false
+/-- A leaf of a cursor sum other than the buffer: a small literal, or a Yul name that is not one
+of `pointers` (the buffers, every variable holding a memory reference, and other cursors). -/
+private def isYulBufOffsetLeaf (pointers : Array String) (j : Json) : Bool :=
+  (yulLitNat? j).any (· < 2 ^ 32) ||
+    (optStr j "nodeType" == some "YulIdentifier" && (optStr j "name").any (!pointers.contains ·))
+
+/-- The leaves of a sum of Yul `add` calls, in any nesting. -/
+private def yulAddLeaves : Nat → Json → Array Json
+  | 0, j => #[j]
   | fuel + 1, j =>
-      if (yulLitNat? j).any (· < 2 ^ 32) then true
-      else if optStr j "nodeType" == some "YulIdentifier" then
-        (optStr j "name").any (!baseBufs.contains ·)
-      else if optStr j "nodeType" == some "YulFunctionCall" &&
+      if optStr j "nodeType" == some "YulFunctionCall" &&
           (field? j "functionName").bind (optStr · "name") == some "add" then
         match field? j "arguments" with
-        | some (.arr #[a, b]) =>
-            isSafeYulBufOffset baseBufs fuel a && isSafeYulBufOffset baseBufs fuel b
-        | _ => false
-      else false
+        | some (.arr #[a, b]) => yulAddLeaves fuel a ++ yulAddLeaves fuel b
+        | _ => #[j]
+      else #[j]
 
-private def isYulBufCursorInit (baseBufs : Array String) (rhs : Json) : Bool :=
-  optStr rhs "nodeType" == some "YulFunctionCall" &&
-    (field? rhs "functionName").bind (optStr · "name") == some "add" &&
-    match field? rhs "arguments" with
-    | some (.arr #[a, b]) =>
-        (optStr a "nodeType" == some "YulIdentifier" &&
-          (optStr a "name").any baseBufs.contains &&
-          isSafeYulBufOffset baseBufs 8 b) ||
-        (optStr b "nodeType" == some "YulIdentifier" &&
-          (optStr b "name").any baseBufs.contains &&
-          isSafeYulBufOffset baseBufs 8 a)
-    | _ => false
+/-- `rhs` is a cursor into one of the buffers `baseBufs`: a sum of at least two leaves, in any
+nesting (`add(buf, add(32, n))`, `add(add(buf, 32), n)`), exactly one of which is a buffer and
+the others offsets (`isYulBufOffsetLeaf`). Two pointers, or a pointer that is not one of
+`baseBufs`, do not make a cursor. -/
+private def isYulBufCursorInit (baseBufs pointers : Array String) (rhs : Json) : Bool :=
+  let leaves := yulAddLeaves 16 rhs
+  let isBuffer := fun leaf => optStr leaf "nodeType" == some "YulIdentifier" &&
+    (optStr leaf "name").any baseBufs.contains
+  leaves.size ≥ 2 && (leaves.filter isBuffer).size == 1 &&
+    leaves.all fun leaf => isBuffer leaf || isYulBufOffsetLeaf (baseBufs ++ pointers) leaf
 
 private def collectAllVarDeclNames : Nat → Json → Array String
   | 0, _ => #[]
@@ -261,32 +262,65 @@ private def collectAssignedRefIds : Nat → Json → Array Nat
         else acc) here
   | _ + 1, _ => #[]
 
+/-- The ids of the variables `delete x` resets in `j`. -/
+private def collectDeletedIds : Nat → Json → Array Nat
+  | 0, _ => #[]
+  | fuel + 1, .arr xs =>
+      xs.foldl (fun acc x => acc ++ collectDeletedIds fuel x) #[]
+  | fuel + 1, j@(.obj o) =>
+      let here := if optStr j "nodeType" == some "UnaryOperation" &&
+          optStr j "operator" == some "delete" then
+          refIdsIn 32 ((field? j "subExpression").getD Json.null)
+        else #[]
+      o.foldl (fun acc _ child =>
+        if child matches .obj _ | .arr _ then acc ++ collectDeletedIds fuel child
+        else acc) here
+  | _ + 1, _ => #[]
+
+/-- The names of every variable of `fn` holding a memory reference. -/
+private def memoryPointerNames : Nat → Json → Array String
+  | 0, _ => #[]
+  | fuel + 1, .arr xs =>
+      xs.foldl (fun acc x => acc ++ memoryPointerNames fuel x) #[]
+  | fuel + 1, j@(.obj o) =>
+      let here := if optStr j "nodeType" == some "VariableDeclaration" && memoryReferenceNode j then
+          (optStr j "name").toArray
+        else #[]
+      o.foldl (fun acc _ child =>
+        if child matches .obj _ | .arr _ then acc ++ memoryPointerNames fuel child
+        else acc) here
+  | _ + 1, _ => #[]
+
 private def freshLocalBufferNames (fn : Json) : Array String :=
   let fnBody := (field? fn "body").getD Json.null
   let cands := collectNewMemLocalDecls 128 fnBody
   if cands.isEmpty then #[]
   else
     let reassigned := collectAssignedRefIds 128 fnBody
+    let deleted := collectDeletedIds 128 fnBody
     let allDeclNames := collectAllVarDeclNames 128 fn
     let yulAssigns := collectYulAssignments 128 fnBody
     let baseBufs := cands.filterMap fun (did, nm) =>
-      if reassigned.contains did ||
+      if reassigned.contains did || deleted.contains did ||
           (allDeclNames.filter (· == nm)).size != 1 ||
           yulAssigns.any (fun (vs, _) => vs.contains nm) then
         none
       else some nm
     if baseBufs.isEmpty then #[]
     else
+      let pointers := memoryPointerNames 128 fn
       let cursorCands := collectUninitScalarLocalDecls 128 fnBody
-      let cursors := cursorCands.filterMap fun (did, nm) =>
-        if reassigned.contains did || (allDeclNames.filter (· == nm)).size != 1 then none
+      let cursorsBeside (others : Array String) := cursorCands.filterMap fun (did, nm) =>
+        if reassigned.contains did || deleted.contains did ||
+            (allDeclNames.filter (· == nm)).size != 1 then none
         else
           let myYul := yulAssigns.filter fun (vs, _) => vs.contains nm
-          if !myYul.isEmpty &&
-              myYul.all (fun (vs, rhs) => vs == #[nm] && isYulBufCursorInit baseBufs rhs) then
+          if !myYul.isEmpty && myYul.all (fun (vs, rhs) => vs == #[nm] &&
+              isYulBufCursorInit baseBufs (pointers ++ others) rhs) then
             some nm
           else none
-      baseBufs ++ cursors
+      -- A sum with another cursor adds two pointers.
+      baseBufs ++ cursorsBeside (cursorsBeside #[])
 
 /-- Yul `j` may write memory outside the ephemeral `[0x00, 0x40)` scratch words (or clobber `0x60`
 without zeroing it) and outside fresh `privateBufs` local `new` allocations, so its order relative

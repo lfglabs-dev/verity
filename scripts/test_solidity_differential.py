@@ -474,6 +474,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "cross-base-overload",
     "overload-dispatch",
     "yul-constant-binding",
+    "yul-buffer-cursor-sum",
     "yul-byte-pointer-reassign",
     "fallback-root-rejections",
     "fallback-root",
