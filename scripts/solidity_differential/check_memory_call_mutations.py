@@ -21,6 +21,8 @@ from solidity_differential.engine import HarnessError, command, write_json
 from solidity_differential.mutations import release, snapshot
 
 IMPORT = 'Compiler/SolidityImport/Import.lean'
+SLICE_CONCAT = ('solidity_differential.check_calldata_slice_concat', '--transactions', '520',
+                '--seed', '3265', 'Contracts.SolidityImportSmoke.CalldataSliceConcatSequenceModel')
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
 YUL_BYTE_STORE = 'Compiler/SolidityImport/YulByteStore.lean'
@@ -937,6 +939,19 @@ MUTANTS = {
     'import-yul-byte-load-offset-drop': (IMPORT,
         '    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))',
         '    else Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr litSum offVars)', BYTE_LOAD),
+    # `bytes.concat` with calldata slices: a slice end past its base, or a start past its end.
+    'import-slice-concat-end-bound': (IMPORT,
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n',
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    .letVar offVar offExpr,\n', SLICE_CONCAT),
+    'import-slice-concat-start-bound': (IMPORT,
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n',
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n', SLICE_CONCAT),
     # Low-level `address.delegatecall(data)`: lowering it as a CALL, keeping the caller's
     # storage after a successful delegatecall, or dropping the revert data of a failed one
     # must each diverge against the A/B/C delegatecall campaign.

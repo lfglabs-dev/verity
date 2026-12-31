@@ -983,6 +983,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     # `S[] calldata` values initializing, assigned to or returned as `S[] memory` (#3188).
     checks.extend(pipeline_checks(output, 'struct-array-memory-assign',
                                   'check_struct_array_memory_assign', transactions, seed, 0))
+    # `bytes.concat` with calldata slices (#3265): every order of two failures is in the minimum.
+    checks.extend(pipeline_checks(output, 'calldata-slice-concat', 'check_calldata_slice_concat',
+                                  transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
