@@ -3205,7 +3205,9 @@ Trust boundary changes:
   between the routes and are not modeled: `address(this).codehash` and reads
   through locals or parameters bound to `address(this)` reject. The importer
   does not track the executing contract's address through storage, calldata,
-  or memory, so an operand that reaches the read
+  memory, or a constructor-argument immutable whose deployment write does not
+  itself mention `this` (`is Q(address(this))`, a local, a helper result, a copy
+  of another immutable), so an operand that reaches the read
   that way, like a runtime argument equal to the executing contract's own
   address, is outside the validated domain.
 - The transport hands control to no account, so `eraseClosedTransports` erases
