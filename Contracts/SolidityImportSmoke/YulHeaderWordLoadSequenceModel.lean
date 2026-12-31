@@ -25,6 +25,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulHeaderWo
   function required(bytes)
   function emitted(bytes)
   function stored(bytes)
+  function untouched(bytes,uint256,bytes)
   function secondBlock(bytes)
   function negated(bytes)
   function shifted(bytes)
@@ -39,6 +40,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulHeaderWo
   function leftAligned(bytes)
   function account(bytes)
   function asserted(bytes)
+  function counted(bytes)
   function combine(uint32,uint16,bytes)
 def model : CompilationModel := imported.model
 -- Mapping slots use the actual Keccak oracle shared with differential execution.

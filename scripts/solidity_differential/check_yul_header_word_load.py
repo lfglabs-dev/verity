@@ -24,13 +24,15 @@ LENGTHS = (0, 1, 2, 3, 15, 16, 17, 30, 31, 32, 33, 34, 65, 180, 220)
 READERS = ('words', 'oneByte')
 USERS = ('compared', 'returned', 'required', 'emitted', 'stored', 'secondBlock', 'negated',
          'shifted', 'shiftedRight', 'combined', 'narrowed', 'widened', 'wrapped', 'added',
-         'encoded', 'flag', 'leftAligned', 'account', 'asserted')
+         'encoded', 'flag', 'leftAligned', 'account', 'asserted', 'counted')
 INVALID_KIND = '0x' + t.selector('InvalidKind(bytes)').hex()
+OUT_OF_BOUNDS = '0x4e487b71' + format(0x32, '064x')
 OVERFLOW = '0x4e487b71' + format(0x11, '064x')
 ERROR_STRING = '0x08c379a0'
-REACHES = {'required': ERROR_STRING, 'emitted': ERROR_STRING, 'guardedFirst': ERROR_STRING, 'fromCalldata': ERROR_STRING,
+REACHES = {'required': ERROR_STRING, 'emitted': ERROR_STRING, 'stored': ERROR_STRING,
+           'untouched': INVALID_KIND, 'guardedFirst': ERROR_STRING, 'fromCalldata': ERROR_STRING,
            'fromEncodings': ERROR_STRING, 'pastTheEnd': ERROR_STRING, 'added': OVERFLOW,
-           'asserted': INVALID_KIND, 'combine': INVALID_KIND}
+           'asserted': INVALID_KIND, 'counted': OUT_OF_BOUNDS, 'combine': INVALID_KIND}
 
 
 def required(target, aligned):
@@ -45,6 +47,9 @@ def required(target, aligned):
         for first in (0, 20, 33):
             send(built, 'pastTheEnd(uint256,bytes,bytes)', ['uint256', 'bytes', 'bytes'],
                  [33, payload(first, 9), payload(length, 150)])
+        for given, x in ((0, 1), (3, 0xffff), (4, 1 << 16), (40, 9)):
+            send(built, 'untouched(bytes,uint256,bytes)', ['bytes', 'uint256', 'bytes'],
+                 [payload(given, 60), x, payload(length, 150)])
         if length < 40:
             for i in (0, 1, 2, 3):
                 send(built, 'fromCalldata(bytes,uint256)', ['bytes', 'uint256'],
