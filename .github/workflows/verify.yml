@@ -1280,7 +1280,8 @@ jobs:
       - name: Seed compiler ccache from GitHub cache fallback
         if: env.VERIFY_CLEAN_BUILD != 'true'
         run: |
-          if find "$CCACHE_DIR" -mindepth 1 -print -quit | grep -q .; then
+          # The slash makes find follow the symlink left by the attach step.
+          if find "$CCACHE_DIR/" -mindepth 1 -type f -print -quit | grep -q .; then
             exit 0
           fi
           if ! find "$RUNNER_TEMP/compiler-ccache-cache" -mindepth 1 -print -quit | grep -q .; then
@@ -1401,12 +1402,28 @@ jobs:
         if: always()
         run: ccache -s
 
-      - name: Save compiler ccache fallback cache
+      # `$CCACHE_DIR` is a symlink (ci_local_persistence.sh mount), and the cache
+      # action archives a symlink as such: save a copy of the files. The path must
+      # also be the one the restore step uses: a cache is only found under the
+      # path it was saved from.
+      - name: Stage compiler ccache for the fallback cache
+        id: stage-compiler-ccache
         if: always() && (failure() || steps.setup-lean.outputs.using-sticky-disks != 'true')
+        continue-on-error: true
+        run: |
+          staged="$RUNNER_TEMP/compiler-ccache-cache"
+          find "$CCACHE_DIR/" -mindepth 1 -type f -print -quit | grep -q .
+          rm -rf "$staged"
+          mkdir -p "$staged"
+          cp -a "$CCACHE_DIR/." "$staged/"
+          du -sh "$staged"
+
+      - name: Save compiler ccache fallback cache
+        if: always() && steps.stage-compiler-ccache.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ${{ github.workspace }}/.cache/ccache
+          path: ${{ runner.temp }}/compiler-ccache-cache
           key: compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
       - name: Package compiler binaries
