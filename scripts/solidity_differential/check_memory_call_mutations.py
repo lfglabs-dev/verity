@@ -958,8 +958,11 @@ MUTANTS = {
         '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
         '    .letVar offVar offExpr,\n', SLICE_CONCAT),
     # `mload(add(p, k))` over the length word: its part of the word, the proof of the payload
-    # bytes, the zeros after a parameter that is not the last one or is no longer followed by
-    # fresh memory, and the cleanup of the dirty narrow local at its uses.
+    # bytes, the zeros after a parameter that is no longer followed by fresh memory, and the
+    # cleanup of the dirty narrow local at its uses. Taking a parameter that is not the last one
+    # has no mutant: the model allocates every later memory parameter, whatever its type, so
+    # `loadBeforeAnyWrite` refuses these roots too (`header-not-last-parameter` and its neighbours
+    # hold either way).
     'import-yul-header-load-length-part': (IMPORT,
         '  let word := Expr.bitOr (.shl (.literal (8 * k)) (.localVar sizeVar))\n',
         '  let word := Expr.bitOr (.literal 0)\n', HEADER_LOAD),
@@ -967,11 +970,6 @@ MUTANTS = {
         '  let sites := if payloadEnd == 0 then #[] else\n',
         '  let sites := if payloadEnd < 32 then #[] else\n',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'header-packed-short')),
-    'import-yul-header-load-last-parameter': (FRESH_TAIL,
-        '    let some last := (params.filter (optStr · "storageLocation" == some "memory")).back?\n',
-        '    let some last := (params.filter (optStr · "storageLocation" == some "memory"))[0]?\n',
-        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
-         'header-not-last-parameter')),
     'import-yul-header-load-heap-untouched': (FRESH_TAIL,
         '      leavesHeapAlone env true names last [((field? fn "id").bind (·.getNat?.toOption)).getD 0]\n'
         '        code &&\n', '',
