@@ -68,5 +68,10 @@ contract IntervalSearchFixture {
             if (m <= lo) { steps += iters; digest = digest * 23 + m; return iters * 256 + m; }
             if (m > target) hi = m; else lo = m; }
         steps += iters; digest = digest * 23 + lo; return iters * 256 + lo; }
+    /// `v` may start below `s` and wrap past zero, so only `i` and `t` bound the loop.
+    function wrappingTargetWalk(uint256 v, uint256 s, uint256 t) external returns (uint256) {
+        uint256 i = 0;
+        unchecked { while (v != s) { if (i == t) break; ++i; v--; } }
+        steps += i; digest = digest * 29 + i; return v; }
     function readState() external view returns (uint256, uint256) { return (digest, steps); }
 }

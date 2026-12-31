@@ -1901,7 +1901,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
     'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
-    'import-interval-search-': ('check_interval_search', 48, 2449),
+    'import-interval-search-': ('check_interval_search', 56, 2449),
     'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
     'import-value-call-options-': ('check_value_call_options', 192, 2449),
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),

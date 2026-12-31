@@ -27123,8 +27123,13 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
     let bodyStmtsForPlan ← unwrapLoopBodyStmts bodyForPlan
     if allowReturn || !(← listContainsReturn bodyStmtsForPlan) then
       if let some truePlan := findProvenWhileTruePlanOut? envForPlan s bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
-        if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
-          return stmts
+        -- When both analyses reject, the condition's own rejection is the more precise one.
+        let bothReject := match truePlan with
+          | .rejectAt _ _ => deferredReject?.isSome
+          | _ => false
+        unless bothReject do
+          if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
+            return stmts
   if let some (atN, msg) := deferredReject? then
     failAt atN msg
   -- `while (!cond)` without a proven iteration bound is rejected in every contract.
