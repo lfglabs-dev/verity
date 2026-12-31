@@ -508,7 +508,7 @@ jobs:
 
       - name: Install turbo-lean
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@d5b9e4f3d997a015702a37752fc287d7ca12bd12
 
       - name: Setup pinned solc for Solidity import
         run: python3 scripts/setup_solc_import.py
@@ -853,7 +853,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@d5b9e4f3d997a015702a37752fc287d7ca12bd12
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -999,7 +999,7 @@ jobs:
       # back to cas.lean.ci artifact-pull across runner hosts.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@d5b9e4f3d997a015702a37752fc287d7ca12bd12
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1294,7 +1294,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@d5b9e4f3d997a015702a37752fc287d7ca12bd12
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
@@ -1986,7 +1986,7 @@ jobs:
       # back to cas.lean.ci artifact-push/pull across OVH engines.
       - name: Install turbo-lean
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@d5b9e4f3d997a015702a37752fc287d7ca12bd12
 
       - name: Restore prepared Lean workspace build (local)
         id: local-restore-lean-workspace
