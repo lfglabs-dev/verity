@@ -224,8 +224,9 @@ pinned solc binary stays in the elaborating package's
 
 The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default,
 per-source-unit ABI coder admission, and non-`payable` ABI coder v1 `bytes memory`
-root parameters (aliases/reassignments, `.length`, and internal-helper forwarding,
-decoded with inclusive `2^32` bounds, `0x` revert, word-rounded `0x40` allocation,
+root parameters (aliases/reassignments, `.length`, internal-helper forwarding, and
+in `pure`/`view` functions read-only assembly: `mload` at a constant offset and the
+pointer assignment `x := e`; decoded with inclusive `2^32` bounds, `0x` revert, word-rounded `0x40` allocation,
 and a trailing zero word at `data + length`). Its conservative declaration boundary
 rejects coder v2 `bytes memory` (whose 0.7.6 allocator can execute `INVALID`),
 `bytes` returns/indexing/literals/storage/constants/events/mappings/modifier parameters,
