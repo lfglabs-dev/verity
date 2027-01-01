@@ -11,6 +11,7 @@ from .engine import ROOT, WORKSPACE, MUTANT_BUILD_TIMEOUT, HarnessError, command
 MUTANTS = {
     "import-legacy-root-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := legacy, unchecked := false'),
     "import-legacy-helper-checked": ("Compiler/SolidityImport/Import.lean", 'legacyWrapping := legacy, unchecked := legacy', 'legacyWrapping := false, unchecked := legacy'),
+    "import-helper-scalar-mutable-snapshot": ("Compiler/SolidityImport/Import.lean", 'let bound ← snapMutableAtom converted', 'let bound ← atom converted'),
     "import-legacy-asm-clean-param": ("Compiler/SolidityImport/Import.lean", 'let word := if strictAbi then rawWord else\n              cleanScalarWord (paramTypeToSolidityString ty) rawWord', 'let word := rawWord'),
     "import-legacy-bytes-v1-decoder": ("Compiler/SolidityImport/Import.lean", 'AbiLowering.legacyBytesMemoryHead cb.memoryPointer', 'AbiLowering.bytesMemoryHead cb.memoryPointer'),
     "import-legacy-bytes-offset-bound": ("Compiler/SolidityImport/AbiLowering.lean", 'guard (.le (.localVar offsetBinding) (.literal (2^32)))', 'guard (.le (.localVar offsetBinding) (.literal (2^256 - 1)))'),
@@ -152,6 +153,9 @@ def mutation_campaign(output, selected=None):
                      "--bytes-only", "--skip-rejections",
                      "--output", str(directory / ".lake/campaign")]
                     if name.startswith("import-legacy-bytes-") else
+                    [sys.executable, "-m", "solidity_differential.check_legacy_memory_structs",
+                     str(directory / ".lake/campaign")]
+                    if name == "import-helper-scalar-mutable-snapshot" else
                     [sys.executable, str(directory / "scripts/solidity_import_differential.py"),
                      "--config", str(directory / "Contracts/SolidityImportSmoke" / config),
                      "--output", str(directory / ".lake/campaign"), "--cases", "8"])

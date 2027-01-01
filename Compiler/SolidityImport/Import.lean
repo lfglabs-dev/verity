@@ -9481,6 +9481,16 @@ private def isMutableLocalBinding (env : Env) (name : String) : Bool :=
       | .two _ key1 key2 => key1 == name || key2 == name
       | .rawSlot _ slot => slot == name
 
+private def snapMutableAtom (v : Val) : M Val := do
+  let a ← atom v
+  match a.expr with
+  | .localVar name =>
+      if isMutableLocalBinding (← get) name then
+        let snap ← fresh
+        pure { pre := a.pre.push (.letVar snap (.localVar name)), expr := .localVar snap }
+      else pure a
+  | _ => pure a
+
 private def fnNamedReturnIdsOut (fn : Json) : List Nat :=
   (((field? fn "returnParameters").bind (field? · "parameters")
     |>.bind (·.getArr?.toOption)).getD #[]).toList.filterMap fun r =>
@@ -19785,7 +19795,7 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
   for val in vals do
     match val with
     | .scalar v =>
-        let a ← atom v
+        let a ← snapMutableAtom v
         pre := pre ++ a.pre
         out := out.push (.scalar { pre := #[], expr := a.expr })
     | .memory desc mpre =>
@@ -22112,7 +22122,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           if pname != "" then
             yul := yul.insert pname expr
         else
-          let bound ← atom converted
+          let bound ← snapMutableAtom converted
           pre := pre ++ bound.pre
           modify fun e => { e with values := e.values.insert pid bound.expr }
           if pname != "" then

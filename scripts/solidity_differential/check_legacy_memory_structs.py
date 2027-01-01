@@ -1,5 +1,6 @@
 """A/B/C differential and rejection checks for 0.7.6 flat scalar memory structs."""
-import hashlib, json, re
+import hashlib, json, re, sys
+from pathlib import Path
 from . import legacy_sequence
 from .cases import keccak
 from .engine import ROOT, HarnessError, execute, parse_evm, prepare, run_bounded, write_json
@@ -10,7 +11,7 @@ def _err(msg):
     e = msg.encode()
     return "0x" + (keccak(b"Error(string)")[:4] + (32).to_bytes(32, "big") + len(e).to_bytes(32, "big") + e.ljust(32, b"\0")).hex()
 def _run_root(out, tag, ct, fn, params, build_cases):
-    d, cfg = out / tag, out / f"{tag}.json"
+    d, cfg = (out / tag, out / f"{tag}.json") if tag else (out, out.with_suffix(".json"))
     write_json(cfg, {"project": str(ROOT / "Contracts/SolidityImportSmoke"), "entry": f"{ct}.sol", "contract": ct, "function": fn, "param_types": params, "variables": {"seed": 8}, "solc": legacy_sequence.LEGACY_SOLC, "settings": legacy_sequence.SETTINGS})
     _, _, _, layout, _ = prepare(cfg, d)
     sel, cases, expected = keccak(f"{fn}({','.join(params)})".encode())[:4], [], []
@@ -23,15 +24,11 @@ def _run_root(out, tag, ct, fn, params, build_cases):
     write_json(d / "manifest.json", manifest)
     res = execute(d, cases)
     got = [(r["status"], r["data"]) for r in parse_evm(d / "out/source.txt", cases)]
-    if res["divergences"] or got != expected:
-        raise HarnessError(f"{tag}: mismatch got={got} expected={expected} div={len(res['divergences'])}")
+    if res["divergences"] or got != expected: raise HarnessError(f"{tag}: mismatch got={got} expected={expected} div={len(res['divergences'])}")
     print(f"memory-structs {tag}: {len(cases)} cases 0 divergences", flush=True)
 def _lean(path, src):
-    path.write_text(src)
-    proc = run_bounded(["lake", "env", "lean", str(path)], cwd=ROOT, timeout=180)
-    log = proc.stdout + proc.stderr
-    path.with_suffix(".log").write_text(log)
-    return proc.returncode, log
+    path.write_text(src); proc = run_bounded(["lake", "env", "lean", str(path)], cwd=ROOT, timeout=180)
+    log = proc.stdout + proc.stderr; path.with_suffix(".log").write_text(log); return proc.returncode, log
 def run(output):
     out = output / "memory-structs"; out.mkdir()
     a1, a2, dig, al, wide = (1 << 156) + 0xa1, (2 << 156) + 0xb2, int("1234" * 16, 16), (1 << 247) + 5, (1 << 255) + 9
@@ -53,6 +50,7 @@ def run(output):
         ("ops", "opsAndDirect", ["uint8", "bool", "bytes32"], [("t255", [255, 2, dig], {}, "ok", [0, 0, ALL1 ^ dig, (255 + 1 + 255) & 0xff]), ("f0", [0, 0, 0], {}, "ok", [255, 1, ALL1, 3])]),
         ("updates", "updateFields", ["uint8", "uint8", "bool"], [("wrap-t", [255, 5, 1], {}, "ok", [0, ((254 << 4) & 0xff) | 1, 16, 0]), ("wrap-f", [1, 250, 0], {}, "ok", [2, 1, (250 + 11) & 0xff, 2])]),
         ("helper-updates", "helperUpdates", ["uint8"], [("a255", [255], {}, "ok", [0, 22, 22, 23, 23]), ("a1", [1], {}, "ok", [2, 22, 22, 23, 23])]),
+        ("helper-value-snap", "helperValueSnap", ["uint8", "uint8"], [("ok", [3, 7], {}, "ok", [3, 9, 15, 7, 12]), ("dirty", [259, 263], {}, "ok", [3, 9, 15, 7, 12])]),
         ("helper-returns", "helperReturns", ["uint8"], [("a0", [0], {}, "ok", [0, 8, 5, 6, 7]), ("a5", [5], {}, "ok", [5, 4, 5, 6, 12])]),
         ("inherited", "inheritedMem", ["uint16"], [("dirty", [(1 << 20) + 0x4321], {}, "ok", [0x4321])]),
         ("side-pos", "sidePos", ["uint8"], [("k255", [255], {}, "ok", [255, 255, 0]), ("k4", [4], {}, "ok", [4, 4, 5])]),
@@ -76,14 +74,13 @@ def run(output):
     if legacy_sequence.check(out, "state", f"{V1}.sol", "LegacyMemoryStructsState", ("record(uint8,bool)", "creditFromStored(uint8)", "state()"), _state_plan, _state_check, ("uint8 b = step(e);", "uint8 b = step(e) + 1;"), setup=state_setup)["divergences"]:
         raise HarnessError("memory-structs-state diverged")
     admitted = ("positional(uint8,address,address,bool,bytes32)", "named(uint8,address,address,bool,bytes32)", "widths(uint16,uint24,uint128,uint248,uint256)", "captured(uint8,address,bool,bytes32)",
-                "defaults()", "opsAndDirect(uint8,bool,bytes32)", "updateFields(uint8,uint8,bool)", "helperUpdates(uint8)", "helperReturns(uint8)", "scopesAndView(address)", "inheritedMem(uint16)", "sidePos(uint8)", "ordPos()", "ordNam()", "hashMem(uint8,uint8)")
+                "defaults()", "opsAndDirect(uint8,bool,bytes32)", "updateFields(uint8,uint8,bool)", "helperUpdates(uint8)", "helperValueSnap(uint8,uint8)", "helperReturns(uint8)", "scopesAndView(address)", "inheritedMem(uint16)", "sidePos(uint8)", "ordPos()", "ordNam()", "hashMem(uint8,uint8)")
     for label, entry, hdr, fns, tail in (
-        ("Combined.lean", f"{V1}.sol", USING, admitted, "#guard t.report.functions.all (fun f => f.denoteCovered && f.unsupported.isEmpty)\nexample : Compiler.CompilationModel.SolidityImport.modelImportCovered t.model = true := t.covered\nexample : t.model.functions.length = 15 := rfl\n"),
+        ("Combined.lean", f"{V1}.sol", USING, admitted, "#guard t.report.functions.all (fun f => f.denoteCovered && f.unsupported.isEmpty)\nexample : Compiler.CompilationModel.SolidityImport.modelImportCovered t.model = true := t.covered\nexample : t.model.functions.length = 16 := rfl\n"),
         ("Survey.lean", f"{V1}.sol", f"{USING[:-1]}, collectUnsupported := true }}", ("defaults()", "rejectPeer()", "rejectCtorDiv(uint256, uint256)"), '#guard t.report.functions.map (fun f => (f.function, f.denoteCovered)) == [("defaults", true), ("rejectPeer", false), ("rejectCtorDiv", false)]\n'),
     ):
         rc, log = _lean(out / label, f'import Compiler.SolidityImport.Import\nsolidity_import t from "Contracts/SolidityImportSmoke" entry "{entry}"\n  using {hdr}\n  contract {V1}\n' + "".join(f"  function {f}\n" for f in fns) + tail)
-        if rc:
-            raise HarnessError(f"{label} failed:\n{log}")
+        if rc: raise HarnessError(f"{label} failed:\n{log}")
     s_rej = ("rejectPeer()", "rejectShadowed()", "rejectString()", "rejectBytes()", "rejectDynArr()", "rejectFixArr()", "rejectNested()",
              "rejectMemDynArr()", "rejectMemFixArr()", "rejectRebind()", "rejectStorageCopy()", "rejectStorageCopyArg()", "rejectStorageLocal()", "rejectStorageParam()", "rejectMapStorage()", "rejectStorFieldWrite()")
     v2_rej = ("rejectExtMemParam(Single)", "rejectPubMemParam(Single)", "rejectExtCdParam(Single)", "rejectExtMemRet()", "rejectPubMemRet()", "rejectExtTupRet()", "rejectEventStruct()", "rejectEventStructIdx()")
@@ -98,3 +95,5 @@ def run(output):
         if rc == 0 or "[solidity-import:unsupported]" not in log or needle not in log or not re.search(rf"{re.escape(ct)}\.sol:\d+:\d+:", log):
             raise HarnessError(f"rejection {ct}.{sig} missing located {needle!r}:\n{log}")
     print(f"memory-structs rejections: {len(rejects)}/{len(rejects)} located", flush=True)
+if __name__ == "__main__":
+    _run_root(Path(sys.argv[1]), "", V1, "helperValueSnap", ["uint8", "uint8"], lambda _: [("ok", [3, 7], {}, "ok", [3, 9, 15, 7, 12]), ("dirty", [259, 263], {}, "ok", [3, 9, 15, 7, 12])])
