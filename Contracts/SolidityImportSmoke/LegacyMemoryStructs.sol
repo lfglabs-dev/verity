@@ -15,14 +15,10 @@ contract LegacyMemoryStructs is LegacyMemBase {
     using LegacyMemLib for LegacyMemLib.Pair;
     struct Record { uint8 tag; address owner; address payable receiver; bool enabled; bytes32 digest; }
     struct Widths { uint16 mid; uint24 tri; uint128 half; uint248 almost; uint256 wide; }
-    struct Single { uint8 only; }
-    struct Outer { Single sub; }
-    struct WithPeer { uint8 tag; LegacyMemPeer peer; }
-    struct WithString { uint8 tag; string label; }
-    struct WithBytes { uint8 tag; bytes data; }
-    struct WithDynArr { uint8 tag; uint256[] items; }
-    struct WithFixArr { uint8 tag; uint256[2] items; }
-    struct Dup { LegacyMemPeer peer; }
+    struct Single { uint8 only; } struct Outer { Single sub; }
+    struct WithPeer { uint8 tag; LegacyMemPeer peer; } struct WithString { uint8 tag; string label; }
+    struct WithBytes { uint8 tag; bytes data; } struct WithDynArr { uint8 tag; uint256[] items; }
+    struct WithFixArr { uint8 tag; uint256[2] items; } struct Dup { LegacyMemPeer peer; }
     uint8 private storedTag;
     mapping(address => uint256) private storedBalances;
     Single private storedSingle;
@@ -56,6 +52,10 @@ contract LegacyMemoryStructs is LegacyMemBase {
         LegacyMemLib.Pair memory q = LegacyMemLib.Pair(p.x, bump(p)); (uint8 c1, ) = take2(p.x, bump(p));
         return (b1, comp, q.x, q.y, c1);
     }
+    function setKeep(LegacyMemLib.Pair memory p, uint8 v) internal pure returns (uint8) { p.x = 9; return v; }
+    function keepSet(uint8 v, LegacyMemLib.Pair memory p) internal pure returns (uint8) { p.x = 12; return v; }
+    function swapPair(LegacyMemLib.Pair memory p, uint8 a, uint8 b) internal pure returns (uint8, uint8) { p.x = b; p.y = a; return (p.x, p.y); }
+    function helperValueSnap(uint8 a, uint8 b) external pure returns (uint8, uint8, uint8, uint8, uint8) { LegacyMemLib.Pair memory r = LegacyMemLib.Pair(a, b); uint8 r1 = setKeep(r, r.x); uint8 r2 = keepSet(r.x, r); r.x = 15; uint8 r3 = keepSet(r.getX(), r); (uint8 sx, uint8 sy) = swapPair(r, r.x, r.y); return (r1, r2, r3, sx, sy); }
     function makePair(uint8 a) internal pure returns (LegacyMemLib.Pair memory) { return LegacyMemLib.Pair(a, 3); }
     function makeLocal(uint8 a) internal pure returns (LegacyMemLib.Pair memory) { LegacyMemLib.Pair memory p = LegacyMemLib.Pair(a, 4); if (a == 0) { return LegacyMemLib.Pair(9, 8); } return p; }
     function makeNamed(uint8 a) internal pure returns (LegacyMemLib.Pair memory out) { out.x = a; out.y = 5; }
