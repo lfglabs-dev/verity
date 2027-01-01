@@ -455,6 +455,12 @@ bound), `YulFeeContextChecks` covers full 256-bit wrapping in Denote, and
 `check_environment_mutations.py` (`import-yul-basefee`, `import-yul-gasprice`,
 `import-yul-basefee-evm-guard`) pins lowering and the London+ guard.
 
+A Yul function that has the name of a builtin the importer knows, of any EVM version, is renamed
+in its definition and calls before the AST is read (`Lowering/YulFunctionNames`), so a name in a `YulFunctionCall` stands
+for the builtin only where `solc` has one. This relies on `yulBuiltinNames` listing every name that
+the lowering or an analysis recognises. `check_yul_function_names.py` compares own `clz`, `mcopy`,
+`tload`, `tstore`, `blobhash`, `blobbasefee`, `basefee` and `prevrandao` functions with `solc`.
+
 ### Trusted importer shortcuts
 
 Three inline-assembly blocks are not translated by the importer. When a block's

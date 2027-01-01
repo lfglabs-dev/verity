@@ -18,6 +18,7 @@ import Compiler.SolidityImport.Lowering.EvalOrderHazards
 import Compiler.SolidityImport.Lowering.ArrayLengthShrink
 import Compiler.SolidityImport.Lowering.FreshParamTail
 import Compiler.SolidityImport.Lowering.NarrowStorageIndex
+import Compiler.SolidityImport.Lowering.YulFunctionNames
 import Compiler.SolidityImport.StorageLayout
 import Compiler.SolidityImport.InlineAssemblyShims
 import Compiler.SolidityImport.SourceDigest
@@ -2722,8 +2723,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         | "addmod" | "mulmod" => some 3
         | _ => none
       -- A name the builtin table does not know may be a user-defined Yul function visible here,
-      -- which the hook inlines; `solc` rejects a Yul function that shadows a builtin, so a name is
-      -- never both.
+      -- which the hook inlines. It never has the name of a builtin, not even of a later EVM
+      -- version (`Lowering.separateYulFunctionNames`).
       if expectedArity?.isNone then
         if let some hook := lowerUser? then
           if let some v ← hook j 1 then return v
@@ -37934,7 +37935,7 @@ def importSlice
   let mut asts : Array (String × Json) := #[]
   for (logical, _) in sources do
     let unit ← field sourcesOut logical
-    asts := asts.push (logical, ← field unit "ast")
+    asts := asts.push (logical, Lowering.separateYulFunctionNames (← field unit "ast"))
   env := { env with abiCoderV1 := asts.any fun (_, ast) =>
     abiCoderV1Pragma ast || (legacy && !legacyAbiV2 ast) }
   -- Named arguments in declaration order become positional before any lowering sees them.

@@ -69,12 +69,13 @@ def campaign(directory, pipeline, contract, sources, words, shrink_attempts=0):
         template = template.replace('viaIR := true', 'viaIR := false')
     driver = d / 'Driver.lean'
     driver.write_text(template)
+    evm_version = re.search(r'evmVersion := "(\w+)"', template).group(1)
     optimizer = {'enabled': True, 'runs': 200}
     source = solc_compile({
         'language': 'Solidity',
         'sources': {name: {'content': text} for name, text in texts.items()},
-        'settings': {'evmVersion': 'osaka', 'viaIR': pipeline == 'via-ir', 'optimizer': optimizer,
-                     'metadata': {'bytecodeHash': 'none'},
+        'settings': {'evmVersion': evm_version, 'viaIR': pipeline == 'via-ir',
+                     'optimizer': optimizer, 'metadata': {'bytecodeHash': 'none'},
                      'outputSelection': {'*': {'*': ['evm.bytecode.object',
                                                      'evm.methodIdentifiers']}}},
     }, d, d / 'solc')['contracts'][f'{contract}.sol'][contract]
@@ -151,13 +152,13 @@ def run_rejections(output, rows, only=None):
                                  f'F.sol:{line}:{column} ({pipeline})\n{log}')
 
 
-def run(description, label, contract, sources, words, rejections):
+def run(description, label, contract, sources, words, rejections, argv=None):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--pipeline', action='append', choices=('via-ir', 'legacy'))
     parser.add_argument('--only')
     parser.add_argument('--shrink-attempts', type=int, default=0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     out = (args.output or Path(tempfile.mkdtemp(prefix=f'{label}-', dir='.lake'))).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if args.only is not None:
@@ -168,7 +169,7 @@ def run(description, label, contract, sources, words, rejections):
         target = out if args.pipeline and len(pipelines) == 1 else out / pipeline
         if campaign(target, pipeline, contract, sources, words, args.shrink_attempts):
             raise SystemExit(f'{label} divergence ({pipeline}): {target}')
-    if not args.pipeline:
+    if rejections and not args.pipeline:
         run_rejections(out / 'rejections', rejections)
     print(f'{label} passed ({", ".join(pipelines)}): {out}')
     return 0

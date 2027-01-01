@@ -109,6 +109,15 @@ OVERLOAD_DISPATCH = ('solidity_differential.check_overload_dispatch', '--pipelin
                      'Contracts.SolidityImportSmoke.OverloadDispatchModel')
 YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
                 'Contracts.SolidityImportSmoke.YulConstantBindingModel')
+YUL_FUNCTION_NAMES = 'Compiler/SolidityImport/Lowering/YulFunctionNames.lean'
+
+
+def yul_function_names(version, pipeline):
+    return ('solidity_differential.check_yul_function_names', '--evm-version', version,
+            '--pipeline', pipeline,
+            f'Contracts.SolidityImportSmoke.YulFunctionNames{version.capitalize()}Model')
+
+
 SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -1154,6 +1163,20 @@ MUTANTS = {
         '      some ((resolveInContracts env env.linearizedBases.toList id).getD id)\n',
         ('rejection', 'solidity_differential.check_overload_dispatch',
          'foreign-call-of-implemented-interface')),
+    # A Yul function called `clz` read as the Osaka builtin on Prague (#3333).
+    'import-yul-function-names': (IMPORT,
+        'asts.push (logical, Lowering.separateYulFunctionNames (← field unit "ast"))',
+        'asts.push (logical, ← field unit "ast")', yul_function_names('prague', 'via-ir')),
+    # A builtin missing from the list: `tload` before Cancun.
+    'import-yul-function-names-list': (YUL_FUNCTION_NAMES,
+        '"sstore", "tload",', '"sstore",',
+        yul_function_names('shanghai', 'legacy')),
+    # The new name is one the block already uses.
+    'import-yul-function-names-unused': (YUL_FUNCTION_NAMES,
+        'if used.contains base then', 'if used.isEmpty then',
+        campaign_failure_case('solidity_differential.check_yul_function_names',
+            ('--evm-version', 'prague', '--pipeline', 'legacy'),
+            'duplicate Yul function definition clz_fn')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
