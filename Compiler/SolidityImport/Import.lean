@@ -1906,14 +1906,14 @@ private def yulPureWordBuiltins : List String :=
 private def yulNonClobberingBuiltins : List String := yulPureWordBuiltins ++
   ["exp", "tload", "sload", "mload", "keccak256", "calldataload", "selfbalance", "extcodesize",
    "mstore", "mstore8", "mcopy", "revert", "return", "returndatacopy", "calldatacopy", "extcodecopy", "sstore", "tstore"]
-private def yulDefinedFunNames : Nat → Json → Array String
-  | 0, _ => #[]
-  | fuel + 1, .arr xs => xs.foldl (fun acc x => acc ++ yulDefinedFunNames fuel x) #[]
+private def yulDefinedFunNames : Nat → Json → Option (Array String)
+  | 0, _ => none
+  | fuel + 1, .arr xs => xs.foldlM (fun acc x => (yulDefinedFunNames fuel x).map (acc ++ ·)) #[]
   | fuel + 1, j@(.obj kvs) =>
       let own := if optStr j "nodeType" == some "YulFunctionDefinition" then
         (optStr j "name").map (#[·]) |>.getD #[] else #[]
-      kvs.foldl (fun acc _ v => acc ++ yulDefinedFunNames fuel v) own
-  | _ + 1, _ => #[]
+      kvs.foldl (fun acc _ v => acc.bind fun a => (yulDefinedFunNames fuel v).map (a ++ ·)) (some own)
+  | _ + 1, _ => some #[]
 private def yulOffsetMayBeLow (o : Json) : Bool :=
   match yulStrictNatLit? o with | some n => n < 0x20 | none => optStr o "nodeType" != some "YulIdentifier"
 private def yulNodeMayClobberRd (userFns : Array String) : Nat → Json → Bool
@@ -1955,7 +1955,7 @@ private def yulExprScratch0Safe (userFns : Array String) (rdFresh rdGuarded : Bo
               if pureOnly then match fname, args with
                 | "mload", #[a] => if yulStrictNatLit? a == some 0 then some true else none
                 | _, _ => if !userFns.contains fname && yulPureWordBuiltins.contains fname then fold false false true args else none
-              else if yulNodeMayClobberRd userFns 256 node then fold false rdGuarded false args
+              else if yulNodeMayClobberRd userFns 256 node then fold false false false args
               else match fname, args with
                 | "mload", #[a] => match yulStrictNatLit? a with
                     | some 0 => if rdGuarded then some true else none
@@ -1989,8 +1989,8 @@ private def yulStmtsSafeAfterStaticcallLeftover (userFns : Array String) (rdFres
                 let ok := !yulNodeMayClobberRd userFns 256 val
                 some (false, fresh && ok, guarded && ok, saw || s)
         | some "YulExpressionStatement" =>
-            let (fname, args) ← (field? stmt "expression").bind yulFnCall?
-            let s ← args.foldlM (init := false) fun acc a => (yulExprScratch0Safe userFns fresh guarded false fuel a).map (acc || ·)
+            let expr ← field? stmt "expression"; let (fname, args) ← yulFnCall? expr
+            let s ← yulExprScratch0Safe userFns fresh guarded false fuel expr
             let ok := !yulNodeMayClobberRd userFns 256 stmt
             match fname, args with
             | "mstore", #[off, _] => some (yulStrictNatLit? off == some 0, fresh && ok, guarded && ok, saw || s)
@@ -2038,7 +2038,8 @@ private def yulTailGuardsStaticcallLeftover (userFns : Array String) (stmts : Ar
   | some ("staticcall", args) =>
       let tail := stmts.extract (i + 1) stmts.size
       args.size == 6 &&
-      match yulStmtsSafeAfterStaticcallLeftover (userFns ++ yulDefinedFunNames 128 (.arr tail)) true false 128 tail with
+      match (yulDefinedFunNames 128 (.arr tail)).bind fun tailFns =>
+          yulStmtsSafeAfterStaticcallLeftover (userFns ++ tailFns) true false 128 tail with
       | some (_, _, _, true) => true | _ => false
   | _ => false
 
