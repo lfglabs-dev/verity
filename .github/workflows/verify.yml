@@ -1441,9 +1441,10 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/compiler-ccache-cache"
           ccache --evict-older-than 7d || true
-          # ccache names compiled results `<hash>R`; statistics alone are not worth saving.
-          if ! find "$CCACHE_DIR/" -type f -name '*R' -print -quit | grep -q .; then
-            echo "The compiler ccache is empty; nothing to save"
+          # Ask ccache: the names of its files differ between versions.
+          files="$(ccache --print-stats | awk '$1 == "files_in_cache" { print $2 }')"
+          echo "Files in the compiler ccache: ${files:-unknown}"
+          if [ "${files}" = "0" ]; then
             exit 0
           fi
           mkdir -p "$RUNNER_TEMP/compiler-ccache-cache"
