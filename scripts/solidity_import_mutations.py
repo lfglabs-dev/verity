@@ -566,6 +566,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-struct-fixed-array-slot",
                    "import-struct-fixed-array-base-slot",
                    "import-struct-fixed-array-bound",
+                   "import-struct-fixed-array-tuple-order",
                    "import-namespaced-array-mapping-key-order",
                    "import-namespaced-array-mapping-level-dropped",
                    "import-namespaced-array-mapping-neighbour-member",
