@@ -101,7 +101,19 @@ def run(output):
 SNAP_0834 = """// SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 library L { struct P { uint8 x; uint8 y; } function gx(P memory p) internal pure returns (uint8) { return p.x; } function att(uint8 v, P memory p) internal pure returns (uint8) { p.x = 13; return v; } function rec(P memory p, uint8 v) internal pure returns (uint8) { p.x = 14; return v; } }
-contract Snap0834 {
+abstract contract Sup0 { struct T { uint256 x; uint256 y; } function pick(T memory t, uint256 v) internal pure virtual returns (uint256) { t; return v; }
+  function sup(L.P memory p, uint8 v) internal pure virtual returns (uint8) { p; return v; } }
+abstract contract Sup1 is Sup0 { function sup(L.P memory p, uint8 v) internal pure virtual override returns (uint8) { p.x = 21; return v; } }
+contract Snap0834 is Sup1 {
+  function same(T memory t, uint256 v) internal pure returns (uint256) { t; return v; }
+  function sup(L.P memory p, uint8) internal pure override returns (uint8) { return super.sup(p, p.x); }
+  function snapSuper(uint8 a, uint8 b) external pure returns (uint8, uint8) { L.P memory r = L.P(a, b); uint8 s = sup(r, b); return (s, r.x); }
+  modifier nop() { _; } modifier arg(uint8 v) { require(v != 99); _; }
+  function sameMod(T memory t, uint256 v) internal pure nop returns (uint256) { t; return v; }
+  function put(L.P memory p, uint8 v) internal pure returns (uint8) { p.x = v; return v; }
+  function modArg(L.P memory p, uint8 v) internal pure arg(put(p, 23)) returns (uint8) { p; return v; }
+  function snapMod(uint8 a, uint8 b) external pure returns (uint8, uint8) { L.P memory r = L.P(a, b); uint8 s = modArg(r, r.x); return (s, r.x); }
+  function keySame(uint8 x) external returns (uint256) { uint256 k = uint256(x) + 1; T memory t = T(k, 3); mm[same(t, t.x)][6]++; mm[super.pick(t, t.x)][6]++; mm[sameMod(t, t.x)][6]++; function(T memory, uint256) internal pure returns (uint256) fp = same; mm[fp(t, t.x)][6]++; return mm[k][6]; }
   using L for L.P; using L for uint8; struct S { uint256 a; } uint256 private seq; mapping(uint256 => uint256) private mp; mapping(uint256 => mapping(uint256 => uint256)) private mm; mapping(uint256 => S) private ms;
   function id(uint256 a) internal pure returns (uint256) { return a; } function next(uint256 d) internal returns (uint256) { seq += d; return seq; }
   function setK(L.P memory p, uint8 v) internal pure returns (uint8) { p.x = 9; return v; } function keepS(uint8 v, L.P memory p) internal pure returns (uint8) { p.x = 12; return v; }
@@ -114,8 +126,10 @@ def _check_0834_snap(out, keys=True):
     src = (out / "src0834").resolve(); src.mkdir(parents=True, exist_ok=True); (src / "Snap0834.sol").write_text(SNAP_0834)
     for tag, cfg in (("viair", {}), ("legacy", {"viaIR": False})):
         _run_root(out, f"snap-0834-{tag}", "Snap0834", "snap", ["uint8", "uint8"], lambda _: [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 13, 7, 14])], solc=None, settings=cfg, proj=src)
+        for fn, last in (("snapSuper", 21), ("snapMod", 23)):
+            _run_root(out, f"{fn}-0834-{tag}", "Snap0834", fn, ["uint8", "uint8"], lambda _, w=last: [("ok", [3, 7], {}, "ok", [3, w])], solc=None, settings=cfg, proj=src)
     if not keys: return
-    for tag, via, fns, calls_fn, want in (("viair", True, ("keyInc(uint8)", "keyWrites(uint8)"), lambda p: (p.add("keyInc(uint8)", ["uint8"], [4]), p.add("keyWrites(uint8)", ["uint8"], [4])), ([1], [2, 3, 3, 4])), ("legacy", False, ("keyInc(uint8)",), lambda p: p.add("keyInc(uint8)", ["uint8"], [4]), ([1],))):
+    for tag, via, fns, calls_fn, want in (("viair", True, ("keyInc(uint8)", "keyWrites(uint8)", "keySame(uint8)"), lambda p: (p.add("keyInc(uint8)", ["uint8"], [4]), p.add("keyWrites(uint8)", ["uint8"], [4]), p.add("keySame(uint8)", ["uint8"], [4])), ([1], [2, 3, 3, 4], [4])), ("legacy", False, ("keyInc(uint8)", "keySame(uint8)"), lambda p: (p.add("keyInc(uint8)", ["uint8"], [4]), p.add("keySame(uint8)", ["uint8"], [4])), ([1], [4]))):
         d = out / f"keys-0834-{tag}"; d.mkdir(); drv = d / "Driver.lean"; prof = f'using {{ evmVersion := "osaka", viaIR := {str(via).lower()}, optimizerRuns := some 466, bytecodeHash := "none" }}'
         drv.write_text(legacy_sequence.driver_text("Snap0834.sol", "Snap0834", fns).replace(str(legacy_sequence.FIXTURES), str(src)).replace(legacy_sequence.PROFILE, prof))
         ev = legacy_sequence.solc_compile({"language": "Solidity", "sources": {"Snap0834.sol": {"content": SNAP_0834}}, "settings": {"evmVersion": "osaka", "viaIR": via, "optimizer": {"enabled": True, "runs": 466}, "metadata": {"bytecodeHash": "none"}, "outputSelection": {"*": {"*": ["evm.bytecode.object", "evm.methodIdentifiers"]}}}}, src, d / "solc", solc=legacy_sequence.SOLC)["contracts"]["Snap0834.sol"]["Snap0834"]["evm"]
@@ -129,7 +143,9 @@ def _check_0834_snap(out, keys=True):
         print(f"memory-structs keys-0834-{tag}: {len(pl.calls)} cases 0 divergences", flush=True)
 if __name__ == "__main__":
     out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True); divs = []; src = (out / "src0834").resolve(); src.mkdir(exist_ok=True); (src / "Snap0834.sol").write_text(SNAP_0834)
-    for tag, ct, fn, sc, st, pr, rows in (("v076", V1, "helperValueSnap", legacy_sequence.LEGACY_SOLC, legacy_sequence.SETTINGS, ROOT / "Contracts/SolidityImportSmoke", [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 7, 13]), ("dirty", [259, 263], {}, "ok", [3, 9, 15, 12, 7, 13])]), ("viair", "Snap0834", "snap", None, {}, src, [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 13, 7, 14])]), ("legacy", "Snap0834", "snap", None, {"viaIR": False}, src, [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 13, 7, 14])])):
+    for tag, ct, fn, sc, st, pr, rows in (("v076", V1, "helperValueSnap", legacy_sequence.LEGACY_SOLC, legacy_sequence.SETTINGS, ROOT / "Contracts/SolidityImportSmoke", [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 7, 13]), ("dirty", [259, 263], {}, "ok", [3, 9, 15, 12, 7, 13])]), ("viair", "Snap0834", "snap", None, {}, src, [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 13, 7, 14])]), ("legacy", "Snap0834", "snap", None, {"viaIR": False}, src, [("ok", [3, 7], {}, "ok", [3, 9, 15, 12, 13, 7, 14])]),
+                                          ("super-viair", "Snap0834", "snapSuper", None, {}, src, [("ok", [3, 7], {}, "ok", [3, 21])]), ("super-legacy", "Snap0834", "snapSuper", None, {"viaIR": False}, src, [("ok", [3, 7], {}, "ok", [3, 21])]),
+                                          ("mod-viair", "Snap0834", "snapMod", None, {}, src, [("ok", [3, 7], {}, "ok", [3, 23])]), ("mod-legacy", "Snap0834", "snapMod", None, {"viaIR": False}, src, [("ok", [3, 7], {}, "ok", [3, 23])])):
         try: _run_root(out, tag, ct, fn, ["uint8", "uint8"], lambda _, r=rows: r, solc=sc, settings=st, proj=pr)
         except HarnessError as e: divs.append(str(e))
-    write_json(out / "results.json", {"cases": 4, "divergences": divs}); raise SystemExit(int(bool(divs)))
+    write_json(out / "results.json", {"cases": 8, "divergences": divs}); raise SystemExit(int(bool(divs)))

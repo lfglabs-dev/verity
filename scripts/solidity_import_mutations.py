@@ -529,7 +529,9 @@ solidity_import both from "{WORK / "base"}" entry "Slice.sol"
 # Compile and execute actual Denote mutants: a build failure is invalid,
 # not a detected semantic mutation. These regressions compare EVM bytes.
 DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-checked",
-                   "import-helper-scalar-mutable-snapshot", "import-legacy-asm-clean-param",
+                   "import-helper-scalar-mutable-snapshot", "import-helper-scalar-snapshot-super",
+                   "import-helper-scalar-snapshot-modifier",
+                   "import-legacy-asm-clean-param",
                    "import-legacy-bytes-v1-decoder", "import-legacy-bytes-offset-bound",
                    "import-legacy-bytes-tail-bound", "import-legacy-bytes-padding",
                    "denote-panic-selector", "denote-panic-endian",

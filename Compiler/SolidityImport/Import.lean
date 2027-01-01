@@ -7414,6 +7414,21 @@ private def isLinkedLibraryCallSite (call : Json) : Bool :=
     optStr call "kind" == some "functionCall" &&
     isLibraryDelegateCall ((field? call "expression").getD Json.null)
 
+/-- Whether the helper being bound may write a memory struct it receives by reference. Parameters
+are bound with the callee's frame already on `env.stack`, so the callee itself is inspected: its
+`body`, and the arguments of its modifiers, which run before it. (Looking at the call `at_` instead
+would resolve `super` one contract too far.) A linked library, which `memoryWriteIn` does not
+follow, and a `body` that is not the one of the function on top of the stack count as writing. -/
+private def calleeMayWriteMemory (at_ body : Json) (env : Env) : Bool :=
+  let blockId := fun (block : Json) => (field? block "id").bind (·.getNat?.toOption)
+  isLinkedLibraryCallSite at_ ||
+    match env.stack.head?.bind env.funs.find? with
+    | none => true
+    | some fn =>
+        let own := (field? fn "body").bind blockId
+        own.isNone || own != blockId body || memoryWriteIn body env ||
+          ((field? fn "modifiers").map (memoryWriteIn · env)).getD false
+
 /-- A node of `j` that makes, or may make, a typed-interface call: the call itself, or a
 reference to an internal function (called, or passed as a function value) whose body or
 modifier invocations (arguments, and the body of every modifier of that name, which
@@ -22115,7 +22130,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           let bound ← atom converted
           let bound ← match bound.expr with
             | .localVar name =>
-                if args.any (fun | .flatStruct _ _ _ _ _ (some ms) => ms.any (fun (_, _, b) => b == name) | _ => false) then
+                if args.any (fun | .flatStruct _ _ _ _ _ (some ms) => ms.any (fun (_, _, b) => b == name) | _ => false) &&
+                    calleeMayWriteMemory at_ body (← get) then
                   let snap ← fresh
                   pure { pre := bound.pre.push (.letVar snap (.localVar name)), expr := .localVar snap }
                 else pure bound
