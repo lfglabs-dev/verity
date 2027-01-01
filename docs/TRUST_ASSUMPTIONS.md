@@ -463,6 +463,12 @@ bound), `YulFeeContextChecks` covers full 256-bit wrapping in Denote, and
 
 Top-level 1-D fixed-size storage arrays of flat value-member structs (`S[N]`, `FieldInfo.fixedArrayStructId`) verify `solc`'s inplace element and array byte footprints against `resolveRawStructInfo` and lower `arr[i]` via `storageFixedStructElementPath` (checking `i < N` with `Panic(0x32)`, or empty revert in synthesized public getters, then computing `baseSlot + i * wordCount` into `SPath.rawSlot`), reusing the existing raw-slot packed read/write/compound/delete and non-aliasing `S memory` snapshot paths while rejecting structs with mappings, dynamic/fixed arrays, `string`/`bytes`, nested structs, or enums, >1D arrays, whole-array memory copies/returns/deletes, and `S storage` / `S[N] storage` aliasing pointers fail-closed; this adds no new axiom, `Denote` constructor, or ECM summary, and is backed by `StructFixedStorageArraySequence` A/B/C differential tests (0.8.34 via-IR and legacy), `StructFixedStorageArrayChecks`, `struct-fixed-storage-array-*-rejected`, and `import-struct-fixed-array-{slot,base-slot,bound,tuple-order,elem-storage-guard,member-kind-guard}`.
 
+A Yul function that has the name of a builtin the importer knows, of any EVM version, is renamed
+in its definition and calls before the AST is read (`Lowering/YulFunctionNames`), so a name in a `YulFunctionCall` stands
+for the builtin only where `solc` has one. This relies on `yulBuiltinNames` listing every name that
+the lowering or an analysis recognises. `check_yul_function_names.py` compares own `clz`, `mcopy`,
+`tload`, `tstore`, `blobhash`, `blobbasefee`, `basefee` and `prevrandao` functions with `solc`.
+
 ### Trusted importer shortcuts
 
 Three inline-assembly blocks are not translated by the importer. When a block's
