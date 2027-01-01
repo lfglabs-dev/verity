@@ -8,9 +8,11 @@ contract SequenceFixture {
     Row[3] public rows;
     Compact[3] private compact;
     uint256 private tail;
+    mapping(uint256 => Row) private ms; mapping(uint256 => mapping(uint256 => Compact)) private m2; Compact private plain;
 
     function _digest(Row memory r) internal pure returns (bytes32) { return keccak256(abi.encode(r.ts, r.delta, r.active, r.tag, r.extra)); }
     function _two(uint256 v) internal pure returns (uint32, uint32) { return (uint32(v), uint32(v + 1)); }
+    function _bump(uint256 j) internal returns (uint256) { pad = j + 1; return j; }
     function change(uint256 x) external returns (uint256) {
         uint256 op = x % 10; uint256 v = x / 10; uint256 idx = v % 3;
         if (op == 0) {
@@ -63,6 +65,17 @@ contract SequenceFixture {
                 rows[0].extra = 1; (rows[0].extra, rows[rows[0].extra % 3].ts) = (2, uint32(v + 33));
                 return rows[0].extra + rows[1].ts + rows[2].ts;
             }
+            if (sub == 4) {
+                uint256 k = 0; uint256 j = 1; pad = 0;
+                (ms[k].ts, rows[k++].extra) = (uint32(v + 41), j); (ms[k].extra, rows[k = j + 1].extra) = (v + 42, 5);
+                (ms[pad].extra, rows[_bump(j)].extra) = (v + 43, 5); k = 0; (m2[k][j].stamp, rows[k++].extra) = (uint32(v + 44), 6);
+                return uint256(ms[0].ts) + ms[0].extra + ms[1].extra + m2[0][1].stamp;
+            }
+            if (sub == 5) {
+                uint256 k = 1; (k, ms[k].ts) = (2, uint32(v + 51)); (ms[0].ts, ms[0].ts) = _two(v + 52);
+                (m2[0][1].stamp, m2[0][1].stamp) = _two(v + 53); (plain.stamp, plain.stamp) = _two(v + 54);
+                return k + ms[1].ts + ms[0].ts + m2[0][1].stamp + plain.stamp;
+            }
             uint256 k = sub % 3; uint256 j = (sub / 3) % 4; uint256 m = (sub / 12) % 3;
             if (m == 0) { (k, rows[k].ts) = (j, uint32(v)); return k + rows[sub % 3].ts; }
             if (m == 1) { (rows[k].ts, rows[j % 3].ts) = _two(v); return uint256(rows[k].ts) + rows[j % 3].ts; }
@@ -76,10 +89,10 @@ contract SequenceFixture {
 
     function fail() external { rows[0].ts = 999; compact[0].acc = 999; require(false, "struct fixed array fail"); }
     function read() external view returns (uint256) {
-        bytes32 acc = keccak256(abi.encode(pad, tail, rows.length, compact.length));
+        bytes32 acc = keccak256(abi.encode(pad, tail, rows.length, compact.length, plain.stamp, m2[0][1].stamp, m2[1][1].stamp));
         for (uint256 i = 0; i < rows.length; i++) {
             acc = keccak256(abi.encode(acc, rows[i].ts, rows[i].delta, rows[i].active, rows[i].tag,
-                rows[i].extra, compact[i].stamp, compact[i].delta, compact[i].ready, compact[i].acc));
+                rows[i].extra, compact[i].stamp, compact[i].delta, compact[i].ready, compact[i].acc, ms[i].ts, ms[i].extra));
         }
         return uint256(acc);
     }
