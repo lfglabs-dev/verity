@@ -135,6 +135,23 @@ contract LowLevelReturnDataFixture {
     function readState() external view returns (uint256) {
         return calls;
     }
+
+    /// `keccak256` over a guarded slice and over the whole of `staticcall` return data.
+    function hashReturnSlice(address target, bytes memory payload, uint256 off)
+        external
+        view
+        returns (bytes32 part, bytes32 whole)
+    {
+        (bool ok, bytes memory ret) = target.staticcall(payload);
+        require(ok);
+        require(ret.length < 100000);
+        require(off + 3 <= ret.length);
+        assembly {
+            let cur := add(ret, add(off, 0x20))
+            part := keccak256(cur, 3)
+            whole := keccak256(add(ret, 0x20), mload(ret))
+        }
+    }
 }
 
 /// A low-level delegatecall through a library helper: the closed delegatecall transport (#3265).

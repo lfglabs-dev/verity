@@ -2646,8 +2646,8 @@ does not alias a `ShortStrings` 32-byte allocation (`shortStringPtrVars`). For a
 `[0, readEnd)` of the loaded word are observable (`yulNarrowedByteBufferLoad?`; memory-expansion
 gas of the trailing unused bytes is outside the model, as for all other `mload`s). Low-level
 `staticcall` return data, `0x60`-default or struct `bytes` buffers (`checkYulByteWordLoads`),
-linked-library `bytes` returns (`checkLinkedReturnByteWordLoads`), cursor bindings, unproved or
-wrapping offsets, and non-literal offsets below `0x20` fail closed with located diagnostics.
+linked-library `bytes` returns (`checkLinkedReturnByteWordLoads`), reassigned or escaping cursor
+bindings, unproved or wrapping offsets, and non-literal offsets below `0x20` fail closed with located diagnostics.
 A literal offset `0 < k < 32` reads `size << 8k | payload >> (256 - 8k)`, and the payload bytes
 it observes need the same proof (`yulHeaderStraddlingLoad`). One source of bytes past the
 payload is accepted without it: the root's last `memory` parameter, at a literal offset up to
@@ -2692,11 +2692,15 @@ and commuted/chained forms, snapshotting `buf.pointer`, `buf.size`, and dynamic 
 bindings at declaration so subsequent overwrites of offset locals or pointer reassignments of `buf` do not alter
 `cur`) for `mload(cur)` / `mload(add(cur, c))` and `keccak256(addr, len)` over `bytes`/`string memory` payloads
 (via cursor or direct `add(buf, ...)`). Every `mload` site continues to be proved in exact non-wrapping `Nat` by
-`unprovedByteLoadSites` and checked by `checkYulByteWordLoads` / `checkLinkedReturnByteWordLoads`; every
-`keccak256` site is proved by `unprovedByteKeccakSites` (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` with
-`size < 2^128`) and excludes `ShortStrings` allocations via `shortStringPtrVars` taint closure. Unmasked Yul
-assignments of `keccak256` to narrow `address` locals remain via-IR-only via `cleanYulNarrowWord?` and
-`checkYulCleanedNarrowReads` (rejected on legacy). Unproved/wrapping/below-`0x20` ranges, reassigned or escaping
+`unprovedByteLoadSites`, except a literal offset into the root's last `memory` parameter that
+`Lowering.readsFreshParamTail` accepts (described above; the rule is the same through a cursor), and checked by
+`checkYulByteWordLoads` / `checkLinkedReturnByteWordLoads`; every `keccak256` site is proved by
+`unprovedByteKeccakSites` (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` with `size < 2^128`) and excludes
+`ShortStrings` allocations via `shortStringPtrVars` taint closure. A hash, unlike a word load, is also accepted over
+low-level `staticcall` return data when its range is proved (`LowLevelReturnDataFixture.hashReturnSlice`). Unmasked
+Yul assignments of `keccak256` to narrow `address` locals remain via-IR-only via `cleanYulNarrowWord?` and
+`checkYulCleanedNarrowReads` (rejected on legacy, except when the target is the single named return of an internal
+helper, which both pipelines accept). Unproved/wrapping/below-`0x20` ranges, reassigned or escaping
 cursors, and `ShortStrings` fail closed with located diagnostics. Agreement with `solc` 0.8.34 (via-IR/legacy) and
 Denote is differential evidence (`check_yul_bytes_cursor_load_keccak`, `YulBytesCursorLoadKeccak`,
 `import-yul-bytes-{cursor,keccak}-*` mutants), not a proof.
