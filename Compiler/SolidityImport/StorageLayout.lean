@@ -424,7 +424,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List
           let resolved :=
             if let some underlying := (← get).userValueTypes.find? baseTy then underlying ++ dims
             else if let some bytes := functionTypeBytes? baseNode then s!"uint{8 * bytes}" ++ dims
-            else if baseWords?.isSome then "slots" ++ dims
+            else if baseWords?.isSome then "struct" ++ dims
             else mTy
           let some words := staticArrayStorageWords? resolved baseWords?
             | failAt mNode s!"unsupported storage struct member {mName} : {mTy}"
