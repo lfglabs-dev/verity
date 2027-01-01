@@ -754,7 +754,7 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
             '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
             '--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
-                5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 9, 19, 2 ** 256 - 1]),
+                5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 68, 78, 9, 19, 2 ** 256 - 1]),
             '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.
