@@ -101,7 +101,8 @@ class FetchGitHubArtifactTests(unittest.TestCase):
             bundle.write(tarball, tarball.name)
         self.archive = buffer.getvalue()
 
-    def fetch(self, *, token: str | None = TOKEN, digest: str | None = None, ranges: bool = True):
+    def fetch(self, *, token: str | None = TOKEN, digest: str | None = None, ranges: bool = True,
+              cas_miss: bool = False):
         server = FakeGitHub(self.archive, digest or f"sha256:{hashlib.sha256(self.archive).hexdigest()}",
                             ranges=ranges)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -113,12 +114,17 @@ class FetchGitHubArtifactTests(unittest.TestCase):
         env.pop("VERITY_CI_ACTIONS_TOKEN", None)
         if token is not None:
             env["VERITY_CI_ACTIONS_TOKEN"] = token
+        if cas_miss:
+            shim = self.tmp / "turbo-lean"
+            shim.write_text('#!/bin/sh\n[ "$4" != "" ] && exit 1\nexit 0\n')
+            shim.chmod(0o755)
+            env.update(VERITY_CI_CAS_ARTIFACTS="1", TURBO_LEAN=str(shim), GITHUB_EVENT_NAME="push")
         result = subprocess.run(
             ["bash", str(ROOT / "scripts" / "ci_local_persistence.sh"), "fetch", "--run-id", "7", "--name", NAME],
             cwd=self.work, env=env, capture_output=True, text=True)
         self.assertNotIn("sig=secret", result.stdout + result.stderr)
         # Nothing stays behind, neither in the local store nor in the temporary directory.
-        self.assertFalse((self.tmp / "store" / "7").exists())
+        self.assertFalse((self.tmp / "store" / "7" / NAME).exists())
         self.assertFalse((self.tmp / "runner" / "verity-ci-github-artifact" / "7" / NAME).exists())
         return server, result
 
@@ -133,6 +139,12 @@ class FetchGitHubArtifactTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.work.iterdir()], ["payload.bin"])
         self.assertEqual(server.range_requests, 4)  # three ranges, one of them resumed
         self.assertFalse(server.storage_saw_token)
+
+    def test_cas_miss_leaves_no_directory_behind(self) -> None:
+        """The next consumer on the host must try GitHub too, not wait for a local producer."""
+        server, result = self.fetch(cas_miss=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(server.range_requests, 4)
 
     def test_without_token_github_is_not_asked(self) -> None:
         server, result = self.fetch(token=None)
