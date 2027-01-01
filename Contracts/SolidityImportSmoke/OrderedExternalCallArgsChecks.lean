@@ -2,6 +2,7 @@ import Compiler.SolidityImport.Import
 import Compiler.SolidityImport.Differential
 import Compiler.SolidityImport.SequenceRunner
 import Compiler.SolidityImport.Transactions
+import Contracts.SolidityImportSmoke.OrderedExternalCallArgsSequenceModel
 import Verity.Core.Model.DenoteRawDispatch
 import Compiler.CompilationModel
 
@@ -242,5 +243,65 @@ private def observe (model : CompilationModel) (fnName : String) (args : List Na
   == some (true, word 0x55, 0, 3040)
 #guard observe whole0828Legacy.model "udvtHelperWithExternalArg" [peerAddr, 0, 0x55]
   == some (true, word 30, 0, 3040)
+
+-- End-to-end check of `OrderedExternalCallArgsSequenceModel.configure` + `SequenceRunner.execute`
+-- on the exact JSON payload shape emitted by `scripts/solidity_differential/denote.py`.
+private def runnerSmokePayload : Lean.Json :=
+  let selTwo := selOf "twoExternalArgs(address,uint256,uint256)"
+  Lean.Json.mkObj
+    [ ("account", Lean.toJson "256")
+    , ("storage", Lean.Json.arr #[])
+    , ("externalStorage", Lean.Json.arr #[
+        Lean.Json.arr #[Lean.toJson "4097", Lean.toJson "1", Lean.toJson "0"],
+        Lean.Json.arr #[Lean.toJson "4098", Lean.toJson "1", Lean.toJson "11"],
+        Lean.Json.arr #[Lean.toJson "4099", Lean.toJson "1", Lean.toJson "22"] ])
+    , ("byteCallEnvironment", Lean.Json.mkObj
+        [ ("program", Lean.toJson "ordered-peer-v1")
+        , ("peers", Lean.Json.arr #[Lean.toJson "4097", Lean.toJson "4098", Lean.toJson "4099"])
+        , ("gas", Lean.toJson "1000000") ])
+    , ("accountCode", Lean.Json.arr #[
+        Lean.Json.arr #[Lean.toJson "4097", Lean.toJson "0x00"],
+        Lean.Json.arr #[Lean.toJson "4098", Lean.toJson "0x00"],
+        Lean.Json.arr #[Lean.toJson "4099", Lean.toJson "0x00"] ])
+    , ("transactions", Lean.Json.arr #[
+        Lean.Json.mkObj
+          [ ("id", Lean.toJson "0"), ("function", Lean.toJson "twoExternalArgs")
+          , ("args", Lean.Json.arr #[Lean.toJson "4097", Lean.toJson "11", Lean.toJson "22"])
+          , ("sender", Lean.toJson "1"), ("target", Lean.toJson "256"), ("value", Lean.toJson "0")
+          , ("timestamp", Lean.toJson "1000"), ("blockNumber", Lean.toJson "5")
+          , ("observe", Lean.Json.arr #[]), ("selector", Lean.toJson (toString selTwo)) ],
+        Lean.Json.mkObj
+          [ ("id", Lean.toJson "1"), ("function", Lean.toJson "twoExternalArgs")
+          , ("args", Lean.Json.arr #[Lean.toJson "4098", Lean.toJson "11", Lean.toJson "22"])
+          , ("sender", Lean.toJson "1"), ("target", Lean.toJson "256"), ("value", Lean.toJson "0")
+          , ("timestamp", Lean.toJson "1001"), ("blockNumber", Lean.toJson "6")
+          , ("observe", Lean.Json.arr #[]), ("selector", Lean.toJson (toString selTwo)) ],
+        Lean.Json.mkObj
+          [ ("id", Lean.toJson "2"), ("function", Lean.toJson "twoExternalArgs")
+          , ("args", Lean.Json.arr #[Lean.toJson "4099", Lean.toJson "11", Lean.toJson "22"])
+          , ("sender", Lean.toJson "1"), ("target", Lean.toJson "256"), ("value", Lean.toJson "0")
+          , ("timestamp", Lean.toJson "1002"), ("blockNumber", Lean.toJson "7")
+          , ("observe", Lean.Json.arr #[]), ("selector", Lean.toJson (toString selTwo)) ] ]) ]
+
+private def runnerSmokeSummary : Except String (List (String × String)) := do
+  let env ← OrderedExternalCallArgsSequenceModel.configure runnerSmokePayload
+  let out ← SequenceRunner.execute
+    OrderedExternalCallArgsSequenceModel.model
+    OrderedExternalCallArgsSequenceModel.oracle
+    runnerSmokePayload env
+  let arr ← out.getArr?
+  arr.toList.mapM fun row => do
+    let st ← row.getObjValAs? String "status"
+    let dt ← row.getObjValAs? String "data"
+    pure (st, dt)
+
+#guard runnerSmokeSummary.toOption == some
+  [ ("ok", "0x000000000000000000000000000000000000000000000000000000000001b212")
+  , ("revert", "0xd99b752d" ++
+      "000000000000000000000000000000000000000000000000000000000000000b" ++
+      "0000000000000000000000000000000000000000000000000000000000000000")
+  , ("revert", "0xd99b752d" ++
+      "0000000000000000000000000000000000000000000000000000000000000016" ++
+      "000000000000000000000000000000000000000000000000000000000000000b") ]
 
 end SolidityImportSmoke.OrderedExternalCallArgsChecks

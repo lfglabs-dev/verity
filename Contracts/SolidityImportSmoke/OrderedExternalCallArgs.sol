@@ -28,21 +28,27 @@ contract OrderedPeer is IComputePeer {
         if (failTag != 0 && tag == failTag) {
             revert StepFailed(tag, trace);
         }
-        trace = trace * 100 + tag;
-        calls += 1;
+        unchecked {
+            trace = trace * 100 + tag;
+            calls += 1;
+        }
         return trace;
     }
 
     function makeHandle(uint256 seed) external returns (Handle) {
-        uint256 tag = 30 + seed;
-        trace = trace * 100 + tag;
-        calls += 1;
+        unchecked {
+            uint256 tag = 30 + seed;
+            trace = trace * 100 + tag;
+            calls += 1;
+        }
         return Handle.wrap(bytes32(trace));
     }
 
     function selectHandle(bool cond, Handle a, Handle b) external returns (Handle) {
-        trace = trace * 100 + 40;
-        calls += 1;
+        unchecked {
+            trace = trace * 100 + 40;
+            calls += 1;
+        }
         return cond ? a : b;
     }
 }

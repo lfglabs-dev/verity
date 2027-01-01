@@ -101,8 +101,9 @@ private def parseNatStr (j : Lean.Json) : Except String Nat := do
   | some n => pure n
   | none => throw s!"expected decimal nat string, got {s}"
 
-def configure (config : Lean.Json) : Except String ByteCallEnvironment := do
-  let prog ← (← config.getObjVal? "program").getStr?
+def configure (input : Lean.Json) : Except String ByteCallEnvironment := do
+  let config ← input.getObjVal? "byteCallEnvironment"
+  let prog ← config.getObjValAs? String "program"
   unless prog == "ordered-peer-v1" do
     throw s!"unexpected byteCallEnvironment program {prog}"
   let peers ← (← (← config.getObjVal? "peers").getArr?).toList.mapM parseNatStr
@@ -130,5 +131,3 @@ def main (args : List String) : IO UInt32 := do
         SolidityImportSmoke.OrderedExternalCallArgsSequenceModel.model
         SolidityImportSmoke.OrderedExternalCallArgsSequenceModel.oracle args
         (configure := SolidityImportSmoke.OrderedExternalCallArgsSequenceModel.configure)
-        (certifiedDispatch :=
-          SolidityImportSmoke.OrderedExternalCallArgsSequenceModel.imported.report.certifiedDispatch)
