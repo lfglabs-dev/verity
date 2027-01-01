@@ -152,7 +152,7 @@ solidity_import uncheckedWrapForm from "Contracts/SolidityImportSmoke" entry "Yu
 
 -- A Yul cursor over a byte buffer may not leak as a scalar word.
 /--
-error: YulMcopy.sol:95:18: YulIdentifier: [solidity-import:unsupported] Yul byte-buffer cursor cur may only be used in mcopy
+error: YulMcopy.sol:95:18: YulIdentifier: [solidity-import:unsupported] Yul byte-buffer cursor cur may only be used in mcopy, mload or keccak256
 closure: YulMcopy.escapedCursor
 cur
 -/

@@ -2582,7 +2582,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       let name ← mStr (← mField j "name")
       let env ← get
       if env.yulCursorOnlyNames.contains name then
-        failAt j s!"Yul byte-buffer cursor {name} may only be used in mcopy"
+        failAt j s!"Yul byte-buffer cursor {name} may only be used in mcopy, mload or keccak256"
       if let some sb := env.arenaState.yulScratchBase then
         if sb.yulName == name then
           failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore/keccak256"

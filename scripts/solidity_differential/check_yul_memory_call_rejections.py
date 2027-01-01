@@ -36,7 +36,7 @@ MESSAGES = {
                        'every returned byte',
     'mload': 'Yul mload below 0x80 must read a scratch word this block wrote or the zero slot',
     'free-pointer': 'Yul reads of the free-memory pointer may only restore it or place a bubbled revert',
-    'cursor-value': 'Yul byte-buffer cursor p may only be used in mcopy',
+    'cursor-value': 'Yul byte-buffer cursor p may only be used in mcopy, mload or keccak256',
     'returndatacopy': 'unsupported Yul expression statement returndatacopy (unsupported statement InlineAssembly)',
     'rd-unwritten-fp': 'Yul scratch revert range [0, 64) reads unwritten bytes above mload(0x40)',
     'rd-unwritten-scratch': 'Yul revert with returndata requires every prefix scratch byte below 0x40 to be written on every path',
