@@ -2691,12 +2691,19 @@ private def yulNonInternalCallIn : Nat → Json → Bool
         found || ((child matches .obj _ | .arr _) && yulNonInternalCallIn fuel child)) false
   | _, _ => false
 
+/-- Pinned `solc` releases whose legacy and via-IR pipelines are verified to evaluate positional
+scalar arguments of direct internal/library helper calls left to right when arguments or the
+callee contain plain typed external interface calls. Any other release fails closed. -/
+private def orderedExternalCallArgSolcVersions : List String :=
+  ["0.8.28+commit.7893614a", "0.8.34+commit.80d5c536"]
+
 /-- Fuel-bounded check for external, linked-library `DELEGATECALL`, bare low-level, or
 contract-creation calls inside `j` or transitively inside any internal function or modifier
-reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers. -/
-private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
+reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers
+(plus plain typed external interface calls without call options when `allowTypedExternal` is set). -/
+private def nonInternalCallInAux (allowTypedExternal : Bool) : Nat → Json → Env → List Nat → Bool
   | 0, _, _, _ => true
-  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux fuel · env seen)
+  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux allowTypedExternal fuel · env seen)
   | fuel + 1, .obj o, env, seen =>
       let j := Json.obj o
       let kind := optStr j "nodeType"
@@ -2707,20 +2714,20 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | some fn =>
               let modHas := match field? fn "modifiers" with
                 | some (.arr ms) => ms.any fun m =>
-                    let argHas := nonInternalCallInAux fuel m env (targetId :: seen)
+                    let argHas := nonInternalCallInAux allowTypedExternal fuel m env (targetId :: seen)
                     let mid? := (field? m "modifierName").bind (field? · "referencedDeclaration")
                       |>.bind (·.getNat?.toOption)
                     let bodyHas := match mid?, mid?.bind env.modifiers.find? with
                       | some mid, some modDecl =>
                           if seen.contains mid then false
-                          else nonInternalCallInAux fuel ((field? modDecl "body").getD .null)
+                          else nonInternalCallInAux allowTypedExternal fuel ((field? modDecl "body").getD .null)
                             env (mid :: targetId :: seen)
                       | _, _ => true
                     argHas || bodyHas
                 | _ => false
               let bodyNode := (field? fn "body").getD .null
               let bodyHas := if bodyNode.isNull then false
-                else nonInternalCallInAux fuel bodyNode env (targetId :: seen)
+                else nonInternalCallInAux allowTypedExternal fuel bodyNode env (targetId :: seen)
               modHas || bodyHas
       let own :=
         if kind == some "InlineAssembly" then
@@ -2730,7 +2737,7 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           let calleeKind := optStr callee "nodeType"
           let tyId := (field? callee "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
           if calleeKind == some "NewExpression" || calleeKind == some "FunctionCallOptions" ||
-              tyId.startsWith "t_function_external_" ||
+              (!allowTypedExternal && tyId.startsWith "t_function_external_") ||
               tyId.startsWith "t_function_delegatecall_" ||
               tyId.startsWith "t_function_bare" ||
               tyId.startsWith "t_function_creation_" ||
@@ -2757,11 +2764,13 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | none => false
         else false
       own || o.foldl (fun found _ child =>
-        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux fuel child env seen)) false
+        found || ((child matches .obj _ | .arr _) &&
+          nonInternalCallInAux allowTypedExternal fuel child env seen)) false
   | _, _, _, _ => false
 
-private def nonInternalCallIn (j : Json) (env : Env) : Bool :=
-  nonInternalCallInAux 2048 j env []
+private def nonInternalCallIn (j : Json) (env : Env)
+    (allowTypedExternal : Bool := false) : Bool :=
+  nonInternalCallInAux allowTypedExternal 2048 j env []
 
 private def cleanHelperResultExpr (ty : String) (v : Val) : Expr :=
   if ty == "bool" then
@@ -17796,11 +17805,12 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
   let hasArgMemoryHazard := (List.range nodes.size).any fun a =>
     (List.range nodes.size).any fun b =>
       a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  let allowExternalInOrderedArgs := orderedExternalCallArgSolcVersions.contains env.solcLongVersion
   let orderedStatefulArgs := !env.forwardingBytesTuple && directHelper &&
     field? j "reorderedScalarArguments" != some (.bool true) &&
     nodes.size > 1 && receiver?.isNone &&
     nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
-    !nonInternalCallIn j env && !hasArgMemoryHazard &&
+    !nonInternalCallIn j env allowExternalInOrderedArgs && !hasArgMemoryHazard &&
     nodes.all isScalarCallArg
   let mut vals : Array CallArg := #[]
   for arg in nodes do
@@ -35732,6 +35742,7 @@ def importSlice
   let mut env := Env.init
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
+                    solcLongVersion := release.longVersion,
                     linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
   let sourcesOut ← field parsed "sources"
