@@ -18,7 +18,7 @@ example := leg.covered
 #guard (Compiler.CompilationModel.compile leg.model [1, 2, 3] .osaka).isOk
 
 /--
-error: StructMappingMemoryKeySequence.sol:131:95: UnaryOperation: [solidity-import:unsupported] effectful inner mapping key requires outer key capture
+error: StructMappingMemoryKeySequence.sol:139:95: UnaryOperation: [solidity-import:unsupported] effectful inner mapping key requires outer key capture
 closure: StructMappingMemoryKeyRejections.rejAssignInner
 k++
 -/
@@ -28,7 +28,7 @@ solidity_import rejAssignInner from "Contracts/SolidityImportSmoke" entry "Struc
   contract StructMappingMemoryKeyRejections function rejAssignInner(uint256)
 
 /--
-error: StructMappingMemoryKeySequence.sol:133:59: FunctionCall: [solidity-import:unsupported] effectful inner mapping key requires outer key capture
+error: StructMappingMemoryKeySequence.sol:141:59: FunctionCall: [solidity-import:unsupported] effectful inner mapping key requires outer key capture
 closure: StructMappingMemoryKeyRejections.rejWritableLocalOuter
 LedgerKeyLib.packedPartial(a, 0, 1, 0)
 -/

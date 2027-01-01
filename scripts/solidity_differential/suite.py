@@ -799,7 +799,7 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--source-fixture', 'Contracts/SolidityImportSmoke/StructMappingMemoryKeySequence.sol',
             '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
             '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
-            '--change-prefix', *map(str, range(16)), '--output', str(output / check)]))
+            '--change-prefix', *map(str, range(18)), '--output', str(output / check)]))
     # Narrow `T[] calldata` arrays copied to memory (returned as `T[] memory`, passed to a memory
     # helper) with clean and out-of-range elements (check_stateful's NARROW_COPY_CALLS prefix).
     # The 0.8.34 fixture runs via-IR (the copy reverts); its solc 0.8.10 twin runs the legacy

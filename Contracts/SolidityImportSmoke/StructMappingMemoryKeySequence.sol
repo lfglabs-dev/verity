@@ -31,6 +31,7 @@ contract SequenceFixture {
         mapping(uint256 => mapping(bytes32 => uint256)) grid;
         uint256 afterWord;
     }
+    struct Spaced { uint256 header; mapping(bytes32 => LedgerRecord) items; }
     uint256 private outerBefore;
     Bucket private bucket;
     uint256 private outerAfter;
@@ -45,6 +46,7 @@ contract SequenceFixture {
     function _locate(address a, int24 l, int24 h, bytes32 s) internal view returns (LedgerRecord storage) {
         return bucket.records[LedgerKeyLib.packedFull(a, l, h, s)];
     }
+    function _spaced() private pure returns (Spaced storage $) { assembly { $.slot := 0x7a00 } }
     function _writeKeyed(bytes32 id, address a, int24 l, int24 h, bytes32 s, uint128 v) internal {
         keyed[id].records[LedgerKeyLib.packedPartial(a, l, h, s)].count = v;
         lastDigest = bytes32(uint256(keyed[id].records[LedgerKeyLib.packedFull(a, l, h, s)].count));
@@ -59,7 +61,7 @@ contract SequenceFixture {
     function _bumpTag() internal returns (uint128) { stepCount += 1; return uint128(stepCount * 7); }
 
     function change(uint256 x) external {
-        uint256 c = x % 8; uint256 n = x / 8;
+        uint256 c = x % 9; uint256 n = x / 9;
         (int24 l, int24 h) = _bounds(n);
         bytes32 s = bytes32(n + 1);
         uint128 amt = uint128((n % 1000) + 1);
@@ -89,6 +91,12 @@ contract SequenceFixture {
             keyed[activeBucket].records[LedgerKeyLib.packedFull(msg.sender, l, h, s)].checkpoint = x;
             bucket.tags[LedgerKeyLib.packedPartial(msg.sender, l, h, s)] = _bumpTag();
             lastDigest = bytes32(keyed[activeBucket].records[LedgerKeyLib.packedPartial(msg.sender, l, h, s)].checkpoint);
+        } else if (c == 7) {
+            _spaced().items[LedgerKeyLib.packedPartial(msg.sender, l, h, s)].count = amt;
+            _spaced().items[LedgerKeyLib.packedFull(msg.sender, l, h, s)].accumulator += x;
+            uint128 cur = _spaced().items[LedgerKeyLib.packedPartial(msg.sender, l, h, s)].count;
+            emit RecordUpdated(7, cur);
+            lastDigest = bytes32(_spaced().items[LedgerKeyLib.packedFull(msg.sender, l, h, s)].accumulator);
         } else {
             bytes memory live = abi.encode(n, uint256(0x5a));
             uint128 cur = bucket.records[LedgerKeyLib.packedPartial(msg.sender, l, h, s)].count;
