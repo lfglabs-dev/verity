@@ -30691,8 +30691,13 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let rawInfo ← resolveRawStructInfo structId c
               let some mInfo := rawInfo.scalars.find? (·.member == member)
                 | failAt c s!"member {member} is unsupported in raw-slot struct"
-              let writeStmts ← writeRawStructScalar #[] baseSlot mInfo converted.expr false
-              assigns := assigns ++ converted.pre ++ pre ++ writeStmts
+              let (enumPre, checkedExpr) ← validateEnumExpr c cty converted.expr
+              let slotSnap ← fresh; let valSnap ← fresh
+              lvalPre := (lvalPre ++ pre).push (.letVar slotSnap baseSlot) ++ converted.pre ++ enumPre
+                |>.push (.letVar valSnap checkedExpr)
+              let writeStmts ←
+                writeRawStructScalar #[] (.localVar slotSnap) mInfo (.localVar valSnap) false
+              deferredTargetWrites := deferredTargetWrites ++ writeStmts.reverse
             else
               let (rawField, count, write) ← match path with
                 | .zero rawField =>
