@@ -1906,33 +1906,44 @@ private def yulPureWordBuiltins : List String :=
 private def yulNonClobberingBuiltins : List String := yulPureWordBuiltins ++
   ["exp", "tload", "sload", "mload", "keccak256", "calldataload", "selfbalance", "extcodesize",
    "mstore", "mstore8", "mcopy", "revert", "return", "returndatacopy", "calldatacopy", "extcodecopy", "sstore", "tstore"]
-private def yulNodeMayClobberRd : Nat → Json → Bool
+private def yulDefinedFunNames : Nat → Json → Array String
+  | 0, _ => #[]
+  | fuel + 1, .arr xs => xs.foldl (fun acc x => acc ++ yulDefinedFunNames fuel x) #[]
+  | fuel + 1, j@(.obj kvs) =>
+      let own := if optStr j "nodeType" == some "YulFunctionDefinition" then
+        (optStr j "name").map (#[·]) |>.getD #[] else #[]
+      kvs.foldl (fun acc _ v => acc ++ yulDefinedFunNames fuel v) own
+  | _ + 1, _ => #[]
+private def yulOffsetMayBeLow (o : Json) : Bool :=
+  match yulStrictNatLit? o with | some n => n < 0x20 | none => optStr o "nodeType" != some "YulIdentifier"
+private def yulNodeMayClobberRd (userFns : Array String) : Nat → Json → Bool
   | 0, _ => true
-  | fuel + 1, .arr xs => xs.any (yulNodeMayClobberRd fuel)
+  | fuel + 1, .arr xs => xs.any (yulNodeMayClobberRd userFns fuel)
   | fuel + 1, j@(.obj kvs) =>
       if optStr j "nodeType" == some "YulFunctionDefinition" then false
       else (match yulFnCall? j with
         | some (fname, args) =>
-            !yulNonClobberingBuiltins.contains fname ||
+            userFns.contains fname || !yulNonClobberingBuiltins.contains fname ||
             match fname, args with
-            | "mstore", #[o, _] => (yulStrictNatLit? o).any fun k => 0 < k && k < 0x20
-            | "mstore8", #[o, _] => (yulStrictNatLit? o).any (· < 0x20)
+            | "mstore", #[o, _] => match yulStrictNatLit? o with
+                | some k => 0 < k && k < 0x20 | none => optStr o "nodeType" != some "YulIdentifier"
+            | "mstore8", #[o, _] => yulOffsetMayBeLow o
             | "mcopy", #[d, _, s] | "returndatacopy", #[d, _, s] | "calldatacopy", #[d, _, s]
-            | "extcodecopy", #[_, d, _, s] => yulStrictNatLit? s != some 0 && (yulStrictNatLit? d).any (· < 0x20)
+            | "extcodecopy", #[_, d, _, s] => yulStrictNatLit? s != some 0 && yulOffsetMayBeLow d
             | _, _ => false
-        | none => false) || kvs.foldl (fun acc _ v => acc || yulNodeMayClobberRd fuel v) false
+        | none => false) || kvs.foldl (fun acc _ v => acc || yulNodeMayClobberRd userFns fuel v) false
   | _ + 1, _ => false
-private def yulCondImpliesFullWordRd : Nat → Json → Bool
+private def yulCondImpliesFullWordRd (userFns : Array String) : Nat → Json → Bool
   | 0, _ => false
-  | fuel + 1, n => if yulNodeMayClobberRd 256 n then false else if yulIsFullWordRdGuard n then true
+  | fuel + 1, n => if yulNodeMayClobberRd userFns 256 n then false else if yulIsFullWordRdGuard n then true
       else match yulFnCall? n with
-        | some ("and", #[a, b]) => yulCondImpliesFullWordRd fuel a || yulCondImpliesFullWordRd fuel b
-        | some ("iszero", #[x]) => match yulFnCall? x with | some ("iszero", #[y]) => yulCondImpliesFullWordRd fuel y | _ => false
+        | some ("and", #[a, b]) => yulCondImpliesFullWordRd userFns fuel a || yulCondImpliesFullWordRd userFns fuel b
+        | some ("iszero", #[x]) => match yulFnCall? x with | some ("iszero", #[y]) => yulCondImpliesFullWordRd userFns fuel y | _ => false
         | _ => false
 private def yulFlattenAndFuel : Nat → Json → Array Json
   | 0, n => #[n]
   | fuel + 1, n => match yulFnCall? n with | some ("and", #[a, b]) => yulFlattenAndFuel fuel a ++ yulFlattenAndFuel fuel b | _ => #[n]
-private def yulExprScratch0Safe (rdFresh rdGuarded : Bool) (pureOnly : Bool := false) : Nat → Json → Option Bool
+private def yulExprScratch0Safe (userFns : Array String) (rdFresh rdGuarded : Bool) (pureOnly : Bool := false) : Nat → Json → Option Bool
   | 0, _ => none
   | fuel + 1, node => match optStr node "nodeType" with
       | some "YulLiteral" | some "YulIdentifier" => some false
@@ -1940,90 +1951,95 @@ private def yulExprScratch0Safe (rdFresh rdGuarded : Bool) (pureOnly : Bool := f
           | none => none
           | some (fname, args) =>
               let fold (fr gd pu : Bool) (xs : Array Json) :=
-                xs.foldlM (init := false) fun s a => (yulExprScratch0Safe fr gd pu fuel a).map (s || ·)
+                xs.foldlM (init := false) fun s a => (yulExprScratch0Safe userFns fr gd pu fuel a).map (s || ·)
               if pureOnly then match fname, args with
                 | "mload", #[a] => if yulStrictNatLit? a == some 0 then some true else none
-                | _, _ => if yulPureWordBuiltins.contains fname then fold false false true args else none
-              else if yulNodeMayClobberRd 256 node then fold false rdGuarded false args
+                | _, _ => if !userFns.contains fname && yulPureWordBuiltins.contains fname then fold false false true args else none
+              else if yulNodeMayClobberRd userFns 256 node then fold false rdGuarded false args
               else match fname, args with
                 | "mload", #[a] => match yulStrictNatLit? a with
                     | some 0 => if rdGuarded then some true else none
                     | some n => if n < 0x20 then none else some false
-                    | none => yulExprScratch0Safe rdFresh rdGuarded false fuel a
+                    | none => none
                 | "keccak256", #[off, sz] =>
-                    if (yulStrictNatLit? off).any (· < 0x20) && yulStrictNatLit? sz != some 0 then none
+                    if yulOffsetMayBeLow off && yulStrictNatLit? sz != some 0 then none
                     else fold rdFresh rdGuarded false args
                 | "mload", _ | "keccak256", _ => none
                 | "and", _ =>
-                    if !rdGuarded && rdFresh && (yulFlattenAndFuel (fuel + 1) node).any (yulCondImpliesFullWordRd fuel) then
+                    if !rdGuarded && rdFresh && (yulFlattenAndFuel (fuel + 1) node).any (yulCondImpliesFullWordRd userFns fuel) then
                       (yulFlattenAndFuel (fuel + 1) node).foldlM (init := false) fun s c =>
-                        match yulExprScratch0Safe rdFresh false false fuel c with
+                        match yulExprScratch0Safe userFns rdFresh false false fuel c with
                         | some r => some (s || r)
-                        | none => (yulExprScratch0Safe false false true fuel c).map (s || ·)
+                        | none => (yulExprScratch0Safe userFns false false true fuel c).map (s || ·)
                     else fold rdFresh rdGuarded false args
                 | _, _ => fold rdFresh rdGuarded false args
       | _ => none
-private def yulStmtsSafeAfterStaticcallLeftover (rdFresh rdGuarded : Bool) : Nat → Array Json → Option (Bool × Bool × Bool)
+private def yulStmtsSafeAfterStaticcallLeftover (userFns : Array String) (rdFresh rdGuarded : Bool) : Nat → Array Json → Option (Bool × Bool × Bool × Bool)
   | 0, _ => none
   | fuel + 1, stmts =>
       let blk (n : Json) (k : String) := match (field? n k).bind (field? · "statements") with | some (.arr ss) => some ss | _ => none
-      stmts.foldlM (init := (false, rdFresh, false)) fun (over, fresh, saw) stmt => do
-        if over then some (true, fresh, saw)
+      stmts.foldlM (init := (false, rdFresh, rdGuarded, false)) fun (over, fresh, guarded, saw) stmt => do
+        if over then some (true, fresh, guarded, saw)
         else match optStr stmt "nodeType" with
         | some "YulVariableDeclaration" | some "YulAssignment" =>
             match (field? stmt "value").filter (!·.isNull) with
-            | none => if optStr stmt "nodeType" == some "YulAssignment" then none else some (false, fresh, saw)
+            | none => if optStr stmt "nodeType" == some "YulAssignment" then none else some (false, fresh, guarded, saw)
             | some val =>
-                let s ← yulExprScratch0Safe fresh rdGuarded false fuel val
-                some (false, fresh && !yulNodeMayClobberRd 256 val, saw || s)
+                let s ← yulExprScratch0Safe userFns fresh guarded false fuel val
+                let ok := !yulNodeMayClobberRd userFns 256 val
+                some (false, fresh && ok, guarded && ok, saw || s)
         | some "YulExpressionStatement" =>
             let (fname, args) ← (field? stmt "expression").bind yulFnCall?
-            let s ← args.foldlM (init := false) fun acc a => (yulExprScratch0Safe fresh rdGuarded false fuel a).map (acc || ·)
-            let nf := fresh && !yulNodeMayClobberRd 256 stmt
+            let s ← args.foldlM (init := false) fun acc a => (yulExprScratch0Safe userFns fresh guarded false fuel a).map (acc || ·)
+            let ok := !yulNodeMayClobberRd userFns 256 stmt
             match fname, args with
-            | "mstore", #[off, _] => some (yulStrictNatLit? off == some 0, nf, saw || s)
+            | "mstore", #[off, _] => some (yulStrictNatLit? off == some 0, fresh && ok, guarded && ok, saw || s)
             | "mcopy", #[_, src, sz] | "revert", #[src, sz] | "return", #[src, sz] =>
-                if yulStrictNatLit? sz != some 0 && (yulStrictNatLit? src).any (· < 0x20) then none else some (false, nf, saw || s)
-            | _, _ => some (false, nf, saw || s)
+                if yulStrictNatLit? sz != some 0 && yulOffsetMayBeLow src then none else some (false, fresh && ok, guarded && ok, saw || s)
+            | _, _ => some (false, fresh && ok, guarded && ok, saw || s)
         | some "YulIf" =>
-            let cond ← field? stmt "condition"; let sC ← yulExprScratch0Safe fresh rdGuarded false fuel cond
-            let f1 := fresh && !yulNodeMayClobberRd 256 cond
-            let (_, bf, sb) ← yulStmtsSafeAfterStaticcallLeftover f1 (rdGuarded || (f1 && yulCondImpliesFullWordRd fuel cond)) fuel (← blk stmt "body")
-            some (false, f1 && bf, saw || sC || sb)
+            let cond ← field? stmt "condition"; let sC ← yulExprScratch0Safe userFns fresh guarded false fuel cond
+            let ok := !yulNodeMayClobberRd userFns 256 cond; let (f1, g1) := (fresh && ok, guarded && ok)
+            let (_, bf, bg, sb) ← yulStmtsSafeAfterStaticcallLeftover userFns f1 (g1 || (f1 && yulCondImpliesFullWordRd userFns fuel cond)) fuel (← blk stmt "body")
+            some (false, f1 && bf, g1 && bg, saw || sC || sb)
         | some "YulSwitch" =>
-            let expr ← field? stmt "expression"; let sE ← yulExprScratch0Safe fresh rdGuarded false fuel expr
-            let f1 := fresh && !yulNodeMayClobberRd 256 expr; let isRd := f1 && yulIsReturndatasize expr
+            let expr ← field? stmt "expression"; let sE ← yulExprScratch0Safe userFns fresh guarded false fuel expr
+            let ok := !yulNodeMayClobberRd userFns 256 expr; let (f1, g1) := (fresh && ok, guarded && ok)
+            let isRd := f1 && yulIsReturndatasize expr
             let .arr cs := (field? stmt "cases").getD .null | none
-            let (af, sCs) ← cs.foldlM (init := (f1, false)) fun (af, as) c => do
-              let cg := rdGuarded || (isRd && optStr c "value" != some "default" && ((field? c "value").bind yulStrictNatLit?).any (· ≥ 0x20))
-              let (_, bf, sb) ← yulStmtsSafeAfterStaticcallLeftover f1 cg fuel (← blk c "body")
-              some (af && bf, as || sb)
-            some (false, af, saw || sE || sCs)
+            let (af, ag, sCs) ← cs.foldlM (init := (f1, g1, false)) fun (af, ag, as) c => do
+              let cg := g1 || (isRd && optStr c "value" != some "default" && ((field? c "value").bind yulStrictNatLit?).any (· ≥ 0x20))
+              let (_, bf, bg, sb) ← yulStmtsSafeAfterStaticcallLeftover userFns f1 cg fuel (← blk c "body")
+              some (af && bf, ag && bg, as || sb)
+            some (false, af, ag, saw || sE || sCs)
         | some "YulForLoop" =>
-            let (po, f1, sP) ← yulStmtsSafeAfterStaticcallLeftover fresh rdGuarded fuel (← blk stmt "pre")
-            if po then some (true, f1, saw || sP)
+            let (po, f1, g1, sP) ← yulStmtsSafeAfterStaticcallLeftover userFns fresh guarded fuel (← blk stmt "pre")
+            if po then some (true, f1, g1, saw || sP)
             else
               let cond ← field? stmt "condition"; let bS ← blk stmt "body"; let pS ← blk stmt "post"
-              let lf := f1 && !yulNodeMayClobberRd 256 cond && !yulNodeMayClobberRd 256 (.arr bS) && !yulNodeMayClobberRd 256 (.arr pS)
-              let sC ← yulExprScratch0Safe lf rdGuarded false fuel cond
-              let (_, _, sB) ← yulStmtsSafeAfterStaticcallLeftover lf rdGuarded fuel bS
-              let (_, _, sPo) ← yulStmtsSafeAfterStaticcallLeftover lf rdGuarded fuel pS
-              some (false, lf, saw || sP || sC || sB || sPo)
+              let ok := !yulNodeMayClobberRd userFns 256 cond && !yulNodeMayClobberRd userFns 256 (.arr bS) && !yulNodeMayClobberRd userFns 256 (.arr pS)
+              let (lf, lg) := (f1 && ok, g1 && ok)
+              let sC ← yulExprScratch0Safe userFns lf lg false fuel cond
+              let (_, _, _, sB) ← yulStmtsSafeAfterStaticcallLeftover userFns lf lg fuel bS
+              let (_, _, _, sPo) ← yulStmtsSafeAfterStaticcallLeftover userFns lf lg fuel pS
+              some (false, lf, lg, saw || sP || sC || sB || sPo)
         | some "YulBlock" =>
             let .arr inner := (field? stmt "statements").getD .null | none
-            let (_, iF, sI) ← yulStmtsSafeAfterStaticcallLeftover fresh rdGuarded fuel inner
-            some (false, iF, saw || sI)
-        | some "YulBreak" | some "YulContinue" | some "YulLeave" | some "YulFunctionDefinition" => some (false, fresh, saw)
+            let (_, iF, iG, sI) ← yulStmtsSafeAfterStaticcallLeftover userFns fresh guarded fuel inner
+            some (false, iF, iG, saw || sI)
+        | some "YulBreak" | some "YulContinue" | some "YulLeave" | some "YulFunctionDefinition" => some (false, fresh, guarded, saw)
         | _ => none
-private def yulTailGuardsStaticcallLeftover (stmts : Array Json) (i : Nat) : Bool :=
+private def yulTailGuardsStaticcallLeftover (userFns : Array String) (stmts : Array Json) (i : Nat) : Bool :=
   let rhs? : Option Json := match optStr stmts[i]! "nodeType" with
     | some "YulVariableDeclaration" => match field? stmts[i]! "variables" with | some (.arr #[_]) => (field? stmts[i]! "value").filter (!·.isNull) | _ => none
     | some "YulAssignment" => match field? stmts[i]! "variableNames" with | some (.arr #[_]) => field? stmts[i]! "value" | _ => none
     | _ => none
   match rhs?.bind yulFnCall? with
-  | some ("staticcall", args) => args.size == 6 &&
-      match yulStmtsSafeAfterStaticcallLeftover true false 128 (stmts.extract (i + 1) stmts.size) with
-      | some (_, _, true) => true | _ => false
+  | some ("staticcall", args) =>
+      let tail := stmts.extract (i + 1) stmts.size
+      args.size == 6 &&
+      match yulStmtsSafeAfterStaticcallLeftover (userFns ++ yulDefinedFunNames 128 (.arr tail)) true false 128 tail with
+      | some (_, _, _, true) => true | _ => false
   | _ => false
 
 /-- The aligned scratch words, `0x00` and `0x20`. -/
@@ -4801,6 +4817,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
       modify fun e => { e with yulFns := some { e.yulFnsGet with
         funScopes := e.yulFnsGet.funScopes.push frame } }
       pushedFunScope := true
+  let allowGuardedStaticcall := allowGuardedStaticcall && !(← get).yulFnsGet.inFunction
+  let visibleYulFns := (← get).yulFnsGet.funScopes.foldl (fun a sc => sc.toList.foldl (fun b (k, _) => b.push k) a) #[]
   -- A nested Yul block inherits its enclosing block's `let` bindings, so an arm or an `if` body
   -- can assign an outer local; its own declarations live in this copy and do not escape.
   let mut yulLocals : RBMap String String compare := outerLocals
@@ -4943,7 +4961,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           pure { pre := #[], expr := .mload (.literal 0x40) }
           else match valOpt with
           | some valNode =>
-              lowerYulValue valNode hook (allowGuardedStaticcall && yulTailGuardsStaticcallLeftover stmts i)
+              lowerYulValue valNode hook (allowGuardedStaticcall && yulTailGuardsStaticcallLeftover visibleYulFns stmts i)
           | none => pure { pre := #[], expr := .literal 0 }
         let binding ← freshFor vname
         if savesFreePointer then
@@ -4984,7 +5002,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         if let some sb := (← get).arenaState.yulScratchBase then
           if sb.yulName == vname then
             failAt stmt s!"Yul scratch base pointer {vname} cannot be reassigned"
-        let guardedStatic := allowGuardedStaticcall && yulTailGuardsStaticcallLeftover stmts i
+        let guardedStatic := allowGuardedStaticcall && yulTailGuardsStaticcallLeftover visibleYulFns stmts i
         if let some yulBinding := yulLocals.find? vname then
           let v ← lowerYulValue (← mField stmt "value") hook guardedStatic
           out := out ++ v.pre |>.push (.assignVar yulBinding v.expr)
@@ -5566,7 +5584,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let bodyStmts ← mArr (← mField bodyNode "statements")
         let before ← get
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-          atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
+          atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         -- The body may not run, so nothing it declares or writes holds after the `if`: a `let`
         -- in the body stays scoped to it, and its scratch writes do not count as written.
         modify fun e => restoreYulBlockScope before e
@@ -5631,7 +5649,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let bodyStmts ← mArr (← mField (← mField c "body") "statements")
           rewind
           let (armOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-            atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
+            atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
           if let (some baseSb, some armSb) := (base.arenaState.yulScratchBase, (← get).arenaState.yulScratchBase) then
             if armSb.binding == baseSb.binding then
               armSawKeccak := armSawKeccak || armSb.sawKeccak
@@ -5735,13 +5753,13 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- `body` and `post` are lowered unconditionally, so an unsupported statement inside a
         -- loop that would run zero times still fails closed at its own node.
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase)
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         -- `body` and `post` may not run at all, so the block-scoped Yul state they leave does
         -- not hold after the loop: rewind it to the state `init` left before lowering `post`.
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := none }
         let (postOut, _) ← lowerYulStmtSliceWithLocals j postStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase)
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := outerLoopExit }
         let some boundExpr ← yulForLoopBound? condNode condVal.expr postStmts bodyStmts bodyOut
@@ -5886,7 +5904,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let innerStmts ← mArr (← mField stmt "statements")
         let before ← get
         let (innerOut, _) ← lowerYulStmtSliceWithLocals j innerStmts refs retName atRootAbiExit
-          yulLocals freePointerSaves (callerScratchBase := callerScratchBase)
+          yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         modify fun e => restoreYulBlockScope before e
         out := out ++ innerOut
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
