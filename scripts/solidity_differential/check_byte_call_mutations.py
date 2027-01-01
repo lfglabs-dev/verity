@@ -25,7 +25,7 @@ MUTANTS = {
     'drop-cancelled-access': ('return (.revertWithData observed.returndata, observed.touched)', 'return (.revertWithData observed.returndata, [])', 'cancelled foreign access lost'),
     'raw-copy-offset': ('(rawPhysicalByte bytes) dst src sz', '(rawPhysicalByte bytes) dst (src + 1) sz', 'unaligned raw copy differs'),
     'empty-revert': ('| _, .revertEmpty => .revertWithData []',
-                     '| state, .revertEmpty => .revertWithData (state.rawReturndata.getD [])',
+                     '| state, .revertEmpty => .revertWithData (state.world.rawReturndata.getD [])',
                      'empty revert propagated stale return bytes'),
 }
 MODULES = ['Verity/Core/Model/Denote', 'Compiler/SolidityImport/Transactions',
