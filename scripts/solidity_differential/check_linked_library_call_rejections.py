@@ -539,10 +539,13 @@ def mutant(output, name):
     command(['lake', 'build', 'Compiler.SolidityImport.Import'], cwd=directory,
             timeout=MUTANT_BUILD_TIMEOUT, log=output / 'build.log')
     admitted = []
-    (output / 'admitted').mkdir()
+    # Inside the snapshot: the importer refuses a driver whose package root is not
+    # the tree the active `Import.olean` was built from.
+    work = directory / '.lake/linked-library-campaign'
+    (work / 'admitted').mkdir(parents=True)
     for case, library, body, members, _token, _diagnostic in CASES:
         if case in must_admit:
-            ok, _ = run_case(output / 'admitted', case, library, body, members, None, None,
+            ok, _ = run_case(work / 'admitted', case, library, body, members, None, None,
                              cwd=directory, with_guard=False)
             admitted.append({'case': case, 'admitted': ok})
     write_json(output / 'admitted.json', admitted)
@@ -551,11 +554,14 @@ def mutant(output, name):
     env = dict(os.environ, PYTHONPATH=str(directory / 'scripts'))
     check = subprocess.run([sys.executable, '-m',
                             'solidity_differential.check_linked_library_call_rejections',
-                            '--output', str(output / 'mutated')],
+                            '--output', str(work / 'mutated')],
                            cwd=directory, env=env, capture_output=True, text=True, timeout=3600)
     (output / 'mutated.log').write_text(check.stdout + check.stderr)
     if check.returncode == 0:
         raise HarnessError(f'{name} mutant survived the rejection suite')
+    # An unrelated failure of the suite is not detection.
+    if not any(f'HarnessError: {case}: expected ' in check.stderr for case in must_admit):
+        raise HarnessError(f'{name} mutant failed outside its targeted cases: {check.stderr[-3000:]}')
     release(directory)
     write_json(output / 'complete.json', {'exit': 0, 'mutant': name, 'detected': True})
 
