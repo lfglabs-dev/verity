@@ -1444,6 +1444,10 @@ jobs:
           # Ask ccache: the names of its files differ between versions.
           files="$(ccache --print-stats | awk '$1 == "files_in_cache" { print $2 }')"
           echo "Files in the compiler ccache: ${files:-unknown}"
+          if [ -z "${files}" ]; then
+            echo "::warning::ccache did not report its file count; the compiler ccache is not saved"
+            exit 0
+          fi
           if [ "${files}" = "0" ]; then
             exit 0
           fi
