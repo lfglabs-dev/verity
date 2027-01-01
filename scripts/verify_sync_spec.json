@@ -345,7 +345,20 @@
       "actions": "read",
       "contents": "read"
     },
+    "build-audits": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "import-mutations": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "importer-differential": {
+      "actions": "read",
+      "contents": "read"
+    },
     "build-compiler-binaries": {
+      "actions": "read",
       "contents": "read",
       "id-token": "write"
     },
@@ -353,9 +366,26 @@
       "actions": "read",
       "contents": "read"
     },
+    "compiler-audits": {
+      "actions": "read",
+      "contents": "read"
+    },
     "compiler-regressions": {
+      "actions": "read",
       "contents": "read",
       "id-token": "write"
+    },
+    "foundry": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "foundry-patched": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "foundry-multi-seed": {
+      "actions": "read",
+      "contents": "read"
     },
     "failure-hints": {
       "contents": "read",
@@ -934,7 +964,7 @@
       },
       {
         "name": "Restore compiler binaries (local)",
-        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi"
+        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi"
       },
       {
         "name": "Download compiler binaries",
@@ -999,7 +1029,7 @@
       },
       {
         "name": "Restore compiler binaries (local)",
-        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi"
+        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi"
       },
       {
         "name": "Download compiler binaries",
@@ -1163,6 +1193,7 @@
     "./.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv"
   ],
   "expected_compiler_audit_commands": [
+    "ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" --name verity-compiler-binaries --out compiler/bin",
     "check_gas.py coverage --dir compiler/yul --dir compiler/yul-patched",
     "keccak256.py --self-test",
     "check_selectors.py --check-fixtures",
