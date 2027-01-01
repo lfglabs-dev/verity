@@ -30699,6 +30699,14 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                 writeRawStructScalar #[] (.localVar slotSnap) mInfo (.localVar valSnap) false
               deferredTargetWrites := deferredTargetWrites ++ writeStmts.reverse
             else
+              let (keyPre, path) ← match path with
+                | .one rawField k => do
+                    let kSnap ← fresh
+                    pure (#[.letVar kSnap k], SPath.one rawField (.localVar kSnap))
+                | .two rawField k1 k2 => do
+                    let k1Snap ← fresh; let k2Snap ← fresh
+                    pure (#[.letVar k1Snap k1, .letVar k2Snap k2], SPath.two rawField (.localVar k1Snap) (.localVar k2Snap))
+                | other => pure (#[], other)
               let (rawField, count, write) ← match path with
                 | .zero rawField =>
                     let (field, subPrefix) := splitSPathField rawField
@@ -30732,11 +30740,12 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               unless (paramType cty).isSome || (fieldFixedBytesLaneShift? info qualMember).isSome do
                 failAt c "member assignment requires a supported scalar member"
               let (enumPre, checkedExpr) ← validateEnumExpr c cty converted.expr
-              let converted : Val := { pre := converted.pre ++ enumPre, expr := checkedExpr }
+              let valSnap ← fresh
               let write := fun (value : Expr) =>
                 write (fieldMemberLane info qualMember (cleanHelperResultExpr cty { pre := #[], expr := value }))
               markField name
-              assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)
+              lvalPre := lvalPre ++ pre ++ keyPre ++ converted.pre ++ enumPre |>.push (.letVar valSnap checkedExpr)
+              deferredTargetWrites := deferredTargetWrites.push (write (.localVar valSnap))
         | _ => failAt c "member assignment requires a mapping struct storage path"
       else do
         unless (← mKind c) == "Identifier" do
