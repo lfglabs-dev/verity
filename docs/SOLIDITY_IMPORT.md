@@ -324,16 +324,18 @@ and mappings of three or more keys remain rejected.
 For flat `memory` structs (`uint8`–`uint256`, `bool`, `address`, `address payable`,
 and `bytes32` fields resolved by `StructDefinition` AST id, including file, base,
 and library declarations), the 0.7.6 gate admits positional and named construction
-(evaluated in declaration order, matching solc 0.7.6 legacy codegen), zero-default
-locals, captured locals, field reads and updates (including wrapping compound/inc-dec
-updates), by-reference internal helper parameters, non-aliased internal helper
-returns, and whole-struct `keccak256(s, 32 * n)` hashing inside read-only 0.7.6
-inline assembly (with raw `mload`/`mstore`/pointer reads on `s` staying rejected). Public/external struct ABI parameters and returns, struct event
-parameters, `storage`/`calldata` structs, storage-to-memory copies,
-nested/dynamic/array/interface/enum/signed/narrow-fixed-bytes fields, struct arrays,
-`delete` on structs or their fields, whole-struct rebinding, local aliasing,
-returning an aliased struct parameter, and builtin struct-returning calls
-(`abi.decode`) remain rejected fail-closed.
+(evaluated in declaration order, matching solc 0.7.6 legacy codegen; named
+arguments that write state or memory, or contain an assignment, remain rejected),
+zero-default locals, captured locals, field reads and updates (including wrapping
+compound/inc-dec updates), by-reference internal helper parameters, non-aliased
+internal helper returns, and whole-struct `keccak256(s, 32 * n)` hashing inside
+read-only 0.7.6 inline assembly (with raw `mload`/`mstore`/pointer reads on `s`
+staying rejected). Public/external struct ABI parameters and returns, struct event
+parameters, `memory` struct modifier parameters, `storage`/`calldata` structs,
+storage-to-memory copies, nested/dynamic/array/interface/enum/signed/narrow-fixed-bytes
+fields, struct arrays, `delete` on structs or their fields, whole-struct rebinding,
+local aliasing, returning an aliased struct parameter, and builtin struct-returning
+calls (`abi.decode`) remain rejected fail-closed.
 Read-only inline assembly (`InlineAssembly` in `pure`/`view` functions with
 `evmVersion == "istanbul"`) is admitted whenever the shared Yul lowering
 accepts it, covering straight-line and control-flow Yul over read-only
