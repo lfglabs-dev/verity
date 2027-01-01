@@ -1711,7 +1711,57 @@ private def yulPositiveWordOffsetLiteral? (node : Json) : M (Option Nat) := do
   unless value ≥ 32 && value < 2^256 && value % 32 == 0 do return none
   return some value
 
-private def yulByteBufferLoad? (mloadNode addrNode : Json)
+/-- Lower `mload(add(buf, k))` for a literal multiple `k ≥ 32` of 32: a word of the payload. What
+follows the payload in its last word is zero on both sides, so the word is right as soon as its
+first byte lies in the payload. A word past the payload is whatever solc allocated next, which the
+model does not mirror: `unprovedByteLoadSites` must prove that first byte. -/
+private def yulPayloadWordLoad (mloadNode : Json) (buf : EncodedBytes) (k : Nat) : M Val := do
+  let ptrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
+  modify fun e =>
+    { e with
+      yulByteWordLoadSites :=
+        e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false)
+      yulByteLoadSites := e.yulByteLoadSites.push
+        { ptrVar, offVars := [], litOff := k, readEnd := 1, sizeVar,
+          node := mloadNode, file := e.currentFile, stack := e.stack } }
+  return {
+    pre := buf.pre ++ #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size,
+      .letVar resVar (.mload (.add (.localVar ptrVar) (.literal (k - 32))))]
+    expr := .localVar resVar }
+
+/-- Lower `mload(add(buf, sub(lhs, k)))` with a literal `1 ≤ k ≤ 32`, observing bytes
+`[0, readEnd)`. The start need not be a multiple of 32, and the part of the word before the payload
+is taken from the buffer's size, because the model's buffers have no length word in memory.
+`unprovedByteLoadSites` must prove `k ≤ lhs` and that the bytes observed end inside the payload. -/
+private def yulTailWordLoad (mloadNode : Json) (buf : EncodedBytes) (lhs : Val) (k readEnd : Nat) :
+    M Val := do
+  let ptrVar ← fresh; let lhsVar ← fresh; let sizeVar ← fresh; let rawVar ← fresh
+  let resVar ← fresh; let addrVar ← fresh; let alignedVar ← fresh; let shiftVar ← fresh
+  modify fun e =>
+    { e with
+      yulByteWordLoadSites :=
+        e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false)
+      yulByteLoadSites := e.yulByteLoadSites.push
+        { ptrVar, offVars := [lhsVar], litOff := 0, readEnd, sizeVar, node := mloadNode,
+          file := e.currentFile, stack := e.stack, subOff := k, readsHeader := true } }
+  -- The last `256 - shift` bits of `high` followed by the first `shift` bits of `low`.
+  let joined := fun (high low shift : Expr) =>
+    Expr.bitOr (.shl shift high) (.shr (.sub (.literal 256) shift) low)
+  return {
+    pre := buf.pre ++ lhs.pre ++ #[
+      .letVar ptrVar buf.pointer, .letVar lhsVar lhs.expr, .letVar sizeVar buf.size,
+      .letVar rawVar (.sub (.localVar lhsVar) (.literal k)), .letVar resVar (.literal 0),
+      .ite (.lt (.localVar rawVar) (.literal 32))
+        [.assignVar resVar (joined (.localVar sizeVar) (.mload (.localVar ptrVar))
+          (.mul (.localVar rawVar) (.literal 8)))]
+        [.letVar addrVar (.add (.localVar ptrVar) (.sub (.localVar rawVar) (.literal 32))),
+         .letVar alignedVar (.bitAnd (.localVar addrVar) (.bitNot (.literal 31))),
+         .letVar shiftVar (.mul (.bitAnd (.localVar addrVar) (.literal 31)) (.literal 8)),
+         .assignVar resVar (joined (.mload (.localVar alignedVar))
+           (.mload (.add (.localVar alignedVar) (.literal 32))) (.localVar shiftVar))]]
+    expr := .localVar resVar }
+
+private def yulByteBufferLoad? (mloadNode addrNode : Json) (readEnd : Nat)
     (lowerYulFn : Json → M Val) : M (Option Val) := do
   if let some buf ← yulByteBufferByName? addrNode then
     return some { pre := buf.pre, expr := buf.size }
@@ -1747,23 +1797,7 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
     else
       pure none
   if let some (buf, lhsNode, k) := tailMatched? then
-    modify fun e => { e with yulByteWordLoadSites :=
-      e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false) }
-    let lhsVal ← lowerYulFn lhsNode
-    let addrVar ← fresh
-    let remVar ← fresh
-    let alignedVar ← fresh
-    let shiftVar ← fresh
-    let pre := buf.pre ++ lhsVal.pre ++ #[
-      .letVar addrVar (.add buf.pointer (.sub lhsVal.expr (.literal (32 + k)))),
-      .letVar remVar (.bitAnd (.localVar addrVar) (.literal 31)),
-      .letVar alignedVar (.bitAnd (.localVar addrVar) (.bitNot (.literal 31))),
-      .letVar shiftVar (.mul (.localVar remVar) (.literal 8))
-    ]
-    let wordExpr := Expr.bitOr
-      (.shl (.localVar shiftVar) (.mload (.localVar alignedVar)))
-      (.shr (.sub (.literal 256) (.localVar shiftVar)) (.mload (.add (.localVar alignedVar) (.literal 32))))
-    return some { pre, expr := wordExpr }
+    return some (← yulTailWordLoad mloadNode buf (← lowerYulFn lhsNode) k readEnd)
   let isRepointed (n : Json) (buf : EncodedBytes) : M Bool := do
     if buf.repointed then return true
     let env ← get
@@ -1774,14 +1808,9 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
       if let some off ← yulPositiveWordOffsetLiteral? oNode then
         if let some buf ← yulByteBufferByName? bNode then
           if !(← isRepointed bNode buf) then
-            modify fun e => { e with yulByteWordLoadSites :=
-              e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false) }
             matched? := some (buf, off)
   let some (buf, off) := matched? | return none
-  return some {
-    pre := buf.pre,
-    expr := .mload (.add buf.pointer (.literal (off - 32)))
-  }
+  return some (← yulPayloadWordLoad mloadNode buf off)
 
 /-- End of the memory solc reserves: scratch space `0x00`–`0x3f`, the free-memory pointer at
 `0x40` and the zero slot at `0x60`. Inline assembly may use fixed addresses below it. -/
@@ -2521,7 +2550,7 @@ private def yulNarrowedByteBufferLoad? (fname : String) (kNode innerNode : Json)
     if fname == "byte" then .byte (.literal k) e else .shr (.literal k) e
   if let some v ← yulMemoryArrayElementLoad? addrNode lowerYulFn then
     return some { v with expr := wrap v.expr }
-  if let some v ← yulByteBufferLoad? innerNode addrNode lowerYulFn then
+  if let some v ← yulByteBufferLoad? innerNode addrNode readEnd lowerYulFn then
     return some { v with expr := wrap v.expr }
   return (← yulDynamicByteBufferLoad? innerNode addrNode readEnd lowerYulFn).map
     fun v => { v with expr := wrap v.expr }
@@ -2662,7 +2691,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         if args.size == 1 then
           if let some v ← yulMemoryArrayElementLoad? args[0]! (lowerYul · lowerUser?) then
             return v
-          if let some v ← yulByteBufferLoad? j args[0]! (lowerYul · lowerUser?) then
+          if let some v ← yulByteBufferLoad? j args[0]! 32 (lowerYul · lowerUser?) then
             return v
           if let some v ← yulDynamicByteBufferLoad? j args[0]! 32 (lowerYul · lowerUser?) then
             return v
@@ -16752,6 +16781,10 @@ private partial def prefixSelector (selBuffer payload : EncodedBytes) : M Encode
   let sizeName ← fresh
   let size := Expr.localVar sizeName
   pre := pre.push (.letVar sizeName (.add (.literal 4) (.localVar payloadSize)))
+  if let .localVar payloadName := payload.size then
+    if let some (_, least) := (← get).encodingSizeFloors.find? (·.1 == payloadName) then
+      modify fun env => { env with
+        encodingSizeFloors := env.encodingSizeFloors.push (sizeName, 4 + least) }
   let pointer ← fresh
   let finish ← fresh
   let clearIndex ← fresh
@@ -19260,6 +19293,9 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
           pre := pre.push (.forEach elemIdx arrLen loopBody)
     let totalSize ← fresh
     pre := pre.push (.letVar totalSize (.sub (.mload (.literal 64)) base))
+    modify fun env => { env with
+      encodingSizeFloors := env.encodingSizeFloors.push
+        (totalSize, 32 * (headWords.size + dynTails.size)) }
     return { pre, pointer := base, size := .localVar totalSize }
   let env ← get
   -- External-call arguments are evaluated left to right before the callee is entered, and
@@ -38414,7 +38450,8 @@ def importSlice
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
                         yulCursorOnlyNames := #[], shortStringBuffers := #[],
-                        shortStringPtrVars := #[], mcopySites := #[], yulByteLoadSites := #[], yulByteKeccakSites := #[], newBytesHeaders := #[],
+                        shortStringPtrVars := #[], mcopySites := #[], yulByteLoadSites := #[], yulByteKeccakSites := #[],
+                        encodingSizeFloors := #[], newBytesHeaders := #[],
                         initcodeTemplates := #[], initcodeTemplatePtrs := RBMap.empty,
                         create2Sites := #[], clobberPtrVars := #[], hasStructBytesElemWrite := false,
                         rootTransientFields := #[], rootAssembly := none, paramTransientSlotDecls := #[], rootShortcuts := #[],
@@ -38654,7 +38691,8 @@ def importSlice
           { env with currentFile := bad.file, stack := bad.stack }
       let mut readsPastPayload := env.yulHeaderLoads
       for (bad, kind) in
-          unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
+          unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars
+              env.encodingSizeFloors do
         if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
           -- A second defence: `readsFreshParamTail` refuses a root that indexes a storage array.
           readsPastPayload := true

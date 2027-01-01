@@ -46,7 +46,9 @@ structure McopySite where
   file : String
   stack : List Nat
 
-/-- Metadata for a lowered dynamic/unaligned byte-buffer `mload` awaiting `Stmt` range proof. -/
+/-- Metadata for a lowered byte-buffer `mload` awaiting `Stmt` range proof. The load starts
+`litOff + ∑ offVars - subOff` bytes after the length word and observes `readEnd` bytes. With
+`readsHeader` its lowering also gives the right word where it overlaps the length word. -/
 structure ByteLoadSite where
   ptrVar : String
   offVars : List String
@@ -56,6 +58,8 @@ structure ByteLoadSite where
   node : Json
   file : String
   stack : List Nat
+  subOff : Nat := 0
+  readsHeader : Bool := false
 
 /-- Metadata for a lowered Yul `bytes memory` pointer reassignment awaiting exact-`Nat`
 sub-slice bounds proof (`32 ≤ ptrOff ∧ ptrOff + newLen ≤ srcSize`). -/
@@ -250,10 +254,13 @@ private def AddrKey.norm (a : AddrKey) : AddrKey :=
 private def AddrKey.add (a b : AddrKey) : AddrKey := AddrKey.norm { pos := a.pos.add b.pos, neg := a.neg + b.neg }
 private def AddrKey.scale (k : Nat) (a : AddrKey) : AddrKey :=
   let k' := k % 2 ^ 256; AddrKey.norm { pos := a.pos.scale k', neg := k' * a.neg }
+/-- The transaction's calldata size: no statement changes it, so it is one key for a whole root.
+`AbsState.nextGhost` starts after it. -/
+private def calldataSizeKey : VarKey := .ghost 0
 /-- Abstract domain state for forward `Stmt` bounds verification. -/
 private structure AbsState where
   unreachable : Bool := false
-  nextGhost : Nat := 0
+  nextGhost : Nat := 1
   defs : RBMap VarKey AffineNat compare := RBMap.empty
   upper : RBMap VarKey Nat compare := RBMap.empty
   leqs : Array (AffineNat × AffineNat) := #[]
@@ -264,6 +271,8 @@ private structure AbsState where
   extCodeArrays : Array String := #[]
   addrDefs : RBMap VarKey AddrKey compare := RBMap.empty
   memLoads : Array (AddrKey × VarKey) := #[]
+  /-- Least values of locals bound once, which their encoder knows. -/
+  floors : Array (String × Nat) := #[]
 
 private def expandAff (st : AbsState) (a : AffineNat) : AffineNat :=
   a.terms.foldl
@@ -398,6 +407,7 @@ modulo `2^256`. -/
 private partial def affExact? (st : AbsState) : Expr → Option AffineNat
   | .literal n => if n < 2 ^ 256 then some (.ofConst n) else none
   | .localVar v | .param v => some (expandAff st (.ofVar (.prog v)))
+  | .calldatasize => some (.ofVar calldataSizeKey)
   | .add a b => do
       guard (evalUpper st a + evalUpper st b < 2 ^ 256)
       return (← affExact? st a).add (← affExact? st b)
@@ -647,17 +657,20 @@ private partial def stmtMayWriteMemory : Stmt → Bool
   | _ => true
 private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=
   if dirty then { st with memLoads := #[] } else st
-/-- Verify `32 ≤ rawOff` and `rawOff + readEnd ≤ size + 32` in exact `Nat` with `size < 2^128`. -/
+/-- Verify `32 ≤ rawOff` (`0 ≤ rawOff` when the lowering reads the length word too) and
+`rawOff + readEnd ≤ size + 32` in exact `Nat`. A sum with several or scaled summands also needs
+`size < 2^128`; a literal start or a single word cannot wrap inside an allocated buffer. -/
 private def byteLoadProvenAt (st : AbsState) (site : ByteLoadSite) : Bool :=
   if st.unreachable then true
   else if site.readEnd == 0 || site.readEnd > 32 then false
   else
     let rawOff := site.offVars.foldl
       (fun acc v => acc.add (expandAff st (.ofVar (.prog v)))) (.ofConst site.litOff)
-    evalUpper st (.localVar site.sizeVar) < 2 ^ 128 &&
-      proveLeq st (.ofConst 32) rawOff &&
+    (site.offVars.isEmpty || site.readsHeader ||
+        evalUpper st (.localVar site.sizeVar) < 2 ^ 128) &&
+      proveLeq st (.ofConst (site.subOff + if site.readsHeader then 0 else 32)) rawOff &&
       proveLeq st (rawOff.add (.ofConst site.readEnd))
-        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))
+        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 32)))
 
 /-- Verify `32 ≤ ptrOff` and `ptrOff + newLen ≤ srcSize` in exact `Nat` with `srcSize < 2^128`. -/
 private def bytePtrProvenAt (st : AbsState) (site : BytePtrSite) : Bool :=
@@ -756,7 +769,10 @@ mutual
     if st.unreachable then (st, #[]) else
     match s with
     | .letVar name val =>
-        let st2 := stepVarBind st name val true
+        let st1 := stepVarBind st name val true
+        let st2 := match st.floors.find? (·.1 == name) with
+          | some (_, least) => applyFact st1 (.leq (.ofConst least) (.ofVar (.prog name)))
+          | none => st1
         let failed := sites.filter fun
           | .mcopy site => site.srcSizeVar == name && !siteProvenAt st2 site
           | .load site => site.sizeVar == name && !byteLoadProvenAt st2 site
@@ -1028,12 +1044,13 @@ end
 /-- Shared runner for `unprovedMcopySites` and `unprovedByteLoadSites`. -/
 private def checkBufferSites {α : Type} (stmts : List Stmt) (sites : Array α)
     (shortStringPtrVars : Array String) (isTainted : List String → α → Bool)
-    (wrap : α → BufferSite) (unwrap : BufferSite → Option α) : Array (α × McopyFailureKind) :=
+    (wrap : α → BufferSite) (unwrap : BufferSite → Option α)
+    (floors : Array (String × Nat) := #[]) : Array (α × McopyFailureKind) :=
   if sites.isEmpty then #[] else
   let taintedPtrs := computePtrTaint stmts shortStringPtrVars
   let (tainted, clean) := sites.partition (isTainted taintedPtrs)
   let unproved := if clean.isEmpty then #[]
-    else (stepList {} stmts (clean.map wrap)).2.filterMap unwrap
+    else (stepList { floors } stmts (clean.map wrap)).2.filterMap unwrap
   tainted.map (·, .shortStringBuffer) ++ unproved.map (·, .unprovedBounds)
 
 /-- Return all `mcopy` sites touching a `ShortStrings` allocation or lacking a payload-bounds proof. -/
@@ -1043,11 +1060,18 @@ def unprovedMcopySites (stmts : List Stmt) (sites : Array McopySite)
     (fun ts s => ts.contains s.dstPtrVar || ts.contains s.srcPtrVar)
     .mcopy (fun | .mcopy s => some s | _ => none)
 
-/-- Return all `ByteLoadSite`s touching `ShortStrings` or lacking a payload-bounds proof. -/
+/-- The first payload word, which a `ShortStrings` allocation holds whatever its length says. -/
+private def ByteLoadSite.isFirstWord (site : ByteLoadSite) : Bool :=
+  site.offVars.isEmpty && site.litOff == 32
+
+/-- Return all `ByteLoadSite`s touching `ShortStrings` past its one word or lacking a payload-bounds proof. `floors`
+gives the least sizes of encodings (`Env.encodingSizeFloors`). -/
 def unprovedByteLoadSites (stmts : List Stmt) (sites : Array ByteLoadSite)
-    (shortStringPtrVars : Array String := #[]) : Array (ByteLoadSite × McopyFailureKind) :=
-  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)
-    .load (fun | .load s => some s | _ => none)
+    (shortStringPtrVars : Array String := #[])
+    (floors : Array (String × Nat) := #[]) : Array (ByteLoadSite × McopyFailureKind) :=
+  checkBufferSites stmts sites shortStringPtrVars
+    (fun ts s => !s.isFirstWord && ts.contains s.ptrVar)
+    .load (fun | .load s => some s | _ => none) floors
 
 /-- Return all `BytePtrSite`s touching `ShortStrings` or lacking an exact-`Nat` sub-slice proof. -/
 def unprovedBytePtrSites (stmts : List Stmt) (sites : Array BytePtrSite)
