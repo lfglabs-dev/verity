@@ -9,14 +9,10 @@ contract SequenceFixture {
     Compact[3] private compact;
     uint256 private tail;
 
-    function _digest(Row memory r) internal pure returns (bytes32) {
-        return keccak256(abi.encode(r.ts, r.delta, r.active, r.tag, r.extra));
-    }
-
+    function _digest(Row memory r) internal pure returns (bytes32) { return keccak256(abi.encode(r.ts, r.delta, r.active, r.tag, r.extra)); }
+    function _two(uint256 v) internal pure returns (uint32, uint32) { return (uint32(v), uint32(v + 1)); }
     function change(uint256 x) external returns (uint256) {
-        uint256 op = x % 10;
-        uint256 v = x / 10;
-        uint256 idx = v % 3;
+        uint256 op = x % 10; uint256 v = x / 10; uint256 idx = v % 3;
         if (op == 0) {
             rows[idx].ts = uint32(v + 1); rows[idx].delta = int56(int256(v % 200) - 100);
             rows[idx].active = (v & 1) == 1; rows[idx].tag = bytes4(uint32((v << 8) | 0xa5));
@@ -38,49 +34,47 @@ contract SequenceFixture {
             uint32 oldTs = rows[idx].ts++; compact[idx].delta += 3; uint32 newStamp = ++compact[idx].stamp;
             return uint256(oldTs) + uint256(newStamp) + uint256(uint56(rows[idx].delta));
         }
-        if (op == 3) {
-            delete rows[idx].delta; delete compact[idx].ready;
-            return uint256(rows[idx].ts) + uint256(uint32(rows[idx].tag)) + uint256(compact[idx].acc);
-        }
+        if (op == 3) { delete rows[idx].delta; delete compact[idx].ready; return uint256(rows[idx].ts) + uint256(uint32(rows[idx].tag)) + uint256(compact[idx].acc); }
         if (op == 4) {
             Row memory item = Row(uint32(v + 9), -int56(int256(v % 50)), (v & 1) == 1, bytes4(uint32(v * 3 + 1)), v + 11);
-            rows[idx] = item;
-            compact[idx] = Compact(uint32(v + 2), int56(int256(v % 30) - 15), true, uint160(v + 5));
+            rows[idx] = item; compact[idx] = Compact(uint32(v + 2), int56(int256(v % 30) - 15), true, uint160(v + 5));
             return uint256(_digest(rows[idx]));
         }
-        if (op == 5) {
-            uint256 dst = (v / 3) % 3;
-            rows[dst] = rows[idx]; compact[dst] = compact[idx];
-            return uint256(_digest(rows[dst])) ^ uint256(compact[dst].stamp);
-        }
-        if (op == 6) {
-            delete rows[idx]; delete compact[idx];
-            return uint256(rows[idx].ts) + uint256(compact[idx].stamp);
-        }
+        if (op == 5) { uint256 dst = (v / 3) % 3; rows[dst] = rows[idx]; compact[dst] = compact[idx]; return uint256(_digest(rows[dst])) ^ uint256(compact[dst].stamp); }
+        if (op == 6) { delete rows[idx]; delete compact[idx]; return uint256(rows[idx].ts) + uint256(compact[idx].stamp); }
         if (op == 7) {
-            uint256 oob = 3 + ((v / 5) % 2);
-            uint256 sub = v % 5;
-            if (sub == 0) return rows[oob].ts;
-            if (sub == 1) { rows[oob].delta = 1; return 1; }
-            if (sub == 2) { delete compact[oob].ready; return 2; }
-            if (sub == 3) { delete rows[oob]; return 3; }
+            uint256 oob = 3 + ((v / 5) % 2); uint256 sub = v % 5;
+            if (sub == 0) return rows[oob].ts; if (sub == 1) { rows[oob].delta = 1; return 1; }
+            if (sub == 2) { delete compact[oob].ready; return 2; } if (sub == 3) { delete rows[oob]; return 3; }
             Row memory s = rows[oob]; return s.ts;
         }
         if (op == 8) {
-            uint256 oob = 3;
-            rows[oob].ts = uint32(100 / (v % 2));
-            return 0;
+            if (v < 2) { uint256 oob = 3; rows[oob].ts = uint32(100 / (v % 2)); return 0; }
+            uint256 sub = v - 2;
+            if (sub == 0) { uint256 k = 1; (k, rows[k].ts) = (3, uint32(v + 11)); return k + rows[1].ts; }
+            if (sub == 1) { uint256 k = 0; (k, rows[k].ts) = (2, uint32(v + 21)); return k + rows[0].ts + rows[2].ts; }
+            if (sub == 2) {
+                (rows[1].ts, rows[1].ts) = _two(v);
+                (rows[2].ts, rows[2].ts) = (uint32(v + 5), uint32(v + 9));
+                (rows[0].ts, rows[0].delta) = (uint32(v + 7), int56(-9));
+                return uint256(rows[1].ts) + rows[2].ts + rows[0].ts;
+            }
+            if (sub == 3) {
+                rows[0].extra = 1; (rows[0].extra, rows[rows[0].extra % 3].ts) = (2, uint32(v + 33));
+                return rows[0].extra + rows[1].ts + rows[2].ts;
+            }
+            uint256 k = sub % 3; uint256 j = (sub / 3) % 4; uint256 m = (sub / 12) % 3;
+            if (m == 0) { (k, rows[k].ts) = (j, uint32(v)); return k + rows[sub % 3].ts; }
+            if (m == 1) { (rows[k].ts, rows[j % 3].ts) = _two(v); return uint256(rows[k].ts) + rows[j % 3].ts; }
+            (rows[k].extra, rows[rows[k].extra % 3].ts) = (v, uint32(j + 7));
+            return rows[k].extra + rows[k].ts;
         }
         rows[0].ts = 777; compact[0].stamp = 888;
         require((v & 1) == 1, "struct fixed array rollback");
         return rows.length + compact.length;
     }
 
-    function fail() external {
-        rows[0].ts = 999; compact[0].acc = 999;
-        require(false, "struct fixed array fail");
-    }
-
+    function fail() external { rows[0].ts = 999; compact[0].acc = 999; require(false, "struct fixed array fail"); }
     function read() external view returns (uint256) {
         bytes32 acc = keccak256(abi.encode(pad, tail, rows.length, compact.length));
         for (uint256 i = 0; i < rows.length; i++) {

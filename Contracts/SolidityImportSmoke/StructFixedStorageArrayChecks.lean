@@ -47,19 +47,12 @@ private def checkDirtyAndSlots (m : CompilationModel) (isViaIr : Bool) : Bool :=
   (step m dirtyWorld "rows" [0] |>.any fun r => r.1 && r.2.1 == expected) &&
   (step m dirtyWorld "rows" [3] |>.any fun r => !r.1 && r.2.1.isEmpty) &&
   (match step m dirtyWorld "change" [3] with
-    | some (true, _, w) =>
-        readSlot w 1 == (hi ||| (0xAABBCCDD <<< 96) ||| (0x02 <<< 88) ||| 0x11223344) &&
+    | some (true, _, w) => readSlot w 1 == (hi ||| (0xAABBCCDD <<< 96) ||| (0x02 <<< 88) ||| 0x11223344) &&
         readSlot w 2 == 0x5555 && readSlot w 7 == ((0x99 <<< 96) ||| (0x1234 <<< 32) ||| 0x77)
     | _ => false) &&
-  (match step m dirtyWorld "change" [1] with
-    | some (true, _, w) => (readSlot w 1 >>> 128) == 0xDEADBEEF && readSlot w 2 == 0x5555
-    | _ => false) &&
-  (match step m dirtyWorld "change" [6] with
-    | some (true, _, w) => readSlot w 1 == (if isViaIr then 0 else hi) && readSlot w 2 == 0 && readSlot w 7 == 0
-    | _ => false) &&
-  (match step m Verity.defaultState "change" [20] with
-    | some (true, _, w) => readSlot w 1 == 0 && readSlot w 5 != 0 && readSlot w 6 != 0 && readSlot w 9 != 0 && readSlot w 10 == 3
-    | _ => false) &&
+  (match step m dirtyWorld "change" [1] with | some (true, _, w) => (readSlot w 1 >>> 128) == 0xDEADBEEF && readSlot w 2 == 0x5555 | _ => false) &&
+  (match step m dirtyWorld "change" [6] with | some (true, _, w) => readSlot w 1 == (if isViaIr then 0 else hi) && readSlot w 2 == 0 && readSlot w 7 == 0 | _ => false) &&
+  (match step m Verity.defaultState "change" [20] with | some (true, _, w) => readSlot w 1 == 0 && readSlot w 5 != 0 && readSlot w 6 != 0 && readSlot w 9 != 0 && readSlot w 10 == 3 | _ => false) &&
   (step m dirtyWorld "change" [7] |>.any fun r => !r.1 && isPanic32 r.2.1) &&
   (step m dirtyWorld "change" [37] |>.any fun r => !r.1 && isPanic32 r.2.1)
 
