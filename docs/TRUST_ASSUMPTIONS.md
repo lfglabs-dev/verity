@@ -2636,8 +2636,17 @@ storage-writing responders, an account without code and an EOA), not a proof.
 
 ### Imported bounded dynamic/unaligned Yul `mload` over `bytes`/`string memory`
 
-In addition to `mload(buf)` and the existing constant word-aligned / bounded tail-subtraction
-forms in `yulByteBufferLoad?`, `solidity_import` admits `mload(add(buf, ...))` (with arbitrary
+A word of a buffer at a literal multiple of `0x20` (`yulPayloadWordLoad`) imports only when its
+first byte is proved to lie in the payload, and a tail word `mload(add(buf, sub(lhs, k)))`
+(`yulTailWordLoad`) only when `k ≤ lhs` and the bytes observed end inside it; the part of a tail
+word before the payload is taken from the buffer's size. What solc keeps past a payload is not
+modelled, so an unproved load is rejected with its location. Two facts feed these proofs besides
+the source's guards: the calldata size is one value for a whole call, and an `abi.encode` with
+dynamic arguments is at least as long as its head and the length words of its tails
+(`Env.encodingSizeFloors`). `check_yul_payload_word_load.py` compares both forms on buffers of 0
+to 69 bytes and holds the rejection rows.
+
+In addition to `mload(buf)` and these forms in `yulByteBufferLoad?`, `solidity_import` admits `mload(add(buf, ...))` (with arbitrary
 `add` nesting and operand order, including commuted `add(off, buf)`) on an unshadowed modelled
 `bytes memory` or `string memory` buffer (`yulDynamicByteBufferLoad?`) whenever the whole-root
 exact-`Nat` forward verifier (`unprovedByteLoadSites` in `YulBufferMcopy`) proves over

@@ -384,6 +384,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('yul-function-names', ['-m',
         'solidity_differential.check_yul_function_names',
         '--output', str(output / 'yul-function-names')]))
+    checks.append(('yul-payload-word-load', ['-m',
+        'solidity_differential.check_yul_payload_word_load',
+        '--output', str(output / 'yul-payload-word-load')]))
     checks.append(('yul-buffer-cursor-sum', ['-m',
         'solidity_differential.check_yul_buffer_cursor_sum',
         '--output', str(output / 'yul-buffer-cursor-sum')]))

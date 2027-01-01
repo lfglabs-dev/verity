@@ -171,7 +171,7 @@ contract CalldataCopyAndCapture {
     }
 
     function readFirstMemWord(bytes memory b) private pure returns (bytes32 w) {
-        assembly {
+        if (b.length != 0) assembly {
             w := mload(add(b, 32))
         }
     }

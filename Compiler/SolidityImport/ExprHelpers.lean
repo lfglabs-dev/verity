@@ -480,6 +480,9 @@ structure Env extends BytesStructEnv where
   /-- Lowered buffer-to-buffer `mcopy` sites in the current root awaiting `Stmt` range proof. -/
   mcopySites : Array McopySite := #[]
   yulByteLoadSites : Array ByteLoadSite := #[]
+  /-- Fresh, never reassigned locals holding the size of an encoding, with the number of bytes its
+  head and its tails' first words always take. -/
+  encodingSizeFloors : Array (String × Nat) := #[]
   newBytesHeaders : Array (String × Nat) := #[]
   /-- AST ids of the typed-interface staticcalls the current statement may
       lower (`admittedInterfaceCallIds` of its whole initializer, right-hand

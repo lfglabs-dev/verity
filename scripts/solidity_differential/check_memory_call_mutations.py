@@ -118,6 +118,14 @@ def yul_function_names(version, pipeline):
             f'Contracts.SolidityImportSmoke.YulFunctionNames{version.capitalize()}Model')
 
 
+PAYLOAD_WORD = ('solidity_differential.check_yul_payload_word_load', '--pipeline', 'via-ir',
+                'Contracts.SolidityImportSmoke.YulPayloadWordLoadModel')
+
+
+def payload_word_rejection(row):
+    return ('rejection', 'solidity_differential.check_yul_payload_word_load', row)
+
+
 SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
                 '--transactions', '216', '--seed', '3281',
                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -962,15 +970,15 @@ MUTANTS = {
     # Bounded dynamic/unaligned Yul `mload` over modelled `bytes`/`string memory` buffers.
     'import-yul-byte-load-bounds-guard': (YUL_MCOPY,
         '      proveLeq st (rawOff.add (.ofConst site.readEnd))\n'
-        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))', '      true',
+        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 32)))',
+        '      true',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'off-by-one')),
     'import-yul-byte-load-header-guard': (YUL_MCOPY,
-        '      proveLeq st (.ofConst 32) rawOff &&\n',
-        '      proveLeq st (.ofConst 0) rawOff &&\n',
+        'proveLeq st (.ofConst (site.subOff + if site.readsHeader then 0 else 32)) rawOff',
+        'proveLeq st (.ofConst (site.subOff + 0)) rawOff',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'dynamic-below-32')),
     'import-yul-byte-load-short-string-taint': (YUL_MCOPY,
-        '  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)',
-        '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)',
+        '(fun ts s => !s.isFirstWord && ts.contains s.ptrVar)', '(fun _ _ => false)',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'short-string-alias')),
     'import-yul-byte-load-shr-span': (IMPORT,
         '    else if fname == "shr" && k < 256 then pure ((256 - k + 7) / 8) else return none',
@@ -1177,6 +1185,39 @@ MUTANTS = {
         campaign_failure_case('solidity_differential.check_yul_function_names',
             ('--evm-version', 'prague', '--pipeline', 'legacy'),
             'duplicate Yul function definition clz_fn')),
+    # A word of a `bytes memory` buffer may start one byte past its payload (#3311).
+    'import-yul-payload-word-first-byte': (YUL_MCOPY,
+        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 32)))',
+        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 33)))',
+        payload_word_rejection('empty-before-encoding')),
+    # A `ShortStrings` buffer is one word long, whatever its length says.
+    'import-yul-payload-word-short-string': (YUL_MCOPY,
+        'site.offVars.isEmpty && site.litOff == 32', 'site.offVars.isEmpty',
+        payload_word_rejection('short-string-second-word')),
+    # Every later word is proved as if it were the first.
+    'import-yul-payload-word-offset': (IMPORT,
+        '        { ptrVar, offVars := [], litOff := k, readEnd := 1, sizeVar,',
+        '        { ptrVar, offVars := [], litOff := 32, readEnd := 1, sizeVar,',
+        payload_word_rejection('short-before-encoding-second-word')),
+    # A tail word may start before the length word.
+    'import-yul-tail-word-start': (YUL_MCOPY,
+        'proveLeq st (.ofConst (site.subOff + if site.readsHeader then 0 else 32)) rawOff',
+        'proveLeq st (.ofConst (if site.readsHeader then 0 else 32)) rawOff',
+        payload_word_rejection('tail-below-length-word')),
+    # The part of a tail word before the payload is no longer the buffer's length.
+    'import-yul-tail-word-length-part': (IMPORT,
+        'joined (.localVar sizeVar) (.mload (.localVar ptrVar))',
+        'joined (.literal 0) (.mload (.localVar ptrVar))', PAYLOAD_WORD),
+    # An encoding is taken to hold one word more than its heads and tail lengths.
+    'import-yul-payload-word-encoding-floor': (IMPORT,
+        '(totalSize, 32 * (headWords.size + dynTails.size))',
+        '(totalSize, 32 * (headWords.size + dynTails.size + 1))',
+        payload_word_rejection('encoding-of-empty-third-word')),
+    # Calldata of unknown size is taken to be long.
+    'import-yul-payload-word-calldata-size': (YUL_MCOPY,
+        '  | .calldatasize => some (.ofVar calldataSizeKey)',
+        '  | .calldatasize => some (.ofConst maxAllocVal)',
+        payload_word_rejection('call-data-second-word')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
