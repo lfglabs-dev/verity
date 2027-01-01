@@ -30,7 +30,8 @@ Subcommands:
   publish  Copy a build artifact (file or directory) to the shared local store
            (plus the artifact hub, and cas.lean.ci for file payloads).
   fetch    Wait for a local artifact to become ready, then extract/copy it
-           (hub, then cas.lean.ci, then the GitHub artifact as fallbacks).
+           (hub, then cas.lean.ci, then the GitHub artifact as fallbacks;
+           the last one needs VERITY_CI_ACTIONS_TOKEN).
   cleanup  Remove artifact directories older than a threshold.
 EOF
 }
@@ -160,6 +161,17 @@ fetch_from_cas() {
   fi
   touch "$target_dir/.ready"
   echo "Fetched artifact '${name}' from cas.lean.ci"
+}
+
+# Download artifact NAME of RUN_ID from GitHub into directory OUT over many
+# connections. Returns nonzero without a token or on any failure, so the caller
+# falls back to actions/download-artifact.
+fetch_from_github() {
+  local run_id="$1" name="$2" out="$3"
+  [ -n "${VERITY_CI_ACTIONS_TOKEN:-}" ] || return 1
+  python3 "$(dirname "${BASH_SOURCE[0]}")/ci_fetch_github_artifact.py" \
+    --run-id "$run_id" --name "$name" --out "$out" || return 1
+  touch "$out/.ready"
 }
 
 mount_persistent_dir() {
@@ -374,9 +386,17 @@ fetch_artifact() {
   # Consumers start only after their producer job finished, so an artifact
   # directory that does not exist here means the producer ran on another host:
   # waiting cannot help. Try the artifact hub, then cas.lean.ci, and only then
-  # fall back to the slow GitHub artifact.
+  # the GitHub artifact. That one goes to a temporary directory, not to the local
+  # store: it would fill the disk of a persistent host.
+  local github_dir=""
   if [ ! -d "$source_dir" ]; then
-    if ! fetch_from_hub "$run_id" "$name" && ! fetch_from_cas "$run_id" "$name"; then
+    if fetch_from_hub "$run_id" "$name" || fetch_from_cas "$run_id" "$name"; then
+      :
+    elif github_dir="${RUNNER_TEMP:-/tmp}/verity-ci-github-artifact/${run_id}/${name}" &&
+         fetch_from_github "$run_id" "$name" "$github_dir"; then
+      source_dir="$github_dir"
+      ready_marker="${source_dir}/.ready"
+    else
       echo "::notice::Local artifact '${name}' was published on another runner host; using the GitHub artifact"
       return 2
     fi
@@ -422,6 +442,9 @@ fetch_artifact() {
     cp -a "$source_dir/." "$name/"
     rm -f "$name/.ready"
     echo "Restored artifact '${name}' from local directory"
+  fi
+  if [ -n "$github_dir" ]; then
+    rm -rf "$github_dir"
   fi
 }
 

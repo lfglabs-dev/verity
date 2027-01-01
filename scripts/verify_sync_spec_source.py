@@ -578,7 +578,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                              'foundry': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
                                           'with': {'submodules': 'recursive'}},
                                          {'name': 'Restore compiler binaries (local)',
-                                          'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi'},
+                                          'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi'},
                                          {'name': 'Download compiler binaries',
                                           'if': "steps.local-restore-compiler-binaries.outcome != 'success'",
                                           'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131',
@@ -607,7 +607,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                              'foundry-multi-seed': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
                                                      'with': {'submodules': 'recursive'}},
                                                     {'name': 'Restore compiler binaries (local)',
-                                                     'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi'},
+                                                     'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi'},
                                                     {'name': 'Download compiler binaries',
                                                      'if': "steps.local-restore-compiler-binaries.outcome != 'success'",
                                                      'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131',
@@ -773,7 +773,9 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                           'packages/verity-examples/contracts.manifest '
                                           '--enable-patches --patch-max-iterations 2 > '
                                           'gas-report-static-patched.tsv'],
- 'expected_compiler_audit_commands': ['check_gas.py coverage --dir compiler/yul --dir '
+ 'expected_compiler_audit_commands': ['ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" '
+                                      '--name verity-compiler-binaries --out compiler/bin',
+                                      'check_gas.py coverage --dir compiler/yul --dir '
                                       'compiler/yul-patched',
                                       'keccak256.py --self-test',
                                       'check_selectors.py --check-fixtures',
@@ -1392,11 +1394,22 @@ SPEC['expected_step_contracts']['compiler-regressions'].extend([
 SPEC['expected_job_strategy_fail_fast']['compiler-regressions'] = False
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-compiler', 'build-compiler-binaries',
-    {'contents': 'read', 'id-token': 'write'})
+    {'actions': 'read', 'contents': 'read', 'id-token': 'write'})
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'failure-hints', 'compiler-regressions',
-    {'contents': 'read', 'id-token': 'write'})
+    {'actions': 'read', 'contents': 'read', 'id-token': 'write'})
 SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})
+# `actions: read` lets ci_local_persistence.sh download the workspace artifacts
+# from GitHub over many connections.
+for _before, _job in (('build-compiler-binaries', 'build-audits'),
+                      ('build-compiler-binaries', 'import-mutations'),
+                      ('build-compiler-binaries', 'importer-differential'),
+                      ('compiler-regressions', 'compiler-audits'),
+                      ('failure-hints', 'foundry'),
+                      ('failure-hints', 'foundry-patched'),
+                      ('failure-hints', 'foundry-multi-seed')):
+    SPEC['expected_job_permissions'] = _insert_before(
+        SPEC['expected_job_permissions'], _before, _job, {'actions': 'read', 'contents': 'read'})
