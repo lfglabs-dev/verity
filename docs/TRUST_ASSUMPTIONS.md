@@ -2545,13 +2545,14 @@ Trust boundary changes:
     block calls counts as unwritten, even if that write always runs: the model allows every word,
     which includes the written one.
   - A direct assignment or declaration `x := staticcall(gas(), t, in, inSize, 0x00, 0x20)` over
-    unwritten scratch `0x00` is also admitted via `YulScratchLeftover` (`YulMemoryCall.module true`)
-    when every subsequent read of `[0x00, 0x20)` in the remaining statements of the block (until
-    unconditional `mstore(0, ...)`) is guarded by unsigned `returndatasize() >= 0x20` (`eq` ≥ `0x20`,
-    `gt`/`lt` ≥ `0x1f`, `iszero(lt/gt)` ≥ `0x20` via eager `and` over pure total word ops or
-    structured `if`/`switch`), with at least one guarded read and no intervening call or partial
+    unwritten scratch `0x00` (outside Yul function bodies and `for`-loop `pre`) is admitted via
+    `YulScratchLeftover` (`YulMemoryCall.module true`) when every subsequent `mload` in the block
+    (until unconditional `mstore(0, ...)`) uses a number literal offset ≥ `0x20` or `0` guarded by
+    unsigned `returndatasize() >= 0x20` (`eq` ≥ `0x20`, `gt`/`lt` ≥ `0x1f`, `iszero(lt/gt)` ≥ `0x20`
+    via eager `and` over pure builtins or structured `if`/`switch`), with at least one guarded read
+    and no intervening call, user-defined Yul function (even shadowing a builtin name), or partial
     `[0x00, 0x20)` write clobbering `returndatasize()`. Unguarded `staticcall(..., 0x00, 0x20)`
-    remains rejected unchanged (`GuardedStaticcallScratchSequence`, `--variant guarded-staticcall`).
+    stays rejected unchanged (`GuardedStaticcallScratchSequence`, `--variant guarded-staticcall`).
 - A non-static call opens a cross-function reentrancy window and is classified with the
   closed low-level calls (`isClosedLowLevelCall`); a `staticcall` with the closed static
   calls (`isClosedStaticCall`).

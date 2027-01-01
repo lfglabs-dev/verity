@@ -273,6 +273,11 @@ BLOCK_CASES = [
     ('leftover-staticcall-partial-prewrite', 'bytes memory data = abi.encode(amount);', ['mstore8(0, 7)', 'ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20)', 'ok := and(ok, and(eq(returndatasize(), 0x20), eq(mload(0), 1)))'], ('0, 0x20)', 'static-output', 'YulLiteral')),
     ('leftover-staticcall-partial-postwrite', 'bytes memory data = abi.encode(amount);', ['ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20)', 'mstore8(0, 7)', 'ok := and(ok, and(eq(returndatasize(), 0x20), eq(mload(0), 1)))'], ('0, 0x20)', 'static-output', 'YulLiteral')),
     ('leftover-staticcall-for-pre-escape', 'bytes memory data = abi.encode(amount);', ['for { let i := 0 ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20) } lt(i, 1) { i := add(i, 1) } { ok := eq(mload(0), 1) }'], ('0, 0x20)', 'static-output', 'YulLiteral')),
+    ('leftover-staticcall-bool-offset', 'bytes memory data = abi.encode(amount);', ['ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20)', 'if eq(returndatasize(), 0x20) { ok := eq(mload(0), 1) }', 'ok := eq(mload(false), 1)'], ('0, 0x20)', 'static-output', 'YulLiteral')),
+    ('leftover-staticcall-shadowed-clz', 'bytes memory data = abi.encode(amount);', ['function clz(t) { let d := staticcall(gas(), t, 0, 0, 0, 0) }', 'ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20)', 'clz(token)', 'if eq(returndatasize(), 0x20) { ok := eq(mload(0), 1) }'], ('0, 0x20)', 'static-output', 'YulLiteral'), 'prague'),
+    ('leftover-staticcall-yul-fn', '', ['function g(t) { let s := staticcall(gas(), t, 0, 0, 0, 0x20) if eq(returndatasize(), 0x20) { s := mload(0) } }', 'mstore(0, amount)', 'g(token)', 'ok := eq(mload(0), 1)'], ('0, 0x20)', 'static-output', 'YulLiteral')),
+    ('leftover-staticcall-yul-fn-nested', '', ['function g(t) { if t { let s := staticcall(gas(), t, 0, 0, 0, 0x20) if eq(returndatasize(), 0x20) { s := mload(0) } } }', 'mstore(0, amount)', 'g(token)', 'ok := eq(mload(0), 1)'], ('0, 0x20)', 'static-output', 'YulLiteral')),
+    ('leftover-staticcall-clobbered-in-if', 'bytes memory data = abi.encode(amount);', ['function g(t) { let d := staticcall(gas(), t, 0, 0, 0, 0) }', 'ok := staticcall(gas(), token, add(data, 0x20), mload(data), 0, 0x20)', 'if eq(returndatasize(), 0x20) { g(token) ok := eq(mload(0), 1) }'], ('0, 0x20)', 'static-output', 'YulLiteral')),
 ]
 
 
@@ -318,10 +323,10 @@ def main():
               Path(tempfile.mkdtemp(prefix='yul-memory-call-rejections-', dir=root / '.lake')))
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    cases = [(name, source(expression), expected) for name, expression, expected in CASES]
-    cases += [(name, block_source(prelude, lines), expected)
-              for name, prelude, lines, expected in BLOCK_CASES]
-    for name, text, expected in cases:
+    cases = [(name, source(expression), expected, 'osaka') for name, expression, expected in CASES]
+    cases += [(name, block_source(prelude, lines), expected, evm[0] if evm else 'osaka')
+              for name, prelude, lines, expected, *evm in BLOCK_CASES]
+    for name, text, expected, evm_version in cases:
         if args.only and args.only != name:
             continue
         directory = output / name
@@ -330,7 +335,7 @@ def main():
         driver = directory / 'Check.lean'
         driver.write_text(f'''import Compiler.SolidityImport.Import
 solidity_import tested from "{directory}" entry "Fixture.sol"
-  using {{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
+  using {{ evmVersion := "{evm_version}", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }}
   contract C
   function f(address,uint256)
 ''')
