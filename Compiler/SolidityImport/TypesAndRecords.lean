@@ -95,8 +95,18 @@ structure StructDynamicArrayInfo where
   abiKind : SolidityAbi.ScalarKind
   elemStructId : Option Nat := none
   /-- The element type is outside this slice (a struct with `string`/`bytes` members, ...):
-  only `.length` reads the array; every element, `push`, copy and `delete` rejects. -/
+  only `.length` reads the array; every `push`, `pop`, whole-array copy and `delete` rejects, and
+  so does every element unless `elemStructId` is set (the element is then a raw-slot struct). -/
   lengthOnly : Bool := false
+
+/-- The rejection of an operation on a whole `lengthOnly` array: a struct member, or the unnamed
+value of a mapping member. -/
+def StructDynamicArrayInfo.lengthOnlyReason (info : StructDynamicArrayInfo) : String :=
+  if info.member == "" then
+    s!"a storage {info.solcType} mapping value is outside this slice except for .length"
+  else
+    let elements := if info.elemStructId.isSome then " and its elements" else ""
+    s!"storage struct member {info.member} : {info.solcType} is outside this slice except for .length{elements}"
 
 structure StructMappingInfo where
   member : String
@@ -151,9 +161,19 @@ structure RawStructInfo where
   members are listed here too: only their elements are accessible (`fixedArrays`), so every
   whole-struct operation that requires no opaque member rejects them. -/
   opaqueMemberNames : Array String := #[]
+  /-- The type of each opaque member that is a function or a fixed-size array of structs, `string`,
+  `bytes`, mappings or functions, for the rejection of its uses. -/
+  opaqueMemberTypes : Array (String × String) := #[]
   /-- Fixed-size array members `T[N]` of a value type `T`, laid out in place from a fresh slot
   as solc does; their elements are read and written at a computed index. -/
   fixedArrays : Array StructFixedArrayInfo := #[]
+
+/-- The rejection of a use of an opaque member. -/
+def RawStructInfo.opaqueMemberReason (info : RawStructInfo) (member : String) : String :=
+  let reason := s!"{member} of {info.structName} has a storage type outside this slice"
+  match info.opaqueMemberTypes.find? (·.1 == member) with
+  | some (_, ty) => s!"{reason}: {ty}"
+  | none => reason
 
 /-- A fixed-size memory array `T[N] memory` with a scalar element `T`: a binding
 holding a pointer to `N` consecutive words, without a length word. Every

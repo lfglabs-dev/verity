@@ -1270,6 +1270,13 @@ private def writeStructMappingElement (pre : Array Stmt) (path : SPath) (mapInfo
       .setStorageArrayElement rawStorageFieldName slotExpr newWord
     ]
 
+/-- Rejects a write to `member`, which is not a scalar of the raw-slot struct. -/
+private def failRawStructMember {α : Type} (rawInfo : RawStructInfo) (member : String)
+    (target : Json) : M α := do
+  if rawInfo.opaqueMemberTypes.any (·.1 == member) then
+    failAt target (rawInfo.opaqueMemberReason member)
+  failAt target s!"member {member} is unsupported in raw-slot struct"
+
 private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ : Json) : M Val := do
   if let .rawSlot structId baseSlot := path then
     let rawInfo ← resolveRawStructInfo structId at_
@@ -13665,6 +13672,7 @@ private partial def lowerExpr (j : Json) : M Val := do
       | .storageDynamicElement pre fieldName slotExpr elemTy index =>
           readStorageDynamicArrayElement pre fieldName slotExpr elemTy index
       | .structDynamicArray _ _ dynInfo =>
+          if dynInfo.lengthOnly then failAt j dynInfo.lengthOnlyReason
           failAt j s!"struct dynamic array member {dynInfo.member} requires an element index"
       | _ => failAt j "storage or memory path used as a value"
   | kind => failAt j s!"unsupported expression {kind}"
@@ -14127,7 +14135,8 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structMappingElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path mapInfo (.localVar captured))
       | .structDynamicArray pre path dynInfo =>
-          if dynInfo.lengthOnly then
+          if dynInfo.lengthOnly && dynInfo.elemStructId.isNone then
+            unless dynInfo.member == "" do failAt j dynInfo.lengthOnlyReason
             failAt j s!"elements of a storage {dynInfo.solcType} mapping value are outside this slice"
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
@@ -14521,7 +14530,7 @@ private partial def lowerRef (j : Json) : M Ref := do
               else if let some bInfo := rawInfo.bytesMembers.find? (·.member == member) then
                 pure (.path pre (.bytesSlot ("", rawStructMemberSlot baseSlot bInfo.wordOffset) bInfo.isString))
               else if rawInfo.opaqueMemberNames.contains member then
-                failAt j s!"{member} of {rawInfo.structName} has a storage type outside this slice"
+                failAt j (rawInfo.opaqueMemberReason member)
               else
                 failAt j s!"{member} is not a supported member of {rawInfo.structName}"
             else if let .bytesSlot (fieldName, slotExpr) isString := path then
@@ -19336,7 +19345,7 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
       return none
   | .structDynamicArray pre path dynInfo =>
       if dynInfo.lengthOnly then
-        failAt at_ s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
+        failAt at_ dynInfo.lengthOnlyReason
       if let .rawSlot _ baseSlot := path then
         let slotExpr := rawStructMemberSlot baseSlot dynInfo.wordOffset
         return some (pre, "", slotExpr, dynInfo.elemType, dynInfo.modelElemType, dynInfo.abiKind, dynInfo.elemStructId)
@@ -31196,6 +31205,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           if rawInfo.mappings.any (·.member == member) then
             failAt target s!"struct mapping member {member} requires a mapping key"
           if let some dynInfo := rawInfo.dynamicArrays.find? (·.member == member) then
+            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason
             if deleting then
               return ← deleteStorageDynamicArray pre "" (rawStructMemberSlot baseSlot dynInfo.wordOffset) dynInfo.elemType dynInfo.elemStructId
             failAt target s!"struct dynamic array member {member} requires an element index"
@@ -31221,7 +31231,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             checkStorageBytesSourceOrder pre target right
             return ← lowerStorageBytesWrite "" pre target right slotExpr (some bInfo.isString)
           let some mInfo := rawInfo.scalars.find? (·.member == member)
-            | failAt target s!"member {member} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo member target
           if deleting then
             return ← writeRawStructScalar pre baseSlot mInfo (.literal 0) true
           let right ← mField expression "rightHandSide"
@@ -31682,7 +31692,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     -- the leaf slot is cleared as any raw-slot storage array.
     if let .structDynamicArray pre path dynInfo := reference then
       if dynInfo.lengthOnly then
-        failAt target s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
+        failAt target dynInfo.lengthOnlyReason
       unless deleting do failAt target "whole dynamic storage array assignment is unsupported"
       let (slotPre, arrSlot) ← resolveStructDynamicSlot path dynInfo target
       return ← deleteStorageDynamicArray (pre ++ slotPre) "" arrSlot dynInfo.elemType dynInfo.elemStructId
@@ -31751,7 +31761,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
       return ← writeWholeStorageStruct pre path deleting target expression
   | .structDynamicArray pre (.rawSlot 0 slotExpr) dynInfo =>
       if dynInfo.lengthOnly then
-        failAt target s!"a storage {dynInfo.solcType} mapping value is outside this slice except for .length"
+        failAt target dynInfo.lengthOnlyReason
       if deleting then
         return ← deleteStorageDynamicArray pre "" slotExpr dynInfo.elemType dynInfo.elemStructId
       else
@@ -32040,7 +32050,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
           if rawInfo.dynamicArrays.any (·.member == cMember) then
             failAt target s!"struct dynamic array member {cMember} requires an element index"
           let some mInfo := rawInfo.scalars.find? (·.member == cMember)
-            | failAt target s!"member {cMember} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo cMember target
           let ty ← mType target
           unless isSupportedCompoundTy ty do
             failAt target s!"unsupported raw-slot struct member compound assignment type {ty}"
@@ -32341,7 +32351,7 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
           if rawInfo.dynamicArrays.any (·.member == cMember) then
             failAt target s!"struct dynamic array member {cMember} requires an element index"
           let some mInfo := rawInfo.scalars.find? (·.member == cMember)
-            | failAt target s!"member {cMember} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo cMember target
           let ty ← mType target
           unless isSupportedIncDecTy ty do
             failAt target s!"unsupported raw-slot struct member increment/decrement type {ty}"

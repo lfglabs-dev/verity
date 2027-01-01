@@ -70,6 +70,23 @@ NAMESPACED_DEEP_MAPPINGS = (
     'returns (uint256) { return m[k][k]; }')
 
 
+# A namespaced (raw-slot) struct with partly modelled members between supported ones: `I[]` whose
+# struct has a `string` (length and elements), `uint8[][]` and a self-reaching `N[]` (length only),
+# function pointers, and fixed-size arrays of `string`, mappings and structs (opaque).
+NAMESPACED_PARTIAL_MEMBERS = (
+    'struct I { uint256 id; string name; } struct N { uint256 v; N[] kids; } '
+    'struct G { uint128 lo; I[] items; uint128 hi; } '
+    'struct L { uint256 a; I[] items; uint64 b; uint8 c; uint8[][] grid; uint256 d; N[] nodes; '
+    'string[2] texts; function(uint256) external hook; function(uint256) internal inner; '
+    'mapping(uint256 => uint256)[2] maps; G g; mapping(uint256 => G) byKey; G[2] pair; uint256 e; } '
+    'event Seen(I[] items); event Group(G g); '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function cb(uint256) external {} '
+    'function _count(I[] storage items) internal view returns (uint256) { return items.length; } '
+    'function _countMemory(I[] memory items) internal pure returns (uint256) { return items.length; } '
+    'function _high(G memory g) internal pure returns (uint256) { return g.hi; }')
+
+
 # Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
 NAMESPACED_RECURSIVE_STRUCTS = (
     'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
@@ -667,9 +684,12 @@ def main():
         ('namespaced-deep-mapping-key-type-rejected', NAMESPACED_DEEP_MAPPINGS,
          'return _l().byBytes2[x][x][0x0102];', 'uint256',
          'byBytes2 of L has a storage type outside this slice'),
+        # The value struct's `string[]` member is length-only; its other members are not blocked.
+        ('namespaced-deep-mapping-value-struct-positive', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().odd[x][x][x].a + _l().odd[x][x][x].xs.length;', 'uint256', None),
         ('namespaced-deep-mapping-value-struct-rejected', NAMESPACED_DEEP_MAPPINGS,
-         'return _l().odd[x][x][x].a;', 'uint256',
-         'odd of L has a storage type outside this slice'),
+         'return bytes(_l().odd[x][x][x].xs[0]).length;', 'uint256',
+         'storage struct member xs : string[] is outside this slice except for .length'),
         # A value struct that reaches itself behind three keys: the import ends.
         ('namespaced-deep-mapping-recursive-struct-positive', NAMESPACED_DEEP_MAPPINGS,
          'return _l().trees[x][x][x].v;', 'uint256', None),
@@ -715,9 +735,114 @@ def main():
         ('namespaced-recursive-mapping-value-rejected', NAMESPACED_RECURSIVE_STRUCTS,
          'return _l().vs[x].next[x].v;', 'uint256',
          'next of V has a storage type outside this slice'),
+        ('namespaced-recursive-array-member-positive', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _d().a + _d().ds[x].v + _d().ds[x].list.length;', 'uint256', None),
         ('namespaced-recursive-array-member-rejected', NAMESPACED_RECURSIVE_STRUCTS,
-         'return _d().a;', 'uint256',
-         'recursive storage struct D is outside this slice'),
+         'return _d().ds[x].list[0].v;', 'uint256',
+         'storage struct member list : struct C.D[] is outside this slice except for .length'),
+        # Partly modelled members of a namespaced struct (#3265 B38).
+        ('namespaced-partial-scalars-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'L storage l = _l(); l.a = x; l.b += uint64(x); l.c++; delete l.d; return l.e + l.g.hi + l.byKey[x].hi;', 'uint256',
+         None),
+        ('namespaced-partial-length-elements-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'L storage l = _l(); l.items[x].id = 1; l.items[x] = l.items[0]; delete l.items[x]; I storage p = l.items[x]; return p.id + l.items.length + l.g.items.length + l.byKey[x].items[x].id + bytes(l.items[x].name).length;', 'uint256',
+         None),
+        ('namespaced-partial-length-only-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().grid.length + _l().nodes.length;', 'uint256',
+         None),
+        ('namespaced-partial-push-empty-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-push-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(I(x, "n")); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-push-storage-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(_l().items[0]); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-pop-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.pop(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().items; return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-assign-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items = _l().g.items; return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-memory-copy-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'I[] memory m = _l().items; return m.length;', 'uint256',
+         'a memory struct array whose struct has string or bytes members must be new S[](length)'),
+        ('namespaced-partial-return-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().items;', 'I[] memory',
+         'a memory struct array whose struct has string or bytes members must be new S[](length)'),
+        ('namespaced-partial-encode-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return abi.encode(_l().items);', 'bytes memory',
+         'unsupported ABI encoding argument type struct C.I storage ref[] storage ref'),
+        ('namespaced-partial-event-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'emit Seen(_l().items); return 0;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('namespaced-partial-storage-local-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'I[] storage p = _l().items; return p.length;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-storage-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _count(_l().items);', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-memory-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _countMemory(_l().items);', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-grid-element-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().grid[x].length;', 'uint256',
+         'storage struct member grid : uint8[][] is outside this slice except for .length'),
+        ('namespaced-partial-node-element-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().nodes[x].v;', 'uint256',
+         'storage struct member nodes : struct C.N[] is outside this slice except for .length'),
+        ('namespaced-partial-compound-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().g.items[x].id += 1; _l().g.items.pop(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-function-read-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().hook.selector == bytes4(0) ? 1 : 0;', 'uint256',
+         'selector receiver must be a contract/interface type, this, or a local/parameter'),
+        ('namespaced-partial-function-write-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().hook = this.cb; return 0;', 'uint256',
+         'hook of L has a storage type outside this slice: function (uint256) external'),
+        ('namespaced-partial-function-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().inner; return 0;', 'uint256',
+         'inner of L has a storage type outside this slice: function (uint256)'),
+        ('namespaced-partial-string-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return bytes(_l().texts[0]).length;', 'uint256',
+         'texts of L has a storage type outside this slice: string[2]'),
+        ('namespaced-partial-string-array-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().texts; return 0;', 'uint256',
+         'texts of L has a storage type outside this slice: string[2]'),
+        ('namespaced-partial-mapping-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().maps[0][x] = 1; return 0;', 'uint256',
+         'maps of L has a storage type outside this slice: mapping(uint256 => uint256)[2]'),
+        ('namespaced-partial-group-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().pair[0].hi;', 'uint256',
+         'pair of L has a storage type outside this slice: struct C.G[2]'),
+        ('namespaced-partial-whole-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().g; return 0;', 'uint256',
+         'member g is unsupported in raw-slot struct'),
+        ('namespaced-partial-whole-mapping-value-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().byKey[x]; return 0;', 'uint256',
+         'cannot delete struct with dynamic-array members'),
+        ('namespaced-partial-whole-memory-copy-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'G memory m = _l().g; return m.hi;', 'uint256',
+         'struct storage read requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-assign-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().byKey[x] = _l().g; return 0;', 'uint256',
+         'whole struct storage assignment requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-memory-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _high(_l().g);', 'uint256',
+         'struct storage-to-memory parameter copy requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-encode-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return abi.encode(_l().g);', 'bytes memory',
+         'unsupported ABI encoding argument type struct C.G storage ref'),
+        ('namespaced-partial-whole-event-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'emit Group(_l().g); return 0;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('namespaced-partial-whole-return-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().g;', 'G memory',
+         'unsupported return type struct C.G'),
     ]
     for name, fields, body, returns, expected in cases:
         if next(ordinal) % parts != part:

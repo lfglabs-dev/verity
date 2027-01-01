@@ -237,6 +237,22 @@ MUTANTS.update({
     'import-namespaced-mapping-bytes-copy-direction': (
         'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)',
         'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage srcSlot slotExpr)')})
+# A partly modelled `T[]` member of a raw-slot (ERC-7201) struct counted as no slot or as two, the
+# member packed behind an external function pointer moved (NamespacedStructArrayMemberSequence), and
+# `delete` of a whole `T[]` whose struct has a `string`, which would leave its data slots.
+MUTANTS.update({
+    'import-namespaced-struct-array-member-zero-slots': (
+        '      currWord := currWord + 1\n      dynamicArrays := dynamicArrays.push {',
+        '      currWord := currWord + (if lengthOnly then 0 else 1)\n      dynamicArrays := dynamicArrays.push {'),
+    'import-namespaced-struct-array-member-two-slots': (
+        '      currWord := currWord + 1\n      dynamicArrays := dynamicArrays.push {',
+        '      currWord := currWord + (if lengthOnly then 2 else 1)\n      dynamicArrays := dynamicArrays.push {'),
+    'import-namespaced-struct-array-member-neighbour-shift': (
+        'optStr typeNode "visibility" == some "external" then some 24',
+        'optStr typeNode "visibility" == some "external" then some 20'),
+    'import-namespaced-struct-array-member-delete-guard': (
+        '            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason\n            if deleting then',
+        '            if deleting then')})
 # A storage `bytes`/`string` value copied to memory before a later helper argument (via-IR) or a
 # later component of a returned tuple has run (StorageBytesConversionOrderSequence).
 MUTANTS.update({
@@ -2301,6 +2317,8 @@ def run(directory, output, name):
         fixture = "NamespacedMappingKeysSequence"
     if name.startswith("import-namespaced-mapping-bytes-"):
         fixture = "NamespacedMappingBytesSequence"
+    if name.startswith("import-namespaced-struct-array-member-"):
+        fixture = "NamespacedStructArrayMemberSequence"
     if name.startswith("import-storage-bytes-conversion-"):
         fixture = "StorageBytesConversionOrderSequence"
     if name.startswith("import-raw-fixed-array-"):
@@ -2562,6 +2580,13 @@ def run(directory, output, name):
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '2', '--change-prefix', *map(str, [
             30 * 7, 30 * 4, 30 * 7, 2, 1 + 30 * 7, 2 + 30, 10 + 30 * 7, 5 + 30 * 10])])
+    if fixture == 'NamespacedStructArrayMemberSequence':
+        from solidity_differential.suite import NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX
+        # Lengths, then the scalars and the nested members around the arrays, and the lengths again.
+        argv[argv.index('--transactions') + 1] = '14'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix',
+                     *map(str, NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX[:9]), '6', '0'])
     if fixture == 'StorageBytesConversionOrderSequence':
         # Every case with an invalid header, dividing by zero: `Panic(0x12)`, but `Panic(0x22)`
         # where a receiver has the invalid header.
@@ -2989,6 +3014,19 @@ contract C {
  uint256 private v;
  function checked(uint256 x) external returns (uint256[] memory) {
   v = x;
+ }
+}
+''')
+    elif name == 'import-namespaced-struct-array-member-delete-guard':
+        diagnostic = 'storage struct member items : struct C.I[] is outside this slice except for .length'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct I { uint256 id; string name; }
+ struct S { I[] items; uint256 n; }
+ function _s() private pure returns (S storage $) { assembly { $.slot := 0x1000 } }
+ function checked(uint256 x) external returns (uint256) {
+  delete _s().items;
+  return x;
  }
 }
 ''')
@@ -4131,6 +4169,9 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/AbiRootLowering.lean' if name.startswith('import-root-param-lowering-')
                                   else 'Verity/Core/Model/Denote.lean' if name.startswith('denote-')
                                   else 'Compiler/SolidityImport/StorageLayout.lean' if name in ('import-namespaced-opaque-slot',
+                                                                                                'import-namespaced-struct-array-member-zero-slots',
+                                                                                                'import-namespaced-struct-array-member-two-slots',
+                                                                                                'import-namespaced-struct-array-member-neighbour-shift',
                                                                                                 'import-raw-fixed-array-words',
                                                                                                 'import-synthetic-gap-footprint',
                                                                                                 'import-struct-string-copy-tail-cleanup')
@@ -4197,6 +4238,7 @@ def mutation_campaign(output, selected=None):
                                   'import-fnptr-struct-delete-modifier-opaque-delete-guard',
                                   'import-empty-array-bytes-calldata-nonempty-body-guard',
                                   'import-struct-fixed-array-delete-guard',
+                                  'import-namespaced-struct-array-member-delete-guard',
                                   'import-msg-data-and-enum-encoding-cast-guard',
                                   'import-exp-and-bitwise-shift-dynamic-exp-guard',
                                   'import-while-clz-struct-loc-nondecreasing-guard',

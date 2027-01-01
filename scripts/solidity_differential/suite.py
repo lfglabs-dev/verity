@@ -90,6 +90,16 @@ NAMESPACED_MAPPING_BYTES_PREFIX = (
      [4 + 30 * 2, 0 + 30 * 7]] +
     [2 ** 256 - 1])
 
+# `NamespacedStructArrayMemberSequence.change(x)`: x = c + 8 * k + 24 * v runs case c with index k and
+# value v. Lengths first, then every case for every index with values of every length class, then
+# shorter arrays (`Panic(0x32)`) and the largest argument.
+NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX = (
+    [0 + 8 * k + 24 * v for k, v in ((0, 2), (1, 2), (2, 3))] +
+    [c + 8 * k + 24 * v for v in (1, 6) for c in (1, 2, 3, 4, 7, 6) for k in range(3)] +
+    [3 + 8 * k + 24 * (7 + k) for k in range(3)] + [4 + 8 * k + 24 * (k + 1) for k in range(3)] +
+    [5, 5 + 8, 6, 3 + 24 * 3, 0 + 24 * 1, 3 + 8 + 24 * 5, 3 + 24 * 5, 4 + 16 + 24, 4, 7 + 24 * 2, 5 + 16,
+     2 ** 256 - 1])
+
 def campaign_minimum(module):
     """`MINIMUM_TRANSACTIONS` of a campaign module, the fewest transactions it accepts. The module
     is imported only here (it needs the differential virtualenv), so a registration can never pass
@@ -736,6 +746,18 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--model-driver', f'Contracts/SolidityImportSmoke/NamespacedMapping{driver}SequenceModel.lean',
             '--transactions', str(max(count, transactions)), '--seed', str(seed), '--senders', '2', *extra,
             '--change-prefix', *map(str, prefix),
+            '--output', str(output / name)]))
+    # Partly modelled members of a namespaced storage struct (`Item[]` with a `string` in `Item`, ...)
+    # and the members around them (via-IR and legacy).
+    for name, driver, extra in (
+            ('namespaced-struct-array-member', 'NamespacedStructArrayMemberSequenceModel', []),
+            ('namespaced-struct-array-member-legacy', 'NamespacedStructArrayMemberLegacySequenceModel',
+             ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/NamespacedStructArrayMemberSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(90, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX),
             '--output', str(output / name)]))
     # Storage `bytes` / `string` values converted to memory beside an expression that can panic
     # (via-IR and legacy): the prefix runs every case with every divisor and form of the values.

@@ -288,6 +288,8 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "namespaced-mapping-bytes-legacy",
     "namespaced-mapping-keys",
     "namespaced-mapping-keys-legacy",
+    "namespaced-struct-array-member",
+    "namespaced-struct-array-member-legacy",
     "narrow-event-16",
     "narrow-event-248",
     "narrow-event-8",
