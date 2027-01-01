@@ -147,7 +147,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@aada34c465676fd811e829527ced58b33d91865e
 
       - name: Expose turbo-lean on PATH
         shell: bash
