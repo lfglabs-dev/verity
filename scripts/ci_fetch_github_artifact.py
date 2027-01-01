@@ -85,7 +85,8 @@ def download_chunk(url: str, fd: int, start: int, end: int, deadline: float) -> 
                 while offset < end:
                     if time.monotonic() > deadline:
                         raise TimeoutError("download deadline passed")
-                    data = response.read(min(1 << 20, end - offset))
+                    # read1: one receive at a time, so a trickle cannot outlast the deadline.
+                    data = response.read1(min(1 << 20, end - offset))
                     if not data:
                         raise OSError("connection closed early")
                     os.pwrite(fd, data, offset)

@@ -157,6 +157,9 @@ fetch_from_cas() {
        --out "${target_dir}/${name}.tar.zst" >/dev/null 2>&1 \
      || [ ! -s "${target_dir}/${name}.tar.zst" ]; then
     rm -f "${target_dir}/${name}.tar.zst"
+    # An empty directory would make the next consumer on this host wait for a
+    # local producer that does not exist.
+    rmdir "$target_dir" 2>/dev/null || true
     return 1
   fi
   touch "$target_dir/.ready"
