@@ -70,7 +70,7 @@ jobs:
 
       - name: Restore modules and dependency cones from cas.lean.ci
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |

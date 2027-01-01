@@ -461,6 +461,9 @@ jobs:
       TURBO_LEAN_TELEMETRY: "off"
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_NO_AUTO_PULL: "1"
+      # Kernel re-checks (`--audit`, main pushes) stop at 300 s by default, which slow
+      # machines exceed; turbo-lean-cache.yml uses the same limit.
+      TURBO_LEAN_AUDIT_TIMEOUT_SECS: "1800"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -527,9 +530,10 @@ jobs:
             scripts/build_evmyul_ffi.sh 2>&1 | tail -n 3
           fi
 
+      # Takes 8-10 min on a slow machine; without it the job rebuilds everything.
       - name: Restore modules and dependency cones from cas.lean.ci
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           TURBO_LEAN: ${{ steps.turbo-lean.outputs.binary }}
         run: |
@@ -1280,7 +1284,8 @@ jobs:
       - name: Seed compiler ccache from GitHub cache fallback
         if: env.VERIFY_CLEAN_BUILD != 'true'
         run: |
-          if find "$CCACHE_DIR" -mindepth 1 -print -quit | grep -q .; then
+          # The trailing slash follows the symlink `mount` creates.
+          if find "$CCACHE_DIR/" -mindepth 1 -type f -print -quit | grep -q .; then
             exit 0
           fi
           if ! find "$RUNNER_TEMP/compiler-ccache-cache" -mindepth 1 -print -quit | grep -q .; then
@@ -1339,6 +1344,31 @@ jobs:
           use-lean-cc: "true"
           expected-paths: |
             .lake/build/bin/verity-compiler
+
+      # cas.lean.ci's dependency cones hold Mathlib's `.olean`s but not its generated
+      # `.c` files, so `lake build difftest-interpreter` elaborated ~3,000 Mathlib modules
+      # again on every run (12-20 min, over an hour on a slow machine). Mathlib's own cache
+      # has both. `get!` is needed: the cones' traces make a plain `get` skip every module.
+      # On failure Lake builds the modules from source, as before. Clean builds already
+      # have the files: `setup-lean` fetched them.
+      # `timeout` stops the whole process group; a step limit would leave the download
+      # running and writing next to the build.
+      - name: Restore Mathlib's generated C files
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          # `get!` writes this file with the others; the cones never hold it.
+          if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
+            echo "Mathlib's generated C files are already present"
+            exit 0
+          fi
+          for attempt in 1 2; do
+            if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then
+              exit 0
+            fi
+            echo "::warning::lake exe cache get! failed (attempt ${attempt} of 2)"
+          done
+          echo "::warning::Mathlib's cache is unavailable; Lake builds the missing modules from source"
 
       - name: Build difftest-interpreter
         uses: ./.github/actions/build-compiler-target
@@ -1401,12 +1431,36 @@ jobs:
         if: always()
         run: ccache -s
 
-      - name: Save compiler ccache fallback cache
+      # actions/cache only matches an entry saved under the same path as the restore step,
+      # and `$CCACHE_DIR` can be a symlink, which it would archive without following.
+      # An empty entry is never saved: the next run would prefer it to `main`'s.
+      - name: Stage compiler ccache for the fallback cache
+        id: stage-ccache
         if: always() && (failure() || steps.setup-lean.outputs.using-sticky-disks != 'true')
+        continue-on-error: true
+        run: |
+          rm -rf "$RUNNER_TEMP/compiler-ccache-cache"
+          ccache --evict-older-than 7d || true
+          # Ask ccache: the names of its files differ between versions.
+          files="$(ccache --print-stats | awk '$1 == "files_in_cache" { print $2 }')"
+          echo "Files in the compiler ccache: ${files:-unknown}"
+          if [ -z "${files}" ]; then
+            echo "::warning::ccache did not report its file count; the compiler ccache is not saved"
+            exit 0
+          fi
+          if [ "${files}" = "0" ]; then
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/compiler-ccache-cache"
+          cp -a "$CCACHE_DIR/." "$RUNNER_TEMP/compiler-ccache-cache/"
+          echo "staged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save compiler ccache fallback cache
+        if: always() && steps.stage-ccache.outputs.staged == 'true'
         continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ${{ github.workspace }}/.cache/ccache
+          path: ${{ runner.temp }}/compiler-ccache-cache
           key: compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}
 
       - name: Package compiler binaries

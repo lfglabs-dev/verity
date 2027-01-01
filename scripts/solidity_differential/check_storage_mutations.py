@@ -1537,6 +1537,29 @@ MUTANTS.update({
         '  if ← stmtContainsLoopJump "Break" (← mField s "body") then\n'
         '    failAt s "a for loop over a pre-declared counter must not break"\n',
         ''),
+    'import-interval-search-iter-bound-le': (
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
+        '        (if finalS.sawNonEmptyOnly then 1 else 0)',
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0)'),
+    'import-interval-search-iter-bound-mixed': (
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
+        '        (if finalS.sawNonEmptyOnly then 1 else 0)',
+        '      let bNonExit := bits + (if finalS.sawNonEmptyOnly then 1 else 0)'),
+    'import-interval-search-iter-bound-exit': (
+        '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
+        '      let maxIters := bNonExit'),
+    'import-interval-search-iter-bound-inner-exit': (
+        '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
+        '      let maxIters := bNonExit + (if isWhileTrue then 1 else 0)'),
+    'import-interval-search-unguarded-guard': (
+        'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if g == 0 then none',
+        'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if false then none'),
+    'import-interval-search-unchecked-mid-guard': (
+        '  let directSumHalf := !inUnchk && (unwrapHalfOut? env boundTy rhs).any (symBin "+")',
+        '  let directSumHalf := (unwrapHalfOut? env boundTy rhs).any (symBin "+")'),
+    'import-interval-search-low-mid-guard': (
+        '  | .lowMid => if g ≥ 3 then some (true, false, false) else none',
+        '  | .lowMid => if g ≥ 2 then some (true, false, false) else none'),
 })
 MUTANTS.update({
     'import-interface-string-return-end-bound': (
@@ -1878,6 +1901,7 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
     'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
+    'import-interval-search-': ('check_interval_search', 56, 2449),
     'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
     'import-value-call-options-': ('check_value_call_options', 192, 2449),
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
@@ -3708,6 +3732,14 @@ contract C {
  }
 }
 ''')
+    elif name in {'import-interval-search-unguarded-guard', 'import-interval-search-unchecked-mid-guard', 'import-interval-search-low-mid-guard'}:
+        diagnostic = 'a while (true) loop must end with `if (v == 0) break;`'
+        bodies = {
+            'import-interval-search-unguarded-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { m = (lo + hi) / 2; if (m == uint8(x)) break; if (m > uint8(x)) hi = m - 1; else lo = m + 1; } return m;',
+            'import-interval-search-unchecked-mid-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { if (lo > hi) break; unchecked { m = (lo + hi) / 2; } if (m == uint8(x)) break; if (m > uint8(x)) hi = m - 1; else lo = m + 1; } return m;',
+            'import-interval-search-low-mid-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { if (lo >= hi) break; m = (lo + hi) / 2; if (m == uint8(x)) break; if (m > uint8(x)) hi = m; else lo = m; } return m;',
+        }
+        (target / 'Fixture.sol').write_text(f'pragma solidity 0.8.34;\ncontract C {{ function checked(uint256 x) external pure returns (uint256) {{ {bodies[name]} }} }}\n')
     elif name == 'import-interface-string-return-view-guard':
         diagnostic = 'external contract calls are outside this slice'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -4168,7 +4200,10 @@ def mutation_campaign(output, selected=None):
                                   'import-legacy-asm-opt-keccak-guard',
                                   'import-yul-scratch-calldatacopy-param-guard',
                                   'import-yul-scratch-calldatacopy-slice-guard',
-                                  'import-yul-scratch-calldatacopy-bound-guard'}
+                                  'import-yul-scratch-calldatacopy-bound-guard',
+                                  'import-interval-search-unguarded-guard',
+                                  'import-interval-search-unchecked-mid-guard',
+                                  'import-interval-search-low-mid-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

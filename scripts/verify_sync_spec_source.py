@@ -406,9 +406,8 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                                    'path': 'lean-workspace-compiler-build.tar.zst'}},
                                                          {'name': 'Save compiler ccache fallback cache',
                                                           'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
-                                                          'if': 'always() && (failure() || '
-                                                                "steps.setup-lean.outputs.using-sticky-disks != 'true')",
-                                                          'with': {'path': '${{ github.workspace }}/.cache/ccache',
+                                                          'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
+                                                          'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
                                                                    'key': 'compiler-ccache-cache-${{ '
                                                                           'env.VERIFY_CACHE_BUCKET '
                                                                           '}}-${{ runner.os '
@@ -913,8 +912,27 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
     {'name': 'Restore prepared Lean workspace build (local)', 'env': {'TURBO_LEAN': '${{ steps.turbo-lean.outputs.binary }}'}, 'run': 'scripts/ci_local_persistence.sh fetch \\\n  --run-id "${{ github.run_id }}" \\\n  --name lean-workspace-build \\\n  --timeout 60'},
     {'name': 'Download prepared Lean workspace build', 'if': "steps.local-restore-lean-workspace.outcome != 'success'", 'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131', 'with': {'name': 'lean-workspace-build'}},
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
+    {'name': "Restore Mathlib's generated C files",
+     'run': '''# `get!` writes this file with the others; the cones never hold it.
+if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
+  echo "Mathlib's generated C files are already present"
+  exit 0
+fi
+for attempt in 1 2; do
+  if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then
+    exit 0
+  fi
+  echo "::warning::lake exe cache get! failed (attempt ${attempt} of 2)"
+done
+echo "::warning::Mathlib's cache is unavailable; Lake builds the missing modules from source"'''},
     {'name': 'Build difftest-interpreter', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build gas-report', 'uses': './.github/actions/build-compiler-target'},
+    # The save must use the restore step's path: the path is part of a cache entry's identity.
+    {'name': 'Save compiler ccache fallback cache',
+     'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
+     'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
+     'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
+              'key': "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"}},
     {'name': 'Upload difftest interpreter', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'difftest-interpreter', 'path': '.lake/build/bin/difftest-interpreter'}},
     {'name': 'Upload compiler binaries', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'verity-compiler-binaries', 'path': 'compiler/bin', 'compression-level': '0'}},
     {'name': 'Upload compiler workspace build', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'lean-workspace-compiler-build', 'path': 'lean-workspace-compiler-build.tar.zst', 'compression-level': '0'}},
