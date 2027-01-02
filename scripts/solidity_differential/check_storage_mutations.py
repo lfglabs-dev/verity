@@ -255,7 +255,18 @@ MUTANTS.update({
         '(dim.toNat? :: dims)', '(if dims.length < 2 then dim.toNat? :: dims else dims)'),
     'import-namespaced-struct-array-member-delete-guard': (
         '            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason\n            if deleting then',
-        '            if deleting then')})
+        '            if deleting then'),
+    # A struct copied to memory whose `bytes` word points at the data, not at the length.
+    'import-storage-text-struct-local-member-header': (
+        '        modify fun e => { e with suppressHeaderedBytes := false }\n        let headered',
+        '        let headered'),
+    'import-storage-text-struct-return-enum-range': (
+        'atom (← storageEnumRead mNode (← memberRead #[] path mName right))',
+        'atom (← memberRead #[] path mName right)'),
+    'import-storage-text-struct-tuple-guard': (
+        '                  if isStorageTyped cTy then\n', '                  if false then\n'),
+    'import-storage-text-struct-assembly-guard': (
+        'vars.all (fun v => ((optStr v "name").getD "").endsWith ".slot")', 'true')})
 # A storage `bytes`/`string` value copied to memory before a later helper argument (via-IR) or a
 # later component of a returned tuple has run (StorageBytesConversionOrderSequence).
 MUTANTS.update({
@@ -1958,6 +1969,8 @@ TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
     'import-yul-scratch-calldatacopy-': ('check_yul_scratch_calldatacopy', 80, 3401),
+    'import-storage-text-struct-return-': ('check_storage_text_struct_return', 350, 3265),
+    'import-storage-text-struct-': ('check_storage_text_struct_local', 388, 3265),
 }
 
 
@@ -4111,6 +4124,19 @@ contract C {
  }
 }
 ''')
+    elif name.startswith('import-storage-text-struct-'):
+        diagnostic, body = {
+            'import-storage-text-struct-tuple-guard': (
+                'a storage struct with bytes members as a component of a returned tuple is outside this slice',
+                '(S memory s, uint256 q) = two(x); return s.data.length + q;'),
+            'import-storage-text-struct-assembly-guard': (
+                'inline assembly in a closure that uses a bytes-member memory struct is outside this slice',
+                'S memory s = one; uint256 y; assembly { y := x } return s.data.length + y;'),
+        }[name]
+        (target / 'Fixture.sol').write_text(
+            'pragma solidity 0.8.34;\ncontract C {\n struct S { address who; bytes data; }\n S one;\n'
+            ' function two(uint256 n) internal view returns (S memory, uint256) { return (one, 1 / n); }\n'
+            f' function checked(uint256 x) external returns (uint256) {{ {body} }}\n}}\n')
     elif name.startswith('import-yul-scratch-calldatacopy-'):
         signature = 'checked(bytes,bytes)'
         diagnostic, body = {
@@ -4243,6 +4269,8 @@ def mutation_campaign(output, selected=None):
                                   'import-empty-array-bytes-calldata-nonempty-body-guard',
                                   'import-struct-fixed-array-delete-guard',
                                   'import-namespaced-struct-array-member-delete-guard',
+                                  'import-storage-text-struct-tuple-guard',
+                                  'import-storage-text-struct-assembly-guard',
                                   'import-msg-data-and-enum-encoding-cast-guard',
                                   'import-exp-and-bitwise-shift-dynamic-exp-guard',
                                   'import-while-clz-struct-loc-nondecreasing-guard',

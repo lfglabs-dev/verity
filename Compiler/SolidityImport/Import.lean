@@ -457,16 +457,20 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
         | throwError "unsupported storage encoding {encoding} for {name}"
       let rawInfo ← try resolveRawStructInfo sid Json.null catch _ =>
         throwError "unsupported storage encoding {encoding} for {name}"
+      -- As for an array member of a struct: an element with `string`/`bytes` members is reached
+      -- as a raw-slot struct, and only the operations on the whole array stay out.
       unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
-          rawInfo.subStructs.isEmpty && rawInfo.opaqueMemberNames.isEmpty &&
-          !rawInfo.scalars.isEmpty && rawInfo.wordCount > 0 do
+          rawInfo.subStructs.isEmpty &&
+          rawInfo.opaqueMemberNames.all (fun m => rawInfo.bytesMembers.any (·.member == m)) &&
+          !(rawInfo.scalars.isEmpty && rawInfo.bytesMembers.isEmpty) && rawInfo.wordCount > 0 do
         throwError "unsupported storage encoding {encoding} for {name}"
       unless (← mNat (← mField base "numberOfBytes")) == rawInfo.wordCount * 32 do
         throwError "unsupported storage encoding {encoding} for {name}"
       let field : Field := { name, ty := .uint256, slot := some slot }
       return { slot, field, keyCount := 0, memberNames := #[], opaqueNames := #[],
                dynamicArrayElemType := some (rawBaseLabel, .uint256, .bytes32),
-               dynamicArrayStructId := some sid }
+               dynamicArrayStructId := some sid,
+               dynamicArrayLengthOnly := !rawInfo.bytesMembers.isEmpty }
     throwError "unsupported storage encoding {encoding} for {name}"
   unless encoding == "mapping" do
     throwError "unsupported storage encoding {encoding} for {name}"
@@ -8366,6 +8370,14 @@ private def copyStructArrayToMemory (source : MemParam) (sid : Nat)
         | .dynamicStructArray _ fields => some fields
         | _ => none })
 
+/-- A Yul `$.slot := e` whose value is a name or a literal: it reads and writes no memory. -/
+private def isYulSlotAssignment (stmt : Json) : Bool :=
+  let vars := ((field? stmt "variableNames").bind (·.getArr?.toOption)).getD #[]
+  let valueKind := (field? stmt "value").bind (optStr · "nodeType")
+  optStr stmt "nodeType" == some "YulAssignment" && vars.size == 1 &&
+    vars.all (fun v => ((optStr v "name").getD "").endsWith ".slot") &&
+    (valueKind == some "YulIdentifier" || valueKind == some "YulLiteral")
+
 private partial def resolveStructDeclFromType (j : Json) : M (Nat × Json) := do
   if let some tn := field? j "typeName" then
     let sid ← refInt tn
@@ -8435,6 +8447,10 @@ private def structBytesMemberSlot? (path : SPath) (member : String) (at_ : Json)
   let (slotStmts, slotExpr) ← computeSPathBaseSlot path info bInfo.wordOffset at_
   return some (slotStmts, slotExpr, bInfo.isString)
 
+/-- Whether the type string `ty` is a storage reference or a storage pointer. -/
+private def isStorageTyped (ty : String) : Bool :=
+  ty.endsWith " storage ref" || ty.endsWith " storage pointer"
+
 /-- When a struct has a `bytes` member yet `bytesStructSchema?` rejected it,
 report the first member outside the `bytes` + unsigned-scalar/enum memory layout
 rather than blaming the `bytes` member in the flat-struct fallback. -/
@@ -8451,9 +8467,9 @@ private partial def rejectUnsupportedBytesStructMember (sMembers : Array Json) (
           failAt mNode s!"unsupported bytes-struct member type {mTy}"
 
 /-- The solc memory layout of a struct whose members are ABI scalars/enums and at
-least one `bytes` member: one word per member, a `bytes` word pointing to a
+least one `bytes` or `string` member: one word per member, a `bytes` or `string` word pointing to a
 length-prefixed buffer (`0x60` when empty). Returns its name, members, and schema. -/
-private partial def bytesStructSchema? (sid : Nat) :
+private def textStructSchema? (sid : Nat) :
     M (Option (String × Array (String × String) × List AbiSchema.Member)) := do
   let env ← get
   let structs := env.structs
@@ -8461,13 +8477,19 @@ private partial def bytesStructSchema? (sid : Nat) :
   let resolveEnum := fun eid => (env.enums.find? eid).map Array.size
   let resolveUdvt := fun uid => env.userValueTypeById.find? uid
   let .ok schema := AbiSchema.root (fun id => structs.find? id) decl [] 16 resolveEnum resolveUdvt | return none
-  unless schema.any (fun | .bytesField _ false => true | _ => false) do return none
-  unless schema.all (fun | .bytesField _ false | .scalar _ => true | _ => false) do return none
+  unless schema.any (fun | .bytesField _ _ => true | _ => false) do return none
+  unless schema.all (fun | .bytesField _ _ | .scalar _ => true | _ => false) do return none
   let sName ← mStr (← mField decl "name")
   let sMembers ← mArr (← mField decl "members")
   let members ← sMembers.mapM fun mNode => do
     return (← mStr (← mField mNode "name"), ← mType mNode)
   return some (sName, members, schema)
+
+/-- `textStructSchema?` of a struct whose dynamic members are all `bytes`. -/
+private def bytesStructSchema? (sid : Nat) :
+    M (Option (String × Array (String × String) × List AbiSchema.Member)) := do
+  let some found ← textStructSchema? sid | return none
+  return if found.2.2.any (· matches .bytesField _ true) then none else some found
 
 /-- Whether `j` has a memory struct type with a `bytes`-member layout. The
 type string is checked before the declaration is resolved. -/
@@ -8667,12 +8689,12 @@ private partial def bindBytesBufferHeader (buf : EncodedBytes) : M (Array Stmt �
         .ite (.gt ptr (.literal 96)) [.assignVar hdrVar (.sub ptr (.literal 32))] []
       ], .localVar hdrVar)
 
-/-- Binds a struct pointer as a schema-checked memory struct descriptor. -/
-private partial def bindBytesStructPointer (sid : Nat) (pre : Array Stmt) (ptr : Expr) (at_ : Json)
-    (reassignable : Bool := false) :
-    M (Array Stmt × MemParam) := do
-  let some (sName, members, schema) ← bytesStructSchema? sid
-    | failAt at_ "struct has no supported bytes-member memory layout"
+/-- Binds a pointer to a struct of the layout `textStructSchema?` found as a schema-checked memory
+struct descriptor. -/
+private def bindTextStructPointer (sid : Nat)
+    (layout : String × Array (String × String) × List AbiSchema.Member) (pre : Array Stmt)
+    (ptr : Expr) (at_ : Json) (reassignable : Bool := false) : M (Array Stmt × MemParam) := do
+  let (sName, members, schema) := layout
   let stem ← fresh
   let binding := stem ++ "_memory"
   if (← get).sourceNames.contains binding then
@@ -8681,6 +8703,14 @@ private partial def bindBytesStructPointer (sid : Nat) (pre : Array Stmt) (ptr :
   return (pre.push (.letVar binding ptr),
     { structId := sid, param := stem, structName := sName, members,
       schema := some schema, abiStem := stem, reassignable })
+
+/-- Binds a struct pointer as a schema-checked memory struct descriptor. -/
+private def bindBytesStructPointer (sid : Nat) (pre : Array Stmt) (ptr : Expr) (at_ : Json)
+    (reassignable : Bool := false) :
+    M (Array Stmt × MemParam) := do
+  let some layout ← bytesStructSchema? sid
+    | failAt at_ "struct has no supported bytes-member memory layout"
+  bindTextStructPointer sid layout pre ptr at_ reassignable
 
 /-- solc's `allocate_and_zero_memory_struct` for a `bytes`-member struct: `0`
 for scalar/enum words and `0x60` (`96`) for `bytes` member words. -/
@@ -19341,6 +19371,7 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
   | .state name pre =>
       let info ← resolveField name at_
       if let some (elemTy, modelElemTy, abiKind) := info.dynamicArrayElemType then
+        if info.dynamicArrayLengthOnly then failAt at_ (stateArrayLengthOnlyReason name)
         return some (pre, name, .literal info.slot, elemTy, modelElemTy, abiKind, info.dynamicArrayStructId)
       return none
   | .structDynamicArray pre path dynInfo =>
@@ -24171,11 +24202,13 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
                 modify fun e => { e with paths := e.paths.insert retId rpath }
             | _ => failAt retExpr "storage pointer helper return requires a storage path"
     | "InlineAssembly" =>
-        if (← get).firstInlineAssembly.isNone then
-          modify fun e => { e with firstInlineAssembly := some (s, e.currentFile, e.stack) }
         let ast ← mField s "AST"
         unless (← mKind ast) == "YulBlock" do failAt s "assembly is not a Yul block"
         let ystmts ← mArr (← mField ast "statements")
+        if ystmts.all isYulSlotAssignment then
+          modify fun e => { e with storageSlotAssembly := true }
+        else if (← get).firstInlineAssembly.isNone then
+          modify fun e => { e with firstInlineAssembly := some (s, e.currentFile, e.stack) }
         let assignsRetSlot ← ystmts.anyM fun ys => do
           if (← mKind ys) == "YulAssignment" then
             let vars ← mArr (← mField ys "variableNames")
@@ -28820,6 +28853,9 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                 if (← bytesStructSchema? cSid).isSome then
                   unless resIdx < results.size do
                     failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
+                  if isStorageTyped cTy then
+                    -- solc copies it after every component has run.
+                    failAt c "a storage struct with bytes members as a component of a returned tuple is outside this slice"
                   let (valPre, ptrExpr) ← lowerBytesStructPointer c cSid
                   let snap ← fresh
                   pre := (pre ++ valPre).push (.letVar snap ptrExpr)
@@ -29183,13 +29219,15 @@ private partial def lowerBytesMemberWord (arg : Json) : M (Array Stmt × Expr) :
 /-- The pointer of a memory struct with `bytes` members: a constructor
 allocates one word per member after evaluating the arguments, `abi.decode` or a
 helper call yields its materialized pointer, a conditional branches over its two
-arms, a memory struct shares its pointer, and a calldata struct is materialized
-into fresh memory. -/
+arms, a memory struct shares its pointer, and a calldata or storage struct is
+copied into fresh memory. -/
 private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array Stmt × Expr) := do
   let j ← stripParens j
   let some (_, members, schema) ← bytesStructSchema? sid
     | failAt j "struct has no supported bytes-member memory layout"
   modify fun e => { e with usedBytesMemberStruct := true }
+  if (← mKind j) != "Conditional" && isStorageTyped (← mType j) then
+    return ← storageTextStructPointer j sid schema
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
     let (ctorSid, _) ← resolveStructDeclFromType j
     unless ctorSid == sid do failAt j "struct constructor type mismatch"
@@ -29657,12 +29695,15 @@ mapping struct, or a storage pointer), whose keys are evaluated first (`refPre`,
 frozen). The copy (`copyPre`) allocates one word per member, reads each scalar
 member and copies each `string`/`bytes` member into a fresh length-prefixed
 buffer (`Panic(0x22)` on a corrupt storage encoding), as solc's
-`convert_struct_storage_to_memory`. Returns `(refPre, copyPre, pointer)`. -/
+`convert_struct_storage_to_memory`. Returns `(refPre, copyPre, pointer)`.
+`unsupported` and `layout` are the diagnostics of another use of the copy. -/
 private partial def storageStructWithBytesToMemory (right : Json) (sid : Nat)
-    (schema : List AbiSchema.Member) : M (Array Stmt × Array Stmt × Expr) := do
+    (schema : List AbiSchema.Member)
+    (unsupported : String := "an element of a memory struct array whose struct has string or " ++
+      "bytes members can only be assigned a storage struct of that type")
+    (layout : String := "a storage struct copied into a memory struct array element must have " ++
+      "only scalar and string or bytes members") : M (Array Stmt × Array Stmt × Expr) := do
   let right ← stripParens right
-  let unsupported := "an element of a memory struct array whose struct has string or bytes " ++
-    "members can only be assigned a storage struct of that type"
   unless ((← mType right).splitOn " storage").length > 1 &&
       ["Identifier", "IndexAccess", "MemberAccess"].contains (← mKind right) do
     failAt right unsupported
@@ -29679,8 +29720,6 @@ private partial def storageStructWithBytesToMemory (right : Json) (sid : Nat)
     | _ => do
         let keyVar ← fresh
         pure (#[.letVar keyVar e], .localVar keyVar)
-  let layout := "a storage struct copied into a memory struct array element must have only " ++
-    "scalar and string or bytes members"
   let (keyPre, path) ← match rawPath with
     | .zero field => pure (#[], SPath.zero field)
     | .one field k1 => do
@@ -29736,7 +29775,12 @@ private partial def storageStructWithBytesToMemory (right : Json) (sid : Nat)
         let some bInfo := bytesMembers.find? (·.member == mName)
           | failAt mNode s!"unknown struct bytes member {mName}"
         let buf ← lowerStorageBytesRead #[] "" (rawStructMemberSlot baseSlot bInfo.wordOffset) mNode
-        let (hPre, header) ← bindBytesBufferHeader (← ensureHeaderedBytes buf)
+        -- The member word points at a length header whatever the rest of the closure reads.
+        let suppressed := (← get).suppressHeaderedBytes
+        modify fun e => { e with suppressHeaderedBytes := false }
+        let headered ← try ensureHeaderedBytes buf
+          finally modify fun e => { e with suppressHeaderedBytes := suppressed }
+        let (hPre, header) ← bindBytesBufferHeader headered
         copy := (copy ++ hPre).push (.mstore dest header)
     | .scalar _ =>
         let readVal ← match rawInfo?, fieldInfo? with
@@ -29752,6 +29796,29 @@ private partial def storageStructWithBytesToMemory (right : Json) (sid : Nat)
         copy := (copy ++ readVal.pre).push (.mstore dest readVal.expr)
     | _ => failAt mNode layout
   return (pathPre ++ keyPre ++ baseStmts, copy, .localVar ptr)
+
+/-- The pointer of a fresh memory copy of the storage struct `j` (`storageStructWithBytesToMemory`)
+where a value of type `S memory` is expected on its own: a return value, the initializer of a
+local, an assigned value. -/
+private partial def storageTextStructPointer (j : Json) (sid : Nat) (schema : List AbiSchema.Member) :
+    M (Array Stmt × Expr) := do
+  modify fun e => { e with usedBytesMemberStruct := true }
+  let (refPre, copyPre, ptr) ← storageStructWithBytesToMemory j sid schema
+    ("a storage struct with string or bytes members is only copied to memory from a variable, " ++
+      "a mapping value, an array element or a struct member, without side effects")
+    ("a storage struct with string or bytes members copied to memory must be reached without " ++
+      "a nested struct of a state variable, and have only scalar and string or bytes members")
+  return (refPre ++ copyPre, ptr)
+
+/-- `storageTextStructPointer` bound as a memory struct, or `none` when `j` is not a storage struct
+of a layout `textStructSchema?` supports. -/
+private partial def storageTextStructCopy? (j : Json) (sid : Nat) :
+    M (Option (Array Stmt × MemParam)) := do
+  let j ← stripParens j
+  unless isStorageTyped (← mType j) do return none
+  let some layout ← textStructSchema? sid | return none
+  let (pre, ptr) ← storageTextStructPointer j sid layout.2.2
+  return some (← bindTextStructPointer sid layout pre ptr j)
 
 /-- The pointer stored by `a[i] = rhs` into an `S[] memory` element. Another
 memory element of the same struct is shared (solc copies the pointer). A
@@ -31771,6 +31838,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
       unless info.keyCount == 0 do failAt target "whole mapping assignment is unsupported"
       if let some (elemTy, _, _) := info.dynamicArrayElemType then
         if deleting then
+          if info.dynamicArrayLengthOnly then failAt target (stateArrayLengthOnlyReason name)
           return ← deleteStorageDynamicArray pre name (.literal info.slot) elemTy info.dynamicArrayStructId
         else
           failAt target "whole dynamic storage array assignment is unsupported"
@@ -34138,6 +34206,16 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                  yulNames := e.yulNames.erase name,
                  yulMemoryStructs := e.yulMemoryStructs.insert name id }
       return boundPre
+    if loc == "memory" then
+      if let some (copyPre, desc) ← storageTextStructCopy? innerInit sid.toNat then
+        if (← get).bodyAssigned.contains id then
+          failAt d "reassigned struct locals are outside this slice"
+        modify fun e =>
+          { e with mems := e.mems.insert id desc,
+                   cursorState := { e.cursorState with byRefFlatStructs := e.byRefFlatStructs.erase id },
+                   yulNames := e.yulNames.erase name,
+                   yulMemoryStructs := e.yulMemoryStructs.insert name id }
+        return copyPre
     if loc == "memory" && (← abiDecodesDynamicStruct innerInit) then
       if (← get).bodyAssigned.contains id then
         failAt d "reassigned struct locals are outside this slice"
@@ -34491,7 +34569,7 @@ private def functionStaticStructTupleReturn? (fn : Json) : M (Option (Array Para
   return if hasStruct then some types else none
 
 /-- `returns (S memory)` of a struct that is not flat and whose complete schema
-`AbiMemoryDecode` supports: its declaration id, schema, and optional named-return
+`AbiMemoryDecode` or `textStructSchema?` supports: its declaration id, schema, and optional named-return
 parameter id (admitted for `bytes`-member structs; array-member dynamic structs
 still reject named returns). -/
 private def functionDynamicStructReturn? (fn : Json) :
@@ -34512,7 +34590,9 @@ private def functionDynamicStructReturn? (fn : Json) :
   let .ok schema := AbiSchema.root (fun id => structs.find? id) decl
       (resolveEnum := fun id => (enums.find? id).map (·.size))
       (resolveUdvt := fun id => udvts.find? id) | return none
-  unless schema.all AbiMemoryDecode.supportedMember && schema.any AbiSchema.isDynamicMember do
+  let textMembers := (← textStructSchema? sid.toNat).isSome
+  unless (textMembers || schema.all AbiMemoryDecode.supportedMember) &&
+      schema.any AbiSchema.isDynamicMember do
     return none
   if (← bytesStructSchema? sid.toNat).isSome then
     let rname ← mStr (← mField r "name")
@@ -34678,8 +34758,8 @@ private def bindRootDynamicTupleResult (r : Json) : M (Array Stmt) := do
   return #[.letVar rbinding (.literal 0)]
 
 /-- The memory struct returned by `return expr` from a root returning the dynamic
-struct `retSid`: `abi.decode(bytes, (S))`, materialized under a fresh root id, or a
-memory struct variable with a complete schema. Returns the root id and effects. -/
+struct `retSid`: `abi.decode(bytes, (S))` or a storage struct, materialized under a fresh root
+id, or a memory struct variable with a complete schema. Returns the root id and effects. -/
 private def lowerDynamicStructReturnValue (expr : Json) (retSid : Nat) :
     M (Nat × Array Stmt) := do
   let unsupported := "dynamic struct returns require abi.decode or a memory struct variable"
@@ -34697,6 +34777,10 @@ private def lowerDynamicStructReturnValue (expr : Json) (retSid : Nat) :
     let rootId := 1000000000 + (← get).next
     modify fun e => { e with next := e.next + 1, mems := e.mems.insert rootId desc }
     return (rootId, boundPre)
+  if let some (copyPre, desc) ← storageTextStructCopy? expr retSid then
+    let rootId := 1000000000 + (← get).next
+    modify fun e => { e with next := e.next + 1, mems := e.mems.insert rootId desc }
+    return (rootId, copyPre)
   unless (← mKind expr) == "Identifier" do failAt expr unsupported
   let .mem rootId effects ← lowerRef expr | failAt expr unsupported
   let some mem := (← get).mems.find? rootId | failAt expr unsupported
@@ -37142,7 +37226,8 @@ private def lowerRootChecked (fn : Json) : M (Array Stmt × Array SrcParam) := d
     | none => pure true
     | some sink => pure ((← sink.pending.get).isNone && (← sink.recorded.get).isEmpty)
   let mut lowered ← lowerRoot fn
-  if (← get).firstInlineAssembly.isSome && !(← get).usedBytesMemberStruct && (← sinkClean) then
+  let usedAssembly := (← get).firstInlineAssembly.isSome || (← get).storageSlotAssembly
+  if usedAssembly && !(← get).usedBytesMemberStruct && (← sinkClean) then
     set { env0 with suppressHeaderedBytes := true }
     lowered ← lowerRoot fn
   checkCodeReadTargets lowered.1
@@ -38417,7 +38502,7 @@ def importSlice
       env := { env with currentFile := rootFile, next := 0, bound := [], values := RBMap.empty, paths := RBMap.empty,
                         mutableStoragePtrs := RBMap.empty,
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
-                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
+                        projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, storageSlotAssembly := false, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
                         yulBytePtrSites := #[], repointedBytePtrVars := #[], repointedByteDecls := #[], yulHeaderLoads := false,
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],

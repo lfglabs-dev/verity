@@ -1062,6 +1062,11 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     # `mload(add(p, k))` over the length word and dirty narrow locals (#3265).
     checks.extend(pipeline_checks(output, 'yul-header-word-load', 'check_yul_header_word_load',
                                   transactions, seed, 0))
+    # Storage structs with `string`/`bytes` members copied to memory (#3265).
+    checks.extend(pipeline_checks(output, 'storage-text-struct-return',
+                                  'check_storage_text_struct_return', transactions, seed, 0))
+    checks.extend(pipeline_checks(output, 'storage-text-struct-local',
+                                  'check_storage_text_struct_local', transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',

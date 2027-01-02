@@ -108,6 +108,11 @@ def StructDynamicArrayInfo.lengthOnlyReason (info : StructDynamicArrayInfo) : St
     let elements := if info.elemStructId.isSome then " and its elements" else ""
     s!"storage struct member {info.member} : {info.solcType} is outside this slice except for .length{elements}"
 
+/-- `StructDynamicArrayInfo.lengthOnlyReason` of a state variable (`FieldInfo.dynamicArrayLengthOnly`). -/
+def stateArrayLengthOnlyReason (name : String) : String :=
+  s!"storage array {name} of structs with string or bytes members is outside this slice except " ++
+    "for .length and its elements"
+
 structure StructMappingInfo where
   member : String
   solcType : String
@@ -382,6 +387,8 @@ structure FieldInfo where
   stringStorage : Bool := false
   dynamicArrayElemType : Option (String × ParamType × SolidityAbi.ScalarKind) := none
   dynamicArrayStructId : Option Nat := none
+  /-- As `StructDynamicArrayInfo.lengthOnly`, of an array whose struct has `string`/`bytes`. -/
+  dynamicArrayLengthOnly : Bool := false
   thirdKeyMapping : Option StructMappingInfo := none
   fixedArrayLength : Option Nat := none
   fixedArrayType : String := ""

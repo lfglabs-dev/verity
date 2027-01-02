@@ -198,6 +198,9 @@ structure BytesStructEnv where
   zeroSlotByteDataBindings : Array String := #[]
   usedBytesMemberStruct : Bool := false
   firstInlineAssembly : Option (Json × String × List Nat) := none
+  /-- Whether a storage pointer helper's `assembly { $.slot := LOCATION }` was lowered. It does not
+      touch memory, so it is kept apart from `firstInlineAssembly`. -/
+  storageSlotAssembly : Bool := false
   newBytesLocals : Array Nat := #[]
   suppressHeaderedBytes : Bool := false
   /-- Data-pointer bindings of `bytes memory` buffers whose memory past their runtime

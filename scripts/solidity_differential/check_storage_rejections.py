@@ -96,6 +96,21 @@ NAMESPACED_TYPED_ARRAYS = (
     'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } }')
 
 
+# Storage structs with `string` (`Text`) and `bytes` (`Blob`) members behind every kind of reference.
+STORED_TEXT_STRUCTS = (
+    'struct Text { string a; string b; } struct Blob { address who; bytes data; } '
+    'struct Outer { uint256 n; Text t; } struct Words { string a; uint256[] w; } '
+    'Text text; Blob blob; Outer outer; Words words; Text[] texts; Blob[] blobs; Text[2] pair; '
+    'mapping(uint256 => Blob) byKey; mapping(uint256 => Text[]) lists; uint256 count; '
+    'event E(Text t); event B(Blob b); error F(Text t); '
+    'function _next() internal returns (uint256) { return ++count; } '
+    'function _blob(Blob memory v, uint256 n) internal pure returns (uint256) { return v.data.length / n; } '
+    'function _text(Text memory v) internal pure returns (uint256) { return bytes(v.a).length; } '
+    'function _two(uint256 n) internal view returns (Blob memory, uint256) { return (blob, 1 / n); } '
+    'function _copy() internal view returns (Text memory) { return text; } '
+    'function _ref(uint256 k) internal view returns (Blob storage) { return byKey[k]; } ')
+
+
 # Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
 NAMESPACED_RECURSIVE_STRUCTS = (
     'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
@@ -749,6 +764,95 @@ def main():
         ('namespaced-recursive-array-member-rejected', NAMESPACED_RECURSIVE_STRUCTS,
          'return _d().ds[x].list[0].v;', 'uint256',
          'storage struct member list : struct C.D[] is outside this slice except for .length'),
+        # Storage structs with `string`/`bytes` members copied to memory, and arrays of them (#3265).
+        ('stored-text-struct-elements-positive', STORED_TEXT_STRUCTS,
+         'Blob memory b = blobs[x]; return blobs.length + b.data.length + blobs[0].data.length;', 'uint256',
+         None),
+        ('stored-text-struct-element-write-positive', STORED_TEXT_STRUCTS,
+         'texts[x].a = "new"; delete texts[x].b; return texts.length;', 'uint256',
+         None),
+        ('stored-text-struct-push-empty-rejected', STORED_TEXT_STRUCTS,
+         'texts.push(); return x;', 'uint256',
+         'storage array texts of structs with string or bytes members is outside this slice except for .length and its elements'),
+        ('stored-text-struct-push-value-rejected', STORED_TEXT_STRUCTS,
+         'blobs.push(blob); return x;', 'uint256',
+         'storage array blobs of structs with string or bytes members is outside this slice except for .length and its elements'),
+        ('stored-text-struct-pop-rejected', STORED_TEXT_STRUCTS,
+         'blobs.pop(); return x;', 'uint256',
+         'storage array blobs of structs with string or bytes members is outside this slice except for .length and its elements'),
+        ('stored-text-struct-array-delete-rejected', STORED_TEXT_STRUCTS,
+         'delete texts; return x;', 'uint256',
+         'storage array texts of structs with string or bytes members is outside this slice except for .length and its elements'),
+        ('stored-text-struct-array-pointer-rejected', STORED_TEXT_STRUCTS,
+         'Blob[] storage p = blobs; return p.length;', 'uint256',
+         'storage array blobs of structs with string or bytes members is outside this slice except for .length and its elements'),
+        # solc converts a storage argument or component after every argument has run.
+        ('stored-text-struct-argument-rejected', STORED_TEXT_STRUCTS,
+         'return _blob(blob, x);', 'uint256',
+         'struct storage-to-memory parameter copy requires a scalar-member struct layout'),
+        ('stored-text-struct-string-argument-rejected', STORED_TEXT_STRUCTS,
+         'return _text(text);', 'uint256',
+         'struct storage-to-memory parameter copy requires a scalar-member struct layout'),
+        ('stored-text-struct-tuple-component-rejected', STORED_TEXT_STRUCTS,
+         '(Blob memory b, uint256 q) = _two(x); return b.data.length + q;', 'uint256',
+         'a storage struct with bytes members as a component of a returned tuple is outside this slice'),
+        ('stored-text-struct-event-rejected', STORED_TEXT_STRUCTS,
+         'emit E(text); return x;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('stored-text-struct-bytes-event-rejected', STORED_TEXT_STRUCTS,
+         'emit B(blob); return x;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('stored-text-struct-encode-rejected', STORED_TEXT_STRUCTS,
+         'return uint256(keccak256(abi.encode(text)));', 'uint256',
+         'unsupported ABI encoding argument type struct C.Text storage ref'),
+        ('stored-text-struct-error-rejected', STORED_TEXT_STRUCTS,
+         'revert F(text);', 'uint256',
+         'unsupported custom-error parameter type struct C.Text'),
+        ('stored-text-struct-storage-assignment-positive', STORED_TEXT_STRUCTS,
+         'text = texts[x]; texts[x] = text; delete texts[x]; return x;', 'uint256',
+         None),
+        ('stored-text-struct-memory-to-storage-rejected', STORED_TEXT_STRUCTS,
+         'Blob memory b = blob; byKey[x] = b; return x;', 'uint256',
+         'whole struct storage assignment requires a scalar-member struct layout'),
+        ('stored-text-struct-local-reassigned-rejected', STORED_TEXT_STRUCTS,
+         'Text memory t = text; t = texts[x]; return bytes(t.a).length;', 'uint256',
+         'reassigned struct locals are outside this slice'),
+        ('stored-text-struct-nested-return-rejected', STORED_TEXT_STRUCTS,
+         'return outer;', 'Outer memory',
+         'unsupported return type struct C.Outer'),
+        ('stored-text-struct-nested-member-rejected', STORED_TEXT_STRUCTS,
+         'return outer.t;', 'Text memory',
+         'a storage struct with string or bytes members copied to memory must be reached without a nested struct of a state variable, and have only scalar and string or bytes members'),
+        ('stored-text-struct-array-member-rejected', STORED_TEXT_STRUCTS,
+         'return words;', 'Words memory',
+         'unsupported return type struct C.Words'),
+        ('stored-text-struct-fixed-array-element-rejected', STORED_TEXT_STRUCTS,
+         'return pair[x];', 'Text memory',
+         'unsupported fixed storage array struct element: struct C.Text[2]'),
+        ('stored-text-struct-mapping-array-element-rejected', STORED_TEXT_STRUCTS,
+         'return lists[x][0];', 'Text memory',
+         'unsupported mapping value encoding dynamic_array for lists'),
+        ('stored-text-struct-conditional-rejected', STORED_TEXT_STRUCTS,
+         'return x == 0 ? text : texts[x];', 'Text memory',
+         'without side effects'),
+        ('stored-text-struct-named-result-rejected', STORED_TEXT_STRUCTS,
+         't = text;', 'Text memory t',
+         'named dynamic struct return parameters are unsupported'),
+        ('stored-text-struct-stateful-key-rejected', STORED_TEXT_STRUCTS,
+         'return byKey[_next()];', 'Blob memory',
+         'stateful or assignment storage struct source is unsupported'),
+        ('stored-text-struct-stateful-index-rejected', STORED_TEXT_STRUCTS,
+         'return texts[_next()];', 'Text memory',
+         'stateful or assignment storage struct source is unsupported'),
+        ('stored-text-struct-string-helper-rejected', STORED_TEXT_STRUCTS,
+         'return _copy();', 'Text memory',
+         'dynamic struct returns require abi.decode or a memory struct variable'),
+        ('stored-text-struct-pointer-helper-rejected', STORED_TEXT_STRUCTS,
+         'return _ref(x);', 'Blob memory',
+         'without side effects'),
+        ('stored-text-struct-assembly-rejected', STORED_TEXT_STRUCTS,
+         'Blob memory b = blob; uint256 y; assembly { y := x } return b.data.length + y;', 'uint256',
+         'inline assembly in a closure that uses a bytes-member memory struct is outside this slice'),
         ('namespaced-typed-array-neighbours-positive', NAMESPACED_TYPED_ARRAYS,
          'L storage l = _l(); l.a = x; l.r.v = x; l.b += x; return l.a + l.b + l.r.v;', 'uint256', None),
         ('namespaced-typed-array-mapping-key-rejected', NAMESPACED_TYPED_ARRAYS,
@@ -1811,12 +1915,12 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint64 a; bytes b; }\n  S[] private list;\n  function checked(S[] calldata xs, uint256 i) external returns (uint256) { list.push(xs[i]); return i; }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'Identifier: [solidity-import:unsupported] unsupported storage encoding dynamic_array for list'),
+         'Identifier: [solidity-import:unsupported] storage array list of structs with string or bytes members is outside this slice except for .length and its elements'),
         ('root-param-struct-array-dynamic-element-storage-push-legacy-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  struct S { uint64 a; bytes b; }\n  S[] private list;\n  function checked(S[] memory xs, uint256 i) external returns (uint256) { list.push(xs[i]); return i; }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := false, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'Identifier: [solidity-import:unsupported] unsupported storage encoding dynamic_array for list'),
+         'Identifier: [solidity-import:unsupported] storage array list of structs with string or bytes members is outside this slice except for .length and its elements'),
         ('bytes-param-calldata-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  function checked(bytes calldata b) external pure returns (uint256) { return b.length; }\n}\n",
          None,
