@@ -508,7 +508,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@aada34c465676fd811e829527ced58b33d91865e"
       },
       {
         "name": "Prebuild shared audit Lean targets",
@@ -618,7 +618,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@aada34c465676fd811e829527ced58b33d91865e"
       }
     ],
     "build-compiler-binaries": [
@@ -766,7 +766,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@aada34c465676fd811e829527ced58b33d91865e"
       },
       {
         "name": "Publish compiler workspace build locally",
@@ -910,7 +910,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@aada34c465676fd811e829527ced58b33d91865e"
       },
       {
         "name": "Compare Solidity, Denote and compiled models",
