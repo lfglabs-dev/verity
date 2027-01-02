@@ -980,7 +980,8 @@ MUTANTS.update({
     'import-legacy-struct-scalar-member-guard': ('guard (isLegacyScalarMember member)', 'guard true'),
     'import-legacy-struct-mapping-key-guard': ('guard (isLegacyMappingKeyNode keyType)', 'guard true'),
     'import-legacy-struct-public-member-guard': ('guard (!members.isEmpty && members.all isLegacyScalarMember)', 'guard (!members.isEmpty)'),
-    'import-legacy-struct-write-target-guard': ('if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env', 'legacyScalarStorageMemberIndexes? node env'),
+    'import-legacy-struct-write-target-guard': ('if inTupleWrite then none else legacyScalarStorageMemberIndexes? node env', 'legacyScalarStorageMemberIndexes? node env'),
+    'import-legacy-struct-low-level-call-guard': ('if #[some "call", some "delegatecall", some "staticcall", some "send",\n              some "transfer"].contains (optStr node "memberName") then', 'if false then'),
     'import-legacy-asm-yul-fn-guard': ('"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"', '"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionDefinition"'),
     'import-legacy-asm-const-ref-guard': ('for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do', 'for id in referencedDecls decl do'),
     'import-legacy-asm-opt-keccak-guard': ('if fname == "keccak256" && (← get).optimizerEnabled then', 'if false then'),
@@ -2865,15 +2866,19 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { require(x > 1, TooSmall(x)); return x; }
 }
 ''')
-    elif name in ('import-legacy-struct-scalar-member-guard', 'import-legacy-struct-mapping-key-guard', 'import-legacy-struct-public-member-guard', 'import-legacy-struct-write-target-guard'):
-        diagnostic = 'Solidity 0.7.6 scalar slice does not support type struct C.S'
+    elif name in ('import-legacy-struct-scalar-member-guard', 'import-legacy-struct-mapping-key-guard', 'import-legacy-struct-public-member-guard', 'import-legacy-struct-write-target-guard', 'import-legacy-struct-low-level-call-guard'):
+        diagnostic = ('Solidity 0.7.6 external calls are outside the scalar slice'
+                      if name.endswith('low-level-call-guard') else
+                      'Solidity 0.7.6 scalar slice does not support type struct C.S')
         using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "none" }'
         body = ('struct S { I peer; } S private s; function checked() external view returns (I) { return s.peer; }'
                 if name.endswith('scalar-member-guard') else
                 'struct S { uint8 a; } mapping(I => S) private m; function checked(I k) external view returns (uint8) { return m[k].a; }'
                 if name.endswith('mapping-key-guard') else
-                'struct S { uint8 a; } S private s; function checked(uint8 x) external { s.a = x; }'
-                if name.endswith('write-target-guard') else 'struct S { uint8 a; I peer; } S public checked;')
+                'struct S { uint8 a; uint8 b; } S private s; function checked(uint8 x) external { (s.a, s.b) = (x, x); }'
+                if name.endswith('write-target-guard') else
+                'struct S { address payable r; } S private s; function checked() external returns (bool) { (bool ok, ) = s.r.call(""); return ok; }'
+                if name.endswith('low-level-call-guard') else 'struct S { uint8 a; I peer; } S public checked;')
         signature = ('checked(I)' if name.endswith('mapping-key-guard') else
                      'checked(uint8)' if name.endswith('write-target-guard') else 'checked()')
         (target / 'Fixture.sol').write_text(f'pragma solidity 0.7.6;\ninterface I {{ function f() external view returns (uint256); }}\ncontract C {{ {body} }}\n')
@@ -4185,6 +4190,7 @@ def mutation_campaign(output, selected=None):
                                   'import-legacy-struct-mapping-key-guard',
                                   'import-legacy-struct-public-member-guard',
                                   'import-legacy-struct-write-target-guard',
+                                  'import-legacy-struct-low-level-call-guard',
                                   'import-legacy-mem-struct-scalar-member-guard', 'import-legacy-mem-struct-abi-param-guard',
                                   'import-legacy-mem-struct-abi-return-guard', 'import-legacy-mem-struct-delete-guard',
                                   'import-solc-uncollected-source-guard',

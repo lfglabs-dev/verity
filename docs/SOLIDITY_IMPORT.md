@@ -269,17 +269,19 @@ wrapping), boolean/address/bytes32 values, unsigned/address conversions
 (including the contract-to-address conversion `address(this)`; non-`this` contract
 conversions and `.balance` reads remain rejected), flat scalar `memory` structs
 inside `pure`/`view`/`nonpayable` functions and internal helpers, scalar
-state and mapping reads, read-only scalar member reads of storage structs
-(`s.f`, `m[k].f`, `g[k1][k2].f`) and public getters for all-scalar structs (and
-one- or two-key mappings to them), conditionals, local assignments, the admitted internal helper
-forms, read-only Istanbul inline assembly (reusing the shared Yul lowering;
-see below), and (under ABI coder v1 only) `pure`/`view`/`nonpayable`
-`bytes memory` root parameters, initialized local aliases and reassignments from
-existing `bytes memory` buffers, `.length`, and forwarding `bytes memory` buffers
-to internal helpers (including `using ... for bytes` internal library helpers); in
-`pure` and `view` functions, read-only assembly may also read such a buffer with
-`mload` at a constant offset (also below 32, where the word starts in the length) and make one `bytes memory` variable point to another's
-buffer (`x := e`).
+state and mapping reads, scalar member reads and non-tuple writes of storage
+structs (`s.f`, `m[k].f`, `g[k1][k2].f`, including wrapping compound updates,
+`++`/`--`, `delete s.f`, and reentrancy-lock modifiers) and public getters for
+all-scalar structs (and one- or two-key mappings to them), conditionals, local
+assignments, the admitted internal helper forms, read-only Istanbul inline
+assembly (reusing the shared Yul lowering; see below), and (under ABI coder v1
+only) `pure`/`view`/`nonpayable` `bytes memory` root parameters, initialized
+local aliases and reassignments from existing `bytes memory` buffers, `.length`,
+and forwarding `bytes memory` buffers to internal helpers (including
+`using ... for bytes` internal library helpers); in `pure` and `view` functions,
+read-only assembly may also read such a buffer with `mload` at a constant offset
+(also below 32, where the word starts in the length) and make one `bytes memory`
+variable point to another's buffer (`x := e`).
 Function boundaries restore wrapping for 0.7.6 and checked arithmetic
 for 0.8; an explicit 0.8 `unchecked` block does not leak into a helper. In
 particular a wrap-then-`require` idiom must evaluate the wrapped result before
@@ -314,13 +316,18 @@ indexing/writes, `new bytes`, `delete` on `bytes memory`, `bytes` literals,
 `abi.decode`, `bytes calldata`, `string`), signed arithmetic, enum conversions,
 fixed bytes narrower than bytes32, loops, external calls,
 and builtins other than `require`/`revert`/`assert` are outside this first slice.
-For storage structs, read-only access covers `uint8`–`uint256`, `bool`, `address`,
-`address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`
-(unread non-scalar sibling members remain inaccessible, so their slot offsets
-stay preserved without exposing their values); struct writes, `storage` pointers
-(locals or parameters), `calldata` structs, storage-to-memory copies, whole-struct
-copies or `delete`, nested structs, struct arrays, struct-internal mappings/arrays,
-and mappings of three or more keys remain rejected.
+For storage structs, scalar member access covers reads and non-tuple writes
+(`=`, wrapping `+=`/`-=`/`*=`/`&=`/`|=`/`^=`/`<<=`/`>>=` and `++`/`--` on
+unsigned fields, and `delete s.f`) of `uint8`–`uint256`, `bool`, `address`,
+`address payable`, and `bytes32` members backed by solc 0.7.6 `storageLayout`,
+including inherited structs, one- or two-key mappings, and modifiers with
+trailing code (unread non-scalar sibling members remain inaccessible, so their
+slot offsets and bits stay preserved without exposing their values); tuple
+struct writes (`(s.a, s.b) = ...`), `storage` pointers (locals or parameters),
+`calldata` structs, storage-to-memory copies, whole-struct copies or `delete`,
+nested structs, struct arrays, struct-internal mappings/arrays, mappings of
+three or more keys, and low-level address calls
+(`.call`/`.delegatecall`/`.staticcall`/`.send`/`.transfer`) remain rejected.
 For flat `memory` structs (`uint8`–`uint256`, `bool`, `address`, `address payable`,
 and `bytes32` fields resolved by `StructDefinition` AST id, including file, base,
 and library declarations), the 0.7.6 gate admits positional and named construction
