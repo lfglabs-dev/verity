@@ -2664,6 +2664,14 @@ dynamic arguments is at least as long as its head and the length words of its ta
 (`Env.encodingSizeFloors`). `check_yul_payload_word_load.py` compares both forms on buffers of 0
 to 69 bytes and holds the rejection rows.
 
+### Narrow storage array indexes after inline assembly
+
+Through via-IR solc compares a storage array index with the length before it cleans it; the model
+cleans it first. An index narrower than `uint256` whose value may still be a word that an assembly
+block put in a local is therefore refused there (`Lowering.dirtyStorageIndexes`). Which operations
+clean a narrow value is differential evidence, not a proof (`check_dirty_storage_index.py`, with
+the legacy pipeline, which cleans the index, as the control).
+
 In addition to `mload(buf)` and these forms in `yulByteBufferLoad?`, `solidity_import` admits `mload(add(buf, ...))` (with arbitrary
 `add` nesting and operand order, including commuted `add(off, buf)`) on an unshadowed modelled
 `bytes memory` or `string memory` buffer (`yulDynamicByteBufferLoad?`) whenever the whole-root

@@ -110,6 +110,7 @@ OVERLOAD_DISPATCH = ('solidity_differential.check_overload_dispatch', '--pipelin
 YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
                 'Contracts.SolidityImportSmoke.YulConstantBindingModel')
 YUL_FUNCTION_NAMES = 'Compiler/SolidityImport/Lowering/YulFunctionNames.lean'
+NARROW_INDEX = 'Compiler/SolidityImport/Lowering/NarrowStorageIndex.lean'
 
 
 def yul_function_names(version, pipeline):
@@ -1037,9 +1038,18 @@ MUTANTS = {
          'header-payload-write')),
     # via-IR compares the uncleaned index with the length of a storage array.
     'import-yul-header-load-storage-index': (IMPORT,
-        '      if env.viaIR && readsPastPayload then\n', '      if false then\n',
+        '          refused := (Lowering.narrowStorageIndexes env fn).map',
+        '          refused := (#[] : Array (Lean.Json × List Nat)).map',
         ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
          'narrow-index-fixed-read')),
+    # Through via-IR a narrow storage array index that assembly leaves dirty imports again: always,
+    # or when the dirty local is copied first.
+    'import-dirty-storage-index-rule': (NARROW_INDEX,
+        '  if dirty.isEmpty then return #[]\n', '  if dirty.length ≥ 0 then return #[]\n',
+        ('rejection', 'solidity_differential.check_dirty_storage_index', 'local-from-word')),
+    'import-dirty-storage-index-copies': (NARROW_INDEX,
+        '  for _ in [0:flow.edges.length + 1] do\n', '  for _ in [0:0] do\n',
+        ('rejection', 'solidity_differential.check_dirty_storage_index', 'copied-local')),
     'import-yul-header-load-narrow-cleanup': (IMPORT,
         '                  | .literal n => .literal (n % 2 ^ width)\n'
         '                  | _ => Expr.bitAnd v.expr (.literal (2^width-1))\n',

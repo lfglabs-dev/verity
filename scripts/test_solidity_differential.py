@@ -524,6 +524,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "yul-constant-binding",
     "yul-function-names",
     "yul-payload-word-load",
+    "dirty-storage-index",
     "yul-buffer-cursor-sum",
     "yul-byte-pointer-reassign",
     "yul-bytes-cursor-load-keccak",

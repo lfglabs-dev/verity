@@ -38781,12 +38781,20 @@ def importSlice
         (recoverAt bad.node () (failAt bad.node s!"unsupported Yul builtin mload: {detail}")).run'
           { env with currentFile := bad.file, stack := bad.stack }
       -- via-IR checks the bounds of a storage array on the uncleaned index.
-      if env.viaIR && readsPastPayload then
-        for (index, stack) in Lowering.narrowStorageIndexes env fn do
+      if env.viaIR then
+        let mut refused := #[]
+        if readsPastPayload then
+          refused := (Lowering.narrowStorageIndexes env fn).map (·, "storage array index " ++
+            "narrower than uint256 in a function that loads a word across the length word of a " ++
+            "byte buffer or past its payload in assembly: via-IR compares the uncleaned index " ++
+            "with the array length")
+        else
+          refused := (Lowering.dirtyStorageIndexes env fn).map (·, "storage array index " ++
+            "narrower than uint256 that inline assembly may leave with bits above its type: " ++
+            "via-IR compares the uncleaned index with the array length")
+        for ((index, stack), message) in refused do
           let file := (stack.head?.bind env.nodeFile.find?).getD env.currentFile
-          (recoverAt index () (failAt index ("storage array index narrower than uint256 in a " ++
-            "function that loads a word across the length word of a byte buffer or past its " ++
-            "payload in assembly: via-IR compares the uncleaned index with the array length"))).run'
+          (recoverAt index () (failAt index message)).run'
             { env with currentFile := file, stack := stack }
       for (bad, kind) in
           unprovedByteKeccakSites body.toList env.yulByteKeccakSites env.shortStringPtrVars do

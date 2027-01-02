@@ -62,11 +62,13 @@ def campaign(directory, pipeline, contract, sources, words, shrink_attempts=0):
         (d / name).write_text(text)
     template = (SMOKE / f'{contract}Model.lean').read_text()
     anchor = f'from "{SMOKE}" entry "{contract}.sol"'
-    if template.count(anchor) != 1 or template.count('viaIR := true') != 1:
+    # A model whose functions import on the legacy pipeline only says so itself.
+    profile = 'viaIR := true' if pipeline != 'legacy' or 'viaIR := true' in template else 'viaIR := false'
+    if template.count(anchor) != 1 or template.count(profile) != 1:
         raise HarnessError('nonunique imported source anchor or profile')
     template = template.replace(anchor, f'from "{d}" entry "{contract}.sol"')
     if pipeline == 'legacy':
-        template = template.replace('viaIR := true', 'viaIR := false')
+        template = template.replace(profile, 'viaIR := false')
     driver = d / 'Driver.lean'
     driver.write_text(template)
     evm_version = re.search(r'evmVersion := "(\w+)"', template).group(1)
