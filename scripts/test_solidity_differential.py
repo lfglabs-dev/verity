@@ -831,7 +831,8 @@ class SolidityDifferentialTests(unittest.TestCase):
                 "time.sleep(60)"
             )
             with self.assertRaises(subprocess.TimeoutExpired):
-                run_bounded([sys.executable, "-c", code], timeout=0.4)
+                # Enough for the child to start Python and write the file on a loaded host.
+                run_bounded([sys.executable, "-c", code], timeout=5)
             grandchild_pid = int(pid_file.read_text().strip())
             deadline = time.monotonic() + 2.0
             alive = True
