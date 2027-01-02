@@ -50,7 +50,7 @@ REJECTIONS = {
     "mapAssignArm": ("(bool f,uint256 k,uint256 a,uint256 b) external returns(uint256){return f?(m1[k]=a):(m1[k]=b);}", "bool,uint256,uint256,uint256", "assignment expressions currently require a scalar local or storage identifier"),
     "thisCondCast": ("(bool f) external view returns(address){return address(f?this:this);}", "bool", "admits only unsigned/address conversions"),
     "modCondTuple": ("(bool f,uint256 a,uint256 b) external mCond(f,a,b){}", "bool,uint256,uint256", SCALAR),
-    "structWriteArm": ("(bool f) external returns(uint256){return f?(s1.a=1):0;}", "bool", "does not support type struct Reject.Pair"),
+    "structWriteArm": ("(bool f) external returns(uint256){return f?(s1.a=1):0;}", "bool", "assignment expressions currently require a scalar local, a storage identifier or a mutable struct member"),
     "bytesMemCond": ("(bool f,bytes memory a,bytes memory b) external pure returns(uint256){return (f?a:b).length;}", "bool,bytes,bytes", SCALAR),
     "voidAssertCond": ("(bool f,uint256 a,uint256 b) external pure{f?assert(a>0):assert(b>0);}", "bool,uint256,uint256", SCALAR),
     "branchSelfCond": ("(bool f,uint256 x,uint256 y) external pure returns(uint256){return (f?(x=1):y)+x;}", "bool,uint256,uint256", "assignment operand with non-atomic sibling"),
