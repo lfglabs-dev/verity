@@ -1,9 +1,13 @@
-import Verity.Core.Address
-import Verity.Core.Uint256
-import Std.Data.TreeMap.Lemmas
+module
+
+public import Verity.Core.Address
+public import Verity.Core.Uint256
+public import Std.Data.TreeMap.Lemmas
 
 /-! Exact account metadata for deployment observations. Storage is finite and
 zero entries may be absent; nonce is bounded by EIP-2681's 64-bit limit. -/
+public section
+
 namespace Verity.Core
 
 structure AccountState where
@@ -14,7 +18,7 @@ structure AccountState where
 
 namespace AccountState
 
-def storageAt (account : AccountState) (slot : Nat) : Uint256 :=
+@[expose] def storageAt (account : AccountState) (slot : Nat) : Uint256 :=
   account.storage.getD slot 0
 
 def writeStorage (account : AccountState) (slot : Nat) (value : Uint256) : AccountState :=
@@ -90,7 +94,7 @@ abbrev AccountWorld := Address → AccountState
 namespace AccountWorld
 def empty : AccountWorld := fun _ => {}
 
-def write (world : AccountWorld) (address : Address) (account : AccountState) : AccountWorld :=
+@[expose] def write (world : AccountWorld) (address : Address) (account : AccountState) : AccountWorld :=
   fun query => if query = address then account else world query
 
 @[simp] theorem write_at (world : AccountWorld) (address : Address) (account : AccountState) :
@@ -102,3 +106,5 @@ theorem write_other (world : AccountWorld) (address query : Address) (account : 
 
 end AccountWorld
 end Verity.Core
+
+end

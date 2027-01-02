@@ -1,11 +1,15 @@
+module
+
 /-
   Sum helper functions for proving sum properties.
 
   This module provides utilities for summing balances over finite address sets.
 -/
 
-import Verity.Core
-import Verity.EVM.Uint256
+public import Verity.Core
+public import Verity.EVM.Uint256
+
+public section
 
 namespace Verity.Specs.Common
 
@@ -19,7 +23,7 @@ def sumBalances (slot : Nat) (addrs : FiniteAddressSet) (balances : Nat → Addr
 
 /-- Exact mathematical `Nat`-valued sum of balances from a mapping over a finite set of addresses.
     Unlike `sumBalances`, this sum takes values in `Nat` and cannot silently wrap modulo 2^256. -/
-def sumBalancesNat (slot : Nat) (addrs : FiniteAddressSet) (balances : Nat → Address → Uint256) : Nat :=
+@[expose] def sumBalancesNat (slot : Nat) (addrs : FiniteAddressSet) (balances : Nat → Address → Uint256) : Nat :=
   addrs.addresses.elements.foldl (fun acc addr => acc + (balances slot addr).val) 0
 
 /-- Overflow-free invariant: the exact `Nat` sum of balances over `addrs` at `slot`
@@ -580,3 +584,5 @@ theorem noSupplyOverflow_preserved_of_sumBalancesNat_eq {slot : Nat} {addrs : Fi
   omega
 
 end Verity.Specs.Common
+
+end

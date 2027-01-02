@@ -62,9 +62,17 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
   unless (storage.map Prod.fst).eraseDups.length == storage.length do
     throw "duplicate initial storage slot"
   let timestamp ← word (← j.getObjVal? "timestamp")
-  let world := storage.foldl
+  let baseFee ← match j.getObjVal? "basefee" with
+    | .ok v => word v
+    | .error _ => pure 0
+  let gasPrice ← match j.getObjVal? "gasprice" with
+    | .ok v => word v
+    | .error _ => pure 0
+  let baseWorld := storage.foldl
     (fun current entry => current.writePhysicalSlot entry.1 (Uint256.ofNat entry.2))
     Verity.defaultState
+  let world :=
+    { baseWorld with baseFee := Uint256.ofNat baseFee, gasPrice := Uint256.ofNat gasPrice }
   let tx : DenoteTransaction :=
     { sender := 0, functionSelector := 0x12345678, args := args,
       blockTimestamp := Uint256.ofNat timestamp }
@@ -83,9 +91,12 @@ private def execute (model : CompilationModel) (fn : FunctionSpec) (j : Json) : 
         | some xs => pure ("ok", xs, xs.flatMap wordBytes, final.world)
         | none => throw "covered slice stopped without return words"
       | .revertWithData bytes => pure ("revert", [], bytes, initial.world)
+      | .invalid => pure ("invalid", [], [], initial.world)
       | .revert => throw "Denote failure has no exact revert observation"
       | _ => throw "covered slice did not return or revert"
-  unless publicResult.success == (status == "ok") && publicResult.returnWords == output do
+  unless publicResult.success == (status == "ok") &&
+      publicResult.invalid == (status == "invalid") &&
+      publicResult.returnWords == output do
     throw "exact observation disagrees with public Denote status/return words"
   return Json.mkObj [("id", toJson ident), ("status", toJson status),
     ("words", jsonWords output), ("data", jsonBytes data),

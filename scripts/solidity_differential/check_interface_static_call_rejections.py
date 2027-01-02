@@ -16,8 +16,13 @@ import tempfile
 
 ORACLE = 'interface IPriceOracle {\n    function price() external view returns (uint256);\n}\n'
 MESSAGES = {
-    'key-order': 'typed interface staticcall in an assignment to an array element or computed key '
-                 'is unsupported: solc evaluates the right-hand side first',
+    'key-order': 'typed interface staticcall in an assignment to a mapping value is unsupported: '
+                 'solc evaluates the right-hand side first, and this call is in the assignment target',
+    'helper-key-order': 'internal call that makes a typed interface call in an assignment to a mapping '
+                        'value is unsupported: solc evaluates the right-hand side first, and this call is '
+                        'in the assignment target',
+    'tuple-order': 'typed interface staticcall in an assignment to a tuple is unsupported: solc '
+                   'evaluates the right-hand side first, and tuple assignments are outside this slice',
     'non-view': 'typed interface calls to non-view functions are outside this slice',
     'return': 'typed interface staticcall must return exactly one uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address',
     'tuple-return': 'typed interface staticcall tuple return elements must be uint256, uint8..uint248, int256, int8..int248, bytes1..bytes32, bool, enum or address',
@@ -300,34 +305,75 @@ CASES = [
      'uint256 v = q(oracle); return v;', None),
     ('typed-local-receiver', ORACLE, '',
      'IPriceOracle feed = IPriceOracle(oracle); uint256 v = feed.price(); return v;', None),
-    # solc evaluates the right-hand side before the target's keys and bounds checks.
+    # solc evaluates the right-hand side before the target's keys and bounds checks; the importer
+    # binds a scalar right-hand side first (#3265), so a call there is admitted beside any target.
     ('computed-key-target', ORACLE, 'mapping(uint256 => uint256) m;',
      'm[uint256(uint160(oracle)) + 1] = IPriceOracle(oracle).price(); return 1;',
-     ('IPriceOracle(oracle).price()', 0, 'FunctionCall', 'key-order')),
+     None),
     ('computed-key-compound', ORACLE, 'mapping(uint256 => uint256) m;',
      'm[uint256(uint160(oracle)) + 1] += IPriceOracle(oracle).price(); return 1;',
-     ('IPriceOracle(oracle).price()', 0, 'FunctionCall', 'key-order')),
+     None),
     ('call-key-target', ORACLE, 'mapping(uint256 => uint256) m;',
      'm[IPriceOracle(oracle).price()] = 1; return 1;',
      ('IPriceOracle(oracle).price()', 0, 'FunctionCall', 'key-order')),
+    ('helper-call-key-target', ORACLE,
+     'mapping(uint256 => uint256) m;\n'
+     '    function q(address o) internal view returns (uint256) { return IPriceOracle(o).price(); }',
+     'm[q(oracle)] = 1; return 1;',
+     ('q(oracle)', 0, 'Identifier', 'helper-key-order')),
+    # The walk that finds a call through helpers, modifiers, `super` and function values still
+    # decides where the call is: in the key, each of these stays rejected.
+    ('modifier-key-target', ORACLE,
+     'mapping(uint256 => uint256) m;\n'
+     '    modifier priced(address o) { require(IPriceOracle(o).price() == 7); _; }\n'
+     '    function q(address o) internal view priced(o) returns (uint256) { return 1; }',
+     'm[q(oracle)] = 1; return 1;',
+     ('q(oracle)', 0, 'Identifier', 'helper-key-order')),
+    ('modifier-argument-key-target', ORACLE,
+     'mapping(uint256 => uint256) m;\n'
+     '    modifier atLeast(uint256 v) { require(v > 0); _; }\n'
+     '    function q(address o) internal view atLeast(IPriceOracle(o).price()) returns (uint256) '
+     '{ return 1; }',
+     'm[q(oracle)] = 1; return 1;',
+     ('q(oracle)', 0, 'Identifier', 'helper-key-order')),
+    ('super-key-target', ORACLE +
+     'abstract contract Base {\n'
+     '    function f(address o) internal view virtual returns (uint256) { return IPriceOracle(o).price(); }\n'
+     '}\n'
+     'abstract contract Middle is Base {\n'
+     '    function f(address o) internal view virtual override returns (uint256) { return super.f(o); }\n'
+     '}\n',
+     'mapping(uint256 => uint256) m;',
+     'm[f(oracle)] = 1; return 1;',
+     ('f(oracle)', 0, 'Identifier', 'helper-key-order'), 'uint256', ' is Middle'),
+    ('pointer-argument-key-target', ORACLE,
+     'mapping(uint256 => uint256) m;\n'
+     '    function g(address o) internal view returns (uint256) { return IPriceOracle(o).price(); }\n'
+     '    function callPtr(function (address) internal view returns (uint256) p, address o)\n'
+     '        internal view returns (uint256) { return p(o); }',
+     'm[callPtr(g, oracle)] = 1; return 1;',
+     ('g, oracle)', 0, 'Identifier', 'helper-key-order')),
+    ('tuple-element-target', ORACLE, 'uint256[] a;',
+     'uint256 w; (a[0], w) = (IPriceOracle(oracle).price(), 1); return w;',
+     ('IPriceOracle(oracle).price()', 0, 'FunctionCall', 'tuple-order')),
     ('helper-computed-key-target', ORACLE,
      'mapping(uint256 => uint256) m;\n'
      '    function q(address o) internal view returns (uint256) { return IPriceOracle(o).price(); }',
      'm[uint256(uint160(oracle)) + 1] = q(oracle); return 1;',
-     ('q(oracle)', 0, 'Identifier', 'key-order')),
+     None),
     ('modifier-computed-key-target', ORACLE,
      'mapping(uint256 => uint256) m;\n'
      '    modifier priced(address o) { require(IPriceOracle(o).price() == 7); _; }\n'
      '    function q(address o) internal view priced(o) returns (uint256) { return 1; }',
      'm[uint256(uint160(oracle)) + 1] = q(oracle); return 1;',
-     ('q(oracle)', 0, 'Identifier', 'key-order')),
+     None),
     ('modifier-argument-computed-key-target', ORACLE,
      'mapping(uint256 => uint256) m;\n'
      '    modifier atLeast(uint256 v) { require(v > 0); _; }\n'
      '    function q(address o) internal view atLeast(IPriceOracle(o).price()) returns (uint256) '
      '{ return 1; }',
      'm[uint256(uint160(oracle)) + 1] = q(oracle); return 1;',
-     ('q(oracle)', 0, 'Identifier', 'key-order')),
+     None),
     # `super` resolves from the callee being inspected, not the root frame.
     ('super-computed-key-target', ORACLE +
      'abstract contract Base {\n'
@@ -338,7 +384,7 @@ CASES = [
      '}\n',
      'mapping(uint256 => uint256) m;',
      'm[uint256(uint160(oracle)) + 1] = f(oracle); return 1;',
-     ('f(oracle)', 0, 'Identifier', 'key-order'), 'uint256', ' is Middle'),
+     None, 'uint256', ' is Middle'),
     # A function value passed to a callee is followed; an unresolved pointer counts as a call.
     ('pointer-argument-computed-key-target', ORACLE,
      'mapping(uint256 => uint256) m;\n'
@@ -346,12 +392,12 @@ CASES = [
      '    function callPtr(function (address) internal view returns (uint256) p, address o)\n'
      '        internal view returns (uint256) { return p(o); }',
      'm[uint256(uint160(oracle)) + 1] = callPtr(g, oracle); return 1;',
-     ('g, oracle)', 0, 'Identifier', 'key-order')),
+     None),
     ('tuple-target', ORACLE, '',
      'uint256 v; uint256 w; (v, w) = (IPriceOracle(oracle).price(), 1); return v + w;', None),
     ('array-target', ORACLE, 'uint256[] a;',
      'a[0] = IPriceOracle(oracle).price(); return 1;',
-     ('IPriceOracle(oracle).price()', 0, 'FunctionCall', 'key-order')),
+     None),
     ('try-catch', ORACLE, '',
      'try IPriceOracle(oracle).price() returns (uint256 v) { return v; } catch { return 0; }', None),
     ('try-catch-unnamed-result', ORACLE, '',

@@ -1,9 +1,13 @@
-import Verity.Core.Model.Create2ParentGas
+module
+
+public import Verity.Core.Model.Create2ParentGas
 
 /-! Concrete Osaka CREATE2 opcode composition. Parent gas and byte memory
 are inputs; the child allowance and initcode bytes are computed. This module
 is not a canonical Stmt arm: whole-frame gas tracking and source-memory
 refinement are still required before importer admission. -/
+public section
+
 namespace Compiler.CompilationModel.Create2Opcode
 
 open Verity.Core
@@ -35,7 +39,7 @@ contains arbitrary values beyond the old active memory. -/
 def expand (memory : Memory) (words : Nat) : Memory :=
   { bytes := memory.readByte, size := 32 * words }
 
-def execute (hash : DenoteCreate2.ByteHash) (world : Verity.ContractState)
+@[expose] def execute (hash : DenoteCreate2.ByteHash) (world : Verity.ContractState)
     (memory : Memory) (context : Context) (salt offset size : Uint256) : Except String Result := do
   if context.isStatic then
     return { control := .creation (.abort .staticViolation), world, memory, gasLeft := 0 }
@@ -80,3 +84,5 @@ theorem oversized_aborts (hash : DenoteCreate2.ByteHash) (world : Verity.Contrac
   rfl
 
 end Compiler.CompilationModel.Create2Opcode
+
+end

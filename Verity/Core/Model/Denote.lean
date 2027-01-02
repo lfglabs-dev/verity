@@ -8,6 +8,7 @@ import Verity.Core.Model.PhysicalMemory
 import Verity.Core.Model.ByteExternalCall
 import Verity.Core.Model.Create2Opcode
 import Verity.Core.Model.DenoteExternalCode
+import Verity.Core.Model.DenoteBlockHash
 
 
 /-!
@@ -342,6 +343,23 @@ structure DenoteState where
   observedStop : Bool := false
   /-- Declarations needed for exact custom-error ABI encoding. -/
   errors : List ErrorDef := []
+  /-- What this frame started from, recorded once by `DenoteState.enter` and never changed by a
+      statement. `none` makes a leftover scratch read an instrumentation error, so a frame
+      constructor that does not record its entry fails closed. `DenoteFunctionCalls` records none
+      and refuses the read. -/
+  frameEntry : Option (ByteExternalCall.FrameEntry Verity.ContractState) := none
+
+/-- Start a frame in `state`: record its complete input as the frame's entry. Every constructor of
+an executable frame that supports leftover scratch reads applies it to the state its body starts
+in. -/
+@[reducible] def DenoteState.enter (state : DenoteState) : DenoteState :=
+  { state with
+    frameEntry := some
+      { world := state.world
+        selector := state.selector
+        rawCalldata := state.rawCalldata
+        bindings := state.bindings
+        immutable := fun name => (state.immutable name).val } }
 
 /-- Mirrors `SourceSemantics.StmtResult`. -/
 inductive StmtOutcome where
@@ -353,6 +371,10 @@ inductive StmtOutcome where
       represents unsupported evaluation, so differential tests must not invent
       bytes for it. -/
   | revertWithData (data : List UInt8)
+  /-- Explicit EVM `INVALID` (`0xfe`), distinct from `REVERT` (`0xfd`) and
+      unsupported evaluation. Rolls back the enclosing frame with empty return
+      data; the gas-free model records the halt kind, not gas consumption. -/
+  | invalid
 
 /-- Canonical big-endian ABI word bytes. -/
 def wordBytes (value : Nat) : List UInt8 :=
@@ -1878,6 +1900,40 @@ def executeByteExtCodeHash (oracle : DenoteOracle) (fields : List Field)
     (Verity.Core.Address.ofNat target)
   return .continue { state with bindings := bindValue state.bindings resultVar hash }
 
+/-- The closed `blockhash(n)` transport: the hash of block `n` as supplied with the world, through
+the EVM's 256-block window (`DenoteBlockHash.blockHashWord?`). A hash inside the window that was
+not supplied is an instrumentation error, never `0`. -/
+def executeByteBlockHash (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (resultVar : String)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.SolidityBlockHash.module resultVar do
+    throw "closed block hash metadata differs"
+  let some [number] := evalExprList oracle fields state args
+    | throw "block hash argument evaluation unsupported"
+  let some hash := DenoteBlockHash.blockHashWord? state.world (wordNormalize number)
+    | throw "block hash was not supplied"
+  return .continue { state with bindings := bindValue state.bindings resultVar hash }
+
+/-- The closed read of a scratch word the source block did not write. The word is the byte-call
+adversary's `leftoverWord` for the frame's entry and this occurrence, so a statement about every
+adversary holds for every word; without a word or a recorded entry the read is an instrumentation
+error. The occurrence counter advances, so two reads of one frame, such as two iterations of a
+loop, are unrelated. Two frames are unrelated as soon as their entries differ. -/
+def executeByteScratchLeftover (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (mod : Compiler.ECM.ExternalCallModule) (resultVar : String)
+    (args : List Expr) : Except String StmtOutcome := do
+  unless mod == Compiler.ECM.YulScratchLeftover.module resultVar do
+    throw "closed scratch leftover metadata differs"
+  let some adversary := state.byteCallAdversary | throw "scratch leftover adversary missing"
+  let some [_offset] := evalExprList oracle fields state args
+    | throw "scratch leftover argument evaluation unsupported"
+  let some entry := state.frameEntry | throw "scratch leftover frame entry missing"
+  let some word := adversary.leftoverWord entry state.externalCallIndex
+    | throw "scratch leftover word is not configured"
+  return .continue { state with
+    bindings := bindValue state.bindings resultVar (wordNormalize word)
+    externalCallIndex := state.externalCallIndex + 1 }
+
 /-- Byte ranges a Yul memory call may name. A nonempty range ending past it exhausts any gas
 allowance in memory expansion, so the call is an exceptional halt with empty return data. An
 empty range expands no memory on the EVM, whatever its offset. -/
@@ -2138,6 +2194,7 @@ def execForEachLoop
       | .return value next => .return value next
       | .revert => .revert
       | .revertWithData data => .revertWithData data
+      | .invalid => .invalid
 
 def msbIndex (bitmap : Nat) : Nat :=
   if bitmap = 0 then 0 else Nat.log2 bitmap
@@ -2164,6 +2221,7 @@ def execForEachSetBitLoop
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 
 /-- `Stmt.forEachWhile` iteration (#2916): before every iteration check the guard
     is evaluated (failure reverts); the loop stops once `remaining` reaches zero or
@@ -2195,6 +2253,7 @@ def execForEachWhileLoop
             | .return value next => .return value next
             | .revert => .revert
             | .revertWithData data => .revertWithData data
+            | .invalid => .invalid
 
 mutual
   def execStmt (oracle : DenoteOracle) (fields : List Field) :
@@ -2621,6 +2680,10 @@ mutual
             match executeByteExtCodeHash oracle fields state mod resultVar args with
             | .ok outcome => outcome
             | .error _ => .revert
+        | some (.blockHash resultVar) =>
+            match executeByteBlockHash oracle fields state mod resultVar args with
+            | .ok outcome => outcome
+            | .error _ => .revert
         | some (.extCodeCopy resultVar) =>
             match executeByteExtCodeCopy oracle fields state mod resultVar args with
             | .ok outcome => outcome
@@ -2645,6 +2708,9 @@ mutual
             match executeByteRevertMemory oracle fields state mod args with
             | .ok outcome => outcome
             | .error _ => .revert
+        | some .invalid =>
+            if mod == Compiler.ECM.SolidityInvalid.module && args.isEmpty then .invalid
+            else .revert
         | some (.yulMemoryCall isStatic resultVar) =>
             match executeByteYulMemoryCall oracle fields state mod isStatic resultVar args with
             | .ok (outcome, _) => outcome
@@ -2656,6 +2722,10 @@ mutual
         | some (.yulMemoryDelegateCall resultVar) =>
             match executeByteYulMemoryDelegateCall oracle fields state mod resultVar args with
             | .ok (outcome, _) => outcome
+            | .error _ => .revert
+        | some (.scratchLeftover resultVar) =>
+            match executeByteScratchLeftover oracle fields state mod resultVar args with
+            | .ok outcome => outcome
             | .error _ => .revert
         | none =>
             match evalExprList oracle fields state args with
@@ -2713,6 +2783,7 @@ mutual
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 end
 
 /-! ## Function denotation (mirrors `SourceSemantics.interpretFunction`) -/
@@ -2741,6 +2812,8 @@ structure DenoteResult where
   returnWords : List Nat := []
   /-- Exact bytes from an observed revert; none is not an invented empty payload. -/
   revertData : Option (List UInt8) := none
+  /-- Explicit EVM `INVALID` (`0xfe`); strictly distinct from an ordinary empty `REVERT`. -/
+  invalid : Bool := false
   /-- Exact bytes of a byte-level success return (`Stmt.returnReturndata`); `none` when the
       frame returned ABI words (`returnValue` / `returnWords`) or nothing. -/
   returnData : Option (List UInt8) := none
@@ -2814,9 +2887,10 @@ def bindExternalParams (selector : Nat) (params : List Param) (calldata : List N
 
 /-- Enter a frame through the raw byte path: the transaction's exact bytes drive `calldatasize()`
 and every `calldataload`, and the selector word is `none` below four bytes. The word-shaped
-`calldata` list is left empty: the raw view is the single source of truth for this frame. -/
+`calldata` list is left empty: the raw view is the single source of truth for this frame. The
+bytes are part of the recorded frame entry, since the world holds only their number. -/
 def withRawFrame (state : DenoteState) (bytes : List UInt8) : DenoteState :=
-  { state with
+  DenoteState.enter { state with
     rawCalldata := some bytes
     selector := if bytes.length < 4 then 0 else
       ((bytes.take 4).foldl (fun acc b => acc * 256 + b.toNat) 0) % 2 ^ 32
@@ -2919,6 +2993,7 @@ def selfDelegateChildOutcome (callerWorld : Verity.ContractState) :
       .ok (true, commitSelfDelegateWorld callerWorld final.world, wordBytes value)
   | .revert => .error "self-delegatecall child failed without an exact revert payload"
   | .revertWithData bytes => .ok (false, callerWorld, bytes)
+  | .invalid => .error "self-delegatecall child halted with INVALID"
 
 /-- Default recursion-depth fuel for in-place self-`delegatecall` dispatch. -/
 def defaultSelfDelegateFuel : Nat := 8
@@ -2962,7 +3037,7 @@ def buildSelfDelegateHandler (oracle : DenoteOracle) (spec : CompilationModel)
                     let childWorld := selfDelegateChildWorld callerWorld selector args payload.length
                     let childHandler := buildSelfDelegateHandler oracle spec dispatchTable
                       hasFallbackOrReceive immutables byteCalls fuel
-                    let childState : DenoteState :=
+                    let childState : DenoteState := .enter
                       { world := childWorld
                         immutable := immutables
                         bindings := bindings
@@ -2994,15 +3069,16 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
   | none => revertedResult oracle spec worldWithTx
   | some bindings =>
       match execStmtList oracle fields
-          { world := worldWithTx, bindings := bindings, selector := tx.functionSelector,
-            errors := spec.errors, immutable := immutables,
-            externalCallSucceeded := externalCallSucceeded,
-            externalCallReturnValues := externalCallReturnValues,
-            externalCallPostWorld := externalCallPostWorld,
-            externalCallRevertData := externalCallRevertData,
-            byteCallAdversary := byteCalls.adversary,
-            byteCallGas := byteCalls.gas,
-            selfDelegate := byteCalls.selfDelegate }
+          (.enter
+            { world := worldWithTx, bindings := bindings, selector := tx.functionSelector,
+              errors := spec.errors, immutable := immutables,
+              externalCallSucceeded := externalCallSucceeded,
+              externalCallReturnValues := externalCallReturnValues,
+              externalCallPostWorld := externalCallPostWorld,
+              externalCallRevertData := externalCallRevertData,
+              byteCallAdversary := byteCalls.adversary,
+              byteCallGas := byteCalls.gas,
+              selfDelegate := byteCalls.selfDelegate })
           fn.body with
       | .continue state => successResult oracle spec state.world none
       | .stop state =>
@@ -3020,6 +3096,8 @@ def denoteFunction (oracle : DenoteOracle) (spec : CompilationModel) (fn : Funct
       | .revert => revertedResult oracle spec worldWithTx
       | .revertWithData bytes =>
           { (revertedResult oracle spec worldWithTx) with revertData := some bytes }
+      | .invalid =>
+          { (revertedResult oracle spec worldWithTx) with invalid := true }
 
 /-! ## Smoke checks (oracle-independent scenarios) -/
 

@@ -1,4 +1,6 @@
-import Lean
+module
+
+public import Lean
 
 /-!
 # `state_preserving`: closure tactic for `Verity.Specs.StatePreserving`
@@ -7,6 +9,8 @@ Kept apart from the lemmas (`Verity.Specs.StatePreserving`) so that the `verity_
 macro (`Verity.Macro.Bridge`) can quote the tactic without importing the contract model.
 Each step names its lemma by its full name; the names resolve where the tactic runs.
 -/
+
+public section
 
 namespace Verity.Specs
 
@@ -49,3 +53,5 @@ macro_rules
 macro "state_preserving" : tactic => `(tactic| (repeat' state_preserving_step) <;> done)
 
 end Verity.Specs
+
+end

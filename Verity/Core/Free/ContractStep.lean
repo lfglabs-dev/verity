@@ -1,4 +1,8 @@
-import Verity.Core.Free.IRStepAttr
+module
+
+public import Verity.Core.Free.IRStepAttr
+
+public section
 
 namespace Verity.Core.Free
 
@@ -13,3 +17,5 @@ macro_rules
       `(tactic| simp only [ir_step])
 
 end Verity.Core.Free
+
+end

@@ -175,6 +175,11 @@ partial def quoteStmt : Stmt → m Term
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm
             (Compiler.ECM.SolidityExtCodeHash.module $(quote resultVar)) $quotedArgs)
+      | some (.blockHash resultVar) =>
+          unless module == Compiler.ECM.SolidityBlockHash.module resultVar do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm
+            (Compiler.ECM.SolidityBlockHash.module $(quote resultVar)) $quotedArgs)
       | some (.extCodeCopy resultVar) =>
           unless module == Compiler.ECM.SolidityExtCodeCopy.module resultVar do
             throwError "internal: closed ECM metadata differs from its descriptor"
@@ -201,6 +206,10 @@ partial def quoteStmt : Stmt → m Term
           unless module == Compiler.ECM.SolidityRevertMemory.module do
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityRevertMemory.module $quotedArgs)
+      | some .invalid =>
+          unless module == Compiler.ECM.SolidityInvalid.module do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm Compiler.ECM.SolidityInvalid.module $quotedArgs)
       | some (.yulMemoryCall isStatic resultVar) =>
           unless module == Compiler.ECM.YulMemoryCall.module isStatic resultVar do
             throwError "internal: closed ECM metadata differs from its descriptor"
@@ -216,6 +225,11 @@ partial def quoteStmt : Stmt → m Term
             throwError "internal: closed ECM metadata differs from its descriptor"
           `(Compiler.CompilationModel.Stmt.ecm
             (Compiler.ECM.YulMemoryDelegateCall.module $(quote resultVar)) $quotedArgs)
+      | some (.scratchLeftover resultVar) =>
+          unless module == Compiler.ECM.YulScratchLeftover.module resultVar do
+            throwError "internal: closed ECM metadata differs from its descriptor"
+          `(Compiler.CompilationModel.Stmt.ecm
+            (Compiler.ECM.YulScratchLeftover.module $(quote resultVar)) $quotedArgs)
       | none => throwError "internal: the importer cannot quote an opaque ECM"
   | .mstore offset value => do
       `(Compiler.CompilationModel.Stmt.mstore $(← quoteExpr offset) $(← quoteExpr value))
@@ -409,6 +423,10 @@ def quoteReport (r : ImportReport) : m Term := do
     `(({ field := $(quote o.field), name := $(quote o.name), solcType := $(quote o.solcType),
          wordOffset := $(quote o.wordOffset), byteOffset := $(quote o.byteOffset) } :
         Compiler.CompilationModel.SolidityImport.OpaqueMember))
+  let deployment (d : UnmodelledDeployment) : m Term := do
+    `(({ file := $(quote d.file), line := $(quote d.line), column := $(quote d.column),
+         kind := $(quote d.kind), contract := $(quote d.contract), reason := $(quote d.reason) } :
+        Compiler.CompilationModel.SolidityImport.UnmodelledDeployment))
   let status (st : FunctionStatus) : m Term := do
     let proof ← match st.compilerProof with
       | .unavailable reason =>
@@ -446,7 +464,8 @@ def quoteReport (r : ImportReport) : m Term := do
        opaqueMembers := $(← list (← r.opaqueMembers.mapM opq)),
        observesPanicPayload := $(quote r.observesPanicPayload),
        inferredRemappings := $(← strings r.inferredRemappings),
-       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified } :
+       remappingScan := $(quote r.remappingScan), certifiedDispatch := $certified,
+       unmodelledDeployment := $(← list (← r.unmodelledDeployment.mapM deployment)) } :
       Compiler.CompilationModel.SolidityImport.ImportReport))
 
 end Compiler.CompilationModel.SolidityImport

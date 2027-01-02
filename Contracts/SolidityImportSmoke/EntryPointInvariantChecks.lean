@@ -33,19 +33,19 @@ def invariant (world : Verity.ContractState) : Prop :=
 theorem zero_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings zeroEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 0⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 0, false⟩ := by
   rfl
 
 theorem one_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings oneEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 1⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (enterFrame before) [0] 1, false⟩ := by
   rfl
 
 theorem failed_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings failedEntry.body [] (byteCalls := calls) =
-      .ok ⟨false, panicBytes 1, beginTransaction before⟩ := by
+      .ok ⟨false, panicBytes 1, beginTransaction before, false⟩ := by
   rfl
 
 theorem every_entry_preserves (oracle : DenoteOracle) :
@@ -125,19 +125,19 @@ theorem callee_sequence_preserves
 theorem zero_exec_reentrant (oracle : DenoteOracle) (before : Verity.ContractState)
     (bindings : Env) {calls : ByteCallEnvironment} :
     executeReentrantBody oracle fields before bindings zeroEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame before) [0] 0⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame before) [0] 0, false⟩ := by
   rfl
 
 theorem one_exec_reentrant (oracle : DenoteOracle) (before : Verity.ContractState)
     (bindings : Env) {calls : ByteCallEnvironment} :
     executeReentrantBody oracle fields before bindings oneEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame before) [0] 1⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame before) [0] 1, false⟩ := by
   rfl
 
 theorem failed_exec_reentrant (oracle : DenoteOracle) (before : Verity.ContractState)
     (bindings : Env) {calls : ByteCallEnvironment} :
     executeReentrantBody oracle fields before bindings failedEntry.body [] (byteCalls := calls) =
-      .ok ⟨false, panicBytes 1, beginReentrantFrame before⟩ := by
+      .ok ⟨false, panicBytes 1, beginReentrantFrame before, false⟩ := by
   rfl
 
 /-- The obligation for entry points called back within a transaction. -/
@@ -216,7 +216,7 @@ def flagged : Verity.ContractState :=
 
 theorem inner_callback_exec (oracle : DenoteOracle) :
     executeReentrantBody oracle fields flagged [] innerEntry.body [] =
-      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame flagged) [0] 42⟩ := by
+      .ok ⟨true, [], writeUintFieldSlots fields "stored" (beginReentrantFrame flagged) [0] 42, false⟩ := by
   rfl
 
 theorem inner_callback_writes :
@@ -236,7 +236,7 @@ theorem callback_reads_caller_transient (oracle : DenoteOracle) :
 theorem inner_fresh_exec (oracle : DenoteOracle) (before : Verity.ContractState) (bindings : Env)
     {calls : ByteCallEnvironment} :
     executeBody oracle fields before bindings innerEntry.body [] (byteCalls := calls) =
-      .ok ⟨true, [], enterFrame before⟩ := by
+      .ok ⟨true, [], enterFrame before, false⟩ := by
   rfl
 
 /-- Top-level transactions start with empty transient storage, so no sequence of them writes

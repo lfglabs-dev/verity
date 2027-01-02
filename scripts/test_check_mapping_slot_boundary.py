@@ -90,6 +90,19 @@ class MappingSlotBoundaryTests(unittest.TestCase):
                 check_mapping_slot_boundary.LEGACY_SYMBOL_FORBIDDEN_FILES = old_forbidden
                 check_mapping_slot_boundary.IR_INTERPRETER_FILE = old_ir
 
+    def test_import_patterns_accept_module_system_forms(self) -> None:
+        patterns = {
+            "Compiler.Proofs.MappingSlot": check_mapping_slot_boundary.IMPORT_MAPPING_SLOT_RE,
+            "Compiler.Proofs.MappingEncoding":
+                check_mapping_slot_boundary.IMPORT_MAPPING_ENCODING_RE,
+        }
+        prefixes = ("import", "public import", "meta import", "public meta import", "import all")
+        for module, pattern in patterns.items():
+            for prefix in prefixes:
+                with self.subTest(module=module, prefix=prefix):
+                    self.assertIsNotNone(pattern.search(f"module\n\n{prefix} {module}\n"))
+                    self.assertIsNone(pattern.search(f"module\n\n{prefix} {module}Extra\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

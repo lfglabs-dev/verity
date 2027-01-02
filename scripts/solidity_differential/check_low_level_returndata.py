@@ -36,6 +36,7 @@ FUNCTIONS = [
     'directReturnData(address,bytes)',
     'directReturnDataLength(address,bytes)',
     'readState()',
+    'hashReturnSlice(address,bytes,uint256)',
 ]
 
 RESPONDER_SOURCE = """// SPDX-License-Identifier: MIT
@@ -263,6 +264,14 @@ def main():
     add('directReturnDataLength(address,bytes)', encode_addr_bytes(accounts[6], b'\x10\x20\x30'))
     add('directReturnDataLength(address,bytes)', encode_addr_bytes(accounts[7], b'\x10'))
     add('readState()', b'')
+
+    # 7. Yul keccak256 over staticcall return data: 32 and 5 bytes, first and last
+    #    offset in range, one past it, a wrapping offset, empty and failed returns
+    for account, offsets in ((5, (0, 29, 30)), (6, (0, 2, 3, 2**256 - 1)), (7, (0,)), (8, (0,))):
+        for off in offsets:
+            add('hashReturnSlice(address,bytes,uint256)',
+                encode_addr_bytes_u256(accounts[account], b'\x01\x02\x03', off))
+    add('hashReturnSlice(address,bytes,uint256)', encode_addr_bytes_u256(EMPTY, b'\x01', 0))
 
     environment = {
         'program': 'r7-responder-v1',

@@ -82,6 +82,63 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
               not re.search(r'Fixture\.sol:\d+:\d+:', text)):
             raise RuntimeError(f'{name}: expected located importer rejection {expected!r}\n{text}')
         print(f'pass environment-{name}', flush=True)
+    yul_cases = [
+        ('yul-basefee', 'view', 'r := basefee()', 'osaka', True, None, ''),
+        ('yul-gasprice', 'view', 'r := gasprice()', 'osaka', True, None, ''),
+        ('yul-basefee-legacy', 'view', 'r := basefee()', 'osaka', False, None, ''),
+        ('yul-gasprice-legacy', 'view', 'r := gasprice()', 'osaka', False, None, ''),
+        ('yul-basefee-london', 'view', 'r := basefee()', 'london', True, None, ''),
+        ('yul-gasprice-berlin', 'view', 'r := gasprice()', 'berlin', False, None, ''),
+        ('yul-basefee-berlin-rejected', 'view', 'r := basefee()', 'berlin', True,
+         'only available for London-compatible VMs', ''),
+        ('yul-basefee-istanbul-rejected', 'view', 'r := basefee()', 'istanbul', False,
+         'only available for London-compatible VMs', ''),
+        ('yul-basefee-berlin-userfn', 'pure',
+         'function basefee() -> x { x := 42 } r := basefee()', 'berlin', True, None,
+         '\nopen Compiler.CompilationModel.Denote Verity.Core in\n'
+         '#guard match tested.model.functions with\n'
+         '  | fn :: _ => (denoteFunction ⟨fun _ _ => 0, fun _ _ _ => 0⟩ tested.model fn\n'
+         '      { sender := 0, functionSelector := 0, args := [] }\n'
+         '      { Verity.defaultState with baseFee := Uint256.ofNat 99 }).returnWords == [42]\n'
+         '  | [] => false\n'),
+        ('yul-basefee-berlin-calldataload-userfn-rejected', 'pure',
+         'function basefee() -> x { x := 0 } r := calldataload(basefee())', 'berlin', True,
+         'unsupported Yul builtin basefee', ''),
+        ('yul-basefee-arity-rejected', 'view', 'r := basefee(1)', 'osaka', True,
+         'expects 0 arguments', ''),
+        ('yul-gasprice-arity-rejected', 'view', 'r := gasprice(1)', 'osaka', True,
+         'expects 0 arguments', ''),
+        ('yul-coinbase-rejected', 'view', 'r := coinbase()', 'osaka', True,
+         'unsupported Yul builtin coinbase', ''),
+        ('yul-blobbasefee-rejected', 'view', 'r := blobbasefee()', 'osaka', True,
+         'unsupported Yul builtin blobbasefee', ''),
+    ]
+    for name, mutability, body, evm, via_ir, expected, trailer in yul_cases:
+        directory = output / name
+        directory.mkdir()
+        (directory / 'Fixture.sol').write_text(
+            f'pragma solidity 0.8.34;\ncontract C {{\n'
+            f' function checked() external {mutability} returns (uint256 r) {{\n'
+            f'  assembly ("memory-safe") {{ {body} }}\n }}\n}}\n')
+        driver = directory / 'Check.lean'
+        driver.write_text(
+            f'import Compiler.SolidityImport.Import\n'
+            f'solidity_import tested from "{directory}" entry "Fixture.sol"\n'
+            f'  using {{ evmVersion := "{evm}", viaIR := {str(via_ir).lower()}, '
+            f'optimizerRuns := some 466, bytecodeHash := "none" }}\n'
+            f'  contract C\n  function checked()\n{trailer}')
+        artifact = directory / 'Check.olean'
+        result = subprocess.run(['lake', 'env', 'lean', str(driver), '-o', str(artifact)],
+                                cwd=root, text=True, capture_output=True, timeout=120)
+        text = result.stdout + result.stderr
+        (directory / 'check.log').write_text(text)
+        if expected is None:
+            if result.returncode or not artifact.exists():
+                raise RuntimeError(f'{name}: positive control failed\n{text}')
+        elif (result.returncode == 0 or artifact.exists() or expected not in text or
+              not re.search(r'Fixture\.sol:\d+:\d+:', text)):
+            raise RuntimeError(f'{name}: expected located rejection {expected!r}\n{text}')
+        print(f'pass environment-{name}', flush=True)
     print(output)
 
 

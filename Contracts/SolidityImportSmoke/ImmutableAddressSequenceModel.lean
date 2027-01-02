@@ -10,6 +10,7 @@ open Compiler.CompilationModel
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "ImmutableAddressSequence.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract SequenceFixture
+  deployment_not_modelled
   function change(uint256)
   function fail()
   function read()

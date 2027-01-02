@@ -65,7 +65,9 @@ def main():
         record.mkdir()
 
         def run(label):
-            target = record / label
+            # Inside the snapshot: the importer refuses a driver whose package root
+            # is not the tree the active `Import.olean` was built from.
+            target = directory / '.lake' / f'{name}-{label}'
             argv = [sys.executable, '-m', 'solidity_differential.check_abi_hashing',
                     '--repo', str(directory), '--output', str(target)]
             for index in indices:

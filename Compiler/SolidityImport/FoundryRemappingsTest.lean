@@ -292,8 +292,71 @@ private def configContext : List (String × String) :=
 #guard resolveFrom configContext "src/E.sol" "@oz/A.sol" == none
 #guard (errorOf configContext "@oz/A.sol" |>.splitOn "context remapping src:@oz/").length > 1
 #guard resolveFrom configContext "test/T.sol" "@oz/A.sol" == some ("lib/oz/A.sol", none, 1)
--- A written context remapping is refused the same way.
-#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "src/E.sol" "@oz/A.sol" == none
+-- A written context remapping is resolved as solc resolves it (#3265). Each expected target is
+-- the `absolutePath` solc 0.8.28 gave the same import with the remappings `forge build` 1.5.0
+-- passed for the same `remappings.txt` (read from its build-info), and the file it compiled.
+#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "src/E.sol" "@oz/A.sol" ==
+  some ("x/A.sol", none, 0)
+-- The context is a plain string prefix of the importing source unit's name.
+#guard resolveFrom [("remappings.txt", "src:@oz/=x/\n")] "srcx/E.sol" "@oz/A.sol" ==
+  some ("x/A.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src/:@oz/=x/\n")] "srcx/E.sol" "@oz/A.sol" ==
+  some ("@oz/A.sol", none, 0)
+-- The longest matching context wins, whatever the order; outside it, the shorter one applies.
+private def nestedContexts : List (String × String) :=
+  [("remappings.txt", "a/:x/=A/\na/b/:x/=B/\n")]
+private def nestedContextsRev : List (String × String) :=
+  [("remappings.txt", "a/b/:x/=B/\na/:x/=A/\n")]
+#guard resolveFrom nestedContexts "a/b/c.sol" "x/y.sol" == some ("B/y.sol", none, 0)
+#guard resolveFrom nestedContextsRev "a/b/c.sol" "x/y.sol" == some ("B/y.sol", none, 0)
+#guard resolveFrom nestedContexts "a/c.sol" "x/y.sol" == some ("A/y.sol", none, 0)
+-- A longer context beats a longer name, and any matching context beats every remapping without
+-- one, however long its name.
+#guard resolveFrom [("remappings.txt", "a/:x/y/=A/\na/b/:x/=B/\n")] "a/b/c.sol" "x/y/z.sol" ==
+  some ("B/y/z.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src/:@dep/=v2/\n@dep/x/=b/\n")] "src/C.sol" "@dep/x/Y.sol" ==
+  some ("v2/x/Y.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src/:@dep/=v2/\n@dep/x/=b/\n")] "test/T.sol" "@dep/x/Y.sol" ==
+  some ("b/Y.sol", none, 0)
+-- Of a context's nested names `forge build` keeps the first, in either order; of two equal
+-- ones, the first.
+#guard resolveFrom [("remappings.txt", "src/:@dep/=v2/\nsrc/:@dep/x/=b/\n")] "src/C.sol" "@dep/x/Y.sol" ==
+  some ("v2/x/Y.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src/:@dep/x/=b/\nsrc/:@dep/=v2/\n")] "src/C.sol" "@dep/x/Y.sol" ==
+  some ("b/Y.sol", none, 0)
+#guard resolveFrom [("remappings.txt", "src/:@dep/=v2/\nsrc/:@dep/=v1/\n")] "src/C.sol" "@dep/x/Y.sol" ==
+  some ("v2/x/Y.sol", none, 0)
+-- Names and targets gain a trailing `/`; a context is passed as written.
+#guard resolveFrom [("remappings.txt", "src:@dep=v2\n")] "src/C.sol" "@dep/x/Y.sol" ==
+  some ("v2/x/Y.sol", none, 0)
+-- A relative import is resolved first, then remapped under the importing unit's context.
+#guard resolveFrom [("remappings.txt", "src/:src/x/=b/\n")] "src/C.sol" "./x/Y.sol" ==
+  some ("b/Y.sol", none, 0)
+-- A remapped unit's own imports take the contexts matching its remapped name.
+#guard resolveFrom [("remappings.txt", "@dep/=vendor/dep/\nsrc/:@dep/=vendor/dep2/\nvendor/:@dep/=vendor/b/dep/\n")]
+  "vendor/dep2/Dep.sol" "@dep/X.sol" == some ("vendor/b/dep/X.sol", none, 0)
+-- A context remapping named after a project path is dropped, as `forge build` drops it.
+#guard resolveFrom [("remappings.txt", "src/:src/=vendor/\n")] "src/C.sol" "src/x/Y.sol" ==
+  some ("src/x/Y.sol", none, 0)
+-- With inference on, a matching written context decides once library configurations are read:
+-- `forge build` passed `src/:dep/=vendor/` and the inferred `dep/=lib/dep/src/`, and compiled
+-- `vendor/A.sol`; outside the context the inferred remapping applies.
+private def contextOverInferred : List (String × String) :=
+  [("remappings.txt", "src/:dep/=vendor/\n"), ("src/C.sol", ""), ("lib/dep/src/A.sol", ""),
+   ("vendor/A.sol", "")]
+#guard resolveFrom contextOverInferred "src/C.sol" "dep/A.sol" == some ("vendor/A.sol", none, 1)
+#guard resolveFrom contextOverInferred "test/T.sol" "dep/A.sol" ==
+  some ("lib/dep/src/A.sol", some "dep/", 2)
+-- A library configuration's context remapping that can reach the import is still refused, even
+-- when a written context matches too.
+#guard resolveFrom (configContext.map fun (p, c) =>
+    if p == "remappings.txt" then (p, "@oz/=lib/oz/\nsrc/E.sol:@oz/=lib/oz/\n") else (p, c))
+  "src/E.sol" "@oz/A.sol" == none
+-- An empty target (or name) stops `forge build` (`remapping value must be a path`), so every
+-- import is refused.
+#guard resolveFrom [("remappings.txt", "src/:@oz/=\n")] "src/E.sol" "@oz/A.sol" == none
+#guard (errorOf [("remappings.txt", "src/:@oz/=\n")] "@oz/A.sol" |>.splitOn "empty name or target").length > 1
+#guard resolveFrom [("remappings.txt", "x/=\n")] "src/E.sol" "y/A.sol" == none
 
 -- Library reads happen only when a decision needs them. No library directory, or
 -- `auto_detect_remappings = false`: nothing is read (`forge build` compiled the project's

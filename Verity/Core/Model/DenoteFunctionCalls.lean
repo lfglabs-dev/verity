@@ -16,6 +16,11 @@ target / value / siteId for a named external. ETH is debited from
 the caller `selfBalance` only on a successful `call`. Failure and
 revert keep the pre-call balance (journal still records the
 attempt). No keccak injectivity, no new axiom.
+
+The read of a leftover scratch word (`YulScratchLeftover`) is not a call and is refused with a
+payload-free `.revert`: use the runners of `Denote` or `Transactions`, which record the frame entry
+that chooses the word. Frame-local `INVALID` (`SolidityInvalid`) halts via `execStmt` directly
+without journaling an external call or continuing execution.
 -/
 
 namespace Compiler.CompilationModel.DenoteFunctionCalls
@@ -467,6 +472,15 @@ mutual
     | state, .tryExternalCallBind successVar resultVars name args =>
         execTryExternalCallBind env fields state successVar resultVars name args
     | state, .ecm mod args =>
+        match mod.byteTransport with
+        -- Not a call, and this fragment has neither a leftover word nor a recorded frame entry:
+        -- refuse it before it can be journaled as a call to address 0.
+        | some (.scratchLeftover _) => .revert
+        -- Frame-local EVM `INVALID` (`0xfe`) halt: never journal an external call or continue.
+        | some .invalid => execStmt env.oracle fields state (.ecm mod args)
+        -- Not a call either: refuse it, rather than answer it from a call adversary.
+        | some (.blockHash _) => .revert
+        | _ =>
         match evalExprCallList env fields state args with
         | some (argWords, post) =>
             let kind :=
@@ -548,6 +562,7 @@ mutual
         | .return value next => .return value next
         | .revert => .revert
         | .revertWithData data => .revertWithData data
+        | .invalid => .invalid
 end
 
 /-- Execution-level result retained for composition into an explicit callee
@@ -557,6 +572,8 @@ structure FunctionExecution where
   world : ContractState
   /-- Byte observation kept separately from the legacy word-return interface. -/
   revertBytes : Option (List UInt8) := none
+  /-- Retained for exact frame observations, never inferred from generic failure. -/
+  invalid : Bool := false
 
 /-- Execute a FunctionSpec with raw / linked calls in-fragment. -/
 def executeFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
@@ -578,6 +595,7 @@ def executeFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
       | .revert => { result := .revert [], world := worldWithTx }
       | .revertWithData data =>
           { result := .revert [], world := worldWithTx, revertBytes := some data }
+      | .invalid => { result := .failure [], world := worldWithTx, invalid := true }
 
 /-- Canonical FunctionSpec denotation, projected from the composable
 execution result so the two semantics cannot drift. -/
@@ -588,7 +606,8 @@ def denoteFunctionWithCalls (env : CallEnv) (spec : CompilationModel)
   match execution.result with
   | .success [] => successResult env.oracle spec execution.world none
   | .success (word :: _) => successResult env.oracle spec execution.world (some word)
-  | .failure _ | .revert _ => revertedResult env.oracle spec execution.world
+  | .failure _ | .revert _ =>
+      { (revertedResult env.oracle spec execution.world) with invalid := execution.invalid }
 
 /-- Adapt a source-shaped FunctionSpec execution to the official framed
 multi-contract boundary.  The frame's pre-credit callee snapshot is supplied

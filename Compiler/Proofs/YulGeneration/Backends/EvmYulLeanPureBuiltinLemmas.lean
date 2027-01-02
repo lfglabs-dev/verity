@@ -180,19 +180,17 @@ private theorem uint256_lt_iff_nat_lt {a b : Nat}
 
 private theorem slt_int256_eq_sltBool (a b : Nat)
     (ha : a < Compiler.Constants.evmModulus)
-    (hb : b < Compiler.Constants.evmModulus) :
+    (hb : b < Compiler.Constants.evmModulus)
+    (ha' : a < EvmYul.UInt256.size) (hb' : b < EvmYul.UInt256.size) :
     (if Verity.Core.Int256.toInt (Verity.Core.Int256.ofUint256 ⟨a, ha⟩) <
         Verity.Core.Int256.toInt (Verity.Core.Int256.ofUint256 ⟨b, hb⟩)
      then (1 : Nat) else 0) =
     (EvmYul.UInt256.toNat
-      (EvmYul.UInt256.slt ⟨BitVec.ofFin ⟨a, by simpa [uint256_size_eq_evmModulus] using ha⟩⟩
-        ⟨BitVec.ofFin ⟨b, by simpa [uint256_size_eq_evmModulus] using hb⟩⟩)) := by
+      (EvmYul.UInt256.slt ⟨BitVec.ofFin ⟨a, ha'⟩⟩ ⟨BitVec.ofFin ⟨b, hb'⟩⟩)) := by
   unfold EvmYul.UInt256.slt
   rw [toNat_fromBool]
   unfold EvmYul.UInt256.sltBool
   simp only [EvmYul.UInt256.toNat, ge_iff_le]
-  have ha' : a < EvmYul.UInt256.size := by simpa [uint256_size_eq_evmModulus] using ha
-  have hb' : b < EvmYul.UInt256.size := by simpa [uint256_size_eq_evmModulus] using hb
   unfold Compiler.Constants.evmModulus at ha hb
   simp only [uint256_lt_iff_nat_lt ha' hb']
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
@@ -245,23 +243,23 @@ private theorem slt_int256_eq_sltBool (a b : Nat)
     exact Nat.mod_eq_of_lt (by simpa [Compiler.Constants.evmModulus, Verity.Core.UINT256_MODULUS] using hb)
   simp only [Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, hmod_a, hmod_b]
   exact (slt_int256_eq_sltBool
-    (a % Compiler.Constants.evmModulus) (b % Compiler.Constants.evmModulus) ha hb).symm
+    (a % Compiler.Constants.evmModulus) (b % Compiler.Constants.evmModulus) ha hb
+    (by simpa [uint256_size_eq_evmModulus] using ha)
+    (by simpa [uint256_size_eq_evmModulus] using hb)).symm
 
 private theorem sgt_int256_eq_sgtBool (a b : Nat)
     (ha : a < Compiler.Constants.evmModulus)
-    (hb : b < Compiler.Constants.evmModulus) :
+    (hb : b < Compiler.Constants.evmModulus)
+    (ha' : a < EvmYul.UInt256.size) (hb' : b < EvmYul.UInt256.size) :
     (if Verity.Core.Int256.toInt (Verity.Core.Int256.ofUint256 ⟨b, hb⟩) <
         Verity.Core.Int256.toInt (Verity.Core.Int256.ofUint256 ⟨a, ha⟩)
      then (1 : Nat) else 0) =
     (EvmYul.UInt256.toNat
-      (EvmYul.UInt256.sgt ⟨BitVec.ofFin ⟨a, by simpa [uint256_size_eq_evmModulus] using ha⟩⟩
-        ⟨BitVec.ofFin ⟨b, by simpa [uint256_size_eq_evmModulus] using hb⟩⟩)) := by
+      (EvmYul.UInt256.sgt ⟨BitVec.ofFin ⟨a, ha'⟩⟩ ⟨BitVec.ofFin ⟨b, hb'⟩⟩)) := by
   unfold EvmYul.UInt256.sgt
   rw [toNat_fromBool]
   unfold EvmYul.UInt256.sgtBool
   simp only [EvmYul.UInt256.toNat, ge_iff_le]
-  have ha' : a < EvmYul.UInt256.size := by simpa [uint256_size_eq_evmModulus] using ha
-  have hb' : b < EvmYul.UInt256.size := by simpa [uint256_size_eq_evmModulus] using hb
   unfold Compiler.Constants.evmModulus at ha hb
   simp only [uint256_lt_iff_nat_lt hb' ha']
   simp only [Verity.Core.Int256.toInt, Verity.Core.Int256.ofUint256,
@@ -314,7 +312,9 @@ private theorem sgt_int256_eq_sgtBool (a b : Nat)
     exact Nat.mod_eq_of_lt (by simpa [Compiler.Constants.evmModulus, Verity.Core.UINT256_MODULUS] using hb)
   simp only [Verity.Core.Uint256.ofNat, Verity.Core.Uint256.modulus, hmod_a, hmod_b]
   exact (sgt_int256_eq_sgtBool
-    (a % Compiler.Constants.evmModulus) (b % Compiler.Constants.evmModulus) ha hb).symm
+    (a % Compiler.Constants.evmModulus) (b % Compiler.Constants.evmModulus) ha hb
+    (by simpa [uint256_size_eq_evmModulus] using ha)
+    (by simpa [uint256_size_eq_evmModulus] using hb)).symm
 
 @[simp] theorem evalPureBuiltinViaEvmYulLean_sdiv_native (a b : Nat) :
     evalPureBuiltinViaEvmYulLean "sdiv" [a, b] =

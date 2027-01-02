@@ -277,4 +277,56 @@ solidity_import badNarrowValueCall from "Contracts/SolidityImportSmoke"
   contract TransientStructuredAssemblySequence
   function badNarrowValueCall(address,uint128,bytes)
 
+/-! Two files each declare a constant `BASE`, imported as `HI` and `LO`: the slot is the one of
+the declaration the block names, so only the high one is apart from `_count`. -/
+
+solidity_import sameNameIr from "Contracts/SolidityImportSmoke"
+  entry "TransientConstantSlots.sol"
+  using irProfile
+  contract TransientConstantSlots
+  function high(uint256)
+
+solidity_import sameNameLegacy from "Contracts/SolidityImportSmoke"
+  entry "TransientConstantSlots.sol"
+  using legacyProfile
+  contract TransientConstantSlots
+  function high(uint256)
+
+private def sameNameChecks (model : CompilationModel) : Bool :=
+  match runTransaction model Verity.defaultState [("high", [41])] with
+  | none => false
+  | some (results, final) =>
+      results == [(true, words [42])] && (final.readTransient tagSlot).val == 41 &&
+      (final.readTransient 1).val == 0
+
+#guard sameNameChecks sameNameIr.model && sameNameChecks sameNameLegacy.model
+
+/--
+error: TransientConstantSlots.sol:22:9: InlineAssembly: [solidity-import:unsupported] inline assembly in a closure that accesses transient state variable _count is unsupported
+closure: TransientConstantSlots.low
+assembly ("memory-safe") {
+            tstore(LO, v)
+        }
+-/
+#guard_msgs in
+solidity_import badSameNameIr from "Contracts/SolidityImportSmoke"
+  entry "TransientConstantSlots.sol"
+  using irProfile
+  contract TransientConstantSlots
+  function low(uint256)
+
+/--
+error: TransientConstantSlots.sol:22:9: InlineAssembly: [solidity-import:unsupported] inline assembly in a closure that accesses transient state variable _count is unsupported
+closure: TransientConstantSlots.low
+assembly ("memory-safe") {
+            tstore(LO, v)
+        }
+-/
+#guard_msgs in
+solidity_import badSameNameLegacy from "Contracts/SolidityImportSmoke"
+  entry "TransientConstantSlots.sol"
+  using legacyProfile
+  contract TransientConstantSlots
+  function low(uint256)
+
 end SolidityImportSmoke.TransientStructuredAssemblyChecks

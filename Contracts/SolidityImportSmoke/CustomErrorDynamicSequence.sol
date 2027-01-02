@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.27;
 
 // Custom errors with `string` and `bytes` parameters: the declaration's selector followed by
 // `abi.encode(args)`, for arguments from calldata, memory, storage, literals and computed

@@ -76,7 +76,7 @@ SOLC_AST_NODE_TYPES = {
     "ArrayTypeName", "Assignment", "BinaryOperation", "Block", "Break", "Conditional", "Continue",
     "ContractDefinition", "ElementaryTypeName", "ElementaryTypeNameExpression", "EmitStatement",
     "DoWhileStatement", "EnumDefinition", "ErrorDefinition", "EventDefinition", "ExpressionStatement", "ForStatement",
-    "FunctionCall", "FunctionCallOptions", "FunctionDefinition", "FunctionTypeName", "Identifier",
+    "FunctionCall", "FunctionCallOptions", "FunctionDefinition", "FunctionTypeName", "Identifier", "IdentifierPath",
     "IfStatement", "IndexAccess", "IndexRangeAccess", "InlineAssembly", "Literal", "Mapping",
     "MemberAccess", "ModifierDefinition", "ModifierInvocation", "NewExpression",
     "OverrideSpecifier", "ParameterList", "PlaceholderStatement", "PragmaDirective",
@@ -86,7 +86,7 @@ SOLC_AST_NODE_TYPES = {
     "WhileStatement", "YulAssignment", "YulBlock", "YulExpressionStatement", "YulFunctionCall",
     "YulIdentifier", "YulIf", "YulLiteral", "YulVariableDeclaration", "YulSwitch", "YulCase",
     "YulForLoop", "YulFunctionDefinition", "YulBreak", "YulContinue", "YulLeave",
-    "YulTypedName",
+    "YulTypedName", "ImportDirective",
 }
 # Values of solc AST fields (`kind`, `visibility`, `stateMutability`, `storageLocation`,
 # `mutability`, `contractKind`, literal kinds, ...).
@@ -118,13 +118,15 @@ SOLC_TYPE_PREFIXES = ("t_",)
 SOLC_SIZED_TYPE = re.compile(r"(?:u?int|bytes|u?fixed)(?:\d+(?:x\d+)?)?\Z")
 # Solidity global names, members and builtin functions.
 SOLIDITY_BUILTINS = {
-    "abi", "addmod", "address", "balance", "basefee", "block", "call", "chainid", "code",
+    "abi", "addmod", "address", "balance", "basefee", "blobhash", "block", "blockhash", "call",
+    "chainid", "code",
     "codehash", "concat", "creationCode", "data", "days", "decode", "delegatecall", "delete", "ecrecover", "encode",
     "encodeCall", "encodePacked", "encodeWithSelector", "encodeWithSignature", "ether", "false",
     "gas", "gasleft", "gasprice", "gwei", "hours", "interfaceId", "keccak256", "length", "max", "min",
     "minutes", "msg", "mulmod", "name", "number", "origin", "pop", "push", "require", "return",
     "revert", "seconds", "selector", "send", "sender", "sig", "slot", "staticcall", "super", "this",
-    "timestamp", "transfer", "true", "tx", "type", "unwrap", "value", "weeks", "wei", "wrap",
+    "ripemd160", "sha256", "timestamp", "transfer", "true", "tx", "type", "unwrap", "value",
+    "weeks", "wei", "wrap",
 }
 # EVM dialect builtins of Yul.
 YUL_BUILTINS = {
@@ -160,7 +162,7 @@ IMPORTER_GENERATED = {
 BUILD_TOOL_NAMES = {
     "auto_detect_remappings", "contracts", "demo", "extends", "foundry", "toml", "lib",
     "node_modules", "profile", "remappings", "src", "test", "tests", "txt", "lean", "sol",
-    "Test", "Tests", "import", "default", "from",
+    "Test", "Tests", "default", "from",
 }
 # Names of the importer's own call-responder and oracle modules (differential instruments).
 INSTRUMENT_NAMES = {
@@ -199,6 +201,8 @@ SOLC_JSON_FIELDS |= {
     "literals",
     # `FunctionCallOptions.options`, the `{value: v, gas: g}` option values.
     "options",
+    # `ImportDirective.file`, and the standard-JSON setting `stopAfter: parsing`.
+    "file", "stopAfter", "parsing",
 }
 # Tokens of the `pragma experimental ABIEncoderV2;` / `pragma abicoder v2;` directives.
 SOLIDITY_PRAGMA_WORDS = {"ABIEncoderV2", "abicoder", "experimental", "v2"}
@@ -220,7 +224,7 @@ IMPORTER_BINDINGS = {
     "struct_param", "node", "denote_prefix", "denote_step", "solidity_closed_transport_cei",
     "solidity_create2_initcode_reentrancy", "solidity_explicit_abi", "solidity_scalar_abi_entry",
     "solidity_static_call_cei", "solidity_trailing_low_level_call_reentrancy",
-    "solidity_post_call_state_access", "entry",
+    "solidity_post_call_state_access", "entry", "deployment_not_modelled",
     "solidity_linked_library_matches_source",
 }
 # Keys of the importer's own JSON (report, differential driver, sequence runner, remapping scan).
@@ -234,7 +238,7 @@ IMPORTER_JSON_KEYS = {
     # Lake `lake-manifest.json` schema keys and dependency types (`SourceDigest.lean`).
     "dir", "git", "packages", "packagesDir", "path", "subDir",
     # Differential driver and sequence-runner input (`args`, `observe`, account setup, mocks).
-    "accountBalance", "accountCode", "accountNonce", "args", "byteCallEnvironment",
+    "accountBalance", "accountCode", "accountNonce", "args", "blockHashes", "byteCallEnvironment",
     "emptyAccounts", "externalStorage", "foreignNonce", "observe", "observeAccounts", "program",
     "raw", "selfBalance", "selfCode", "transactions",
     # A call that selects no function of the model, and the zero length of its empty calldata.
@@ -301,6 +305,13 @@ FILE_EXCEPTIONS = {
         "the JSON key of the importer's own read-only-oracle and recording-sink configuration, "
         "written by the differential harness; not a name in the imported code"
        for key in ("oracles", "revertingOracles", "sinks")},
+    ("Compiler/SolidityImport/DelegateResponderMocks.lean", "delegate-target-responder-v1"): (
+        "the program id of the importer's own delegatecall-target responder configuration, "
+        "written by the differential harness; not a name in the imported code"),
+    **{("Compiler/SolidityImport/DelegateResponderMocks.lean", key):
+        "the JSON key of the importer's own delegatecall-target responder configuration, "
+        "written by the differential harness; not a name in the imported code"
+       for key in ("targets", "viewSelector", "logEvent")},
 }
 
 # Yul variable names of the registered range-read block (`extsloadRangeYulFingerprint`), read

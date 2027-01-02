@@ -49,6 +49,7 @@ structure FrameResult where
   success : Bool
   data : List UInt8
   world : Verity.ContractState
+  invalid : Bool := false
 
 /-- Preserve exact bytes and select the committed or rolled-back world.
 A payload-free Denote failure is an instrumentation error, never an invented
@@ -56,18 +57,19 @@ empty revert. Events remain in the returned world for subsequent ABI encoding. -
 def finishFrame (initial : Verity.ContractState) : StmtOutcome → Except String FrameResult
   | .continue _ => .error "Denote frame fell through without an explicit return"
   | .stop final =>
-      if final.observedStop then .ok ⟨true, [], final.world⟩ else
+      if final.observedStop then .ok ⟨true, [], final.world, false⟩ else
       -- A byte-level return carries the exact bytes, whatever their length; the word
       -- projection below is the older ABI path and is only consulted when no byte return ran.
       match final.observedReturnBytes with
-      | some bytes => .ok ⟨true, bytes, final.world⟩
+      | some bytes => .ok ⟨true, bytes, final.world, false⟩
       | none =>
         match final.observedReturnWords with
         | none => .error "Denote frame stopped without an explicit return observation"
-        | some words => .ok ⟨true, words.flatMap wordBytes, final.world⟩
-  | .return value final => .ok ⟨true, wordBytes value, final.world⟩
+        | some words => .ok ⟨true, words.flatMap wordBytes, final.world, false⟩
+  | .return value final => .ok ⟨true, wordBytes value, final.world, false⟩
   | .revert => .error "Denote failure has no exact revert payload"
-  | .revertWithData bytes => .ok ⟨false, bytes, initial⟩
+  | .revertWithData bytes => .ok ⟨false, bytes, initial, false⟩
+  | .invalid => .ok ⟨false, [], initial, true⟩
 
 /-- Execute a body through Denote, after installing fresh frame-local state and crediting the
 call's value (`enterFrame`). A reverting frame rolls back to `beginTransaction world`, the world
@@ -86,10 +88,11 @@ def executeBody (oracle : DenoteOracle) (fields : List Field)
     Except String FrameResult :=
   let initial := beginTransaction world
   finishFrame initial (execStmtList oracle fields
-    { world := enterFrame world, bindings, errors, immutable := immutables,
-      selector := initial.selector,
-      byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
-      selfDelegate := byteCalls.selfDelegate } body)
+    (.enter
+      { world := enterFrame world, bindings, errors, immutable := immutables,
+        selector := initial.selector,
+        byteCallAdversary := byteCalls.adversary, byteCallGas := byteCalls.gas,
+        selfDelegate := byteCalls.selfDelegate }) body)
 
 @[simp] theorem enterFrame_storage (world : Verity.ContractState) (key : Verity.StorageKey) :
     (enterFrame world).storageWords key = (beginTransaction world).storageWords key := rfl
@@ -129,6 +132,11 @@ theorem finishFrame_revert_accounts (initial : Verity.ContractState) (bytes : Li
 
 /-- Rollback retains the original persistent world and exact revert bytes. -/
 theorem finishFrame_revert (initial : Verity.ContractState) (bytes : List UInt8) :
-    finishFrame initial (.revertWithData bytes) = .ok ⟨false, bytes, initial⟩ := rfl
+    finishFrame initial (.revertWithData bytes) = .ok ⟨false, bytes, initial, false⟩ := rfl
+
+/-- An explicit `INVALID` (`0xfe`) rolls back to `initial` with empty return bytes and
+`invalid = true`, strictly distinct from an ordinary empty `REVERT`. -/
+theorem finishFrame_invalid (initial : Verity.ContractState) :
+    finishFrame initial .invalid = .ok ⟨false, [], initial, true⟩ := rfl
 
 end Compiler.CompilationModel.SolidityImport.Transactions

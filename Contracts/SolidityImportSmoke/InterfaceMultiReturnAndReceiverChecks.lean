@@ -393,17 +393,24 @@ solidity_import rejAssignmentArg from "Contracts/SolidityImportSmoke"
   contract InterfaceMultiReturnArgRejections
   function assignmentArg(address,uint256)
 
-/--
-error: InterfaceMultiReturnArgRejections.sol:46:42: FunctionCall: [solidity-import:unsupported] effectful ABI encoding argument is unsupported
-closure: InterfaceMultiReturnArgRejections.nestedExternalArg
-IScalarProbe(probe).one(x)
--/
-#guard_msgs in
-solidity_import rejNestedExternalArg from "Contracts/SolidityImportSmoke"
+-- A `view` call nested in another call's argument is admitted (#3265).
+solidity_import nestedExternalArg from "Contracts/SolidityImportSmoke"
   entry "InterfaceMultiReturnArgRejections.sol"
   using callProfile
   contract InterfaceMultiReturnArgRejections
   function nestedExternalArg(address,address,uint256)
+
+/--
+error: InterfaceMultiReturnArgRejections.sol:96:42: FunctionCall: [solidity-import:unsupported] typed interface staticcall arguments are outside this slice
+closure: InterfaceMultiReturnArgRejections.nestedNonviewArg
+IScalarCommit(probe).next()
+-/
+#guard_msgs in
+solidity_import rejNestedNonviewArg from "Contracts/SolidityImportSmoke"
+  entry "InterfaceMultiReturnArgRejections.sol"
+  using callProfile
+  contract InterfaceMultiReturnArgRejections
+  function nestedNonviewArg(address,address,uint256)
 
 /--
 error: InterfaceMultiReturnArgRejections.sol:54:16: FunctionCall: [solidity-import:unsupported] named call arguments are outside this slice
@@ -454,7 +461,7 @@ solidity_import rejReorderedRevertingSingleNamedArgsLegacy from "Contracts/Solid
   function reorderedRevertingSingleNamedArgs(address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to an array element or computed key is unsupported: solc evaluates the right-hand side first
+error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to a tuple is unsupported: solc evaluates the right-hand side first, and tuple assignments are outside this slice
 closure: InterfaceMultiReturnArgRejections.condComputedKeyTarget
 IMultiArgTarget(srcB).pair(b, a)
 -/
@@ -466,7 +473,7 @@ solidity_import rejCondComputedKeyTarget from "Contracts/SolidityImportSmoke"
   function condComputedKeyTarget(bool,uint256,address,address,uint256,uint256)
 
 /--
-error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to an array element or computed key is unsupported: solc evaluates the right-hand side first
+error: InterfaceMultiReturnArgRejections.sol:68:76: FunctionCall: [solidity-import:unsupported] typed interface staticcall in an assignment to a tuple is unsupported: solc evaluates the right-hand side first, and tuple assignments are outside this slice
 closure: InterfaceMultiReturnArgRejections.condComputedKeyTarget
 IMultiArgTarget(srcB).pair(b, a)
 -/

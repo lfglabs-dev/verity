@@ -33,6 +33,10 @@ theorem finishFrame_failed_world (initial : Verity.ContractState)
       simp only [finishFrame, Except.ok.injEq] at observed
       cases observed
       rfl
+  | invalid =>
+      simp only [finishFrame, Except.ok.injEq] at observed
+      cases observed
+      rfl
 
 /-- The rollback point includes the transaction-local reset, whose invariant
 preservation is an explicit obligation rather than an implicit assumption. It is the world

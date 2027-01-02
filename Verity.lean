@@ -9,6 +9,7 @@ import Verity.Core.FiniteSet
 import Verity.Core.Free.TypedIR
 import Verity.Core.Free.ContractStep
 import Verity.Core.Model.DenoteExternalCode
+import Verity.Core.Model.DenoteBlockHash
 import Verity.Core.Model.DenoteLowLevelCall
 import Verity.Core.Model.DenoteStaticCall
 import Verity.Core.Model.DenoteExternalCodeCopy

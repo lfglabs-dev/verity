@@ -9,7 +9,7 @@ set_option autoImplicit false
 Construct-generic classifiers over `CompilationModel.Stmt` and
 `Compiler.ECM.ExternalCallModule` used by `Compiler.SolidityImport.Import`:
 * Closed byte-transport recognizers (`isClosedLowLevelCall`, `isClosedExtCodeSize`,
-  `isClosedExtCodeHash`,
+  `isClosedExtCodeHash`, `isClosedBlockHash`,
   `isClosedExtCodeCopy`, `isClosedReturnMemory`, `isClosedRevertMemory`, `isClosedStaticCall`,
   `isClosedCreate2`, `isClosedLog`)
 * CEI and reentrancy barrier erasure / window classifiers (`eraseClosedStaticCalls`,
@@ -46,7 +46,7 @@ def isClosedSelfDelegateCallTo (mod : Compiler.ECM.ExternalCallModule) (args : L
      | _ => false)
 
 /-- Closed value-free low-level `CALL` transports emitted by the importer (excludes
-value-bearing `YulMemoryValueCall` and `YulMemoryDelegateCall`, which stay trailing-only). -/
+value-bearing `YulMemoryValueCall` and `YulMemoryDelegateCall`). -/
 def isClosedValueFreeLowLevelCall (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some (.optionalBoolCall resultVar selector numWordArgs) =>
@@ -66,7 +66,7 @@ def isClosedCreate2Dynamic (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | _ => false
 
 /-- Closed `CALL` transports (value-free or value-bearing) emitted by the importer
-(excludes `YulMemoryDelegateCall`, which stays trailing-only). -/
+(excludes `YulMemoryDelegateCall`). -/
 def isClosedCallTransport (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   isClosedValueFreeLowLevelCall mod || isClosedCreate2Dynamic mod ||
     match mod.byteTransport with
@@ -94,6 +94,13 @@ def isClosedExtCodeHash (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | some (.extCodeHash resultVar) => mod == Compiler.ECM.SolidityExtCodeHash.module resultVar
   | _ => false
 
+/-- The closed `blockhash(n)` transport emitted by the importer. The hash is fixed for the whole
+transaction and the read hands control to no account, so it is no interaction. -/
+def isClosedBlockHash (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.blockHash resultVar) => mod == Compiler.ECM.SolidityBlockHash.module resultVar
+  | _ => false
+
 /-- The closed `<address>.code` transport emitted by the importer. -/
 def isClosedExtCodeCopy (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
@@ -119,10 +126,22 @@ private def isClosedPaddedInput (mod : Compiler.ECM.ExternalCallModule) : Bool :
   | some (.paddedCalldataInput sizeVar) => mod == Compiler.ECM.PaddedCalldataInput.module sizeVar
   | _ => false
 
+/-- The closed read of a scratch word the source block did not write: frame-local. -/
+def isClosedScratchLeftover (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some (.scratchLeftover resultVar) => mod == Compiler.ECM.YulScratchLeftover.module resultVar
+  | _ => false
+
 /-- The closed memory `revert` transport emitted by the importer. -/
 def isClosedRevertMemory (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   match mod.byteTransport with
   | some .revertMemory => mod == Compiler.ECM.SolidityRevertMemory.module
+  | _ => false
+
+/-- The closed EVM `INVALID` (`0xfe`) halt transport emitted by the importer. -/
+def isClosedInvalid (mod : Compiler.ECM.ExternalCallModule) : Bool :=
+  match mod.byteTransport with
+  | some .invalid => mod == Compiler.ECM.SolidityInvalid.module
   | _ => false
 
 /-- The closed typed-interface `staticcall` transport emitted by the importer. -/
@@ -170,17 +189,18 @@ def isClosedLog (mod : Compiler.ECM.ExternalCallModule) : Bool :=
   | _ => false
 
 /-- Replace every closed transport except the low-level `CALL` by a call-free
-statement: a staticcall, `create2`, code length, code hash or code copy by its
+statement: a staticcall, `create2`, code length, code hash, code copy or block hash by its
 zero-initialised result binding, a log by an empty branch, a memory return by
 `stop`, a memory revert by an empty revert. -/
 partial def eraseClosedTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedCreate2 mod || isClosedExtCodeSize mod ||
-          isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod then
+          isClosedExtCodeHash mod || isClosedExtCodeCopy mod || isClosedPaddedInput mod ||
+          isClosedScratchLeftover mod || isClosedBlockHash mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
-      else if isClosedRevertMemory mod then .revertEmpty
+      else if isClosedRevertMemory mod || isClosedInvalid mod then .revertEmpty
       else .ecm mod args
   | .ite cond yes no => .ite cond (yes.map eraseClosedTransports) (no.map eraseClosedTransports)
   | .forEach name count body => .forEach name count (body.map eraseClosedTransports)
@@ -196,16 +216,18 @@ partial def eraseClosedTransports : Stmt → Stmt
 
 abbrev eraseNonCallClosedTransports := eraseClosedTransports
 
-/-- Replace the closed transports that change no account (code reads, staticcalls, logs,
-memory returns) by call-free statements. Every other interaction, including a low-level
+/-- Replace the closed transports that change no account (code and block-hash reads, staticcalls,
+logs, memory returns) by call-free statements. Every other interaction, including a low-level
 `CALL` and `create2`, is kept. -/
 partial def eraseAccountPreservingTransports : Stmt → Stmt
   | .ecm mod args =>
       if isClosedStaticCall mod || isClosedExtCodeSize mod || isClosedExtCodeHash mod ||
-          isClosedExtCodeCopy mod || isClosedPaddedInput mod then
+          isClosedExtCodeCopy mod || isClosedPaddedInput mod || isClosedScratchLeftover mod ||
+          isClosedBlockHash mod then
         .letVar (mod.resultVars.headD "") (.literal 0)
       else if isClosedLog mod || isClosedRawCalldataCopy mod then .ite (.literal 0) [] []
       else if isClosedReturnMemory mod then .stop
+      else if isClosedInvalid mod then .revertEmpty
       else .ecm mod args
   | .ite cond yes no =>
       .ite cond (yes.map eraseAccountPreservingTransports) (no.map eraseAccountPreservingTransports)
@@ -314,7 +336,8 @@ partial def stmtAfterTrailingCall : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingCall
   | .ecm mod args =>
       ((!isClosedCreate2Dynamic mod && isClosedLowLevelCall mod) || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedBlockHash mod || isClosedReturnMemory mod || isClosedRevertMemory mod ||
+          isClosedInvalid mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -341,7 +364,8 @@ partial def stmtAfterTrailingSelfDelegate : Stmt → Bool
   | .forEach _ count body => exprStorageFree count && body.all stmtAfterTrailingSelfDelegate
   | .ecm mod args =>
       (isClosedSelfDelegateCallTo mod args || isClosedExtCodeSize mod ||
-        isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+        isClosedBlockHash mod || isClosedReturnMemory mod || isClosedRevertMemory mod ||
+          isClosedInvalid mod) && args.all exprStorageFree
   | .return value => exprStorageFree value
   | .returnValues values => values.all exprStorageFree
   | .returnBytes _ => true
@@ -429,7 +453,7 @@ def onlySelfDelegateLoopCEIClean (body : List Stmt) : Bool :=
 
 /-- `eraseClosedTransports`, and additionally replace each closed `CALL` transport
 (value-free or value-bearing `YulMemoryValueCall`) by its zero-initialised result binding.
-`YulMemoryDelegateCall` stays unerased so self-delegatecall remains trailing-only. What remains
+`YulMemoryDelegateCall` stays unerased here (handled by the delegatecall window checks). What remains
 after erasure is every interaction not admitted for post-CALL state access. -/
 partial def eraseClosedInteractions : Stmt → Stmt
   | .ecm mod args =>
@@ -552,6 +576,90 @@ def onlySelfDelegatePostCheckWindows (body : List Stmt)
     noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&
     (Compiler.CompilationModel.stmtListCEIViolation erasedSelf false).isNone &&
     !erasedSelf.any Compiler.CompilationModel.stmtOpensReentrancyWindow
+
+/-- True when `s` is a closed `YulMemoryDelegateCall` transport (any target). -/
+def isClosedDelegateCallStmt : Stmt → Bool
+  | .ecm mod _ => isClosedSelfDelegateCall mod
+  | _ => false
+
+/-- True when `s` or any nested body contains a closed `YulMemoryDelegateCall`. -/
+def stmtContainsClosedDelegateCall (s : Stmt) : Bool := Stmt.anyDeep isClosedDelegateCallStmt s
+
+mutual
+/-- Storage-free statements and event logs (`Stmt.emit`, `SolidityLog`) allowed after a closed
+`YulMemoryDelegateCall` (no storage/transient access, balance/codehash, or follow-up calls). -/
+def stmtAfterDelegateLog : Stmt → Bool
+  | .letVar _ v | .assignVar _ v | .require v _ | .return v | .panicCode v => exprStorageFree v
+  | .mstore a v | .revertMemory a v => exprStorageFree a && exprStorageFree v
+  | .calldatacopy d s n | .returndataCopy d s n =>
+      exprStorageFree d && exprStorageFree s && exprStorageFree n
+  | .requireError c _ args => exprStorageFree c && args.all exprStorageFree
+  | .revertError _ args | .returnValues args => args.all exprStorageFree
+  | .ite c y n => exprStorageFree c && stmtListAfterDelegateLog y && stmtListAfterDelegateLog n
+  | .forEach _ n b => exprStorageFree n && stmtListAfterDelegateLog b
+  | .emit _ values => values.all exprStorageFree
+  | .ecm mod args => (isClosedLog mod || isClosedExtCodeSize mod ||
+      isClosedReturnMemory mod || isClosedRevertMemory mod) && args.all exprStorageFree
+  | .returnBytes _ | .revertEmpty | .revertReturndata | .panic _ | .stop => true
+  | _ => false
+def stmtListAfterDelegateLog : List Stmt → Bool
+  | [] => true
+  | s :: rest => stmtAfterDelegateLog s && stmtListAfterDelegateLog rest
+end
+
+mutual
+/-- True when only `stmtAfterDelegateLog` runs after any closed `YulMemoryDelegateCall` and
+no loop body contains a closed `YulMemoryDelegateCall`. -/
+def onlyLogAfterDelegateList (seen : Bool) : List Stmt → Bool
+  | [] => true
+  | s :: rest =>
+      if seen then stmtAfterDelegateLog s && onlyLogAfterDelegateList true rest
+      else
+        let ok := match s with
+          | .ite _ y n => onlyLogAfterDelegateList false y && onlyLogAfterDelegateList false n
+          | .forEach _ _ b | .forEachSetBit _ _ b | .forEachWhile _ _ _ b =>
+              !b.any stmtContainsClosedDelegateCall && onlyLogAfterDelegateList false b
+          | .unsafeBlock _ b => onlyLogAfterDelegateList false b
+          | .matchAdt _ _ bs => onlyLogAfterDelegateBranches bs
+          | _ => true
+        ok && onlyLogAfterDelegateList (stmtContainsClosedDelegateCall s) rest
+def onlyLogAfterDelegateBranches : List (String × List String × List Stmt) → Bool
+  | [] => true
+  | (_, _, b) :: rest => onlyLogAfterDelegateList false b && onlyLogAfterDelegateBranches rest
+end
+
+mutual
+/-- Erase closed transports, closed `CALL`s, and closed `YulMemoryDelegateCall`s (any target). -/
+def eraseClosedDelegate : Stmt → Stmt
+  | s@(.ecm mod _) =>
+      if isClosedDelegateCallStmt s then .letVar (mod.resultVars.headD "") (.literal 0)
+      else eraseClosedInteractions s
+  | .ite c y n => .ite c (eraseClosedDelegateList y) (eraseClosedDelegateList n)
+  | .forEach n c b => .forEach n c (eraseClosedDelegateList b)
+  | .forEachSetBit n b body => .forEachSetBit n b (eraseClosedDelegateList body)
+  | .forEachWhile n c g b => .forEachWhile n c g (eraseClosedDelegateList b)
+  | .unsafeBlock r b => .unsafeBlock r (eraseClosedDelegateList b)
+  | .matchAdt a s bs => .matchAdt a s (eraseClosedDelegateBranches bs)
+  | statement => eraseClosedTransports statement
+def eraseClosedDelegateList : List Stmt → List Stmt
+  | [] => []
+  | s :: rest => eraseClosedDelegate s :: eraseClosedDelegateList rest
+def eraseClosedDelegateBranches :
+    List (String × List String × List Stmt) → List (String × List String × List Stmt)
+  | [] => []
+  | (tag, names, b) :: rest =>
+      (tag, names, eraseClosedDelegateList b) :: eraseClosedDelegateBranches rest
+end
+
+/-- Body with a closed `YulMemoryDelegateCall` (any target, including `address(this)`) followed
+only by storage-free statements/logs, optionally preceded by closed `CALL`s with state effects
+(even without a post-delegatecall log), and no delegatecall loops. Carries `reentrancyAdversarial`. -/
+def onlyClosedPostDelegateLogWindows (body : List Stmt) : Bool :=
+  let erasedDelegate := eraseClosedDelegateList body
+  body.any stmtContainsClosedDelegateCall &&
+    onlyLogAfterDelegateList false body &&
+    (Compiler.CompilationModel.stmtListCEIViolation erasedDelegate false).isNone &&
+    !erasedDelegate.any Compiler.CompilationModel.stmtOpensReentrancyWindow
 
 /-- True when an external call module uses a closed byte-transport descriptor
 that may read or advance the Solidity free-memory pointer at address `0x40`. -/

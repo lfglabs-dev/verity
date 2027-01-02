@@ -1,4 +1,6 @@
-import Verity.Core.Panic
+module
+
+public import Verity.Core.Panic
 
 /-!
 # Revert payloads
@@ -8,6 +10,8 @@ produces, and `RevertPayload.encode` gives their ABI bytes. Layers that observe
 a revert compare encoded bytes, never constructors, so two payloads that
 encode equally are the same observable.
 -/
+
+public section
 
 namespace Verity.Core
 
@@ -45,7 +49,7 @@ def errorStringSelector : Nat := 0x08c379a0
 def panicSelector : Nat := 0x4e487b71
 
 /-- Solidity ABI bytes of a revert payload. -/
-def encode : RevertPayload → List UInt8
+@[expose] def encode : RevertPayload → List UInt8
   | .errorString msg =>
       let utf8 := msg.toUTF8.data.toList
       bytesBE 4 errorStringSelector ++ word 32 ++ word utf8.length ++ padRight32 utf8
@@ -132,3 +136,5 @@ example : encode (.errorString "") =
 end RevertPayload
 
 end Verity.Core
+
+end

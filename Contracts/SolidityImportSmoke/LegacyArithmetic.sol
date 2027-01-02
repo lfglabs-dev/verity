@@ -83,7 +83,56 @@ contract LegacyArithmetic {
         return stored;
     }
 
+    function payableMutation(uint256 x, uint256) external payable returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
+    modifier nonzero(uint256 x) {
+        require(x != 0, "zero");
+        _;
+    }
+
+    function modifiedMutation(uint256 x, uint256) external nonzero(x) returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
+    modifier assertNonzero(uint256 x) {
+        assert(x != 0);
+        _;
+    }
+
+    function modifierAssertion(uint256 x, uint256) external assertNonzero(x) returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
+    modifier divideBy(uint256 x) {
+        stored = 12 / x;
+        _;
+    }
+
+    function modifierDivision(uint256 x, uint256) external divideBy(x) returns (uint256) {
+        stored = x;
+        return stored;
+    }
+
     function fixedBytesConversion(uint256 x, uint256) external pure returns (bytes32) {
         return bytes32(x);
+    }
+
+    function gasLeft(uint256, uint256) external view returns (uint256) {
+        return gasleft();
+    }
+
+    modifier checkGasLeft() {
+        require(gasleft() > 0);
+        _;
+    }
+
+    function modifierGasLeft(uint256 x, uint256) external checkGasLeft returns (uint256) {
+        stored = x;
+        return stored;
     }
 }

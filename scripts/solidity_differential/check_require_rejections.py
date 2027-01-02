@@ -22,13 +22,31 @@ def main():
         # check_storage_rejections' require-user-defined-rejected (#2831).
         ('no-message', 'require(value > 7);', None),
         ('custom-error', 'require(value > 7, Failure(value));', None),
-        ('custom-error-expression', 'require(value > 7, Failure(value + 1));', 'literals or scalar bindings'),
+        # Checked custom-error arguments import since 0eedfbe15 (#2941). A/B/C on this exact
+        # fixture, solc 0.8.34 legacy and via-IR: both pipelines evaluate `value + 1` whatever the
+        # condition is, so 2^256-1 (condition true) reverts with Panic(0x11), as the model does; the
+        # failing side encodes Failure(value + 1). Moving the same argument next to a `bytes`
+        # parameter still rejects (the string/bytes require path needs effect-free scalars).
+        ('custom-error-expression-accepted', 'require(value > 7, Failure(value + 1));', None),
+        ('custom-error-expression-dynamic-sibling-rejected',
+         'require(value > 7, Failure(value + 1, "x"));',
+         'require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments'),
         # Named arguments in declaration order lower as the positional call.
         ('custom-error-named', 'require(value > 7, Failure({value: value}));', None),
         ('custom-error-named-reordered', 'require(value > 7, Failure({code: 1, value: value}));',
          'named custom-error arguments'),
-        ('custom-error-signed', 'require(value > 7, Failure(int256(value)));', 'unsupported custom-error parameter type int256'),
-        ('custom-error-dynamic', 'require(value > 7, Failure(bytes("x")));', 'unsupported custom-error parameter type bytes'),
+        # int8..int256 custom-error parameters import since 3981f71ea (#2918). A/B/C on this exact
+        # fixture and on `require(value < 2**255, ...)` (negative int256 arguments in the revert
+        # data), legacy and via-IR, agree. The same conversion next to a `bytes` parameter
+        # still rejects.
+        ('custom-error-signed-accepted', 'require(value > 7, Failure(int256(value)));', None),
+        ('custom-error-signed-dynamic-sibling-rejected',
+         'require(value > 7, Failure(int256(value), "x"));',
+         'require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments'),
+        # `bytes` custom-error parameters import since 8bfcd7b1e; in a require, a `bytes`
+        # argument must be a variable or a literal, and `bytes("x")` is a conversion call.
+        ('custom-error-dynamic', 'require(value > 7, Failure(bytes("x")));',
+         'require with a string or bytes custom error needs variable or literal string and bytes arguments and effect-free scalar arguments'),
         ('dynamic-message', 'require(value > 7, reason);', None),
         ('byte-string-cast', 'require(value > 7, string(hex"61"));', None),
         ('abi-decode', 'abi.decode(abi.encode(value), (uint256));', 'abi.decode is outside this slice'),
@@ -57,8 +75,10 @@ contract C {
             source = source.replace('abi.decode(abi.encode(value), (uint256));',
                                     'return abi.decode(abi.encode(value), (uint256));')
             source = source.replace('  return value;\n', '')
-        if name == 'custom-error-signed':
+        if name.startswith('custom-error-signed'):
             source = source.replace('error Failure(uint256 value)', 'error Failure(int256 value)')
+        if name.endswith('-dynamic-sibling-rejected'):
+            source = re.sub(r'error Failure\((u?int256) value\)', r'error Failure(\1 value, bytes data)', source)
         if name == 'custom-error-named-reordered':
             source = source.replace('error Failure(uint256 value)', 'error Failure(uint256 value, uint256 code)')
         if name == 'custom-error-dynamic':

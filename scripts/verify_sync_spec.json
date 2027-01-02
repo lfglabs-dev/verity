@@ -345,7 +345,20 @@
       "actions": "read",
       "contents": "read"
     },
+    "build-audits": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "import-mutations": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "importer-differential": {
+      "actions": "read",
+      "contents": "read"
+    },
     "build-compiler-binaries": {
+      "actions": "read",
       "contents": "read",
       "id-token": "write"
     },
@@ -353,9 +366,26 @@
       "actions": "read",
       "contents": "read"
     },
+    "compiler-audits": {
+      "actions": "read",
+      "contents": "read"
+    },
     "compiler-regressions": {
+      "actions": "read",
       "contents": "read",
       "id-token": "write"
+    },
+    "foundry": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "foundry-patched": {
+      "actions": "read",
+      "contents": "read"
+    },
+    "foundry-multi-seed": {
+      "actions": "read",
+      "contents": "read"
     },
     "failure-hints": {
       "contents": "read",
@@ -478,7 +508,7 @@
       },
       {
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
       },
       {
         "name": "Prebuild shared audit Lean targets",
@@ -588,7 +618,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
       }
     ],
     "build-compiler-binaries": [
@@ -627,12 +657,25 @@
         "uses": "./.github/actions/build-compiler-target"
       },
       {
+        "name": "Restore Mathlib's generated C files",
+        "run": "# `get!` writes this file with the others; the cones never hold it.\nif [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then\n  echo \"Mathlib's generated C files are already present\"\n  exit 0\nfi\nfor attempt in 1 2; do\n  if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then\n    exit 0\n  fi\n  echo \"::warning::lake exe cache get! failed (attempt ${attempt} of 2)\"\ndone\necho \"::warning::Mathlib's cache is unavailable; Lake builds the missing modules from source\""
+      },
+      {
         "name": "Build difftest-interpreter",
         "uses": "./.github/actions/build-compiler-target"
       },
       {
         "name": "Build gas-report",
         "uses": "./.github/actions/build-compiler-target"
+      },
+      {
+        "name": "Save compiler ccache fallback cache",
+        "if": "always() && steps.stage-ccache.outputs.staged == 'true'",
+        "uses": "actions/cache/save@caa296126883cff596d87d8935842f9db880ef25",
+        "with": {
+          "path": "${{ runner.temp }}/compiler-ccache-cache",
+          "key": "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"
+        }
       },
       {
         "name": "Upload difftest interpreter",
@@ -723,7 +766,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
       },
       {
         "name": "Publish compiler workspace build locally",
@@ -867,7 +910,7 @@
       {
         "id": "turbo-lean",
         "name": "Install turbo-lean",
-        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229"
+        "uses": "lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1"
       },
       {
         "name": "Compare Solidity, Denote and compiled models",
@@ -921,7 +964,7 @@
       },
       {
         "name": "Restore compiler binaries (local)",
-        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi"
+        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi"
       },
       {
         "name": "Download compiler binaries",
@@ -986,7 +1029,7 @@
       },
       {
         "name": "Restore compiler binaries (local)",
-        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi"
+        "run": "source_dir=\"${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries\"\nif [ -f \"$source_dir/.ready\" ]; then\n  mkdir -p compiler/bin\n  cp -a \"$source_dir/.\" compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi"
       },
       {
         "name": "Download compiler binaries",
@@ -1150,6 +1193,7 @@
     "./.lake/build/bin/gas-report --manifest packages/verity-examples/contracts.manifest --enable-patches --patch-max-iterations 2 > gas-report-static-patched.tsv"
   ],
   "expected_compiler_audit_commands": [
+    "ci_fetch_github_artifact.py --run-id \"${{ github.run_id }}\" --name verity-compiler-binaries --out compiler/bin",
     "check_gas.py coverage --dir compiler/yul --dir compiler/yul-patched",
     "keccak256.py --self-test",
     "check_selectors.py --check-fixtures",

@@ -288,7 +288,8 @@ def bytesMemoryHead
   , .mstore (.literal 64) (.localVar nextFreeBinding)
   , .forEach copyIndexBinding wordCount
       [.mstore (.add (.add freePointer (.literal 32)) (.mul (.localVar copyIndexBinding) (.literal 32)))
-        (.calldataload (.add (.localVar dataBinding) (.mul (.localVar copyIndexBinding) (.literal 32))))] ]
+        (.calldataload (.add (.localVar dataBinding) (.mul (.localVar copyIndexBinding) (.literal 32))))]
+  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]
 
 /-- Allocate and materialize a calldata scalar array into memory when passed to a
 `T[] memory` helper parameter: validated (via-IR) or cleaned (`legacyClean`). -/
@@ -382,5 +383,36 @@ def memoryNestedStructHead (tuplePointer : Expr) (memberWord subHeadWords : Nat)
   , .letVar addressBinding (.add tuplePointer relative)
   , guard (.logicalNot (.slt (.sub .calldatasize (.localVar addressBinding))
       (.literal (32*subHeadWords)))) ]
+
+/-- Solidity 0.7.6 ABI coder v1 `bytes memory` root parameter decoding: inclusive
+`2^32` offset and length bounds, empty-data (`0x`) revert on any decode failure
+(never `Panic(0x41)`), word-rounded allocation at the free-memory pointer, and an
+unaligned zero word written at `data + length` to clear trailing padding bytes,
+matching `solc 0.7.6` coder v1 bytecode. -/
+def legacyBytesMemoryHead
+    (memoryPointer offsetBinding headerBinding lengthBinding dataBinding nextFreeBinding
+      copyIndexBinding : String) (rootHeadWords headOffset : Nat) : List Stmt :=
+  let pointer := Expr.localVar memoryPointer
+  let length := Expr.localVar lengthBinding
+  let data := Expr.add pointer (.literal 32)
+  let rounded := Expr.bitAnd (.add length (.literal 31)) (.bitNot (.literal 31))
+  [ guard (.ge .calldatasize (.literal (4 + 32 * rootHeadWords)))
+  , .letVar offsetBinding (.calldataload (.literal headOffset))
+  , guard (.le (.localVar offsetBinding) (.literal (2^32)))
+  , .letVar headerBinding (.add (.literal 4) (.localVar offsetBinding))
+  , guard (.le (.add (.localVar headerBinding) (.literal 32)) .calldatasize)
+  , .letVar lengthBinding (.calldataload (.localVar headerBinding))
+  , .letVar dataBinding (.add (.localVar headerBinding) (.literal 32))
+  , guard (.le length (.literal (2^32)))
+  , guard (.le (.add (.localVar dataBinding) length) .calldatasize)
+  , .letVar memoryPointer (.mload (.literal 64))
+  , .letVar nextFreeBinding (.add data rounded)
+  , .mstore (.literal 64) (.localVar nextFreeBinding)
+  , .mstore pointer length
+  , .forEach copyIndexBinding (.div (.add length (.literal 31)) (.literal 32))
+      [.mstore (.add data (.mul (.localVar copyIndexBinding) (.literal 32)))
+        (.calldataload (.add (.localVar dataBinding)
+          (.mul (.localVar copyIndexBinding) (.literal 32))))]
+  , .mstore (.add data length) (.literal 0) ]
 
 end Compiler.CompilationModel.SolidityImport.AbiLowering

@@ -1,3 +1,5 @@
+module
+
 /-
   Core Uint16 type.
 
@@ -6,7 +8,9 @@
   while exposing explicit word conversion for ABI/storage encoding.
 -/
 
-import Verity.Core.Uint256
+public import Verity.Core.Uint256
+
+public section
 
 namespace Verity.Core
 
@@ -19,19 +23,19 @@ structure Uint16 where
 
 namespace Uint16
 
-def modulus : Nat := UINT16_MODULUS
+@[expose] def modulus : Nat := UINT16_MODULUS
 
 theorem modulus_pos : 0 < modulus := by
   have h2 : (0 : Nat) < (2 : Nat) := by decide
   have h : 0 < (2 : Nat) ^ 16 := Nat.pow_pos h2
   simp [modulus, UINT16_MODULUS]
 
-def ofNat (n : Nat) : Uint16 :=
+@[expose] def ofNat (n : Nat) : Uint16 :=
   ⟨n % modulus, Nat.mod_lt _ modulus_pos⟩
 
-def toNat (value : Uint16) : Nat := value.val
+@[expose] def toNat (value : Uint16) : Nat := value.val
 
-def toUint256 (value : Uint16) : Uint256 :=
+@[expose] def toUint256 (value : Uint16) : Uint256 :=
   Uint256.ofNat value.val
 
 def ofUint256 (value : Uint256) : Uint16 :=
@@ -83,3 +87,5 @@ instance : LawfulBEq Uint16 where
 end Uint16
 
 end Verity.Core
+
+end

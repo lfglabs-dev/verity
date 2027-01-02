@@ -11,6 +11,7 @@ open Compiler.CompilationModel
 solidity_import imported from "Contracts/SolidityImportSmoke" entry "StatefulBinaryAndCallArgs.sol"
   using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
   contract CounterMathExample
+  deployment_not_modelled
   function configure(uint256, uint256, int256)
   function scaleDown(uint256)
   function scaleUp(uint256)

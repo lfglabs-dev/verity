@@ -102,7 +102,11 @@ CASES = [
      ('IWord(oracle).quote', 0, 'FunctionCall', 'named')),
     ('nested-argument', WORD, '',
      'uint256 v = IWord(oracle).quote(IWord(oracle).quote(1, bytes32(0)), bytes32(0)); return v;',
-     ('IWord(oracle).quote(1, bytes32(0))', 0, 'FunctionCall', 'encoding')),
+     None),
+    # A nested call that is not `view` commits state (#3265).
+    ('nested-nonview-argument', WORD + 'interface INext { function next() external returns (uint256); }\n',
+     '', 'uint256 v = IWord(oracle).quote(INext(oracle).next(), bytes32(0)); return v;',
+     ('INext(oracle).next()', 0, 'FunctionCall', 'encoding')),
     ('not-operand', WORD, ERROR,
      'require(!IWord(oracle).allowed(msg.sender), Gated()); return x;', None),
     ('equality-operand', WORD, ERROR,

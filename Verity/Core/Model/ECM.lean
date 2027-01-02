@@ -1,3 +1,5 @@
+module
+
 /-
   Compiler.ECM: External Call Module Framework
 
@@ -12,9 +14,11 @@
 -/
 
 import Verity.Core.Model.Constants
-import Verity.Core.Model.ProofStatus
-import Verity.Core.Model.Yul.Ast
-import Verity.Core.RevertPayload
+public import Verity.Core.Model.ProofStatus
+public import Verity.Core.Model.Yul.Ast
+public import Verity.Core.RevertPayload
+
+public section
 
 namespace Compiler.ECM
 
@@ -60,7 +64,7 @@ def returndata : Outcome → List Nat
   | .success _ data => data
   | .revert data => data
 
-def committedWorld? : Outcome → Option ExternalWorld
+@[expose] def committedWorld? : Outcome → Option ExternalWorld
   | .success world _ => some world
   | .revert _ => none
 
@@ -141,6 +145,9 @@ inductive ByteTransport where
   /-- `resultVar := extcodehash(target)`: the EIP-1052 code hash of an account
   (`0` for an empty account, otherwise the Keccak-256 of its runtime code). -/
   | extCodeHash (resultVar : String)
+  /-- `resultVar := blockhash(n)`: the hash of block `n` when it is one of the 256 blocks before
+  the current one, otherwise `0`. -/
+  | blockHash (resultVar : String)
   /-- `resultVar := <target>.code`: `extcodesize` then `extcodecopy` of the runtime
   code into a fresh `bytes memory` allocation (length word, then the bytes). -/
   | extCodeCopy (resultVar : String)
@@ -153,6 +160,8 @@ inductive ByteTransport where
   | paddedCalldataInput (sizeVar : String)
   /-- `revert(offset, size)` of an ABI-encoded memory buffer, ending the frame. -/
   | revertMemory
+  /-- EVM `INVALID` (`0xfe`): exceptional frame halt with empty return data. -/
+  | invalid
   /-- Inline-assembly `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`,
   or `staticcall(gas(), target, inOffset, inSize, outOffset, outSize)` when `isStatic`, over
   the frame's physical memory. The success flag is bound; nothing reverts by itself. -/
@@ -165,6 +174,10 @@ inductive ByteTransport where
   the frame's physical memory (used for self-dispatch `address(this).delegatecall(...)`).
   The success flag is bound; nothing reverts by itself. -/
   | yulMemoryDelegateCall (resultVar : String)
+  /-- `resultVar := mload(offset)` of a scratch word the source's assembly block did not write.
+  The model binds an arbitrary word (`ByteExternalCall.Adversary.leftoverWord`): solc's own
+  scratch writes are not reproduced. -/
+  | scratchLeftover (resultVar : String)
   deriving DecidableEq, Repr
 
 /-- What a module's compiled Yul does when the callee fails. -/
@@ -941,6 +954,30 @@ def module (resultVar : String) : ExternalCallModule where
 
 end SolidityExtCodeHash
 
+namespace SolidityBlockHash
+
+/-- `blockhash(n)` of an atomic block number. -/
+def compile (resultVar : String) (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [number] => pure [.let_ resultVar (.call "blockhash" [number])]
+  | _ => throw "Solidity block hash expects one block number"
+
+def module (resultVar : String) : ExternalCallModule where
+  name := "solidityBlockHash"
+  numArgs := 1
+  resultVars := [resultVar]
+  writesState := false
+  readsState := true
+  compile := fun _ args => compile resultVar args
+  byteTransport := some (.blockHash resultVar)
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_block_hash"
+  -- Reading a block hash hands control to no account.
+  summaryMutability := .staticcall
+
+end SolidityBlockHash
+
 namespace YulMemoryCall
 
 /-- `resultVar := call(gas(), target, 0, inOffset, inSize, outOffset, outSize)`, or the
@@ -1037,6 +1074,30 @@ def module (resultVar : String) : ExternalCallModule where
   targetArg := some 0
 
 end YulMemoryDelegateCall
+
+namespace YulScratchLeftover
+
+/-- `resultVar := mload(offset)`: the compiled contract uses its own leftover bytes, one of
+the words the model allows. -/
+def compile (resultVar : String) (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [offset] => pure [.let_ resultVar (.call "mload" [offset])]
+  | _ => throw "scratch leftover read expects one offset"
+
+/-- Reads a scratch word whose content the source model does not know. -/
+def module (resultVar : String) : ExternalCallModule where
+  name := "yulScratchLeftover"
+  numArgs := 1
+  resultVars := [resultVar]
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile resultVar args
+  byteTransport := some (.scratchLeftover resultVar)
+  axioms := []
+  proofStatus := .assumed
+
+end YulScratchLeftover
+
 namespace SolidityExtCodeCopy
 
 /-- Solidity's `Panic(0x41)` allocation failure. -/
@@ -1239,6 +1300,31 @@ def module : ExternalCallModule where
 
 end SolidityRevertMemory
 
+namespace SolidityInvalid
+
+/-- Closed `INVALID` (`0xfe`) instruction; unlike `REVERT` (`0xfd`), it consumes
+the frame's remaining gas and returns empty data. -/
+def compile (args : List YulExpr) : Except String (List YulStmt) :=
+  match args with
+  | [] => pure [.exprStmt (.call "invalid" [])]
+  | _ => throw "Solidity invalid expects no arguments"
+
+/-- A non-interacting exceptional halt with no continuation or committed world. -/
+def module : ExternalCallModule where
+  name := "solidityInvalid"
+  numArgs := 0
+  resultVars := []
+  writesState := false
+  readsState := false
+  compile := fun _ args => compile args
+  byteTransport := some .invalid
+  axioms := []
+  proofStatus := .assumed
+  summaryName := "solidity_invalid"
+  summaryMutability := .staticcall
+
+end SolidityInvalid
+
 namespace ExternalCallModule
 
 /-- Compile closed byte transports from their data descriptor. Their metadata
@@ -1300,6 +1386,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityExtCodeHash.module resultVar do
         throw "closed Solidity code hash transport metadata differs"
       SolidityExtCodeHash.compile resultVar args
+  | some (.blockHash resultVar) =>
+      unless module == SolidityBlockHash.module resultVar do
+        throw "closed Solidity block hash transport metadata differs"
+      SolidityBlockHash.compile resultVar args
   | some (.extCodeCopy resultVar) =>
       unless module == SolidityExtCodeCopy.module resultVar do
         throw "closed Solidity external code transport metadata differs"
@@ -1324,6 +1414,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == SolidityRevertMemory.module do
         throw "closed Solidity memory revert transport metadata differs"
       SolidityRevertMemory.compile args
+  | some .invalid =>
+      unless module == SolidityInvalid.module do
+        throw "closed Solidity invalid transport metadata differs"
+      SolidityInvalid.compile args
   | some (.yulMemoryCall isStatic resultVar) =>
       unless module == YulMemoryCall.module isStatic resultVar do
         throw "closed Yul memory call transport metadata differs"
@@ -1336,6 +1430,10 @@ def compileCanonical (module : ExternalCallModule) (context : CompilationContext
       unless module == YulMemoryDelegateCall.module resultVar do
         throw "closed Yul memory delegatecall transport metadata differs"
       YulMemoryDelegateCall.compile resultVar args
+  | some (.scratchLeftover resultVar) =>
+      unless module == YulScratchLeftover.module resultVar do
+        throw "closed scratch leftover transport metadata differs"
+      YulScratchLeftover.compile resultVar args
 
 end ExternalCallModule
 
@@ -1406,15 +1504,15 @@ namespace ExternalCallModule
 
 /-- Promote an `ExternalCallModule` to `.proved` proof-accounting status when
 backed by a verified compiler runtime shim (`VerifiedCompilerShim`). -/
-def withProvedStatus (mod : ExternalCallModule) : ExternalCallModule :=
+@[expose] def withProvedStatus (mod : ExternalCallModule) : ExternalCallModule :=
   { mod with proofStatus := .proved }
 
 /-- Alias for `withProvedStatus` marking an `ExternalCallModule` as `.proved`. -/
-def provedModule (mod : ExternalCallModule) : ExternalCallModule :=
+@[expose] def provedModule (mod : ExternalCallModule) : ExternalCallModule :=
   mod.withProvedStatus
 
 /-- Boolean predicate checking whether an `ExternalCallModule` has `.proved` status. -/
-def isProved (mod : ExternalCallModule) : Bool :=
+@[expose] def isProved (mod : ExternalCallModule) : Bool :=
   mod.proofStatus == .proved
 
 /-- `withProvedStatus` sets `proofStatus` to `.proved`. -/
@@ -1503,7 +1601,7 @@ def compileEip712Ecrecover (resultVar : String) (args : List YulExpr) :
 
 /-- Typed ECM module for EIP-712 scratch-space digest computation + `ecrecover`
 precompile (`address(1)`) preserving `memory[0x40]` (`#2002`). -/
-def eip712EcrecoverModule (resultVar : String) : ExternalCallModule :=
+@[expose] def eip712EcrecoverModule (resultVar : String) : ExternalCallModule :=
   provedModule {
     name := "eip712Ecrecover"
     numArgs := 5
@@ -1541,7 +1639,7 @@ def compileSstore2CodeData (resultVar : String) (args : List YulExpr) :
 
 /-- Typed ECM module for `CREATE2` + `SSTORE2` runtime data-contract
 `extcodesize`/`extcodecopy` `CodeData` read/write preserving `0x40` (`#2023`). -/
-def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
+@[expose] def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
   provedModule {
     name := "sstore2CodeData"
     numArgs := 4
@@ -1557,7 +1655,7 @@ def sstore2CodeDataModule (resultVar : String) : ExternalCallModule :=
 
 /-- Typed ECM module for ABI-encoded dynamic/struct event emission (`LOG1`..`LOG4`)
 backed by `dynamicAndStructEventVerifiedShim` (`#2000`). -/
-def dynamicStructEventModule (eventName : String) (topicCount : Nat) : ExternalCallModule :=
+@[expose] def dynamicStructEventModule (eventName : String) (topicCount : Nat) : ExternalCallModule :=
   provedModule {
     name := "dynamicStructEvent"
     numArgs := topicCount + 2
@@ -1585,7 +1683,7 @@ def compileSolcOutlinedHelper (helperName resultVar : String) (numArgs : Nat)
 
 /-- Typed ECM module for outlined `solc`-shaped Yul helper functions used by
 Yul-identity targets (`#2058`, `#2059`, `#2071`, `#1982`). -/
-def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
+@[expose] def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
     ExternalCallModule :=
   provedModule {
     name := "solcOutlinedHelper"
@@ -1618,3 +1716,5 @@ def solcOutlinedHelperModule (helperName resultVar : String) (numArgs : Nat) :
     (solcOutlinedHelperModule helperName resultVar numArgs).proofStatus = .proved := rfl
 
 end Compiler.ECM
+
+end

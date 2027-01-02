@@ -406,9 +406,8 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                                                    'path': 'lean-workspace-compiler-build.tar.zst'}},
                                                          {'name': 'Save compiler ccache fallback cache',
                                                           'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
-                                                          'if': 'always() && (failure() || '
-                                                                "steps.setup-lean.outputs.using-sticky-disks != 'true')",
-                                                          'with': {'path': '${{ github.workspace }}/.cache/ccache',
+                                                          'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
+                                                          'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
                                                                    'key': 'compiler-ccache-cache-${{ '
                                                                           'env.VERIFY_CACHE_BUCKET '
                                                                           '}}-${{ runner.os '
@@ -579,7 +578,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                              'foundry': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
                                           'with': {'submodules': 'recursive'}},
                                          {'name': 'Restore compiler binaries (local)',
-                                          'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi'},
+                                          'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi'},
                                          {'name': 'Download compiler binaries',
                                           'if': "steps.local-restore-compiler-binaries.outcome != 'success'",
                                           'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131',
@@ -608,7 +607,7 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                              'foundry-multi-seed': [{'uses': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
                                                      'with': {'submodules': 'recursive'}},
                                                     {'name': 'Restore compiler binaries (local)',
-                                                     'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  exit 1\nfi'},
+                                                     'run': 'source_dir="${VERIFY_LOCAL_ARTIFACT_ROOT}/${{ github.run_id }}/verity-compiler-binaries"\nif [ -f "$source_dir/.ready" ]; then\n  mkdir -p compiler/bin\n  cp -a "$source_dir/." compiler/bin/\n  rm -f compiler/bin/.ready\nelse\n  python3 scripts/ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" \\\n    --name verity-compiler-binaries --out compiler/bin\nfi'},
                                                     {'name': 'Download compiler binaries',
                                                      'if': "steps.local-restore-compiler-binaries.outcome != 'success'",
                                                      'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131',
@@ -774,7 +773,9 @@ SPEC = {'check_only_paths': ['.github/workflows/**',
                                           'packages/verity-examples/contracts.manifest '
                                           '--enable-patches --patch-max-iterations 2 > '
                                           'gas-report-static-patched.tsv'],
- 'expected_compiler_audit_commands': ['check_gas.py coverage --dir compiler/yul --dir '
+ 'expected_compiler_audit_commands': ['ci_fetch_github_artifact.py --run-id "${{ github.run_id }}" '
+                                      '--name verity-compiler-binaries --out compiler/bin',
+                                      'check_gas.py coverage --dir compiler/yul --dir '
                                       'compiler/yul-patched',
                                       'keccak256.py --self-test',
                                       'check_selectors.py --check-fixtures',
@@ -913,8 +914,27 @@ SPEC['expected_step_contracts']['build-compiler-binaries'] = [
     {'name': 'Restore prepared Lean workspace build (local)', 'env': {'TURBO_LEAN': '${{ steps.turbo-lean.outputs.binary }}'}, 'run': 'scripts/ci_local_persistence.sh fetch \\\n  --run-id "${{ github.run_id }}" \\\n  --name lean-workspace-build \\\n  --timeout 60'},
     {'name': 'Download prepared Lean workspace build', 'if': "steps.local-restore-lean-workspace.outcome != 'success'", 'uses': 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131', 'with': {'name': 'lean-workspace-build'}},
     {'name': 'Build verity-compiler', 'uses': './.github/actions/build-compiler-target'},
+    {'name': "Restore Mathlib's generated C files",
+     'run': '''# `get!` writes this file with the others; the cones never hold it.
+if [ -f .lake/packages/mathlib/.lake/build/ir/Mathlib/Init.c ]; then
+  echo "Mathlib's generated C files are already present"
+  exit 0
+fi
+for attempt in 1 2; do
+  if timeout -k 10 600 lake exe cache get! Contracts.Interpreter; then
+    exit 0
+  fi
+  echo "::warning::lake exe cache get! failed (attempt ${attempt} of 2)"
+done
+echo "::warning::Mathlib's cache is unavailable; Lake builds the missing modules from source"'''},
     {'name': 'Build difftest-interpreter', 'uses': './.github/actions/build-compiler-target'},
     {'name': 'Build gas-report', 'uses': './.github/actions/build-compiler-target'},
+    # The save must use the restore step's path: the path is part of a cache entry's identity.
+    {'name': 'Save compiler ccache fallback cache',
+     'if': "always() && steps.stage-ccache.outputs.staged == 'true'",
+     'uses': 'actions/cache/save@caa296126883cff596d87d8935842f9db880ef25',
+     'with': {'path': '${{ runner.temp }}/compiler-ccache-cache',
+              'key': "compiler-ccache-cache-${{ env.VERIFY_CACHE_BUCKET }}-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}"}},
     {'name': 'Upload difftest interpreter', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'difftest-interpreter', 'path': '.lake/build/bin/difftest-interpreter'}},
     {'name': 'Upload compiler binaries', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'verity-compiler-binaries', 'path': 'compiler/bin', 'compression-level': '0'}},
     {'name': 'Upload compiler workspace build', 'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a', 'with': {'name': 'lean-workspace-compiler-build', 'path': 'lean-workspace-compiler-build.tar.zst', 'compression-level': '0'}},
@@ -1173,7 +1193,7 @@ SPEC['expected_step_contracts']['build'] = [
 # turbo-lean builds every Lean target across `build` (using `--audit` on main pushes
 # to mint trusted CAS + dependency cones and fast-local mode on PRs) and downstream
 # jobs (`build-audits`, `build-compiler-binaries`, `compiler-regressions`, `import-mutations`).
-TURBO_LEAN_REV = 'ee4c29c8626d4b606ce36d6024d4e2220559d229'
+TURBO_LEAN_REV = '6dd21383e587a6f2b4dd74de6230de90ac46cec1'
 _build_steps = SPEC['expected_step_contracts']['build']
 _setup_lean = next(st for st in _build_steps if st.get('name') == 'Setup Lean')
 _setup_lean['with']['use-build-sticky-disk'] = 'false'
@@ -1374,11 +1394,22 @@ SPEC['expected_step_contracts']['compiler-regressions'].extend([
 SPEC['expected_job_strategy_fail_fast']['compiler-regressions'] = False
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-compiler', 'build-compiler-binaries',
-    {'contents': 'read', 'id-token': 'write'})
+    {'actions': 'read', 'contents': 'read', 'id-token': 'write'})
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'failure-hints', 'compiler-regressions',
-    {'contents': 'read', 'id-token': 'write'})
+    {'actions': 'read', 'contents': 'read', 'id-token': 'write'})
 SPEC['expected_job_runs_on']['build-compiler-binaries'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_runs_on']['compiler-regressions'] = 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604'
 SPEC['expected_job_permissions'] = _insert_before(
     SPEC['expected_job_permissions'], 'route-build', 'build', {'contents': 'read', 'id-token': 'write'})
+# `actions: read` lets ci_local_persistence.sh download the workspace artifacts
+# from GitHub over many connections.
+for _before, _job in (('build-compiler-binaries', 'build-audits'),
+                      ('build-compiler-binaries', 'import-mutations'),
+                      ('build-compiler-binaries', 'importer-differential'),
+                      ('compiler-regressions', 'compiler-audits'),
+                      ('failure-hints', 'foundry'),
+                      ('failure-hints', 'foundry-patched'),
+                      ('failure-hints', 'foundry-multi-seed')):
+    SPEC['expected_job_permissions'] = _insert_before(
+        SPEC['expected_job_permissions'], _before, _job, {'actions': 'read', 'contents': 'read'})

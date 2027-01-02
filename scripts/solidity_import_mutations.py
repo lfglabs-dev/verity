@@ -30,8 +30,13 @@ from solidity_differential.check_extcodecopy_struct_decode_mutations import (
     MUTANTS as EXTCODECOPY_STRUCT_DECODE_MUTANTS)
 from solidity_differential.check_extcodehash_mutations import MUTANTS as EXTCODEHASH_MUTANTS
 from solidity_differential.check_self_code_length_mutations import MUTANTS as SELF_CODE_LENGTH_MUTANTS
+from solidity_differential.check_struct_mapping_memory_key_mutations import (
+    MUTANTS as STRUCT_MAP_MEMKEY_MUTANTS)
 from solidity_differential.check_batch_permit_approval_mutations import MUTANTS as BATCH_PERMIT_APPROVAL_MUTANTS
+from solidity_differential.check_legacy_invalid import MUTANTS as LEGACY_INVALID_MUTANTS
 from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_CALL_MUTANTS
+from solidity_differential.check_contract_constant_mutations import MUTANTS as CONTRACT_CONSTANT_MUTANTS
+from solidity_differential.check_yul_scratch_call_input_mutations import MUTANTS as YUL_SCRATCH_CALL_INPUT_MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
 SOLC = ROOT / ".lake/solidity-import/solc-0.8.34"
@@ -525,6 +530,11 @@ solidity_import both from "{WORK / "base"}" entry "Slice.sol"
 # Compile and execute actual Denote mutants: a build failure is invalid,
 # not a detected semantic mutation. These regressions compare EVM bytes.
 DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-checked",
+                   "import-helper-scalar-mutable-snapshot", "import-helper-scalar-snapshot-super",
+                   "import-helper-scalar-snapshot-modifier",
+                   "import-legacy-asm-clean-param",
+                   "import-legacy-bytes-v1-decoder", "import-legacy-bytes-offset-bound",
+                   "import-legacy-bytes-tail-bound", "import-legacy-bytes-padding",
                    "denote-panic-selector", "denote-panic-endian",
                    "import-msg-sender", "import-address-this",
                    "import-msg-sig-mask", "import-msg-sig-offset", "import-msg-sig-unmasked", "import-msg-sig-mask-width",
@@ -539,6 +549,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-for-stride-panic", "import-for-stride-trip-count",
                    "import-for-stride-early-exit-panic", "import-for-stride-counter-scale",
                    "import-block-number", "import-block-chainid",
+                   "import-yul-basefee", "import-yul-gasprice",
                    "import-require-condition", "denote-require-selector",
                    "import-custom-require-condition", "denote-custom-require-selector",
                    "denote-custom-require-argument",
@@ -554,6 +565,29 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "sequence-overloaded-first-candidate",
                    "import-overloaded-inheritance-override-dedup",
                    "import-storage-pointer-mapping-helper-slot",
+                   "import-scalar-mapping-helper-slot",
+                   "import-struct-fixed-array-slot",
+                   "import-struct-fixed-array-base-slot",
+                   "import-struct-fixed-array-bound",
+                   "import-struct-fixed-array-tuple-order",
+                   "import-namespaced-array-mapping-key-order",
+                   "import-namespaced-array-mapping-level-dropped",
+                   "import-namespaced-array-mapping-neighbour-member",
+                   "import-namespaced-mapping-keys-swapped",
+                   "import-namespaced-mapping-keys-level-dropped",
+                   "import-namespaced-mapping-keys-neighbour-member",
+                   "import-namespaced-mapping-bytes-write-tail",
+                   "import-namespaced-mapping-bytes-delete-tail",
+                   "import-namespaced-mapping-bytes-copy-direction",
+                   "import-namespaced-struct-array-member-zero-slots",
+                   "import-namespaced-struct-array-member-two-slots",
+                   "import-namespaced-struct-array-member-neighbour-shift",
+                   "import-namespaced-struct-array-member-dimension-count",
+                   "import-namespaced-struct-array-member-delete-guard",
+                   "import-storage-bytes-conversion-argument",
+                   "import-storage-bytes-conversion-receiver",
+                   "import-storage-bytes-conversion-behind-receiver",
+                   "import-storage-bytes-conversion-tuple",
                    'import-mapping-layout',
                    'import-mapping-read-one',
                    'import-mapping-read-two',
@@ -575,6 +609,9 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-yul-buffer-mcopy-direction',
                    'import-yul-array-length-shrink-ignore', 'import-yul-array-length-shrink-off-by-one',
                    'import-yul-arena-zero-fill-skip', 'import-yul-arena-free-ptr-update-drop',
+                   'import-signed-mapping-read', 'import-signed-mapping-read-width',
+                   'import-signed-mapping-incdec-read', 'import-signed-mapping-mul-overflow',
+                   'import-signed-mapping-mul-wide', 'import-signed-mapping-mul-unchecked',
                    'import-signed-struct-member-raw-read', 'import-signed-struct-member-layout-read',
                    'import-signed-struct-member-raw-read-width', 'import-signed-struct-member-layout-read-width',
                    'import-signed-compound-operator', 'import-signed-compound-overflow',
@@ -591,7 +628,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-numeric-unit-one',
                    'import-if-root-swap', 'import-if-root-else-drop',
                    'import-if-helper-swap', 'import-if-helper-guard-swap',
-                   'import-immutable-self-address', 'import-immutable-scalar-installed-zero',
+                   'import-immutable-self-address', 'import-immutable-self-address-shortcut',
+                   'import-immutable-scalar-installed-zero',
                    'import-immutable-scalar-argument-shift', 'import-immutable-scalar-initializer-zero',
                    'import-immutable-scalar-argument-uncleaned',
                    'import-immutable-scalar-increment-unwritten',
@@ -671,6 +709,8 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-root-loop-jump-nested-flag',
                    'import-root-loop-jump-break-code',
                    'import-root-loop-jump-rest-guard',
+                   'import-interval-search-iter-bound-le', 'import-interval-search-iter-bound-mixed',
+                   'import-interval-search-iter-bound-exit', 'import-interval-search-iter-bound-inner-exit',
                    'import-interface-string-return-end-bound',
                    'import-interface-string-return-forward-revert',
                    'import-interface-string-return-panic-code',
@@ -687,6 +727,20 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'import-struct-array-bytes-arg-memory-head-fit',
                    'import-struct-array-bytes-arg-element-offsets',
                    'import-struct-array-bytes-arg-calldata-element-signed',
+                   'import-mixed-struct-params-one-head-word',
+                   'import-mixed-struct-params-static-checks-last',
+                   'import-mixed-struct-params-free-pointer',
+                   'import-mixed-struct-params-calldata-eager',
+                   'import-static-struct-tuple-return-return-order',
+                   'import-static-struct-tuple-return-return-snapshot',
+                   'import-static-struct-tuple-return-helper-alias',
+                   'import-static-struct-tuple-return-rebind-first',
+                   'import-static-struct-tuple-return-modifier-post',
+                   'import-static-struct-tuple-return-free-pointer',
+                   'import-static-struct-tuple-return-nested-pointer-word',
+                   'import-struct-array-memory-copy-payload-bound',
+                   'import-struct-array-memory-copy-shared-element',
+                   'import-struct-array-memory-copy-position',
                    'payable-dispatch-credit-dropped',
                    'payable-dispatch-rollback-keeps-credit',
                    'payable-dispatch-callvalue-check-dropped',
@@ -694,15 +748,20 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    'payable-dispatch-empty-fallback',
                    'import-payable-root-flag-dropped',
                    'import-payable-root-flag-widened',
-                   'import-payable-root-receive-as-fallback')
+                   'import-payable-root-receive-as-fallback',
+                   'raw-fallback-value-guard-dropped',
+                   'import-yul-scratch-calldatacopy-drop',
+                   'import-yul-scratch-calldatacopy-offset')
 
 # Removing an order guard must change a located rejection to admission.
-GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
+GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-before-indexed-guard', 'import-event-scratch-competing-guard', 'import-helper-effect-argument-guard', 'import-helper-effect-classifier', 'import-yul-result-id-guard', 'import-solc-viair-guard', 'import-solc-transient-codegen-guard', 'import-solc-legacy-require-error-guard', 'import-solc-uncollected-source-guard', 'import-storage-pointer-mapping-helper-value-guard', 'import-scalar-mapping-helper-nested-guard', 'import-storage-pointer-mapping-helper-yul-slot-guard', 'import-yul-array-length-shrink-bound-guard',
                  'import-struct-array-return-delete-guard', 'import-struct-array-return-stateful-source-guard',
                  'import-struct-array-return-new-only-guard', 'import-struct-array-return-member-kind-guard',
                  'import-while-prefix-exit-guard',
+                 'import-yul-basefee-evm-guard',
                  'import-calldata-slice-selector-arg-unordered-guard',
                  'import-root-loop-jump-predeclared-break-guard',
+                 'import-interval-search-unguarded-guard', 'import-interval-search-unchecked-mid-guard', 'import-interval-search-low-mid-guard',
                  'import-interface-string-return-view-guard',
                  'import-value-call-options-named-guard',
                  'import-value-call-options-option-guard',
@@ -719,7 +778,24 @@ GUARD_MUTANTS = ('import-helper-effect-binary-guard', 'import-string-event-data-
                  'import-struct-array-bytes-arg-copy-guard',
                  'import-struct-array-bytes-arg-memory-write-guard',
                  'import-struct-array-bytes-arg-string-guard',
-                 'import-payable-root-self-delegatecall-guard')
+                 'import-assignment-sibling-self-write-guard',
+                 'import-assignment-sibling-comparison-guard',
+                 'import-assignment-sibling-prelude-guard',
+                 'import-payable-root-self-delegatecall-guard',
+                 'import-legacy-struct-scalar-member-guard',
+                 'import-legacy-struct-mapping-key-guard',
+                 'import-legacy-struct-public-member-guard',
+                 'import-legacy-struct-write-target-guard',
+                 'import-legacy-asm-yul-fn-guard',
+                 'import-legacy-asm-const-ref-guard',
+                 'import-legacy-asm-opt-keccak-guard',
+                 'import-yul-scratch-calldatacopy-param-guard',
+                 'import-yul-scratch-calldatacopy-slice-guard',
+                 'import-yul-scratch-calldatacopy-bound-guard',
+                 'import-struct-fixed-array-elem-storage-guard',
+                 'import-struct-fixed-array-member-kind-guard',
+                 'import-legacy-mem-struct-scalar-member-guard', 'import-legacy-mem-struct-abi-param-guard',
+                 'import-legacy-mem-struct-abi-return-guard', 'import-legacy-mem-struct-delete-guard')
 
 # Each isolated campaign recompiles `Compiler.SolidityImport.Import` in a private
 # snapshot. With one worker per core that build alone takes ~14 minutes, on top of
@@ -819,6 +895,17 @@ def module_campaign_output(module: str, label: str, timeout: int, *extra: str) -
     subprocess.run([str(VENV_PYTHON), "-c", launcher, "--output", str(output), *extra],
                    cwd=ROOT, check=True, timeout=timeout)
     return output
+
+
+def unmodelled_deployment_mutations() -> None:
+    results = json.loads((module_campaign_output(
+        "check_unmodelled_deployment_mutations", "unmodelled-deployment-mutations",
+        2 * MUTANT_TIMEOUT) / "mutation-results.json").read_text())
+    names = {"import-deployment-statement-drop", "import-deployment-immutable-write-reported"}
+    if ({row["mutant"] for row in results} != names
+            or not all(row["detected"] and row["baselinePassed"] for row in results)):
+        raise SystemExit("unmodelled-deployment mutants must fail their pinned checks")
+    print("pass two unmodelled-deployment report mutations", flush=True)
 
 
 def deployment_world_mutations() -> None:
@@ -1027,6 +1114,12 @@ def extcodehash_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def yul_scratch_call_input_mutant(mutant: str) -> None:
+    r = module_campaign("check_yul_scratch_call_input_mutations", mutant, 2 * MUTANT_TIMEOUT, "--only", mutant)
+    if r["exit"] != 0 or r["selected"] != [mutant] or [x["mutant"] for x in r["results"]] != [mutant] or not all(x["detected"] and x["baselinePassed"] for x in r["results"]):
+        raise SystemExit(f"scratch call-input mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
 def self_code_length_rejections() -> None:
     module_campaign_output("check_self_code_length_rejections", "self-code-length-rejections",
                            MUTANT_TIMEOUT)
@@ -1043,6 +1136,22 @@ def self_code_length_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def struct_map_memkey_rejections() -> None:
+    module_campaign_output("check_struct_mapping_memory_key_mutations",
+                           "struct-mapping-memory-key-rejections", MUTANT_TIMEOUT, "--rejections-only")
+    print("pass struct-mapping memory-key located rejections", flush=True)
+
+
+def struct_map_memkey_mutant(mutant: str) -> None:
+    result = module_campaign("check_struct_mapping_memory_key_mutations", mutant,
+                             2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"struct-mapping memory-key mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
 def batch_permit_approval_mutant(mutant: str) -> None:
     result = module_campaign("check_batch_permit_approval_mutations", mutant,
                              2 * MUTANT_TIMEOUT, "--only", mutant)
@@ -1050,6 +1159,90 @@ def batch_permit_approval_mutant(mutant: str) -> None:
             or [r["mutant"] for r in result["results"]] != [mutant]
             or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
         raise SystemExit(f"batch permit approval mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
+REMAP_SOURCE = ROOT / "Compiler/SolidityImport/FoundryRemappings.lean"
+REMAP_TEST = ROOT / "Compiler/SolidityImport/FoundryRemappingsTest.lean"
+# One rule of the importer's remapping resolution each (#3265); the named row of
+# `FoundryRemappingsTest` must be the one that fails.
+REMAP_MUTANTS = {
+    # Choose by name length only: a longer context no longer beats a longer name.
+    "remap-context-length-ignored": (
+        "if c.length > pc || (c.length == pc && r.name.length >= prev.name.length) then some r",
+        "if r.name.length >= prev.name.length then some r",
+        '"a/:x/y/=A/\\na/b/:x/=B/\\n"'),
+    # Match the context against the import path instead of the importing unit.
+    "remap-context-against-path": (
+        "unless origin.startsWith c && path.startsWith r.name do continue",
+        "unless path.startsWith c && path.startsWith r.name do continue",
+        '"src:@oz/=x/\\n")] "src/E.sol"'),
+    # A remapping without a context wins when its name is longer.
+    "remap-context-not-first": (
+        "    return .done (match bestContext s.contexts origin path with\n"
+        "      | some r => applyContext path r\n"
+        "      | none => applyRemapping path (bestExplicit s.explicit path)) none",
+        "    return .done (match bestExplicit s.explicit path, bestContext s.contexts origin path with\n"
+        "      | some e, _ => applyRemapping path (some e)\n"
+        "      | none, some r => applyContext path r\n"
+        "      | none, none => applyRemapping path none) none",
+        '"src/:@dep/=v2/\\n@dep/x/=b/\\n")] "src/C.sol"'),
+    # Ignore written contexts once Foundry infers remappings.
+    "remap-context-dropped-with-inference": (
+        "  if let some r := bestContext s.contexts origin path then\n    return .done (applyContext path r) none\n",
+        "",
+        'contextOverInferred "src/C.sol"'),
+    # Pass a written remapping with an empty target to solc.
+    "remap-empty-target-accepted": (
+        "issue := keys.issue <|> emptyIssue }",
+        "issue := keys.issue }",
+        '"src/:@oz/=\\n")] "src/E.sol" "@oz/A.sol" == none'),
+}
+
+
+def remap_mutants() -> None:
+    """Mutate `FoundryRemappings` and elaborate it with `FoundryRemappingsTest`'s rows."""
+    source = REMAP_SOURCE.read_text()
+    rows = REMAP_TEST.read_text().replace("import Compiler.SolidityImport.FoundryRemappings\n", "", 1)
+    work = Path(tempfile.mkdtemp(prefix="remap-mutants-", dir=WORK))
+    base = work / "Baseline.lean"
+    base.write_text(source + "\n" + rows)
+    result = lean(base)
+    if result.returncode:
+        raise SystemExit(f"remap baseline failed:\n{result.stdout}{result.stderr}")
+    for name, (before, after, row) in REMAP_MUTANTS.items():
+        if source.count(before) != 1:
+            raise SystemExit(f"{name}: mutation site not found exactly once")
+        path = work / f"{name}.lean"
+        text = source.replace(before, after) + "\n" + rows
+        path.write_text(text)
+        result = lean(path)
+        blob = result.stdout + result.stderr
+        lines = text.split("\n")
+        failed = {int(m.group(1)) for m in re.finditer(re.escape(path.name) + r":(\d+):\d+: error", blob)}
+        hit = any(row in "\n".join(lines[n - 1:n + 2]) for n in failed)
+        if result.returncode == 0 or not hit:
+            raise SystemExit(f"{name}: survived, or failed elsewhere than the row {row!r}:\n{blob}")
+        print(f"pass {name}", flush=True)
+
+
+def contract_constant_mutant(mutant: str) -> None:
+    result = module_campaign("check_contract_constant_mutations", mutant,
+                             2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"contract constant mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
+def legacy_invalid_mutant(mutant: str) -> None:
+    result = module_campaign("check_legacy_invalid", mutant,
+                             2 * MUTANT_TIMEOUT, "--mutate", "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"legacy invalid mutant {mutant} was not detected")
     print(f"pass {mutant}", flush=True)
 
 
@@ -1091,7 +1284,10 @@ def tasks(update_golden: bool) -> list:
              ("external-code-low-level-call-rejections", 1, low_level_call_rejections),
              ("extcodecopy-struct-decode-rejections", 1, extcodecopy_struct_decode_rejections),
              ("extcodehash-rejections", 1, extcodehash_rejections),
-             ("self-code-length-rejections", 1, self_code_length_rejections)]
+             ("self-code-length-rejections", 1, self_code_length_rejections),
+             ("struct-mapping-memory-key-rejections", 1, struct_map_memkey_rejections),
+             ("remap-mutants", 1, remap_mutants),
+             ("unmodelled-deployment", 2, unmodelled_deployment_mutations)]
     items += [(m, 1, (lambda m=m: hashing_mutant(m))) for m in HASHING_MUTANTS]
     items += [(m, 1, (lambda m=m: differential_mutant(m))) for m in DIFFERENTIAL_MUTANTS]
     items += [(m, 1, (lambda m=m: guard_mutant(m))) for m in GUARD_MUTANTS]
@@ -1104,8 +1300,12 @@ def tasks(update_golden: bool) -> list:
               for m in EXTCODECOPY_STRUCT_DECODE_MUTANTS]
     items += [(m, 2, (lambda m=m: extcodehash_mutant(m))) for m in EXTCODEHASH_MUTANTS]
     items += [(m, 2, (lambda m=m: self_code_length_mutant(m))) for m in SELF_CODE_LENGTH_MUTANTS]
+    items += [(m, 2, (lambda m=m: struct_map_memkey_mutant(m))) for m in STRUCT_MAP_MEMKEY_MUTANTS]
     items += [(m, 2, (lambda m=m: batch_permit_approval_mutant(m))) for m in BATCH_PERMIT_APPROVAL_MUTANTS]
+    items += [(m, 2, (lambda m=m: legacy_invalid_mutant(m))) for m in LEGACY_INVALID_MUTANTS]
     items += [(m, 2, (lambda m=m: memory_call_mutant(m))) for m in MEMORY_CALL_MUTANTS]
+    items += [(m, 2, (lambda m=m: contract_constant_mutant(m))) for m in CONTRACT_CONSTANT_MUTANTS]
+    items += [(m, 2, (lambda m=m: yul_scratch_call_input_mutant(m))) for m in YUL_SCRATCH_CALL_INPUT_MUTANTS]
     return items
 
 

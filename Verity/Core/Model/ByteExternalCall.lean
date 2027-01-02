@@ -1,3 +1,5 @@
+module
+
 import Init
 
 /-!
@@ -10,6 +12,8 @@ account and slot. The caller supplies those types when connecting this boundary
 to Denote. Failed calls cannot carry a committed world; their touched accesses
 and arbitrary-length revert bytes remain observable.
 -/
+public section
+
 namespace Compiler.CompilationModel.ByteExternalCall
 
 abbrev Bytes := List UInt8
@@ -40,21 +44,21 @@ def succeeded : Response World Access → Bool
   | .success .. => true
   | .revert .. | .exceptional .. => false
 
-def returndata : Response World Access → Bytes
+@[expose] def returndata : Response World Access → Bytes
   | .success _ data _ | .revert data _ => data
   | .exceptional _ => []
 
-def accesses : Response World Access → List Access
+@[expose] def accesses : Response World Access → List Access
   | .success _ _ touched | .revert _ touched | .exceptional touched => touched
 
-def commit (before : World) : Response World Access → World
+@[expose] def commit (before : World) : Response World Access → World
   | .success after _ _ => after
   | .revert .. | .exceptional .. => before
 
 /-- A successful static call must already preserve the complete world. We do
 not turn an adversarial state-changing success into a fictitious success by
 silently discarding its writes or logs. -/
-def valid (request : Request) (before : World) (response : Response World Access) : Prop :=
+@[expose] def valid (request : Request) (before : World) (response : Response World Access) : Prop :=
   match response with
   | .success after _ _ => request.kind = .staticcall → after = before
   | .revert .. | .exceptional .. => True
@@ -82,6 +86,17 @@ theorem valid_static_preserves_world (request : Request) (before : World)
 
 end Response
 
+/-- Everything an execution frame of the contract is given when it starts: the world at entry
+(calldata words, sender, value, block, storage, transient storage, balance and accounts live in
+it) and the inputs that `Denote` keeps beside the world. `immutable` holds the deployed values. -/
+structure FrameEntry (World : Type) where
+  world : World
+  selector : Nat := 0
+  /-- The exact calldata of a frame entered through the raw byte path. -/
+  rawCalldata : Option Bytes := none
+  bindings : List (String × Nat) := []
+  immutable : String → Nat := fun _ => 0
+
 /-- Every request is passed to the adversary together with the full pre-world.
 Validity is a proof obligation of the model, not a project axiom. -/
 structure Adversary (World Access : Type) where
@@ -91,6 +106,20 @@ structure Adversary (World Access : Type) where
   accepts : Request → World → Bool := fun _ _ => true
   respond : Request → World → Response World Access
   valid : ∀ request before, (respond request before).valid request before
+  /-- The memory word solc's code generator left at the output address of an inline-assembly
+      call whose block did not write that word. `leftoverWord entry index` is the word read at
+      index `index` of the frame that started from `entry`; the index only grows in a frame.
+      Nothing constrains it, and it is no answer of the callee: a hypothesis on `respond` says
+      nothing about it. `none` (the default) rejects the read as an instrumentation error, so a
+      configured program never fixes the word silently.
+
+      Why these arguments suffice: for each real execution some adversary gives the same words.
+      The adversary is a function, so this needs two reads with equal arguments to hold equal
+      words. Two frames with equal entries run the same code on the same inputs, and `respond`
+      answers their calls alike, so they run the same way up to the same read. The world at the
+      read is not enough: it forgets what the frame has overwritten, and the word can still
+      hold it. `docs/TRUST_ASSUMPTIONS.md` lists what the argument assumes. -/
+  leftoverWord : FrameEntry World → Nat → Option Nat := fun _ _ => none
 
 structure Observation (World Access : Type) where
   success : Bool
@@ -98,7 +127,7 @@ structure Observation (World Access : Type) where
   returndata : Bytes
   touched : List Access
 
-def execute (adversary : Adversary World Access) (request : Request) (before : World) :
+@[expose] def execute (adversary : Adversary World Access) (request : Request) (before : World) :
     Observation World Access :=
   let response := adversary.respond request before
   { success := response.succeeded
@@ -132,7 +161,7 @@ theorem execute_static_world (adversary : Adversary World Access)
 
 /-- Outer rollback restores the entry world but retains the accesses made by
 all child calls. Logs are part of `World`, so restoring it also cancels logs. -/
-def rollbackOuter (entry : World) (observed : Observation World Access) (data : Bytes) :
+@[expose] def rollbackOuter (entry : World) (observed : Observation World Access) (data : Bytes) :
     Observation World Access :=
   { observed with success := false, world := entry, returndata := data }
 
@@ -146,3 +175,5 @@ def rollbackOuter (entry : World) (observed : Observation World Access) (data : 
     (data : Bytes) : (rollbackOuter entry observed data).returndata = data := rfl
 
 end Compiler.CompilationModel.ByteExternalCall
+
+end

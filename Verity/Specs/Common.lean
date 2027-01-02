@@ -1,3 +1,5 @@
+module
+
 /-
   Shared helpers for specs.
 
@@ -5,8 +7,10 @@
   instead of repeating field-by-field equality.
 -/
 
-import Verity.Core
-import Verity.EVM.Uint256
+public import Verity.Core
+public import Verity.EVM.Uint256
+
+public section
 
 namespace Verity.Specs
 
@@ -29,70 +33,70 @@ def sameContext (s s' : ContractState) : Prop :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Uint256 storage is unchanged. -/
-def sameStorage (s s' : ContractState) : Prop :=
+@[expose] def sameStorage (s s' : ContractState) : Prop :=
   s'.storage = s.storage
 
 @[simp] theorem sameStorage_rfl (s : ContractState) : sameStorage s s := rfl
 
 /-- One Uint256 storage slot is unchanged. -/
-def sameStorageSlot (slot : Nat) (s s' : ContractState) : Prop :=
+@[expose] def sameStorageSlot (slot : Nat) (s s' : ContractState) : Prop :=
   s'.storage slot = s.storage slot
 
 @[simp] theorem sameStorageSlot_rfl (slot : Nat) (s : ContractState) :
     sameStorageSlot slot s s := rfl
 
 /-- One transient storage slot is unchanged. -/
-def sameTransientSlot (slot : Nat) (s s' : ContractState) : Prop :=
+@[expose] def sameTransientSlot (slot : Nat) (s s' : ContractState) : Prop :=
   s'.transientStorage slot = s.transientStorage slot
 
 @[simp] theorem sameTransientSlot_rfl (slot : Nat) (s : ContractState) :
     sameTransientSlot slot s s := rfl
 
 /-- Address storage is unchanged. -/
-def sameStorageAddr (s s' : ContractState) : Prop :=
+@[expose] def sameStorageAddr (s s' : ContractState) : Prop :=
   s'.storageAddr = s.storageAddr
 
 @[simp] theorem sameStorageAddr_rfl (s : ContractState) : sameStorageAddr s s := rfl
 
 /-- One address storage slot is unchanged. -/
-def sameStorageAddrSlot (slot : Nat) (s s' : ContractState) : Prop :=
+@[expose] def sameStorageAddrSlot (slot : Nat) (s s' : ContractState) : Prop :=
   s'.storageAddr slot = s.storageAddr slot
 
 @[simp] theorem sameStorageAddrSlot_rfl (slot : Nat) (s : ContractState) :
     sameStorageAddrSlot slot s s := rfl
 
 /-- Mapping storage is unchanged. -/
-def sameStorageMap (s s' : ContractState) : Prop :=
+@[expose] def sameStorageMap (s s' : ContractState) : Prop :=
   s'.storageMap = s.storageMap
 
 @[simp] theorem sameStorageMap_rfl (s : ContractState) : sameStorageMap s s := rfl
 
 /-- Uint256-keyed mapping storage is unchanged. -/
-def sameStorageMapUint (s s' : ContractState) : Prop :=
+@[expose] def sameStorageMapUint (s s' : ContractState) : Prop :=
   s'.storageMapUint = s.storageMapUint
 
 @[simp] theorem sameStorageMapUint_rfl (s : ContractState) : sameStorageMapUint s s := rfl
 
 /-- Double mapping storage is unchanged. -/
-def sameStorageMap2 (s s' : ContractState) : Prop :=
+@[expose] def sameStorageMap2 (s s' : ContractState) : Prop :=
   s'.storageMap2 = s.storageMap2
 
 @[simp] theorem sameStorageMap2_rfl (s : ContractState) : sameStorageMap2 s s := rfl
 
 /-- Dynamic-array storage is unchanged. -/
-def sameStorageArray (s s' : ContractState) : Prop :=
+@[expose] def sameStorageArray (s s' : ContractState) : Prop :=
   s'.storageArray = s.storageArray
 
 @[simp] theorem sameStorageArray_rfl (s : ContractState) : sameStorageArray s s := rfl
 
 /-- Event log is unchanged. -/
-def sameEvents (s s' : ContractState) : Prop :=
+@[expose] def sameEvents (s s' : ContractState) : Prop :=
   s'.events = s.events
 
 @[simp] theorem sameEvents_rfl (s : ContractState) : sameEvents s s := rfl
 
 /-- Known addresses tracking is unchanged. -/
-def sameKnownAddresses (s s' : ContractState) : Prop :=
+@[expose] def sameKnownAddresses (s s' : ContractState) : Prop :=
   s'.knownAddresses = s.knownAddresses
 
 @[simp] theorem sameKnownAddresses_rfl (s : ContractState) : sameKnownAddresses s s := rfl
@@ -394,7 +398,7 @@ def storageMapTransferFromSpec
   frame s s'
 
 /-- All storage (uint256, addr, map, mapUint, map2, array) is unchanged. -/
-def sameAllStorage (s s' : ContractState) : Prop :=
+@[expose] def sameAllStorage (s s' : ContractState) : Prop :=
   sameStorage s s' ∧
   sameStorageAddr s s' ∧
   sameStorageMap s s' ∧
@@ -416,7 +420,7 @@ def sameExceptEvents (s s' : ContractState) : Prop :=
 
 /-- Full state is unchanged — the frame condition for `view` functions.
     Covers all storage, context, events, and known-address tracking. -/
-def viewPreservesState (s s' : ContractState) : Prop :=
+@[expose] def viewPreservesState (s s' : ContractState) : Prop :=
   sameAllStorage s s' ∧
   sameContext s s' ∧
   sameEvents s s' ∧
@@ -483,7 +487,7 @@ class ToSpecStorageKey (α : Type) where
 /-- Parametric frame condition: every storage channel/slot not listed in `writes`
 (across `.slot`, `.addr`, `.map`, `.mapUint`, `.map2`, `.array`) and the contract
 execution context (`sameContext`) are unchanged between `s` and `s'`. -/
-def unchangedExcept (writes : List SpecStorageKey) (s s' : ContractState) : Prop :=
+@[expose] def unchangedExcept (writes : List SpecStorageKey) (s s' : ContractState) : Prop :=
   (∀ idx, SpecStorageKey.slot idx ∉ writes → s'.storage idx = s.storage idx) ∧
   (∀ idx, SpecStorageKey.addr idx ∉ writes → s'.storageAddr idx = s.storageAddr idx) ∧
   (∀ idx, SpecStorageKey.map idx ∉ writes → s'.storageMap idx = s.storageMap idx) ∧
@@ -1098,3 +1102,5 @@ theorem FnSpec.Satisfies.weaken {α : Type}
     exact fun hp2 => h (hpre.mpr hp2)
 
 end Verity.Specs
+
+end

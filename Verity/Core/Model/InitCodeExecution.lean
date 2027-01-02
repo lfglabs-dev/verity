@@ -1,4 +1,6 @@
-import Verity.Core
+module
+
+public import Verity.Core
 
 /-!
 # Bounded initcode execution
@@ -16,6 +18,8 @@ collision, code-deposit checks and world rollback belong to the deployment
 transition, which is not yet integrated. No equivalence with a full EVM executor
 is asserted here. Fuel bounds execution independently of kernel reduction.
 -/
+
+public section
 
 namespace Compiler.CompilationModel.InitCodeExecution
 
@@ -82,7 +86,7 @@ def step (code : List Byte) (state : Machine) : Result :=
   | opcode => .failed (.unsupportedOpcode opcode)
 
 /-- A total interpreter with a caller-selected instruction bound. -/
-def run : Nat → List Byte → Machine → Result
+@[expose] def run : Nat → List Byte → Machine → Result
   | 0, _, _ => .failed .outOfFuel
   | fuel + 1, code, state =>
       match step code state with
@@ -299,3 +303,5 @@ theorem push11CopyReturn_returns_payload (payload : List Byte)
   rw [push11CopyReturn_run _ fits, push11CopyReturn_slice]
 
 end Compiler.CompilationModel.InitCodeExecution
+
+end

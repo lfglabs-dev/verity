@@ -35,6 +35,81 @@ STORAGE_WORD_STRING_BUMP = (
 STRING_MEMBER_BOX = 'struct Box { uint128 bitmap; string label; uint64 tail; } mapping(uint8 => Box) private boxes;'
 
 
+# A namespaced (raw-slot) struct with array-valued mapping members: scalar elements, a struct
+# element with a `string` member (`.length` only), a nested array, three keys and `bytes`.
+NAMESPACED_ARRAY_MAPPINGS = (
+    'struct N { address owner; string label; } '
+    'struct L { mapping(uint256 => address[]) members; mapping(uint256 => N[]) nodes; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) deep; '
+    'mapping(uint256 => bytes) blobs; mapping(uint256 => address[][]) nested; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _len(mapping(uint256 => address[]) storage m, uint256 k) internal view returns (uint256) '
+    '{ return m[k].length; }')
+
+
+# A namespaced (raw-slot) struct with mapping members behind three or more keys and with `bytes`
+# and `string` values, beside the neighbours that stay out: an unsupported key type, a value
+# struct with an unsupported member, and arrays of `bytes`.
+NAMESPACED_DEEP_MAPPINGS = (
+    'struct U { uint256 a; string[] xs; } '
+    'struct T { uint256 v; mapping(uint256 => mapping(uint256 => mapping(uint256 => T))) next; } '
+    'struct L { mapping(uint256 => mapping(uint256 => mapping(bytes2 => uint256))) byBytes2; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => U))) odd; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) deep; '
+    'mapping(uint256 => bytes) blobs; mapping(uint256 => string) names; '
+    'mapping(uint256 => bytes[]) lists; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => T))) trees; '
+    'mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => uint64))))) five; '
+    'uint256 tail; } uint256 counter; '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _next() private returns (uint256) { counter += 1; return counter; } '
+    'function _build() private returns (bytes memory) { counter += 1; return abi.encodePacked(counter); } '
+    'function _len(mapping(uint256 => bytes) storage m, uint256 k) internal view returns (uint256) '
+    '{ return m[k].length; } '
+    'function _at(mapping(uint256 => mapping(uint256 => uint256)) storage m, uint256 k) internal view '
+    'returns (uint256) { return m[k][k]; }')
+
+
+# A namespaced (raw-slot) struct with partly modelled members between supported ones: `I[]` whose
+# struct has a `string` (length and elements), `uint8[][]` and a self-reaching `N[]` (length only),
+# function pointers, and fixed-size arrays of `string`, mappings and structs (opaque).
+NAMESPACED_PARTIAL_MEMBERS = (
+    'struct I { uint256 id; string name; } struct N { uint256 v; N[] kids; } '
+    'struct G { uint128 lo; I[] items; uint128 hi; } '
+    'struct L { uint256 a; I[] items; uint64 b; uint8 c; uint8[][] grid; uint256 d; N[] nodes; '
+    'string[2] texts; function(uint256) external hook; function(uint256) internal inner; '
+    'mapping(uint256 => uint256)[2] maps; G g; mapping(uint256 => G) byKey; G[2] pair; uint256 e; } '
+    'event Seen(I[] items); event Group(G g); '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function cb(uint256) external {} '
+    'function _count(I[] storage items) internal view returns (uint256) { return items.length; } '
+    'function _countMemory(I[] memory items) internal pure returns (uint256) { return items.length; } '
+    'function _high(G memory g) internal pure returns (uint256) { return g.hi; }')
+
+
+# Arrays sized by their dimensions: a user-defined type in a mapping key, a mapping value or a
+# function signature, or an element struct that contains the array.
+NAMESPACED_TYPED_ARRAYS = (
+    'type Id is uint256; struct R { uint256 v; R[][2] kids; } '
+    'struct L { uint256 a; mapping(Id => uint256)[2] maps; mapping(uint256 => Id)[2] ids; '
+    'function(Id) external[2] hooks; mapping(Id => bool)[2][3][4][5][6] deep; R[][2] forest; R r; uint256 b; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } }')
+
+
+# Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
+NAMESPACED_RECURSIVE_STRUCTS = (
+    'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
+    'struct P { uint256 v; mapping(uint256 => Q[]) qs; } '
+    'struct Q { uint256 v; mapping(uint256 => P[]) ps; } '
+    'struct V { uint256 v; mapping(uint256 => V) next; } '
+    'struct D { uint256 v; D[] list; } '
+    'struct L { uint256 a; mapping(uint256 => R[]) rs; mapping(uint256 => P[]) ps; '
+    'mapping(uint256 => V) vs; uint256 b; } '
+    'struct LD { uint256 a; mapping(uint256 => D) ds; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } } '
+    'function _d() private pure returns (LD storage $) { assembly { $.slot := 0x2000 } }')
+
+
 # Root ABI parameter controls: the `function` line of each case's import.
 ROOT_PARAM_SIGNATURES = {
     'encoding-calldata-array-before-storage-string-rejected': 'checked(«uint8[]»)',
@@ -177,6 +252,10 @@ def main():
         ('byte-local-length', '', 'bytes memory b = abi.encode(x); return b.length;', 'uint256', None),
         ('byte-local-new', '', 'bytes memory b = new bytes(x); return uint256(keccak256(b));', 'uint256', 'hash input must be a supported ABI encoding'),
         ('byte-local-helper-reference', 'function h(bytes memory b) internal pure returns (uint256) { return uint256(keccak256(b)); }', 'bytes memory b = abi.encode(x); return h(b);', 'uint256', None),
+        # via-IR copies a storage argument once every argument has run, a conditional one too.
+        ('conditional-storage-bytes-argument-bytes', 'string s1; string s2; bytes b1; bytes b2; function h(string memory s, uint256 n) internal pure returns (uint256) { return bytes(s).length + n; } function g(bytes memory b, uint256 n) internal pure returns (uint256) { return b.length + n; }', 'return g(x == 0 ? b1 : b2, 100 / x);', 'uint256', 'storage bytes/string conditional argument before a sibling that can revert or write is unsupported under via-IR'),
+        ('conditional-storage-bytes-argument-string', 'string s1; string s2; bytes b1; bytes b2; function h(string memory s, uint256 n) internal pure returns (uint256) { return bytes(s).length + n; } function g(bytes memory b, uint256 n) internal pure returns (uint256) { return b.length + n; }', 'return h(x == 0 ? s1 : s2, 100 / x);', 'uint256', 'storage bytes/string conditional argument before a sibling that can revert or write is unsupported under via-IR'),
+        ('conditional-storage-bytes-argument-inert', 'string s1; string s2; bytes b1; bytes b2; function h(string memory s, uint256 n) internal pure returns (uint256) { return bytes(s).length + n; } function g(bytes memory b, uint256 n) internal pure returns (uint256) { return b.length + n; }', 'return g(x == 0 ? b1 : b2, x);', 'uint256', None),
         ('discarded-helper-emit', 'event E(uint256 v); function h(uint256 n) internal returns (uint256) { emit E(n); return n; }', 'h(x); return x;', 'uint256', None),
         ('discarded-helper-emit-anonymous', 'event E(uint256 v) anonymous; function h(uint256 n) internal returns (uint256) { emit E(n); return n; }', 'h(x); return x;', 'uint256', 'anonymous events are unsupported'),
         ('discarded-helper-emit-dynamic', 'event E(string indexed v); function h(uint256 n) internal returns (uint256) { emit E("dynamic"); return n; }', 'h(x); return x;', 'uint256', 'unsupported event parameter type string'),
@@ -360,6 +439,15 @@ def main():
         ('for-narrow-counter-wider-bound', '', 'uint256 acc; for (uint8 i = 0; i < x; i++) { acc += i; } return acc;', 'uint256', None),
         ('for-narrow-counter-unchecked', '', 'uint256 acc; unchecked { for (uint8 i = 0; i < x; i++) { acc += i; } } return acc;', 'uint256', 'an unchecked uint8 for loop counter can wrap'),
         ('for-signed-counter', '', 'for (int256 i = 0; i < 3; i++) {} return x;', 'uint256', 'counter must be an unsigned integer'),
+        ('interval-search-unguarded', '', 'uint8 lo = 0; uint8 hi = uint8(x); uint8 mid; while (true) { mid = (lo + hi) / 2; if (mid == uint8(x)) break; if (mid > uint8(x)) hi = mid - 1; else lo = mid + 1; } return mid;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-continue-skips-update', '', 'uint8 lo = 0; uint8 hi = uint8(x); uint8 mid; while (true) { mid = (lo + hi) / 2; if (mid <= lo || mid >= hi) break; if (mid == 3) continue; if (mid > uint8(x)) hi = mid - 1; else lo = mid + 1; } return mid;', 'uint256', 'continue inside a while loop must progress the loop bound on every path'),
+        ('interval-search-low-mid-without-strict-gap', '', 'uint256 lo = 0; uint256 hi = x; uint256 mid; while (true) { if (lo >= hi) break; mid = (lo + hi) / 2; if (mid == x) break; if (mid > x) hi = mid; else lo = mid; } return mid;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-unchecked-sum-mid', '', 'uint8 lo = 0; uint8 hi = uint8(x); uint8 mid; while (true) { if (lo > hi) break; unchecked { mid = (lo + hi) / 2; } if (mid == uint8(x)) break; if (mid > uint8(x)) hi = mid - 1; else lo = mid + 1; } return mid;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-unchecked-step-under-le', '', 'uint8 lo = 0; uint8 hi = uint8(x); uint8 mid; while (true) { if (lo > hi) break; mid = lo + (hi - lo) / 2; if (mid == uint8(x)) break; unchecked { if (mid > uint8(x)) hi = mid - 1; else lo = mid + 1; } } return mid;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-extra-bound-write', '', 'uint256 lo = 0; uint256 hi = x; while (true) { if (lo > hi) break; uint256 mid = (lo + hi) / 2; if (mid == 7) lo = 0; if (mid > x) hi = mid - 1; else lo = mid + 1; } return lo;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-stale-mid-guard', '', 'uint8 lo = 0; uint8 hi = uint8(x); uint8 mid = 5; while (true) { if (mid <= lo || mid >= hi) break; mid = (lo + hi) / 2; if (mid == uint8(x)) break; if (mid > uint8(x)) hi = mid; else lo = mid; } return mid;', 'uint256', 'a while (true) loop must end with `if (v == 0) break;`'),
+        ('interval-search-fallback-to-while-true-plan', '', 'uint256 l = uint8(x); uint256 h = uint8(x >> 8); uint8 t = uint8(x >> 16); uint256 i; uint256 acc; unchecked { while (l < h) { if (i == t) break; ++i; uint256 m = (l + h) / 2; if (m == 9) { acc += 1; continue; } acc += m; if (m > 77) h = m; else l = m; } } return acc;', 'uint256', None),
+        ('interval-search-both-plans-reject', '', 'uint256 v = uint8(x); uint256 s = uint8(x >> 8); uint256 n = uint8(x >> 16); uint256 acc; while (v != s) { if (v == 7) break; v++; if (v % 3 == 0) { acc += 1; continue; } n--; } return acc;', 'uint256', 'while (v != sentinel) with an increasing step requires v <= sentinel at loop entry'),
         ('byte-constant-bytes-conversion', 'bytes constant B = bytes("1");', 'return uint256(keccak256(B)) + x;', 'uint256', None),
         ('byte-constant-named-conversion', 'string constant S = "abc"; bytes constant B = bytes(S);', 'return uint256(keccak256(B)) + x;', 'uint256', None),
         ('byte-constant-nonliteral', 'bytes constant B = abi.encodePacked(uint256(1));', 'return uint256(keccak256(B)) + x;', 'uint256', 'byte constant must have a literal initializer'),
@@ -457,7 +545,17 @@ def main():
         ('mapping-three-keys', 'mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256))) value;', 'return value[x][x][x];', 'uint256', None),
         ('mapping-four-keys', 'mapping(uint256 => mapping(uint256 => mapping(uint256 => mapping(uint256 => uint256)))) value;', 'return value[x][x][x][x];', 'uint256', 'unsupported 3-key mapping value encoding'),
         ('mapping-signed-value', 'mapping(uint256 => int256) value;', 'return value[x];', 'int256', None),
-        ('mapping-narrow-signed-value', 'mapping(uint256 => int128) value;', 'delete value[x]; return x;', 'uint256', 'unsupported scalar mapping value type'),
+        # 1- and 2-key narrow signed scalar mapping values (int8..int248) import and sign-extend on read
+        # (8 added cases total, preserving --part 4 sharding of later entries).
+        ('mapping-narrow-signed-value', 'mapping(uint256 => int128) value;', 'delete value[x]; return x;', 'uint256', None),
+        ('mapping-narrow-signed-two-keys', 'mapping(uint8 => mapping(int16 => int24)) value;', 'value[uint8(x)][int16(int256(x))] = -5; return value[uint8(x)][int16(int256(x))];', 'int24', None),
+        ('mapping-narrow-signed-udvt', 'type Delta24 is int24; mapping(uint256 => Delta24) value;', 'value[x] = Delta24.wrap(-3); return Delta24.unwrap(value[x]);', 'int24', None),
+        ('mapping-narrow-signed-storage-param', 'mapping(uint256 => int24) value; function h(mapping(uint256 => int24) storage m, uint256 k) internal returns (int24) { m[k] *= -2; return m[k]; }', 'value[x] = -5; return h(value, x);', 'int24', None),
+        ('mapping-narrow-signed-div-rejected', 'mapping(uint256 => int24) value;', 'value[x] /= 2; return x;', 'uint256', 'unsupported compound assignment operator'),
+        ('mapping-enum-value', 'enum Mode { Idle, Active } mapping(uint256 => Mode) value;', 'return value[x];', 'Mode', 'unsupported scalar mapping value type'),
+        ('mapping-struct-narrow-signed-value', 'struct Box { mapping(uint256 => int24) m; } Box box;', 'return box.m[x];', 'int24', 'opaque'),
+        ('mapping-narrow-signed-two-key-storage-param-rejected', 'mapping(uint8 => mapping(uint8 => int24)) value; function h(mapping(uint8 => mapping(uint8 => int24)) storage m, uint8 k) internal view returns (int24) { return m[k][k]; }', 'return h(value, uint8(x));', 'int24', 'only one-key struct or scalar mapping storage arguments are supported'),
+        ('mapping-narrow-signed-storage-param-outer-slice-rejected', 'mapping(uint8 => mapping(uint8 => int24)) value; function h(mapping(uint8 => int24) storage m, uint8 k) internal view returns (int24) { return m[k]; }', 'return h(value[uint8(x)], uint8(x));', 'int24', 'only one-key struct or scalar mapping storage arguments are supported'),
         ('mapping-bytes16-value', 'mapping(uint256 => bytes16) value;', 'return value[x];', 'bytes16', 'unsupported scalar mapping value type'),
         ('mapping-signed-key', 'mapping(int256 => uint256) value;', 'return value[0];', 'uint256', None),
         ('mapping-narrow-key', 'mapping(uint128 => uint256) value;', 'return value[uint128(x)];', 'uint256', None),
@@ -561,6 +659,216 @@ def main():
          'effectful ABI encoding argument is unsupported'),
         ('storage-array-key-encode', STORAGE_ARRAY_KEY_BUMP, 'return uint256(keccak256(abi.encode(total, _s[_bump()].list)));', 'uint256',
          'effectful ABI encoding argument is unsupported'),
+        # Array-valued mapping members of a namespaced struct (#3265 B10).
+        ('namespaced-array-mapping-length-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().members[x].length;', 'uint256', None),
+        ('namespaced-array-mapping-length-only-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().nodes[x].length + _l().nested[x].length;', 'uint256', None),
+        ('namespaced-array-mapping-length-only-element-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return uint160(_l().nodes[x][0].owner);', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-array-mapping-nested-element-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().nested[x][0].length;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-array-mapping-length-only-push-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         '_l().nodes[x].push(); return 0;', 'uint256',
+         'mapping value is outside this slice except for .length'),
+        ('namespaced-array-mapping-length-only-delete-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'delete _l().nodes[x]; return 0;', 'uint256',
+         'mapping value is outside this slice except for .length'),
+        ('namespaced-array-mapping-whole-assign-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'address[] memory a = new address[](1); _l().members[x] = a; return 0;', 'uint256',
+         'whole dynamic storage array assignment is unsupported'),
+        ('namespaced-array-mapping-helper-argument-rejected', NAMESPACED_ARRAY_MAPPINGS,
+         'return _len(_l().members, x);', 'uint256',
+         'dynamic array mapping storage arguments are outside this slice'),
+        # Three or more keys, and `bytes` / `string` values (#3265 B10).
+        ('namespaced-three-key-mapping-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().deep[x][x][x];', 'uint256', None),
+        ('namespaced-bytes-mapping-positive', NAMESPACED_ARRAY_MAPPINGS,
+         'return _l().blobs[x].length;', 'uint256', None),
+        ('namespaced-deep-mapping-neighbours-positive', NAMESPACED_DEEP_MAPPINGS,
+         '_l().names[x] = "text"; _l().five[x][1][2][3][4] = 5; return _l().tail + _l().lists[x].length;',
+         'uint256', None),
+        ('namespaced-deep-mapping-key-type-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().byBytes2[x][x][0x0102];', 'uint256',
+         'byBytes2 of L has a storage type outside this slice'),
+        # The value struct's `string[]` member is length-only; its other members are not blocked.
+        ('namespaced-deep-mapping-value-struct-positive', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().odd[x][x][x].a + _l().odd[x][x][x].xs.length;', 'uint256', None),
+        ('namespaced-deep-mapping-value-struct-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return bytes(_l().odd[x][x][x].xs[0]).length;', 'uint256',
+         'storage struct member xs : string[] is outside this slice except for .length'),
+        # A value struct that reaches itself behind three keys: the import ends.
+        ('namespaced-deep-mapping-recursive-struct-positive', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().trees[x][x][x].v;', 'uint256', None),
+        ('namespaced-deep-mapping-recursive-struct-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().trees[x][x][x].next[x][x][x].v;', 'uint256',
+         'next of T has a storage type outside this slice'),
+        ('namespaced-deep-mapping-effectful-key-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'uint256 k = x; _l().deep[k][k++][k] = 1; return k;', 'uint256',
+         'effectful inner mapping key requires outer key capture'),
+        ('namespaced-deep-mapping-helper-argument-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _at(_l().deep[x], x);', 'uint256',
+         'packed or nested mapping storage arguments are outside this slice'),
+        ('namespaced-deep-mapping-local-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'mapping(uint256 => uint256) storage m = _l().deep[x][x]; return m[x];', 'uint256',
+         'storage local is not a resolved read path'),
+        ('namespaced-bytes-mapping-helper-argument-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _len(_l().blobs, x);', 'uint256',
+         'bytes or string mapping storage arguments are outside this slice'),
+        ('namespaced-bytes-mapping-push-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x].push(0x01); return 0;', 'uint256',
+         'storage array push is outside this slice'),
+        ('namespaced-bytes-mapping-byte-write-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x][0] = 0x01; return 0;', 'uint256',
+         'index access on bytes or string storage variable is outside this slice'),
+        ('namespaced-bytes-mapping-stateful-value-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[x] = _build(); return 0;', 'uint256',
+         'bytes/string mapping value write with stateful RHS is unsupported'),
+        ('namespaced-bytes-mapping-keyed-source-order-rejected', NAMESPACED_DEEP_MAPPINGS,
+         '_l().blobs[_next()] = _l().blobs[x]; return 0;', 'uint256',
+         'keyed storage bytes/string source beside a target key prelude is unsupported'),
+        ('namespaced-bytes-array-mapping-element-rejected', NAMESPACED_DEEP_MAPPINGS,
+         'return _l().lists[x][0].length;', 'uint256',
+         'mapping value are outside this slice'),
+        # Recursive structs: the import ends, and only the recursion itself is out of reach.
+        ('namespaced-recursive-struct-neighbour-positive', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().b + _l().rs[x].length + _l().ps[x].length + _l().vs[x].v;', 'uint256', None),
+        ('namespaced-recursive-struct-element-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().rs[x][0].v;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-mutually-recursive-struct-element-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().ps[x][0].v;', 'uint256',
+         'mapping value are outside this slice'),
+        ('namespaced-recursive-mapping-value-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _l().vs[x].next[x].v;', 'uint256',
+         'next of V has a storage type outside this slice'),
+        ('namespaced-recursive-array-member-positive', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _d().a + _d().ds[x].v + _d().ds[x].list.length;', 'uint256', None),
+        ('namespaced-recursive-array-member-rejected', NAMESPACED_RECURSIVE_STRUCTS,
+         'return _d().ds[x].list[0].v;', 'uint256',
+         'storage struct member list : struct C.D[] is outside this slice except for .length'),
+        ('namespaced-typed-array-neighbours-positive', NAMESPACED_TYPED_ARRAYS,
+         'L storage l = _l(); l.a = x; l.r.v = x; l.b += x; return l.a + l.b + l.r.v;', 'uint256', None),
+        ('namespaced-typed-array-mapping-key-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().maps[0][Id.wrap(x)]; return 0;', 'uint256',
+         'maps of L has a storage type outside this slice: mapping(C.Id => uint256)[2]'),
+        ('namespaced-typed-array-mapping-value-rejected', NAMESPACED_TYPED_ARRAYS,
+         '_l().ids[0][x] = Id.wrap(x); return 0;', 'uint256',
+         'ids of L has a storage type outside this slice: mapping(uint256 => C.Id)[2]'),
+        ('namespaced-typed-array-function-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().hooks[0]; return 0;', 'uint256',
+         'hooks of L has a storage type outside this slice: function (C.Id) external[2]'),
+        ('namespaced-typed-array-mapping-dimensions-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().deep[0][0][0][0][0][Id.wrap(x)]; return 0;', 'uint256',
+         'deep of L has a storage type outside this slice: mapping(C.Id => bool)[2][3][4][5][6]'),
+        ('namespaced-typed-array-self-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().forest[0]; return 0;', 'uint256',
+         'forest of L has a storage type outside this slice: struct C.R[][2]'),
+        # Partly modelled members of a namespaced struct (#3265 B38).
+        ('namespaced-partial-scalars-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'L storage l = _l(); l.a = x; l.b += uint64(x); l.c++; delete l.d; return l.e + l.g.hi + l.byKey[x].hi;', 'uint256',
+         None),
+        ('namespaced-partial-length-elements-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'L storage l = _l(); l.items[x].id = 1; l.items[x] = l.items[0]; delete l.items[x]; I storage p = l.items[x]; return p.id + l.items.length + l.g.items.length + l.byKey[x].items[x].id + bytes(l.items[x].name).length;', 'uint256',
+         None),
+        ('namespaced-partial-length-only-positive', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().grid.length + _l().nodes.length;', 'uint256',
+         None),
+        ('namespaced-partial-push-empty-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-push-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(I(x, "n")); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-push-storage-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.push(_l().items[0]); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-pop-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items.pop(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().items; return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-assign-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().items = _l().g.items; return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-memory-copy-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'I[] memory m = _l().items; return m.length;', 'uint256',
+         'a memory struct array whose struct has string or bytes members must be new S[](length)'),
+        ('namespaced-partial-return-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().items;', 'I[] memory',
+         'a memory struct array whose struct has string or bytes members must be new S[](length)'),
+        ('namespaced-partial-encode-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return abi.encode(_l().items);', 'bytes memory',
+         'unsupported ABI encoding argument type struct C.I storage ref[] storage ref'),
+        ('namespaced-partial-event-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'emit Seen(_l().items); return 0;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('namespaced-partial-storage-local-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'I[] storage p = _l().items; return p.length;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-storage-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _count(_l().items);', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-memory-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _countMemory(_l().items);', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-grid-element-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().grid[x].length;', 'uint256',
+         'storage struct member grid : uint8[][] is outside this slice except for .length'),
+        ('namespaced-partial-node-element-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().nodes[x].v;', 'uint256',
+         'storage struct member nodes : struct C.N[] is outside this slice except for .length'),
+        ('namespaced-partial-compound-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().g.items[x].id += 1; _l().g.items.pop(); return 0;', 'uint256',
+         'storage struct member items : struct C.I[] is outside this slice except for .length and its elements'),
+        ('namespaced-partial-function-read-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().hook.selector == bytes4(0) ? 1 : 0;', 'uint256',
+         'selector receiver must be a contract/interface type, this, or a local/parameter'),
+        ('namespaced-partial-function-write-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().hook = this.cb; return 0;', 'uint256',
+         'hook of L has a storage type outside this slice: function (uint256) external'),
+        ('namespaced-partial-function-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().inner; return 0;', 'uint256',
+         'inner of L has a storage type outside this slice: function (uint256)'),
+        ('namespaced-partial-string-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return bytes(_l().texts[0]).length;', 'uint256',
+         'texts of L has a storage type outside this slice: string[2]'),
+        ('namespaced-partial-string-array-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().texts; return 0;', 'uint256',
+         'texts of L has a storage type outside this slice: string[2]'),
+        ('namespaced-partial-mapping-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().maps[0][x] = 1; return 0;', 'uint256',
+         'maps of L has a storage type outside this slice: mapping(uint256 => uint256)[2]'),
+        ('namespaced-partial-group-array-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().pair[0].hi;', 'uint256',
+         'pair of L has a storage type outside this slice: struct C.G[2]'),
+        ('namespaced-partial-whole-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().g; return 0;', 'uint256',
+         'member g is unsupported in raw-slot struct'),
+        ('namespaced-partial-whole-mapping-value-delete-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'delete _l().byKey[x]; return 0;', 'uint256',
+         'cannot delete struct with dynamic-array members'),
+        ('namespaced-partial-whole-memory-copy-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'G memory m = _l().g; return m.hi;', 'uint256',
+         'struct storage read requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-assign-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         '_l().byKey[x] = _l().g; return 0;', 'uint256',
+         'whole struct storage assignment requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-memory-argument-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _high(_l().g);', 'uint256',
+         'struct storage-to-memory parameter copy requires a scalar-member struct layout'),
+        ('namespaced-partial-whole-encode-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return abi.encode(_l().g);', 'bytes memory',
+         'unsupported ABI encoding argument type struct C.G storage ref'),
+        ('namespaced-partial-whole-event-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'emit Group(_l().g); return 0;', 'uint256',
+         'struct event arguments must be memory struct variables'),
+        ('namespaced-partial-whole-return-rejected', NAMESPACED_PARTIAL_MEMBERS,
+         'return _l().g;', 'G memory',
+         'unsupported return type struct C.G'),
     ]
     for name, fields, body, returns, expected in cases:
         if next(ordinal) % parts != part:
@@ -622,6 +930,11 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ solc := "0.8.30+commit.73712a01", evmVersion := "osaka", viaIR := true, optimizerRuns := some 1, bytecodeHash := "none" }',
          'evmVersion osaka is not supported for solc 0.8.30+commit.73712a01'),
+        ('solc-0827-osaka-rejected',
+         "pragma solidity =0.8.27;\ncontract C { function checked(uint256 x) external pure returns (uint256) { return x; } }\n",
+         None,
+         '{ solc := "0.8.27+commit.40a35a09", evmVersion := "osaka", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }',
+         'evmVersion osaka is not supported for solc 0.8.27+commit.40a35a09'),
         ('solc-0833-amsterdam-rejected',
          "pragma solidity =0.8.33;\ncontract C { function checked(uint256 x) external pure returns (uint256) { return x; } }\n",
          None,
@@ -651,7 +964,7 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          "pragma solidity 0.8.10;\ncontract C { function checked(uint256 x) external pure returns (uint256) { return x; } }\n",
          None,
          '{ solc := "0.8.10+commit.deadbeef", evmVersion := "london", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }',
-         'this importer is pinned to solc 0.7.6+commit.7338295f or 0.8.38+commit.1835d247 or 0.8.35+commit.47b9dedd or 0.8.34+commit.80d5c536 or 0.8.33+commit.64118f21 or 0.8.30+commit.73712a01 or 0.8.28+commit.7893614a or 0.8.26+commit.8a97fa7a or 0.8.24+commit.e11b9ed9 or 0.8.20+commit.a1b79de6 or 0.8.19+commit.7dd6d404 or 0.8.10+commit.fc410830, not 0.8.10+commit.deadbeef'),
+         'this importer is pinned to solc 0.7.6+commit.7338295f or 0.8.38+commit.1835d247 or 0.8.35+commit.47b9dedd or 0.8.34+commit.80d5c536 or 0.8.33+commit.64118f21 or 0.8.30+commit.73712a01 or 0.8.28+commit.7893614a or 0.8.27+commit.40a35a09 or 0.8.26+commit.8a97fa7a or 0.8.24+commit.e11b9ed9 or 0.8.20+commit.a1b79de6 or 0.8.19+commit.7dd6d404 or 0.8.10+commit.fc410830, not 0.8.10+commit.deadbeef'),
         ('inheritance-root-function',
          "pragma solidity 0.8.10;\nimport './Dep.sol';\ncontract C is Base { }\n",
          "pragma solidity 0.8.10;\nabstract contract Base { uint256 internal s; function checked(uint256 x) external returns (uint256) { s = x + 1; return s; } }\n",
@@ -708,11 +1021,11 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'Fixture.sol:3:100: Identifier: [solidity-import:unsupported] shadowed storage declaration dup is outside this slice'),
-        ('inheritance-overloaded-function-rejected',
+        ('inheritance-overloaded-function-accepted',
          "pragma solidity 0.8.34;\nabstract contract Base { function step(address a) internal pure returns (uint256) { return uint256(uint160(a)); } }\ncontract C is Base { function step(uint256 x) internal pure returns (uint256) { return x + 1; } function checked(uint256 x) external pure returns (uint256) { return step(x); } }\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'Fixture.sol:3:166: Identifier: [solidity-import:unsupported] ambiguous declaration'),
+         None),
         ('void-helper-nested-return-and-revert-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  error GuardErr(uint256 x);\n  bool private flag;\n  uint256 private v;\n  function _hook(uint256) internal pure returns (uint256) {}\n  function _step(uint256 x) internal {\n    if (x == 9) revert GuardErr(x);\n    if (flag) { if (!flag) { v = 1; return; } }\n    flag = !flag;\n    v = v + x + _hook(x);\n  }\n  function checked(uint256 x) external returns (uint256 out) {\n    _step(x);\n    out = v + (flag ? 1 : 0);\n  }\n}\n",
          None,
@@ -1037,11 +1350,19 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
-        ('tuple-destructure-literal-stateful-rejected',
+        # Scalar components beside a stateful helper are bound in source order, as both solc
+        # pipelines evaluate them (`orderedScalarSiblings`, #3265); an assignment component stays
+        # rejected.
+        ('tuple-destructure-literal-stateful-ordered',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 private v;\n  function bump() internal returns (uint256) { v += 1; return v; }\n  function checked(uint256 x) external returns (uint256) {\n    (uint256 a, uint256 b) = (x, bump());\n    return a + b;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
+         None),
+        ('tuple-destructure-literal-assignment-stateful-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 private v;\n  function bump() internal returns (uint256) { v += 1; return v; }\n  function checked(uint256 x) external returns (uint256) {\n    (uint256 a, uint256 b) = (x = 1, bump());\n    return a + b;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'Assignment: [solidity-import:unsupported] stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
         ('tuple-assignment-duplicate-target-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  function _pair(uint256 y) internal pure returns (uint256, uint256) { return (y, y + 1); }\n  function checked(uint256 x) external pure returns (uint256) {\n    uint256 a = 0;\n    (a, a) = _pair(x);\n    return a;\n  }\n}\n",
          None,
@@ -1057,8 +1378,15 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'FunctionDefinition: [solidity-import:unsupported] inlined multi-return helper does not return on every path'),
-        ('multi-helper-stateful-return-tuple-rejected',
+        # Ordered scalar return components (#3265); a memory-reference component beside the
+        # stateful helper stays rejected.
+        ('multi-helper-stateful-return-tuple-ordered',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 private v;\n  function _bump() internal returns (uint256) { v += 1; return v; }\n  function _pair(uint256 y) internal returns (uint256, uint256) { return (_bump(), y); }\n  function checked(uint256 x) external returns (uint256) {\n    (uint256 a, uint256 b) = _pair(x);\n    return a + b;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('multi-helper-stateful-return-tuple-memory-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 private v;\n  function _bump() internal returns (uint256) { v += 1; return v; }\n  function _pair(uint256 y) internal returns (uint256[] memory, uint256) { return (new uint256[](y), _bump()); }\n  function checked(uint256 x) external returns (uint256) {\n    (uint256[] memory a, uint256 b) = _pair(x);\n    return a.length + b;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'FunctionCall: [solidity-import:unsupported] stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
@@ -1534,11 +1862,12 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
-        ('cond-tuple-stateful-component-rejected',
+        # A taken conditional arm's scalar components are ordered too (#3265).
+        ('cond-tuple-stateful-component-ordered',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 private v;\n  function _bump() internal returns (uint256) { v += 1; return v; }\n  function checked(uint256 x) external returns (uint256) {\n    (uint256 a, uint256 b) = (x == 0) ? (_bump(), uint256(1)) : (uint256(2), uint256(3));\n    return a + b;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'FunctionCall: [solidity-import:unsupported] stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
+         None),
         ('struct-fixed-array-and-fixed-return-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  struct Pos { uint128 credit; uint128[4] collateral; uint16[3] fees; }\n  mapping(bytes32 => mapping(address => Pos)) private pos;\n  function checked(uint256 x) external returns (uint256[2] memory) {\n    bytes32 id = bytes32(uint256(1));\n    uint256 idx = x % 4;\n    pos[id][msg.sender].credit = uint128(x + 1);\n    pos[id][msg.sender].collateral[idx] = uint128(x + 5);\n    uint128[4] memory snap = pos[id][msg.sender].collateral;\n    pos[id][msg.sender].fees[0] = uint16((x % 50) + 1);\n    return [uint256(snap[idx]), uint256(pos[id][msg.sender].fees[0]) + pos[id][msg.sender].credit];\n  }\n}\n",
          None,
@@ -1699,7 +2028,9 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
          'bytecodeHash := "none" }',
          None),
-        ('low-level-call-rejected',
+        # A status-only low-level `delegatecall` imports since #3265 (closed
+        # `YulMemoryDelegateCall` transport); a `gas` option beside it keeps its rejection.
+        ('low-level-delegatecall-positive',
          'pragma solidity 0.8.34;\ncontract C {\n'
          '  function checked(uint256 x) external returns (uint256) {\n'
          '    address target = address(uint160(x));\n'
@@ -1708,24 +2039,43 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
          'bytecodeHash := "none" }',
-         'MemberAccess: [solidity-import:unsupported] '
+         None),
+        ('low-level-delegatecall-gas-rejected',
+         'pragma solidity 0.8.34;\ncontract C {\n'
+         '  function checked(uint256 x) external returns (uint256) {\n'
+         '    address target = address(uint160(x));\n'
+         '    (bool ok, ) = target.delegatecall{gas: 1000}("");\n'
+         '    return ok ? 1 : 0;\n  }\n}\n',
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
+         'bytecodeHash := "none" }',
+         'FunctionCallOptions: [solidity-import:unsupported] '
          'external contract calls are outside this slice'),
-        # Yul `basefee()` / `gasprice()` never imported: c4e34760d (#2567) added their lowerYul
-        # arms but not their arity, so `unsupported Yul builtin` rejects them first, and this case
-        # (a positive control until #2831) failed since. They stay rejected (#2831). Note: no
-        # differential route pins a base fee or gas price, so the Solidity forms `block.basefee` /
-        # `tx.gasprice`, which still import (kept in the positive case below), are not value-checked
-        # by any A/B/C fixture either; ArrayStringParamsAndContextSequence checks the rest of the source.
-        ('array-string-params-and-context-yul-basefee-rejected',
+        # Yul `basefee()` (London+, EIP-3198) and `gasprice()` are now admitted in the Yul arity
+        # table and value-checked by `YulFeeContext` (`differential-yul-fee-context.json`, via-IR
+        # and legacy) and `YulFeeContextChecks`. The two former rejections become positive controls,
+        # and unsupported zero-arg Yul builtins `coinbase()` / `blobbasefee()` serve as the
+        # replacement negative controls in the same `_yulCtx()` shape.
+        ('array-string-params-and-context-yul-basefee-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  function _yulCtx() internal view returns (uint256 r) {\n    assembly (\"memory-safe\") {\n      r := add(add(selfbalance(), origin()), add(basefee(), gasprice()))\n    }\n  }\n  function _concat(string memory a, string memory b) internal pure returns (string memory) {\n    return string(abi.encodePacked(a, b));\n  }\n  function _sumMem(uint256[] memory vals, address[] memory addrs) internal pure returns (uint256) {\n    uint256 acc = 0;\n    for (uint256 i = 0; i < vals.length; i++) {\n      acc += vals[i] + uint256(uint160(addrs[i]));\n    }\n    return acc;\n  }\n  function checked(uint256[] calldata vals, address[] calldata addrs, string calldata label, uint256 x) external view returns (uint256) {\n    require(vals.length == addrs.length, \"len\");\n    bytes32 rolling = keccak256(bytes(label));\n    for (uint256 i = 0; i < vals.length; i++) {\n      address addr = addrs[i];\n      uint256 val = vals[i];\n      rolling = keccak256(abi.encode(rolling, addr, val));\n    }\n    string memory full = _concat(label, \":ok\");\n    uint256 ctx = address(this).balance + payable(address(this)).balance + uint256(uint160(tx.origin)) + block.basefee + tx.gasprice + _yulCtx();\n    return _sumMem(vals, addrs) + bytes(full).length + uint256(rolling) + ctx + x;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin basefee'),
-        ('array-string-params-and-context-yul-gasprice-rejected',
+         None),
+        ('array-string-params-and-context-yul-gasprice-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  function _yulCtx() internal view returns (uint256 r) {\n    assembly (\"memory-safe\") {\n      r := add(add(selfbalance(), origin()), gasprice())\n    }\n  }\n  function _concat(string memory a, string memory b) internal pure returns (string memory) {\n    return string(abi.encodePacked(a, b));\n  }\n  function _sumMem(uint256[] memory vals, address[] memory addrs) internal pure returns (uint256) {\n    uint256 acc = 0;\n    for (uint256 i = 0; i < vals.length; i++) {\n      acc += vals[i] + uint256(uint160(addrs[i]));\n    }\n    return acc;\n  }\n  function checked(uint256[] calldata vals, address[] calldata addrs, string calldata label, uint256 x) external view returns (uint256) {\n    require(vals.length == addrs.length, \"len\");\n    bytes32 rolling = keccak256(bytes(label));\n    for (uint256 i = 0; i < vals.length; i++) {\n      address addr = addrs[i];\n      uint256 val = vals[i];\n      rolling = keccak256(abi.encode(rolling, addr, val));\n    }\n    string memory full = _concat(label, \":ok\");\n    uint256 ctx = address(this).balance + payable(address(this)).balance + uint256(uint160(tx.origin)) + block.basefee + tx.gasprice + _yulCtx();\n    return _sumMem(vals, addrs) + bytes(full).length + uint256(rolling) + ctx + x;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin gasprice'),
+         None),
+        ('array-string-params-and-context-yul-coinbase-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  function _yulCtx() internal view returns (uint256 r) {\n    assembly (\"memory-safe\") {\n      r := add(add(selfbalance(), origin()), coinbase())\n    }\n  }\n  function _concat(string memory a, string memory b) internal pure returns (string memory) {\n    return string(abi.encodePacked(a, b));\n  }\n  function _sumMem(uint256[] memory vals, address[] memory addrs) internal pure returns (uint256) {\n    uint256 acc = 0;\n    for (uint256 i = 0; i < vals.length; i++) {\n      acc += vals[i] + uint256(uint160(addrs[i]));\n    }\n    return acc;\n  }\n  function checked(uint256[] calldata vals, address[] calldata addrs, string calldata label, uint256 x) external view returns (uint256) {\n    require(vals.length == addrs.length, \"len\");\n    bytes32 rolling = keccak256(bytes(label));\n    for (uint256 i = 0; i < vals.length; i++) {\n      address addr = addrs[i];\n      uint256 val = vals[i];\n      rolling = keccak256(abi.encode(rolling, addr, val));\n    }\n    string memory full = _concat(label, \":ok\");\n    uint256 ctx = address(this).balance + payable(address(this)).balance + uint256(uint160(tx.origin)) + block.basefee + tx.gasprice + _yulCtx();\n    return _sumMem(vals, addrs) + bytes(full).length + uint256(rolling) + ctx + x;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin coinbase'),
+        ('array-string-params-and-context-yul-blobbasefee-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  function _yulCtx() internal view returns (uint256 r) {\n    assembly (\"memory-safe\") {\n      r := add(add(selfbalance(), origin()), blobbasefee())\n    }\n  }\n  function _concat(string memory a, string memory b) internal pure returns (string memory) {\n    return string(abi.encodePacked(a, b));\n  }\n  function _sumMem(uint256[] memory vals, address[] memory addrs) internal pure returns (uint256) {\n    uint256 acc = 0;\n    for (uint256 i = 0; i < vals.length; i++) {\n      acc += vals[i] + uint256(uint160(addrs[i]));\n    }\n    return acc;\n  }\n  function checked(uint256[] calldata vals, address[] calldata addrs, string calldata label, uint256 x) external view returns (uint256) {\n    require(vals.length == addrs.length, \"len\");\n    bytes32 rolling = keccak256(bytes(label));\n    for (uint256 i = 0; i < vals.length; i++) {\n      address addr = addrs[i];\n      uint256 val = vals[i];\n      rolling = keccak256(abi.encode(rolling, addr, val));\n    }\n    string memory full = _concat(label, \":ok\");\n    uint256 ctx = address(this).balance + payable(address(this)).balance + uint256(uint160(tx.origin)) + block.basefee + tx.gasprice + _yulCtx();\n    return _sumMem(vals, addrs) + bytes(full).length + uint256(rolling) + ctx + x;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin blobbasefee'),
         ('array-string-params-and-context-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  function _yulCtx() internal view returns (uint256 r) {\n    assembly (\"memory-safe\") {\n      r := add(selfbalance(), origin())\n    }\n  }\n  function _concat(string memory a, string memory b) internal pure returns (string memory) {\n    return string(abi.encodePacked(a, b));\n  }\n  function _sumMem(uint256[] memory vals, address[] memory addrs) internal pure returns (uint256) {\n    uint256 acc = 0;\n    for (uint256 i = 0; i < vals.length; i++) {\n      acc += vals[i] + uint256(uint160(addrs[i]));\n    }\n    return acc;\n  }\n  function checked(uint256[] calldata vals, address[] calldata addrs, string calldata label, uint256 x) external view returns (uint256) {\n    require(vals.length == addrs.length, \"len\");\n    bytes32 rolling = keccak256(bytes(label));\n    for (uint256 i = 0; i < vals.length; i++) {\n      address addr = addrs[i];\n      uint256 val = vals[i];\n      rolling = keccak256(abi.encode(rolling, addr, val));\n    }\n    string memory full = _concat(label, \":ok\");\n    uint256 ctx = address(this).balance + payable(address(this)).balance + uint256(uint160(tx.origin)) + block.basefee + tx.gasprice + _yulCtx();\n    return _sumMem(vals, addrs) + bytes(full).length + uint256(rolling) + ctx + x;\n  }\n}\n",
          None,
@@ -2058,11 +2408,29 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'Identifier: [solidity-import:unsupported] only a rebindable string/bytes local can be a tuple assignment target'),
-        ('multi-return-bytes-conditional-literal-return-rejected',
+        # A helper that returns a conditional of literal tuples with a `bytes` component is
+        # admitted since #3254. A/B/C on this exact fixture, solc 0.8.34 legacy and via-IR:
+        # both branches, x = 0, 1, 2, 3, 7, 2^255, 2^256-1, after the storage write, agree
+        # (and with both buffers hashed into the result). A branch whose `bytes` component is
+        # a stateful call stays rejected.
+        ('multi-return-bytes-conditional-literal-return-accepted',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pick(uint256 x) internal pure returns (bool, bytes memory) {\n    return x > 1 ? (true, bytes(\"a\")) : (false, bytes(\"bc\"));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, bytes memory r) = pick(x);\n    return ok ? r.length : 0;\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'TupleExpression: [solidity-import:unsupported] tuple expression arity 2 does not match target arity 3'),
+         None),
+        # The `string memory` form with plain string literals. A/B/C on this exact fixture,
+        # solc 0.8.34 legacy and via-IR: x = 0, 1, 2, 3, 7, 2^255, 2^256-1, after the storage
+        # write, agree (and with both strings' bytes and lengths hashed into the result).
+        ('multi-return-string-conditional-literal-return-accepted',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pick(uint256 x) internal pure returns (bool, string memory) {\n    return x > 1 ? (true, \"a\") : (false, \"bc\");\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, string memory r) = pick(x);\n    return ok ? bytes(r).length : 0;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         None),
+        ('multi-return-bytes-conditional-literal-stateful-branch-rejected',
+         "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function touch() internal returns (bytes memory) {\n    stored = stored + 1;\n    return bytes(\"bc\");\n  }\n  function pick(uint256 x) internal returns (bool, bytes memory) {\n    return x > 1 ? (true, bytes(\"a\")) : (false, touch());\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    (bool ok, bytes memory r) = pick(x);\n    return ok ? r.length : 0;\n  }\n}\n",
+         None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] stateful or assignment expression in multi-return tuple requires explicit evaluation-order support'),
         ('multi-return-bytes-assign-elided-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  uint256 internal stored;\n  function pair(uint256 x) internal pure returns (bool, bytes memory) {\n    return (x > 1, abi.encode(x));\n  }\n  function checked(uint256 x) external returns (uint256) {\n    stored = x;\n    bool ok;\n    (ok, ) = pair(x);\n    return ok ? 1 : 0;\n  }\n}\n",
          None,
@@ -2100,11 +2468,11 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'MemberAccess: [solidity-import:unsupported] packed or nested mapping storage arguments are outside this slice'),
-        ('storage-mapping-argument-top-level-rejected',
+        ('storage-mapping-argument-top-level-positive',
          "pragma solidity 0.8.34;\ncontract C {\n  mapping(address => uint256) internal bal;\n  function credit(mapping(address => uint256) storage m, address who, uint256 v) internal returns (uint256) {\n    m[who] += v;\n    return m[who];\n  }\n  function checked(uint256 x) external returns (uint256) {\n    return credit(bal, address(uint160(x)), x);\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'Identifier: [solidity-import:unsupported] only struct mapping storage arguments are supported'),
+         None),
         ('storage-mapping-argument-assignment-key-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  struct B { uint256 total; mapping(uint256 => uint256) vals; }\n  mapping(uint256 => B) internal books;\n  function put(mapping(uint256 => uint256) storage m, uint256 k) internal returns (uint256) {\n    m[k] += 1;\n    return m[k];\n  }\n  function checked(uint256 x) external returns (uint256) {\n    uint256 i = x;\n    uint256 r = put(books[i].vals, i++);\n    return r + i;\n  }\n}\n",
          None,
@@ -2146,7 +2514,7 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          'pragma solidity 0.8.34;\nstruct E { address owner; uint256 v; }\nerror Missing();\nlibrary L {\n  function get(mapping(uint256 => mapping(uint256 => E)) storage m, uint256 k) internal view returns (E storage) {\n    return m[k][k];\n  }\n}\ncontract C {\n  using L for mapping(uint256 => mapping(uint256 => E));\n  mapping(uint256 => mapping(uint256 => E)) internal es;\n  uint256 internal stamp;\n  function checked(uint256 x) external returns (uint256) { stamp = x; return es.get(x).v; }\n}\n',
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'Identifier: [solidity-import:unsupported] only struct mapping storage arguments are supported'),
+         'Identifier: [solidity-import:unsupported] only one-key struct or scalar mapping storage arguments are supported'),
         ('storage-pointer-mapping-helper-stateful-key-rejected',
          'pragma solidity 0.8.34;\nstruct E { address owner; uint256 v; }\nerror Missing();\nlibrary L {\n  function get(mapping(uint256 => E) storage m, uint256 k) internal view returns (E storage) {\n    E storage e = m[k];\n    require(e.owner != address(0), Missing());\n    return e;\n  }\n}\ncontract C {\n  using L for mapping(uint256 => E);\n  mapping(uint256 => E) internal es;\n  uint256 internal stamp;\n  function bump(uint256 k) internal returns (uint256) { stamp += 1; return k; }\n  function checked(uint256 x) external returns (uint256) { stamp = x; return es.get(bump(x)).v; }\n}\n',
          None,
@@ -2172,6 +2540,40 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'MemberAccess: [solidity-import:unsupported] member write key prelude is unsupported'),
+        # One-key scalar mapping state variables as helper arguments: shapes outside the slice keep
+        # located rejections (8 cases, preserving --part 4 sharding of later entries).
+        ('scalar-mapping-helper-string-value-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => string) internal s; function h(mapping(uint256 => string) storage m, uint256 k) internal view returns (uint256) { return bytes(m[k]).length; } function checked(uint256 x) external view returns (uint256) { return h(s, x); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'Identifier: [solidity-import:unsupported] only one-key struct or scalar mapping storage arguments are supported'),
+        ('scalar-mapping-helper-fixed-array-value-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => uint256[2]) internal a; function h(mapping(uint256 => uint256[2]) storage m, uint256 k) internal view returns (uint256) { return m[k][0]; } function checked(uint256 x) external view returns (uint256) { return h(a, x); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'Identifier: [solidity-import:unsupported] only one-key struct or scalar mapping storage arguments are supported'),
+        ('scalar-mapping-helper-two-key-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => mapping(uint256 => uint256)) internal g; function h(mapping(uint256 => mapping(uint256 => uint256)) storage m, uint256 k) internal view returns (uint256) { return m[k][k]; } function checked(uint256 x) external view returns (uint256) { return h(g, x); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'Identifier: [solidity-import:unsupported] only one-key struct or scalar mapping storage arguments are supported'),
+        ('scalar-mapping-helper-outer-slice-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => mapping(uint256 => uint256)) internal g; function h(mapping(uint256 => uint256) storage m, uint256 k) internal view returns (uint256) { return m[k]; } function checked(uint256 x) external view returns (uint256) { return h(g[x], x); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'IndexAccess: [solidity-import:unsupported] only one-key struct or scalar mapping storage arguments are supported'),
+        ('scalar-mapping-helper-conditional-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => uint256) internal a; mapping(uint256 => uint256) internal b; function h(mapping(uint256 => uint256) storage m, uint256 k) internal view returns (uint256) { return m[k]; } function checked(uint256 x) external view returns (uint256) { return h(x > 0 ? a : b, x); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'Conditional: [solidity-import:unsupported] unsupported reference Conditional'),
+        ('scalar-mapping-helper-assembly-slot-shadow-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => uint256) internal a; mapping(uint256 => uint256) internal b; function h(mapping(uint256 => uint256) storage a) internal pure returns (uint256 s) { assembly { s := a.slot } } function checked(uint256) external view returns (uint256) { return h(b); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'YulIdentifier: [solidity-import:unsupported] unbound Yul identifier a.slot'),
+        ('scalar-mapping-helper-stateful-key-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => uint256) internal a; uint256 internal s; function inc(uint256 x) internal returns (uint256) { s += 1; return x; } function h(mapping(uint256 => uint256) storage m, uint256 k) internal returns (uint256) { m[k] += 1; return m[k]; } function checked(uint256 x) external returns (uint256) { return h(a, inc(x)); } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'FunctionCall: [solidity-import:unsupported] stateful helper call arguments require explicit evaluation-order support'),
+        ('scalar-mapping-helper-local-alias-rejected',
+         'pragma solidity 0.8.34;\ncontract C { mapping(uint256 => uint256) internal a; function checked(uint256 x) external view returns (uint256) { mapping(uint256 => uint256) storage m = a; return m[x]; } }\n',
+         None, '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         'VariableDeclarationStatement: [solidity-import:unsupported] storage local is not a resolved read path'),
         # A narrow `T[] calldata` array copied to memory: legacy ABI coder v2 cleans each element
         # (modeled), legacy ABI coder v1 copies the words raw (`return xs` of `[1, 256]` gives
         # `[1, 256]`), so v1 legacy imports reject both copy sites; full-word elements and via-IR
@@ -3445,6 +3847,28 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          None,
          '{ evmVersion := "cancun", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          'YulFunctionCall: [solidity-import:unsupported] Yul mcopy with a byte buffer requires both destination and source to be byte-buffer payload addresses'),
+    ] + [
+        (f'struct-fixed-storage-array-{tag}-rejected', f'pragma solidity 0.8.34;\n{body}\n', None,
+         '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
+         f'{kind}: [solidity-import:unsupported] {msg}')
+        for tag, body, kind, msg in (
+            ('bytes-member', 'contract C { struct S { uint32 a; bytes b; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }', 'Identifier', 'unsupported fixed storage array struct element: struct C.S[3]'),
+            ('mapping-member', 'contract C { struct S { uint32 a; mapping(uint256 => uint256) m; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }', 'Identifier', 'unsupported fixed storage array struct element: struct C.S[3]'),
+            ('nested-struct', 'contract C { struct I { uint64 x; } struct S { I i; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }', 'Identifier', 'unsupported fixed storage array struct element: struct C.S[3]'),
+            ('fixed-member', 'contract C { struct S { uint16[2] xs; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }', 'Identifier', 'unsupported fixed storage array struct element: struct C.S[3]'),
+            ('enum-member', 'contract C { enum E { A, B } struct S { E e; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }', 'Identifier', 'unsupported fixed storage array struct element: struct C.S[3]'),
+            ('2d', 'contract C { struct S { uint32 a; } S[2][3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3][0].a; } }', 'Identifier', 'fixed storage arrays require exactly one fixed dimension: struct C.S[2][3]'),
+            ('whole-copy', 'contract C { struct S { uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { S[3] memory snap = a; return snap[x % 3].a; } }', 'Identifier', 'fixed memory array copy of a struct storage array is outside this slice'),
+            ('whole-return', 'contract C { struct S { uint32 a; } S[3] private a; function checked(uint256) external view returns (S[3] memory) { return a; } }', 'Identifier', 'storage or memory path used as a value'),
+            ('whole-delete', 'contract C { struct S { uint32 a; } S[3] private a; function checked(uint256) external returns (uint256) { delete a; return a[0].a; } }', 'Identifier', 'deleting a whole struct fixed storage array is outside this slice'),
+            ('elem-storage-local', 'contract C { struct S { uint32 a; } S[3] private a; function checked(uint256 x) external returns (uint256) { S storage p = a[x % 3]; p.a = 1; return p.a; } }', 'VariableDeclaration', 'storage pointer to a struct fixed storage array element is outside this slice'),
+            ('elem-storage-reassign', 'contract C { struct S { uint32 a; } S[] private d; S[3] private a; function checked(uint256 x) external returns (uint256) { S storage p = d[0]; p = a[x % 3]; return p.a; } }', 'IndexAccess', 'storage pointer to a struct fixed storage array element is outside this slice'),
+            ('elem-storage-param', 'contract C { struct S { uint32 a; } S[3] private a; function _m(S storage p) internal { p.a = 1; } function checked(uint256 x) external returns (uint256) { _m(a[x % 3]); return a[0].a; } }', 'VariableDeclaration', 'storage pointer to a struct fixed storage array element is outside this slice'),
+            ('elem-storage-return', 'contract C { struct S { uint32 a; } S[3] private a; function _r(uint256 i) internal view returns (S storage) { return a[i]; } function checked(uint256 x) external returns (uint256) { S storage p = _r(x % 3); p.a = 1; return a[0].a; } }', 'IndexAccess', 'storage pointer to a struct fixed storage array element is outside this slice'),
+            ('elem-storage-named-return', 'contract C { struct S { uint32 a; } S[3] private a; function _r(uint256 i) internal view returns (S storage r) { r = a[i]; } function checked(uint256 x) external returns (uint256) { S storage p = _r(x % 3); p.a = 1; return a[0].a; } }', 'IndexAccess', 'storage pointer to a struct fixed storage array element is outside this slice'),
+            ('whole-storage-local', 'contract C { struct S { uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { S[3] storage r = a; return r[x % 3].a; } }', 'VariableDeclaration', 'storage pointer to a struct fixed storage array is outside this slice'),
+            ('whole-storage-param', 'contract C { struct S { uint32 a; } S[3] private a; function _h(S[3] storage r) internal view returns (uint256) { return r[0].a; } function checked(uint256) external view returns (uint256) { return _h(a); } }', 'Identifier', 'storage fixed array argument requires a fixed storage array'),
+        )
     ]
     for name, source_text, dep_text, profile_text, expected in solc_0810_cases:
         if next(ordinal) % parts != part:

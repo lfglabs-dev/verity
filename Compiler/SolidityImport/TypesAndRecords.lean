@@ -52,6 +52,8 @@ structure EncodedBytes where
   as the leading component of `bytes.concat` / `abi.encodePacked`) and its declaration
   has never been reassigned. -/
   hasCreationCodePrefix : Bool := false
+  /-- True when this buffer may point at a sub-slice repointed in inline assembly. -/
+  repointed : Bool := false
 
 inductive SPath where
   | zero (field : String)
@@ -84,18 +86,6 @@ structure StructFixedArrayInfo where
   per-element layout of a top-level struct's `uintN[N]` member. -/
   elemType : String := ""
 
-structure StructMappingInfo where
-  member : String
-  solcType : String
-  wordOffset : Nat
-  keyType : MappingKeyType
-  valueWidth : Nat
-  booleanValue : Bool := false
-  valueStructId : Option Nat := none
-  /-- For `mapping(K1 => mapping(K2 => V))`, the key type of the inner mapping: indexing the
-  member once yields the inner mapping, whose slot is that of a member at offset 0. -/
-  innerKeyType : Option MappingKeyType := none
-
 structure StructDynamicArrayInfo where
   member : String
   solcType : String
@@ -104,6 +94,40 @@ structure StructDynamicArrayInfo where
   modelElemType : ParamType
   abiKind : SolidityAbi.ScalarKind
   elemStructId : Option Nat := none
+  /-- The element type is outside this slice (a struct with `string`/`bytes` members, ...):
+  only `.length` reads the array; every `push`, `pop`, whole-array copy and `delete` rejects, and
+  so does every element unless `elemStructId` is set (the element is then a raw-slot struct). -/
+  lengthOnly : Bool := false
+
+/-- The rejection of an operation on a whole `lengthOnly` array: a struct member, or the unnamed
+value of a mapping member. -/
+def StructDynamicArrayInfo.lengthOnlyReason (info : StructDynamicArrayInfo) : String :=
+  if info.member == "" then
+    s!"a storage {info.solcType} mapping value is outside this slice except for .length"
+  else
+    let elements := if info.elemStructId.isSome then " and its elements" else ""
+    s!"storage struct member {info.member} : {info.solcType} is outside this slice except for .length{elements}"
+
+structure StructMappingInfo where
+  member : String
+  solcType : String
+  wordOffset : Nat
+  keyType : MappingKeyType
+  valueWidth : Nat
+  booleanValue : Bool := false
+  valueStructId : Option Nat := none
+  /-- For `mapping(K1 => mapping(K2 => ... V))`, the key types of the inner mappings, outermost
+  first: indexing the member once yields the next inner mapping, whose slot is that of a member
+  at offset 0, with the remaining key types. -/
+  innerKeyTypes : List MappingKeyType := []
+  /-- For a raw-slot struct member `mapping(K => T[])` (or a nested mapping to `T[]`): the value
+  is a dynamic storage array whose length word is at the leaf slot `keccak256(key . mapSlot)`,
+  so indexing the last key yields that array. -/
+  valueDynamicArray : Option StructDynamicArrayInfo := none
+  /-- For a raw-slot struct member mapping to `bytes` (`some false`) or `string` (`some true`):
+  the value's header word is at the leaf slot, so indexing the last key yields the
+  `SPath.bytesSlot` of a `bytes`/`string` struct member. -/
+  valueBytes : Option Bool := none
 
 structure RawStructSubStructInfo where
   member : String
@@ -137,9 +161,19 @@ structure RawStructInfo where
   members are listed here too: only their elements are accessible (`fixedArrays`), so every
   whole-struct operation that requires no opaque member rejects them. -/
   opaqueMemberNames : Array String := #[]
+  /-- The type of each opaque member that is a function or a fixed-size array of structs, `string`,
+  `bytes`, mappings, functions or dynamic arrays, for the rejection of its uses. -/
+  opaqueMemberTypes : Array (String × String) := #[]
   /-- Fixed-size array members `T[N]` of a value type `T`, laid out in place from a fresh slot
   as solc does; their elements are read and written at a computed index. -/
   fixedArrays : Array StructFixedArrayInfo := #[]
+
+/-- The rejection of a use of an opaque member. -/
+def RawStructInfo.opaqueMemberReason (info : RawStructInfo) (member : String) : String :=
+  let reason := s!"{member} of {info.structName} has a storage type outside this slice"
+  match info.opaqueMemberTypes.find? (·.1 == member) with
+  | some (_, ty) => s!"{reason}: {ty}"
+  | none => reason
 
 /-- A fixed-size memory array `T[N] memory` with a scalar element `T`: a binding
 holding a pointer to `N` consecutive words, without a length word. Every
@@ -311,6 +345,7 @@ inductive CallArg where
   | stringBuffer (buffer : EncodedBytes)
   | calldataBytes (descriptor : CalldataBytesParam) (pre : Array Stmt)
   | storagePath (structId : Nat) (path : SPath) (pre : Array Stmt)
+      (allowStorageParam : Bool := true)
   /-- `byRef`: the argument is a caller's own memory struct local, not a struct built in the
   argument, so the helper must not write or return it (see `Env.byRefFlatStructs`).
   When `byRefBindings` is `some members`, the caller opted into scoped in-place mutation
@@ -350,6 +385,7 @@ structure FieldInfo where
   thirdKeyMapping : Option StructMappingInfo := none
   fixedArrayLength : Option Nat := none
   fixedArrayType : String := ""
+  fixedArrayStructId : Option Nat := none
 
 structure FnRec where
   contract : String

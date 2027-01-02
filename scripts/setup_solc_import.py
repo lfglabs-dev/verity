@@ -73,6 +73,14 @@ RELEASES = {
             "macosx-amd64": "81515b0e53deaa266d549545ccaac0a5a96e6d4e8201c77f673b2c710976d9ea",
         },
     },
+    "0.8.27": {
+        "binary_name": "solc-0.8.27",
+        "long_version": "0.8.27+commit.40a35a09",
+        "sha256": {
+            "linux-amd64": "b9977d500c17cba6f0032ca939ef98c4decf6363f19f386d05fb02f708115264",
+            "macosx-amd64": "8c406fa5cab9bd0a175da02c652072f814c3d06205a2fd6d92bc152599a6aabb",
+        },
+    },
     "0.8.26": {
         "binary_name": "solc-0.8.26",
         "long_version": "0.8.26+commit.8a97fa7a",

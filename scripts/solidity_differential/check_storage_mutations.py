@@ -130,9 +130,16 @@ MUTANTS.update({
 
 # An address immutable assigned from a constructor argument read as the contract's own
 # address: the rule this slice replaces.
-MUTANTS.update({'import-immutable-self-address': (
-    '      | _ => Expr.immutable name\n',
-    '      | _ => Expr.contractAddress\n')})
+MUTANTS.update({
+    'import-immutable-self-address': (
+        '      | _ => Expr.immutable name\n',
+        '      | _ => Expr.contractAddress\n'),
+    # Reading a constructor-assigned `address(this)` immutable as `Expr.contractAddress` agrees on
+    # direct calls and diverges behind a `DELEGATECALL` proxy (killed by proxy A/B/C).
+    'import-immutable-self-address-shortcut': (
+        'then ImmutableBinding.installed .contractAddress else .argument',
+        'then ImmutableBinding.read .contractAddress else .argument'),
+})
 # Scalar immutables: an installed inline initializer must be evaluated at deployment, a
 # constructor argument must be the immutable's own value, and a literal initializer read.
 MUTANTS.update({
@@ -175,6 +182,100 @@ MUTANTS.update({
     'import-namespaced-inner-mapping-member': (
         '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)',
         '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot (mapInfo.wordOffset + 1))')})
+# Array-valued mapping members of a raw-slot (ERC-7201) struct: the last key selects the array
+# at keccak256(key . (base + offset)) (NamespacedMappingArraySequence).
+MUTANTS.update({
+    'import-namespaced-array-mapping-key-order': (
+        'Stmt.mstore (.literal 0) key.expr,\n'
+        '              Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot',
+        'Stmt.mstore (.literal 32) key.expr,\n'
+        '              Stmt.mstore (.literal 0) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot'),
+    'import-namespaced-array-mapping-level-dropped': (
+        '(.rawSlot 0 (.localVar leafSlot)) dynInfo',
+        '(.rawSlot 0 (rawStructMemberSlot baseSlot mapInfo.wordOffset)) dynInfo'),
+    'import-namespaced-array-mapping-neighbour-member': (
+        'Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),\n'
+        '              Stmt.letVar leafSlot',
+        'Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot (mapInfo.wordOffset + 1)),\n'
+        '              Stmt.letVar leafSlot')})
+# Mapping members of a raw-slot (ERC-7201) struct behind three and four keys: the first two levels
+# swapped (when their key types agree), the first level dropped, and the member after it
+# (NamespacedMappingKeysSequence, whose keys are permutations of each other). `bytes`/`string`
+# values: tail slots kept by a shorter value or by `delete`, and a storage copy in the wrong
+# direction (NamespacedMappingBytesSequence).
+MUTANTS.update({
+    'import-namespaced-mapping-keys-swapped': (
+        '      let base ← lowerRef baseExpression\n'
+        '      let indexExpression ← mField j "indexExpression"\n'
+        '      let baseTy ← mType baseExpression\n',
+        '      let ownIndex ← mField j "indexExpression"\n'
+        '      let outerIndex := (field? baseExpression "indexExpression").getD .null\n'
+        '      let sameKeyType := outerIndex != .null &&\n'
+        '        (← try some <$> mType outerIndex catch _ => pure none) == some (← mType ownIndex)\n'
+        '      let swap := sameKeyType && (← mType j).startsWith "mapping(" &&\n'
+        '        optStr baseExpression "nodeType" == some "IndexAccess" &&\n'
+        '        (field? baseExpression "baseExpression").bind (optStr · "nodeType") == some "MemberAccess"\n'
+        '      let indexExpression ← if swap then mField baseExpression "indexExpression" else pure ownIndex\n'
+        '      let base ← lowerRef (if swap then baseExpression.setObjVal! "indexExpression" ownIndex\n'
+        '        else baseExpression)\n'
+        '      let baseTy ← mType baseExpression\n'),
+    'import-namespaced-mapping-keys-level-dropped': (
+        'Stmt.letVar innerBase (.keccak256 (.literal 0) (.literal 64))]',
+        'Stmt.letVar innerBase (if innerKeyTypes.isEmpty then .keccak256 (.literal 0) (.literal 64) else memberSlot)]'),
+    'import-namespaced-mapping-keys-neighbour-member': (
+        '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)',
+        '| .rawSlot _ baseSlot => pure (#[], rawStructMemberSlot baseSlot\n'
+        '                  (mapInfo.wordOffset + if innerKeyTypes.isEmpty then 0 else 1))'),
+    'import-namespaced-mapping-bytes-write-tail': (
+        '            .letVar clearCount (.sub (.localVar oldSlotCount) (.localVar newSlotCount)),',
+        '            .letVar clearCount (.literal 0),'),
+    'import-namespaced-mapping-bytes-delete-tail': (
+        '    .forEach clearIdx (.localVar oldSlotCount) [',
+        '    .forEach clearIdx (.literal 0) ['),
+    'import-namespaced-mapping-bytes-copy-direction': (
+        'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)',
+        'return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage srcSlot slotExpr)')})
+# A partly modelled `T[]` member of a raw-slot (ERC-7201) struct counted as no slot or as two, the
+# member packed behind an external function pointer moved (NamespacedStructArrayMemberSequence), and
+# `delete` of a whole `T[]` whose struct has a `string`, which would leave its data slots.
+MUTANTS.update({
+    'import-namespaced-struct-array-member-zero-slots': (
+        '      currWord := currWord + 1\n      dynamicArrays := dynamicArrays.push {',
+        '      currWord := currWord + (if lengthOnly then 0 else 1)\n      dynamicArrays := dynamicArrays.push {'),
+    'import-namespaced-struct-array-member-two-slots': (
+        '      currWord := currWord + 1\n      dynamicArrays := dynamicArrays.push {',
+        '      currWord := currWord + (if lengthOnly then 2 else 1)\n      dynamicArrays := dynamicArrays.push {'),
+    'import-namespaced-struct-array-member-neighbour-shift': (
+        'optStr typeNode "visibility" == some "external" then some 24',
+        'optStr typeNode "visibility" == some "external" then some 20'),
+    # Only the two outermost dimensions of an array counted.
+    'import-namespaced-struct-array-member-dimension-count': (
+        '(dim.toNat? :: dims)', '(if dims.length < 2 then dim.toNat? :: dims else dims)'),
+    'import-namespaced-struct-array-member-delete-guard': (
+        '            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason\n            if deleting then',
+        '            if deleting then')})
+# A storage `bytes`/`string` value copied to memory before a later helper argument (via-IR) or a
+# later component of a returned tuple has run (StorageBytesConversionOrderSequence).
+MUTANTS.update({
+    'import-storage-bytes-conversion-argument': (
+        '    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&\n',
+        '    | (.storageBytes _ _, i) => args.size > 1 && false && !(receiverFirst && i == 0) &&\n'),
+    # The arguments behind an attached receiver are converted where they stand.
+    'import-storage-bytes-conversion-behind-receiver': (
+        '    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&\n',
+        '    | (.storageBytes _ _, i) => args.size > 1 && !receiverFirst &&\n'),
+    # Under via-IR the receiver of an attached call is converted late, like the other arguments.
+    'import-storage-bytes-conversion-receiver': (
+        '  let receiverFirst := (← get).viaIR && attached\n', '  let receiverFirst := false\n'),
+    'import-storage-bytes-conversion-tuple': (
+        '                    pre := pre ++ refPre\n'
+        '                    copies := copies.push (ptrSnap, sizeSnap, rty == "bytes", name, slot, c)\n',
+        '                    let rawBuf ← lowerStorageBytesRead #[] name slot c\n'
+        '                    let buf ← if rty == "bytes" then ensureHeaderedBytes rawBuf else pure rawBuf\n'
+        '                    pre := pre ++ refPre ++ buf.pre ++\n'
+        '                      #[.letVar ptrSnap buf.pointer, .letVar sizeSnap buf.size]\n')})
 # Fixed-size array members of a raw-slot (ERC-7201) struct: each takes ceil(N / perWord)
 # words from a fresh slot, its elements sit at a computed word and lane, and an index >= N
 # raises Panic(0x32) (StructFixedArrayMemberSequence).
@@ -292,13 +393,41 @@ MUTANTS.update({
         '          let valSid := (← refInt (← mField (← mField decl "typeName") "valueType")).toNat\n'
         '          vals := vals.push (.storagePath valSid (.rawSlot valSid (.literal (info.slot + 1))) pre)\n'),
     'import-storage-pointer-mapping-helper-value-guard': (
-        '          unless info.keyCount == 1 && !info.scalarMapping && info.fixedArrayLength.isNone &&\n'
+        '          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&\n'
+        '              !info.bytesStorage && info.fixedArrayLength.isNone &&\n'
         '              info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&\n'
-        '              valueTy.startsWith "struct " && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
+        '              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
         '          unless true do\n'),
+    'import-scalar-mapping-helper-nested-guard': (
+        '          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&\n'
+        '              !info.bytesStorage && info.fixedArrayLength.isNone &&\n'
+        '              info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&\n'
+        '              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do\n',
+        '          unless true do\n'),
+    'import-scalar-mapping-helper-slot': (
+        '          vals := vals.push (.storagePath 0 (.zero name) pre)\n',
+        '          vals := vals.push (.storagePath 0 (if info.scalarMapping then .rawSlot 0 (.literal (info.slot + 1)) else .zero name) pre)\n'),
     'import-storage-pointer-mapping-helper-yul-slot-guard': (
         '              yul := yul.erase pname |>.erase s!"{pname}.slot"\n',
-        '              yul := yul.erase pname\n')})
+        '              yul := yul.erase pname\n'),
+    'import-struct-fixed-array-slot': (
+        '    if rawInfo.wordCount == 1 then idxExpr else Expr.mul idxExpr (.literal rawInfo.wordCount)',
+        '    if rawInfo.wordCount == 1 then idxExpr else idxExpr'),
+    'import-struct-fixed-array-base-slot': (
+        '  let slotExpr := if baseSlot == 0 then wordOff else Expr.add (.literal baseSlot) wordOff',
+        '  let slotExpr := if baseSlot == 0 then wordOff else wordOff'),
+    'import-struct-fixed-array-bound': (
+        '    .ite (.lt idxExpr (.literal length)) [] [oobStmt],',
+        '    .ite (.lt idxExpr (.literal (length + 1))) [] [oobStmt],'),
+    'import-struct-fixed-array-tuple-order': (
+        'deferredTargetWrites := deferredTargetWrites ++ writeStmts.reverse',
+        'assigns := assigns ++ writeStmts'),
+    'import-struct-fixed-array-elem-storage-guard': (
+        '        if ← isStructFixedArrayElementExpr init then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"',
+        '        if false then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"'),
+    'import-struct-fixed-array-member-kind-guard': (
+        '            rawInfo.subStructs.isEmpty && rawInfo.bytesMembers.isEmpty &&',
+        '            true && rawInfo.bytesMembers.isEmpty &&')})
 # `string` / `bytes memory` among several helper results (#2844): one mutant per binding
 # site (helper result slots, the initial empty buffer, the return capture, the tuple
 # declaration and the tuple assignment); MultiReturnBufferSequence observes each.
@@ -655,6 +784,24 @@ MUTANTS.update({
     'import-yul-revert-memory-offset': (
         '            out := out.push (.revertMemory (.literal off) (.literal size))\n',
         '            out := out.push (.revertMemory (.literal 0) (.literal size))\n'),
+    'import-signed-mapping-read': (
+        '  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word',
+        '  | some (_, _) => word'),
+    'import-signed-mapping-read-width': (
+        '  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word',
+        '  | some (_, width) => Expr.signextend (.literal (width / 8)) word'),
+    'import-signed-mapping-incdec-read': (
+        '    markField name\n    let read := signExtendScalarMapping info read\n    let oldVar ← fresh',
+        '    markField name\n    let read := read\n    let oldVar ← fresh'),
+    'import-signed-mapping-mul-overflow': (
+        '      let prodGuard := Stmt.ite (.eq product.expr (extend product.expr)) [] [overflowPanic]',
+        '      let prodGuard := Stmt.ite (.literal 1) [] [overflowPanic]'),
+    'import-signed-mapping-mul-wide': (
+        '      let product ← checkedSignedMul lhsExt rhsExt',
+        '      let product : Val := { pre := #[], expr := .mul lhsExt.expr rhsExt.expr }'),
+    'import-signed-mapping-mul-unchecked': (
+        '      if isUnchecked then\n        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }',
+        '      if false then\n        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }'),
     'import-signed-struct-member-raw-read': ('      | some bits => if bits < 256 then Expr.signextend (.literal (bits / 8 - 1)) masked else masked',
                                              '      | some bits => if bits < 256 then masked else masked'),
     'import-signed-struct-member-layout-read': ('      | some (_, bits) => Expr.signextend (.literal (bits / 8 - 1)) read',
@@ -845,6 +992,21 @@ MUTANTS.update({
     'import-yul-result-scope': ('{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames.insert name expr,', '{ e with values := e.values.insert id expr, scalarTy := e.scalarTy.insert id scalarType,\n               yulNames := e.yulNames,'),
     'import-yul-result-id-guard': ('unless (← get).helperReturnId == some targetId do', 'unless true do'),
     'import-solc-viair-guard': ('if profile.viaIR && !release.supportsViaIR then', 'if false then'),
+    'import-solc-transient-codegen-guard': ('unless release.generatesTransientStateVars do',
+                                            'unless true do'),
+    'import-solc-legacy-require-error-guard': (
+        'if !profile.viaIR && !release.legacyRequireCustomError then', 'if false then'),
+    'import-legacy-struct-scalar-member-guard': ('guard (isLegacyScalarMember member)', 'guard true'),
+    'import-legacy-struct-mapping-key-guard': ('guard (isLegacyMappingKeyNode keyType)', 'guard true'),
+    'import-legacy-struct-public-member-guard': ('guard (!members.isEmpty && members.all isLegacyScalarMember)', 'guard (!members.isEmpty)'),
+    'import-legacy-struct-write-target-guard': ('if inWriteTarget then none else legacyScalarStorageMemberIndexes? node env', 'legacyScalarStorageMemberIndexes? node env'),
+    'import-legacy-asm-yul-fn-guard': ('"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"', '"YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionDefinition"'),
+    'import-legacy-asm-const-ref-guard': ('for id in referencedDecls decl ++ inlineAssemblyDeclRefs decl do', 'for id in referencedDecls decl do'),
+    'import-legacy-asm-opt-keccak-guard': ('if fname == "keccak256" && (← get).optimizerEnabled then', 'if false then'),
+    'import-legacy-mem-struct-scalar-member-guard': ('guard (members.all isLegacyScalarMember)', 'guard true'),
+    'import-legacy-mem-struct-abi-param-guard': ('if pTy.startsWith "struct " then', 'if false && pTy.startsWith "struct " then'),
+    'import-legacy-mem-struct-abi-return-guard': ('if rTy.startsWith "struct " then', 'if false && rTy.startsWith "struct " then'),
+    'import-legacy-mem-struct-delete-guard': ('optStr node "operator" == some "delete" &&\n          isLegacyStructDeleteTarget node then', 'optStr node "operator" == some "delete" && false &&\n          isLegacyStructDeleteTarget node then'),
     'import-solc-uncollected-source-guard': ('unless sources.contains logical do', 'unless true do'),
     'import-inheritance-virtual-dispatch': ('              if env.linearizedBases.contains cid then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with', '              if false then\n                match resolveInContracts env env.linearizedBases.toList id.toNat with'),
     'import-inheritance-super-c3': ('          let some resolvedId := resolveInContracts env superBases id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"', '          let some resolvedId := some id.toNat\n            | failAt callee s!"unresolved super function {id.toNat}"'),
@@ -859,7 +1021,10 @@ MUTANTS.update({
     'import-modifier-unchecked-compound-op': ('checkedAdd bits { pre := #[], expr := lhs } { pre := #[], expr := rhs }', 'checkedSub { pre := #[], expr := lhs } { pre := #[], expr := rhs }'),
     'import-modifier-unchecked-assignment-expr-write': ('return { pre := (pre ++ value.pre).push (.letVar resultVar value.expr) |>.push (.setStorage name stored),', 'let _ := stored\n  return { pre := (pre ++ value.pre).push (.letVar resultVar value.expr),'),
     'import-modifier-unchecked-constant-power': ('let power := a ^ b', 'let power := a * b'),
-    'import-modifier-unchecked-sibling-guard': ('if (assignmentIn leftNode && (!right.pre.isEmpty || !isOrderIndependentSibling right.expr)) ||\n        (assignmentIn rightNode && (!left.pre.isEmpty || !isOrderIndependentSibling left.expr)) then', 'if false then'),
+    'import-modifier-unchecked-sibling-guard': ('if (lhsAssign && (rhsAssign || !preservesAssignmentSibling left.pre.toList right)) ||\n        (rhsAssign && !preservesAssignmentSibling right.pre.toList left) then', 'if false then'),
+    'import-assignment-sibling-self-write-guard': ('| .letVar name _ | .assignVar name _ => !keys.contains name', '| .letVar _ _ | .assignVar _ _ => true'),
+    'import-assignment-sibling-comparison-guard': ('protectedScalarWord pre a && protectedScalarWord pre b', 'true'),
+    'import-assignment-sibling-prelude-guard': ('if !sibling.pre.isEmpty then false', 'if false then false'),
     'import-tuple-helper-return-swap': ('for i in [:results.size] do\n              let (binding, _, _) := results[i]!\n              pre := pre.push (.assignVar binding (vals.getD i (.literal 0)))', 'for i in [:results.size] do\n              let (binding, _, _) := results[i]!\n              pre := pre.push (.assignVar binding (vals.getD (results.size - 1 - i) (.literal 0)))'),
     'import-tuple-helper-local-drop': ('out := out ++ converted.pre |>.push (.letVar binding converted.expr)\n      let isZero := converted.pre.isEmpty', 'out := out ++ converted.pre |>.push (.letVar binding (.literal 0))\n      let isZero := converted.pre.isEmpty'),
     'import-tuple-helper-assign-storage-drop': ('assigns := assigns ++ pre ++ converted.pre |>.push (.setStorage name storedExpr)', 'assigns := assigns ++ pre ++ converted.pre'),
@@ -1034,7 +1199,7 @@ MUTANTS.update({
     'import-create2-clones-msgdata-deque-nonempty-pop-loop-body-guard': ('      unless bodyStmts.isEmpty do\n        failAt body "deque pop while loop body must be empty"', '      if false then\n        failAt body "deque pop while loop body must be empty"'),
     'import-governor-slice-proposer-delay-calldata-slice-fixed-zero': ('    let stmts : Array Stmt := slicePre ++ loadRaw ++ #[\n      .letVar word (.bitAnd (.localVar rawWord) (.literal fullMask)),', '    let stmts : Array Stmt := slicePre ++ loadRaw ++ #[\n      .letVar word (.literal 0),'),
     'import-governor-slice-proposer-delay-tail-mload-zero': ('    let wordExpr := Expr.bitOr\n      (.shl (.localVar shiftVar) (.mload (.localVar alignedVar)))\n      (.shr (.sub (.literal 256) (.localVar shiftVar)) (.mload (.add (.localVar alignedVar) (.literal 32))))\n    return some { pre, expr := wordExpr }', '    let wordExpr := Expr.bitOr\n      (.shl (.localVar shiftVar) (.mload (.localVar alignedVar)))\n      (.shr (.sub (.literal 256) (.localVar shiftVar)) (.mload (.add (.localVar alignedVar) (.literal 32))))\n    let _ := wordExpr\n    return some { pre, expr := .literal 0 }'),
-    'import-governor-slice-proposer-delay-tuple-member-write-skip': ('              markField name\n              assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)', '              let _ := write\n              markField name\n              assigns := assigns ++ pre ++ converted.pre'),
+    'import-governor-slice-proposer-delay-tuple-member-write-skip': ('              markField name\n              lvalPre := lvalPre ++ pre ++ keyPre ++ converted.pre ++ enumPre |>.push (.letVar valSnap checkedExpr)\n              deferredTargetWrites := deferredTargetWrites.push (write (.localVar valSnap))', '              let _ := write\n              markField name\n              lvalPre := lvalPre ++ pre ++ keyPre ++ converted.pre ++ enumPre |>.push (.letVar valSnap checkedExpr)'),
     'import-governor-slice-proposer-delay-unaligned-tail-offset-guard': ('    let some k := Compiler.Hex.parseHexNat? raw <|> raw.toNat? | return none\n    unless 1 ≤ k && k ≤ 32 do return none', '    let some k := Compiler.Hex.parseHexNat? raw <|> raw.toNat? | return none\n    unless 1 ≤ k && k ≤ 64 do return none'),
     'import-access-manager-target-role-calldata-helper-slice-size-zero': ('      else if let some buf := (← get).byteBuffers.find? id.toNat then\n        if (← mType base) == "bytes calldata" then\n          pure (some (buf.pre, buf.pointer, buf.size, false, false))\n        else\n          pure none', '      else if let some buf := (← get).byteBuffers.find? id.toNat then\n        if (← mType base) == "bytes calldata" then\n          pure (some (buf.pre, buf.pointer, .literal 0, false, false))\n        else\n          pure none'),
     'import-access-manager-target-role-packed-bytes1-pad-shift': ('    let padded := if ty == "bytes4" || ty == "bytes1" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))', '    let padded := if ty == "bytes4" then cleaned else Expr.mul cleaned (.literal (2^(8*(32-size))))'),
@@ -1252,8 +1417,8 @@ MUTANTS.update({
         '(.literal (32*fields.length - 1))',
         '(.literal 31)'),
     'import-root-param-lowering-dynamic-struct-offset-bound': (
-        '[guard (.le relative (.literal (2^64-1))),\n              .letVar source',
-        '[guard (.le relative (.literal (2^256-1))),\n              .letVar source'),
+        '[guard (.le relative (.literal (2^64-1))),\n        .letVar source',
+        '[guard (.le relative (.literal (2^256-1))),\n        .letVar source'),
     # A `bytes` field of a dynamic struct-array element not marked signed-tail:
     # via-IR's conversion check is lost for `keccak256(xs[i].f)`.
     'import-root-param-dynamic-struct-field-signed-tail': (
@@ -1416,6 +1581,29 @@ MUTANTS.update({
         '  if ← stmtContainsLoopJump "Break" (← mField s "body") then\n'
         '    failAt s "a for loop over a pre-declared counter must not break"\n',
         ''),
+    'import-interval-search-iter-bound-le': (
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
+        '        (if finalS.sawNonEmptyOnly then 1 else 0)',
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0)'),
+    'import-interval-search-iter-bound-mixed': (
+        '      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +\n'
+        '        (if finalS.sawNonEmptyOnly then 1 else 0)',
+        '      let bNonExit := bits + (if finalS.sawNonEmptyOnly then 1 else 0)'),
+    'import-interval-search-iter-bound-exit': (
+        '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
+        '      let maxIters := bNonExit'),
+    'import-interval-search-iter-bound-inner-exit': (
+        '      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)',
+        '      let maxIters := bNonExit + (if isWhileTrue then 1 else 0)'),
+    'import-interval-search-unguarded-guard': (
+        'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if g == 0 then none',
+        'private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=\n  if false then none'),
+    'import-interval-search-unchecked-mid-guard': (
+        '  let directSumHalf := !inUnchk && (unwrapHalfOut? env boundTy rhs).any (symBin "+")',
+        '  let directSumHalf := (unwrapHalfOut? env boundTy rhs).any (symBin "+")'),
+    'import-interval-search-low-mid-guard': (
+        '  | .lowMid => if g ≥ 3 then some (true, false, false) else none',
+        '  | .lowMid => if g ≥ 2 then some (true, false, false) else none'),
 })
 MUTANTS.update({
     'import-interface-string-return-end-bound': (
@@ -1619,6 +1807,114 @@ MUTANTS.update({
         '          body.toList.any stmtContainsClosedSelfDelegateCall then\n'
         '        (failAt fn "payable self-delegatecall is outside this slice").run\' env\n',
         ''),
+    'import-yul-scratch-calldatacopy-drop': ('out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.localVar cb.lengthBinding))',
+                                             'out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.literal 0))'),
+    'import-yul-scratch-calldatacopy-offset': ('                let addrExpr :=\n                  if off == 0 then Expr.localVar sb.binding\n                  else .add (.localVar sb.binding) (.literal off)',
+                                               '                let addrExpr := Expr.localVar sb.binding'),
+    'import-yul-scratch-calldatacopy-param-guard': ('unless yulScratchCalldataLengthBinding? envNow args[2]! == some cb.lengthBinding do',
+                                                    'unless (yulScratchCalldataLengthBinding? envNow args[2]!).isSome do'),
+    'import-yul-scratch-calldatacopy-slice-guard': ('unless sb.copiedSlices.contains (off, lenB) do',
+                                                    'unless off ≤ yulScratchBaseMaxBytes do'),
+    'import-yul-scratch-calldatacopy-bound-guard': ('                unless off ≤ yulScratchBaseMaxBytes do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"',
+                                                    '                unless true do\n                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"'),
+})
+MUTANTS.update({
+    # A non-payable fallback reached by a raw payload keeps solc's value guard: the mutant hands
+    # raw mode a fallback marked payable, so a value-carrying call would run the body.
+    'raw-fallback-value-guard-dropped': (
+        '  return { entries := entries, fallback := modelFallback }\n',
+        '  return { entries := entries,'
+        ' fallback := modelFallback.map (fun fn => { fn with isPayable := true }) }\n'),
+})
+MUTANTS.update({
+    # Static struct parameters beside dynamic ones (`check_mixed_struct_params`).
+    # A static struct counted as one head word: the parameters behind it are read too early.
+    'import-mixed-struct-params-one-head-word': (
+        '            let headWord := (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0 / 32\n',
+        '            let headWord := mem.rootArrayWord.getD i\n'),
+    # The static struct's checks run after every dynamic parameter's: the wrong parameter
+    # rejects first (an empty revert against `Panic(0x41)`).
+    'import-mixed-struct-params-static-checks-last': (
+        '      for p in srcParams do\n'
+        '        if let some mem := env.mems.find? p.id then\n'
+        '          if let some schema := mem.schema then\n'
+        '            let some i :=',
+        '      let isStatic := fun (p : SrcParam) => (env.mems.find? p.id).any (·.staticTypes.isSome)\n'
+        '      for p in srcParams.filter (fun p => !isStatic p) ++ srcParams.filter isStatic do\n'
+        '        if let some mem := env.mems.find? p.id then\n'
+        '          if let some schema := mem.schema then\n'
+        '            let some i :='),
+    # The static `memory` struct is not allocated: a later length at the allocation bound passes.
+    'import-mixed-struct-params-free-pointer': (
+        '            if env.explicitAbi && !mem.calldataLocation then\n',
+        '            if false && !mem.calldataLocation then\n'),
+    # `calldata` members validated at entry instead of at their reads.
+    'import-mixed-struct-params-calldata-eager': (
+        '            unless mem.calldataLocation do\n'
+        '              for (ty, j) in types.zipIdx do\n',
+        '            unless false do\n'
+        '              for (ty, j) in types.zipIdx do\n'),
+})
+MUTANTS.update({
+    # Several results with static structs (`check_static_struct_tuple_return`).
+    # The results of an explicit `return` are encoded last to first: two structs swap.
+    'import-static-struct-tuple-return-return-order': (
+        'out := (out ++ assigned).push (.returnValues env.rootReturns.toList)',
+        'out := (out ++ assigned).push (.returnValues env.rootReturns.toList.reverse)'),
+    # `return (b, a)` assigns `a` before it reads it for `b`: one result takes the other's words.
+    'import-static-struct-tuple-return-return-snapshot': (
+        '                          if isMutableLocalBinding (← get) name then\n'
+        '                            let snap ← fresh\n'
+        '                            pre := pre.push (.letVar snap (.localVar name))\n'
+        '                            pure (.localVar snap)\n'
+        '                          else\n'
+        '                            pure mExpr\n'
+        '                      | _ => pure mExpr\n'
+        '                    vals := vals.push finalExpr\n',
+        '                          pure (.localVar name)\n'
+        '                      | _ => pure mExpr\n'
+        '                    vals := vals.push finalExpr\n'),
+    # A helper that fills a struct result through its parameter writes to a copy.
+    'import-static-struct-tuple-return-helper-alias': (
+        'if let some refMembers := byRefBindings then\n',
+        'if let some shared := byRefBindings then\n'
+        '          let refMembers ← shared.mapM fun (name, ty, binding) => do\n'
+        '            return (name, ty, ← freshFor binding)\n'
+        '          pre := pre ++ (refMembers.zip shared).map fun (copy, original) =>\n'
+        '            .letVar copy.2.2 (.localVar original.2.2)\n'),
+    # `(s, s.m) = f()` rebinds `s` first, so the member write reaches the new struct.
+    'import-static-struct-tuple-return-rebind-first': (
+        'return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse ++ structRebinds',
+        'return callPre ++ lvalPre ++ assigns ++ structRebinds ++ deferredTargetWrites.reverse'),
+    # The code after `_;` does not run on an explicit `return`.
+    'import-static-struct-tuple-return-modifier-post': (
+        'multiHelperResults := some results, helperPost := env.rootPost }',
+        'multiHelperResults := some results, helperPost := #[] }'),
+    # The struct results are not allocated: a later length at the allocation bound passes.
+    'import-static-struct-tuple-return-free-pointer': (
+        '    if words > 0 && ((← get).explicitAbi',
+        '    if words > 1000000 && ((← get).explicitAbi'),
+    # The pointer word of a nested struct is not allocated.
+    'import-static-struct-tuple-return-nested-pointer-word': (
+        'return leaves.size + nested.size',
+        'return leaves.size'),
+    # `S[] calldata` bound to an `S[] memory` parameter (`check_struct_array_memory_copy`).
+    # The end of the payload is not compared with `calldatasize`: an array member whose tail starts
+    # past the end is copied as empty where via-IR's conversion reverts.
+    'import-struct-array-memory-copy-payload-bound': (
+        '       guard (.le (.add data (.mul (.literal (32*elementWords)) length)) .calldatasize)]\n',
+        '       guard (.literal 1)]\n'),
+    # Static elements never advance the free pointer: all of them share the first allocation.
+    'import-struct-array-memory-copy-shared-element': (
+        '      , .mstore (.literal 64) (.localVar next)\n'
+        '      , .mstore (.add (.add arrayPointer (.literal 32))\n',
+        '      , .mstore (.add (.add arrayPointer (.literal 32))\n'),
+    # Under via-IR the copy runs at the argument's position instead of after every argument.
+    'import-struct-array-memory-copy-position': (
+        '        desc.calldataLocation && desc.rootArrayStructId.isSome &&\n'
+        '        (params[i]?.bind',
+        '        false && desc.rootArrayStructId.isSome &&\n'
+        '        (params[i]?.bind'),
 })
 SYNTHETIC_MUTANT_FIXTURES = {
     'import-synthetic-gap-footprint': 'SyntheticGapStorageSequence',
@@ -1649,13 +1945,19 @@ ROOT_PARAM_MUTANT_FIXTURES = {
 TWO_ROUTE_MUTANT_CAMPAIGNS = {
     'import-calldata-slice-selector-arg-': ('check_calldata_slice_selector_arg', 130, 2449),
     'import-root-loop-jump-': ('check_root_loop_jump', 190, 2449),
+    'import-interval-search-': ('check_interval_search', 56, 2449),
     'import-interface-string-return-': ('check_interface_string_return', 316, 2449),
     'import-value-call-options-': ('check_value_call_options', 192, 2449),
     'import-bool-bytes-call-': ('check_bool_bytes_call', 271, 2449),
     'import-batch-calldata-array-': ('check_batch_calldata_array', 395, 2449),
     'import-struct-array-bytes-arg-': ('check_struct_array_bytes_arg', 480, 2449),
+    'import-mixed-struct-params-': ('check_mixed_struct_params', 1397, 2449),
+    'import-static-struct-tuple-return-': (
+        'check_static_struct_tuple_return', 595, 2449),
+    'import-struct-array-memory-copy-': ('check_struct_array_memory_copy', 426, 2449),
     'payable-dispatch-': ('check_payable_dispatch', 200, 2449),
     'import-payable-root-': ('check_payable_root', 260, 2449),
+    'import-yul-scratch-calldatacopy-': ('check_yul_scratch_calldatacopy', 80, 3401),
 }
 
 
@@ -1678,6 +1980,31 @@ def run(directory, output, name):
     for prefix, (module, transactions, seed) in TWO_ROUTE_MUTANT_CAMPAIGNS.items():
         if name.startswith(prefix):
             return run_two_route_campaign(directory, output, name, module, transactions, seed)
+    if name.startswith('raw-fallback-'):
+        argv = [sys.executable, '-m', 'solidity_differential.check_nonpayable_fallback',
+                '--fixture', 'NonpayableFallback', '--pipeline', 'via-ir',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
+    if name == 'import-immutable-self-address-shortcut':
+        argv = [sys.executable, '-m', 'solidity_differential.check_immutable_self_address_proxy',
+                '--output', str(output)]
+        environment = dict(os.environ)
+        environment['PYTHONPATH'] = str(directory / 'scripts') + os.pathsep + environment.get('PYTHONPATH', '')
+        result = subprocess.run(argv, cwd=directory, env=environment,
+                                text=True, capture_output=True, timeout=MUTANT_BUILD_TIMEOUT)
+        output.with_suffix('.log').write_text(result.stdout + result.stderr)
+        report_path = output / 'campaign.json'
+        if not report_path.exists():
+            raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
+        return result.returncode, json.loads(report_path.read_text())
     if name.startswith('import-struct-string-'):
         argv = [sys.executable, '-m', 'solidity_differential.check_struct_string_copy_delete',
                 '--transactions', '74', '--seed', '3028', '--shrink-attempts', '60',
@@ -1966,6 +2293,8 @@ def run(directory, output, name):
         fixture = "SignedCompoundAssignmentSequence"
     if name.startswith("import-signed-modulo-"):
         fixture = "SignedModuloSequence"
+    if name.startswith("import-signed-mapping-"):
+        fixture = "SignedMappingValuesSequence"
     if name.startswith("import-signed-struct-member-"):
         fixture = "SignedStructMemberReadSequence"
     if name.startswith("import-packed-signed-"):
@@ -1985,6 +2314,16 @@ def run(directory, output, name):
         fixture = "ImmutableScalarSequence"
     if name.startswith("import-namespaced-"):
         fixture = "NamespacedStructMembersSequence"
+    if name.startswith("import-namespaced-array-mapping-"):
+        fixture = "NamespacedMappingArraySequence"
+    if name.startswith("import-namespaced-mapping-keys-"):
+        fixture = "NamespacedMappingKeysSequence"
+    if name.startswith("import-namespaced-mapping-bytes-"):
+        fixture = "NamespacedMappingBytesSequence"
+    if name.startswith("import-namespaced-struct-array-member-"):
+        fixture = "NamespacedStructArrayMemberSequence"
+    if name.startswith("import-storage-bytes-conversion-"):
+        fixture = "StorageBytesConversionOrderSequence"
     if name.startswith("import-raw-fixed-array-"):
         fixture = "StructFixedArrayMemberSequence"
     if name.startswith("import-dividing-while-"):
@@ -2014,6 +2353,10 @@ def run(directory, output, name):
         fixture = "AbiEncodeStringHelperSequence"
     if name.startswith("import-storage-pointer-mapping-helper-"):
         fixture = "StoragePointerMappingHelperSequence"
+    if name.startswith("import-scalar-mapping-helper-"):
+        fixture = "ScalarMappingHelperSequence"
+    if name.startswith("import-struct-fixed-array-"):
+        fixture = "StructFixedStorageArraySequence"
     if name.startswith("import-copy-order-") and not name.endswith("-guard"):
         fixture = "StructCopyWriteOrderSequence"
     if name.startswith("import-encoding-order-") and not name.endswith("-guard"):
@@ -2071,7 +2414,7 @@ def run(directory, output, name):
         argv[argv.index('--transactions') + 1] = '16'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '3', '--immutable-sender', 'GUARD=1', '--immutable-sender', 'PAYEE=2',
-                     '--change-prefix', '0', '1', '2', '15', '16'])
+                     '--immutable', 'SELF=self', '--change-prefix', '0', '1', '2', '15', '16'])
     if fixture == 'ImmutableScalarSequence':
         # Constructor arguments in the model's immutable order (DECIMALS <= 18, so the
         # conditional write keeps it), then the two values inline initializers install.
@@ -2159,6 +2502,12 @@ def run(directory, output, name):
         argv[argv.index('--shrink-attempts') + 1] = '200'
         argv.extend(['--change-prefix', *map(str, [8, 16, 24, 1, 23612620949129, 10, 2, 171, 19, 251, 3, 12, 20, 4,
                      14, 6, 16367, 1375, 7, 35184372088817, 18, 13, 105, 10, 12, 14, 303, 8, 2473, 12, 2 ** 256 - 1])])
+    if fixture == 'ScalarMappingHelperSequence':
+        argv[argv.index('--transactions') + 1] = '40'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv[argv.index('--shrink-attempts') + 1] = '200'
+        argv.extend(['--change-prefix', *map(str, [0, 10, 20, 40, 120, 140, 41, 122, 43, 4, 24, 84, 5, 40005, 6, 6,
+                     47, 57, 48, 9, 19, 160, 170, 2 ** 256 - 1])])
     if fixture == 'MultiReturnBufferSequence':
         # The `stateful_campaign` prefix (`multi-return-buffers`): x = 8 * n + c.
         argv[argv.index('--transactions') + 1] = '32'
@@ -2216,6 +2565,42 @@ def run(directory, output, name):
                  (4, 3), (4, (7 << 8) | 0xff), (4, (8 << 8) | 1), (5, 3),
                  (6, 599999999), (6, 0), (6, 600000000), (6, (1 << 252) + 5), (7, (0x77 << 8) | 1)]
         argv.extend(['--change-prefix', *(str(8 * y + c) for c, y in cases), str((1 << 256) - 1)])
+    if fixture == 'NamespacedMappingArraySequence':
+        from solidity_differential.suite import NAMESPACED_MAPPING_ARRAY_PREFIX
+        argv[argv.index('--transactions') + 1] = '110'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX)])
+    if fixture == 'NamespacedMappingKeysSequence':
+        from solidity_differential.suite import NAMESPACED_MAPPING_KEYS_PREFIX
+        # The start of the campaign prefix, after three seed calls and before a few reads.
+        argv[argv.index('--transactions') + 1] = '60'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, NAMESPACED_MAPPING_KEYS_PREFIX[:48])])
+    if fixture == 'NamespacedMappingBytesSequence':
+        # Few transactions, since the reducer replays them: 100 bytes then 33 at key 0, 100 bytes
+        # deleted, the same for a `string`, then the value of key 1 copied over that of key 0.
+        argv[argv.index('--transactions') + 1] = '12'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, [
+            30 * 7, 30 * 4, 30 * 7, 2, 1 + 30 * 7, 2 + 30, 10 + 30 * 7, 5 + 30 * 10])])
+    if fixture == 'NamespacedStructArrayMemberSequence':
+        from solidity_differential.suite import NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX
+        # Lengths, then the scalars and the nested members around the arrays, and the lengths again.
+        argv[argv.index('--transactions') + 1] = '14'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix',
+                     *map(str, NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX[:9]), '6', '0'])
+    if fixture == 'StorageBytesConversionOrderSequence':
+        # Every case with an invalid header, dividing by zero: `Panic(0x12)`, but `Panic(0x22)`
+        # where a receiver has the invalid header.
+        argv[argv.index('--transactions') + 1] = '19'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--senders', '2', '--change-prefix', *map(str, range(30, 45))])
+    if fixture == 'StructFixedStorageArraySequence':
+        argv[argv.index('--transactions') + 1] = '44'
+        argv[argv.index('--seed') + 1] = '2490'
+        argv.extend(['--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
+                     5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 9, 19, (1 << 256) - 1])])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'
@@ -2385,6 +2770,10 @@ def run(directory, output, name):
         from solidity_differential.check_storage import YUL_BUFFER_MCOPY_PREFIX
         argv[argv.index('--transactions') + 1] = '24'
         argv.extend(['--evm-version', 'cancun', '--change-prefix', *map(str, YUL_BUFFER_MCOPY_PREFIX)])
+    if fixture == 'SignedMappingValuesSequence':
+        from solidity_differential.check_storage import SIGNED_MAPPING_VALUES_PREFIX
+        argv[argv.index('--transactions') + 1] = '24'
+        argv.extend(['--change-prefix', *map(str, SIGNED_MAPPING_VALUES_PREFIX)])
     if fixture == 'SignedStructMemberReadSequence':
         from solidity_differential.check_storage import SIGNED_STRUCT_MEMBER_READ_PREFIX
         argv[argv.index('--transactions') + 1] = '24'
@@ -2484,16 +2873,77 @@ contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
 ''')
+    elif name == 'import-solc-transient-codegen-guard':
+        diagnostic = ('solc 0.8.27+commit.40a35a09 generates no code for transient state variable '
+                      'lock (solc 0.8.28 and later do)')
+        using_clause = '{ solc := "0.8.27+commit.40a35a09", evmVersion := "cancun", viaIR := false, optimizerRuns := some 800, bytecodeHash := "none" }'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.27;
+contract C {
+ uint256 transient lock;
+ function checked(uint256 x) external pure returns (uint256) { return x; }
+}
+''')
+    elif name == 'import-solc-legacy-require-error-guard':
+        diagnostic = ('solc 0.8.26+commit.8a97fa7a compiles require(bool, Error) only via-IR '
+                      '(its legacy code generator does not; solc 0.8.27 and later do)')
+        using_clause = '{ solc := "0.8.26+commit.8a97fa7a", evmVersion := "cancun", viaIR := false, optimizerRuns := some 200, bytecodeHash := "none" }'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.26;
+contract C {
+ error TooSmall(uint256 got);
+ function checked(uint256 x) external pure returns (uint256) { require(x > 1, TooSmall(x)); return x; }
+}
+''')
+    elif name in ('import-legacy-struct-scalar-member-guard', 'import-legacy-struct-mapping-key-guard', 'import-legacy-struct-public-member-guard', 'import-legacy-struct-write-target-guard'):
+        diagnostic = 'Solidity 0.7.6 scalar slice does not support type struct C.S'
+        using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "none" }'
+        body = ('struct S { I peer; } S private s; function checked() external view returns (I) { return s.peer; }'
+                if name.endswith('scalar-member-guard') else
+                'struct S { uint8 a; } mapping(I => S) private m; function checked(I k) external view returns (uint8) { return m[k].a; }'
+                if name.endswith('mapping-key-guard') else
+                'struct S { uint8 a; } S private s; function checked(uint8 x) external { s.a = x; }'
+                if name.endswith('write-target-guard') else 'struct S { uint8 a; I peer; } S public checked;')
+        signature = ('checked(I)' if name.endswith('mapping-key-guard') else
+                     'checked(uint8)' if name.endswith('write-target-guard') else 'checked()')
+        (target / 'Fixture.sol').write_text(f'pragma solidity 0.7.6;\ninterface I {{ function f() external view returns (uint256); }}\ncontract C {{ {body} }}\n')
+    elif name in ('import-legacy-asm-yul-fn-guard', 'import-legacy-asm-const-ref-guard', 'import-legacy-asm-opt-keccak-guard'):
+        opt = 'some 200' if name == 'import-legacy-asm-opt-keccak-guard' else 'none'
+        using_clause = f'{{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := {opt}, bytecodeHash := "ipfs" }}'
+        if name == 'import-legacy-asm-yul-fn-guard':
+            diagnostic = 'Solidity 0.7.6 inline assembly does not support YulFunctionDefinition'
+            body = 'function checked(uint256 x) external pure returns (uint256 r) { assembly { function tload(z) -> y { y := add(z, 1) } r := x } }'
+        elif name == 'import-legacy-asm-opt-keccak-guard':
+            diagnostic = 'Solidity 0.7.6 optimized inline assembly does not support keccak256'
+            body = 'function checked(uint256 a) external pure returns (uint256 x, uint256 y) { assembly { let p := mload(0x40) mstore(p, a) mstore(add(p, 0x20), a) x := keccak256(p, 0x40) y := keccak256(p, 0x21) } }'
+        else:
+            diagnostic = 'Solidity 0.7.6 scalar slice does not support type int256'
+            body = 'int256 private constant C_BAD = -1; function checked(uint256) external pure returns (uint256 r) { assembly { r := C_BAD } }'
+        (target / 'Fixture.sol').write_text(f'// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\ncontract C {{ {body} }}\n')
+    elif name.startswith('import-legacy-mem-struct-') and name.endswith('-guard'):
+        diagnostic = ('Solidity 0.7.6 memory struct delete is outside this slice' if name.endswith('-delete-guard')
+                      else 'Solidity 0.7.6 scalar slice does not support type struct C.S')
+        using_clause = '{ solc := "0.7.6+commit.7338295f", evmVersion := "istanbul", viaIR := false, optimizerRuns := none, bytecodeHash := "none" }'
+        hdr = 'pragma experimental ABIEncoderV2;\n' if '-abi-' in name else 'interface I { function f() external view returns (uint256); }\n'
+        body = {'scalar-member': 'struct S { I peer; } function checked() external pure returns (I) { S memory r; return r.peer; }',
+                'abi-param': 'struct S { uint8 a; } function checked(S memory r) external pure returns (uint8) { return r.a; }',
+                'abi-return': 'struct S { uint8 a; } function checked() external pure returns (S memory) { return S(1); }',
+                'delete': 'struct S { uint8 a; } function checked() external pure returns (uint8) { S memory r = S(1); delete r; return r.a; }'
+                }[name[len('import-legacy-mem-struct-'):-len('-guard')]]
+        signature = 'checked(S)' if name.endswith('-abi-param-guard') else 'checked()'
+        (target / 'Fixture.sol').write_text(f'pragma solidity 0.7.6;\n{hdr}contract C {{ {body} }}\n')
     elif name == 'import-solc-uncollected-source-guard':
-        diagnostic = 'solc loaded uncollected source Uncollected.sol'
+        # solc takes `u/Uncollected.sol` to the source unit `./Uncollected.sol` (a remapping's
+        # result is not normalized) and, with no `--no-import-callback` in 0.8.10, reads it from
+        # the working directory; the importer collected the normalized `Uncollected.sol`.
+        diagnostic = 'solc loaded uncollected source ./Uncollected.sol'
         using_clause = '{ solc := "0.8.10+commit.fc410830", evmVersion := "london", viaIR := false, optimizerRuns := some 1, bytecodeHash := "none" }'
         require_located = False
-        (directory / 'Uncollected.sol').write_text('''pragma solidity 0.8.10;
+        for where in (directory, target):
+            (where / 'Uncollected.sol').write_text('''pragma solidity 0.8.10;
 library Uncollected { uint256 internal constant UNUSED = 1; }
 ''')
+        (target / 'remappings.txt').write_text('u/=./\n')
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.10;
-import
-  "./Uncollected.sol";
+import "u/Uncollected.sol";
 contract C {
  function checked(uint256 x) external pure returns (uint256) { return x; }
 }
@@ -2513,6 +2963,27 @@ contract C is Base {
 contract C {
  uint256 private v;
  function checked(uint256 x) external returns (uint256) { return (v = x) + v; }
+}
+''')
+    elif name == 'import-assignment-sibling-self-write-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256) { uint256 y = 1; require((x = x + y) >= x); return x; }
+}
+''')
+    elif name == 'import-assignment-sibling-comparison-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256 z) { uint256 a = x; require(((z = a + 1) >= a) == (z >= 0)); }
+}
+''')
+    elif name == 'import-assignment-sibling-prelude-guard':
+        diagnostic = 'assignment operand with non-atomic sibling requires explicit evaluation-order support'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ function checked(uint256 x) external pure returns (uint256 z) { require((z = x + 1) >= (1 / x)); }
 }
 ''')
     elif name == 'import-tuple-helper-duplicate-target-guard':
@@ -2546,6 +3017,19 @@ contract C {
  uint256 private v;
  function checked(uint256 x) external returns (uint256[] memory) {
   v = x;
+ }
+}
+''')
+    elif name == 'import-namespaced-struct-array-member-delete-guard':
+        diagnostic = 'storage struct member items : struct C.I[] is outside this slice except for .length'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ struct I { uint256 id; string name; }
+ struct S { I[] items; uint256 n; }
+ function _s() private pure returns (S storage $) { assembly { $.slot := 0x1000 } }
+ function checked(uint256 x) external returns (uint256) {
+  delete _s().items;
+  return x;
  }
 }
 ''')
@@ -3206,20 +3690,39 @@ contract C {
 }
 ''')
     elif name == 'import-storage-pointer-mapping-helper-value-guard':
-        # A scalar-valued mapping state variable as a helper argument stays rejected.
-        diagnostic = 'only struct mapping storage arguments are supported'
+        # A string-valued mapping state variable as a helper argument stays rejected.
+        diagnostic = 'only one-key struct or scalar mapping storage arguments are supported'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 contract C {
- mapping(address => uint256) internal bal;
- function credit(mapping(address => uint256) storage m, address who, uint256 v) internal returns (uint256) {
-  m[who] += v;
-  return m[who];
+ mapping(uint256 => string) internal names;
+ function len(mapping(uint256 => string) storage m, uint256 k) internal view returns (uint256) {
+  return bytes(m[k]).length;
  }
- function checked(uint256 x) external returns (uint256) {
-  return credit(bal, address(uint160(x)), x);
+ function checked(uint256 x) external view returns (uint256) {
+  return len(names, x);
  }
 }
 ''')
+    elif name == 'import-scalar-mapping-helper-nested-guard':
+        # A two-key scalar mapping state variable as a helper argument stays rejected.
+        diagnostic = 'only one-key struct or scalar mapping storage arguments are supported'
+        (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
+contract C {
+ mapping(uint256 => mapping(uint256 => uint256)) internal grid;
+ function get(mapping(uint256 => mapping(uint256 => uint256)) storage m, uint256 k) internal view returns (uint256) {
+  return m[k][k];
+ }
+ function checked(uint256 x) external view returns (uint256) {
+  return get(grid, x);
+ }
+}
+''')
+    elif name == 'import-struct-fixed-array-elem-storage-guard':
+        diagnostic = 'storage pointer to a struct fixed storage array element is outside this slice'
+        (target / 'Fixture.sol').write_text('pragma solidity 0.8.34;\ncontract C { struct S { uint32 a; } S[3] private a; function checked(uint256 x) external returns (uint256) { S storage p = a[x % 3]; p.a = 1; return p.a; } }\n')
+    elif name == 'import-struct-fixed-array-member-kind-guard':
+        diagnostic = 'unsupported fixed storage array struct element: struct C.S[3]'
+        (target / 'Fixture.sol').write_text('pragma solidity 0.8.34;\ncontract C { struct I { uint64 x; } struct S { I i; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }\n')
     elif name == 'import-storage-pointer-mapping-helper-yul-slot-guard':
         # The helper's `m.slot` must not resolve to the caller's storage local `m`.
         diagnostic = 'unbound Yul identifier m.slot'
@@ -3341,6 +3844,14 @@ contract C {
  }
 }
 ''')
+    elif name in {'import-interval-search-unguarded-guard', 'import-interval-search-unchecked-mid-guard', 'import-interval-search-low-mid-guard'}:
+        diagnostic = 'a while (true) loop must end with `if (v == 0) break;`'
+        bodies = {
+            'import-interval-search-unguarded-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { m = (lo + hi) / 2; if (m == uint8(x)) break; if (m > uint8(x)) hi = m - 1; else lo = m + 1; } return m;',
+            'import-interval-search-unchecked-mid-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { if (lo > hi) break; unchecked { m = (lo + hi) / 2; } if (m == uint8(x)) break; if (m > uint8(x)) hi = m - 1; else lo = m + 1; } return m;',
+            'import-interval-search-low-mid-guard': 'uint8 lo; uint8 hi = uint8(x); uint8 m; while (true) { if (lo >= hi) break; m = (lo + hi) / 2; if (m == uint8(x)) break; if (m > uint8(x)) hi = m; else lo = m; } return m;',
+        }
+        (target / 'Fixture.sol').write_text(f'pragma solidity 0.8.34;\ncontract C {{ function checked(uint256 x) external pure returns (uint256) {{ {bodies[name]} }} }}\n')
     elif name == 'import-interface-string-return-view-guard':
         diagnostic = 'external contract calls are outside this slice'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
@@ -3600,6 +4111,16 @@ contract C {
  }
 }
 ''')
+    elif name.startswith('import-yul-scratch-calldatacopy-'):
+        signature = 'checked(bytes,bytes)'
+        diagnostic, body = {
+            'import-yul-scratch-calldatacopy-param-guard': ("Yul scratch calldatacopy length must match the copied calldata parameter's .length", 'calldatacopy(p, a.offset, b.length) h := keccak256(p, a.length)'),
+            'import-yul-scratch-calldatacopy-slice-guard': ('Yul scratch keccak256 dynamic slice at offset 0 was not copied from matching calldata above mload(0x40)', 'h := keccak256(p, a.length)'),
+            'import-yul-scratch-calldatacopy-bound-guard': ('Yul scratch calldatacopy offset 4097 exceeds static bound 4096', 'calldatacopy(add(p, 4097), a.offset, a.length) h := keccak256(add(p, 4097), a.length)'),
+        }[name]
+        (target / 'Fixture.sol').write_text(
+            'pragma solidity 0.8.34;\ncontract C { function checked(bytes calldata a, bytes calldata b) '
+            f'external pure returns (bytes32 h) {{ assembly {{ let p := mload(64) {body} }} }} }}\n')
     else:
         argument = name.endswith('argument-guard')
         expression = 'bump().add(bump())' if argument else 'bump() | bump()'
@@ -3639,16 +4160,22 @@ solidity_import tested from "{target}" entry "Fixture.sol"
 
 
 def mutation_source(directory, name):
-    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-'))
+    return directory / ('Compiler/SolidityImport/SequenceRunner.lean' if name.startswith(('observe-event-', 'sequence-overloaded-', 'raw-fallback-'))
                                   else 'Compiler/SolidityImport/Transactions.lean' if name == 'payable-dispatch-credit-dropped'
                                   else 'Compiler/SolidityImport/TransactionAccess.lean' if name == 'payable-dispatch-rollback-keeps-credit'
                                   else 'Compiler/SolidityImport/SequenceRunner.lean' if name.startswith('payable-dispatch-')
                                   else 'Compiler/SolidityImport/Quote.lean' if name == 'import-modulo-quote'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-empty-array-bytes-calldata-tail-bound'
                                   else 'Compiler/SolidityImport/AbiLowering.lean' if name.startswith(('import-narrow-copy-clean-', 'import-abi-scalar-validation-'))
+                                  else 'Compiler/SolidityImport/AbiLowering.lean' if name == 'import-struct-array-memory-copy-shared-element'
+                                  else 'Compiler/SolidityImport/AbiRootLowering.lean' if name == 'import-struct-array-memory-copy-payload-bound'
                                   else 'Compiler/SolidityImport/AbiRootLowering.lean' if name.startswith('import-root-param-lowering-')
                                   else 'Verity/Core/Model/Denote.lean' if name.startswith('denote-')
                                   else 'Compiler/SolidityImport/StorageLayout.lean' if name in ('import-namespaced-opaque-slot',
+                                                                                                'import-namespaced-struct-array-member-zero-slots',
+                                                                                                'import-namespaced-struct-array-member-two-slots',
+                                                                                                'import-namespaced-struct-array-member-neighbour-shift',
+                                                                                                'import-namespaced-struct-array-member-dimension-count',
                                                                                                 'import-raw-fixed-array-words',
                                                                                                 'import-synthetic-gap-footprint',
                                                                                                 'import-struct-string-copy-tail-cleanup')
@@ -3658,9 +4185,13 @@ def mutation_source(directory, name):
                                   else 'Compiler/SolidityImport/AbiMemoryDecode.lean' if name in ('import-struct-array-bytes-arg-memory-offset-bound',
                                                                                                   'import-struct-array-bytes-arg-memory-head-fit')
                                   else 'Compiler/SolidityImport/AbiSchema.lean' if name == 'import-struct-array-bytes-arg-string-guard'
-                                  else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name == 'import-helper-effect-classifier'
+                                  else 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean' if name in ('import-helper-effect-classifier',
+                                                                                                             'import-assignment-sibling-self-write-guard',
+                                                                                                             'import-assignment-sibling-comparison-guard',
+                                                                                                             'import-assignment-sibling-prelude-guard')
                                   else 'Compiler/SolidityImport/YulBufferMcopy.lean' if name.startswith('import-yul-buffer-mcopy-')
                                   else 'Compiler/SolidityImport/Lowering/ArrayLengthShrink.lean' if name == 'import-yul-array-length-shrink-bound-guard'
+                                  else 'Compiler/SolidityImport/Legacy.lean' if name.startswith(('import-legacy-struct-', 'import-legacy-asm-', 'import-legacy-mem-struct-'))
                                   else 'Compiler/SolidityImport/Import.lean')
 
 def preflight_mutation_anchors(directory, selected=None):
@@ -3687,18 +4218,31 @@ def mutation_campaign(output, selected=None):
                 raise HarnessError(f'{name}: unmodified positive control failed')
             order_guard = name in {'import-helper-effect-binary-guard',
                                   'import-storage-pointer-mapping-helper-value-guard',
+                                  'import-scalar-mapping-helper-nested-guard',
                                   'import-storage-pointer-mapping-helper-yul-slot-guard',
                                   'import-helper-effect-argument-guard',
                                   'import-helper-effect-classifier',
                                   'import-yul-result-id-guard',
                                   'import-solc-viair-guard',
+                                  'import-solc-transient-codegen-guard',
+                                  'import-solc-legacy-require-error-guard',
+                                  'import-legacy-struct-scalar-member-guard',
+                                  'import-legacy-struct-mapping-key-guard',
+                                  'import-legacy-struct-public-member-guard',
+                                  'import-legacy-struct-write-target-guard',
+                                  'import-legacy-mem-struct-scalar-member-guard', 'import-legacy-mem-struct-abi-param-guard',
+                                  'import-legacy-mem-struct-abi-return-guard', 'import-legacy-mem-struct-delete-guard',
                                   'import-solc-uncollected-source-guard',
                                   'import-inheritance-duplicate-storage-guard',
                                   'import-modifier-unchecked-sibling-guard',
+                                  'import-assignment-sibling-self-write-guard',
+                                  'import-assignment-sibling-comparison-guard',
+                                  'import-assignment-sibling-prelude-guard',
                                   'import-tuple-helper-duplicate-target-guard',
                                   'import-fnptr-struct-delete-modifier-opaque-delete-guard',
                                   'import-empty-array-bytes-calldata-nonempty-body-guard',
                                   'import-struct-fixed-array-delete-guard',
+                                  'import-namespaced-struct-array-member-delete-guard',
                                   'import-msg-data-and-enum-encoding-cast-guard',
                                   'import-exp-and-bitwise-shift-dynamic-exp-guard',
                                   'import-while-clz-struct-loc-nondecreasing-guard',
@@ -3774,7 +4318,18 @@ def mutation_campaign(output, selected=None):
                                   'import-struct-array-bytes-arg-copy-guard',
                                   'import-struct-array-bytes-arg-memory-write-guard',
                                   'import-struct-array-bytes-arg-string-guard',
-                                  'import-payable-root-self-delegatecall-guard'}
+                                  'import-payable-root-self-delegatecall-guard',
+                                  'import-legacy-asm-yul-fn-guard',
+                                  'import-legacy-asm-const-ref-guard',
+                                  'import-legacy-asm-opt-keccak-guard',
+                                  'import-yul-scratch-calldatacopy-param-guard',
+                                  'import-yul-scratch-calldatacopy-slice-guard',
+                                  'import-yul-scratch-calldatacopy-bound-guard',
+                                  'import-interval-search-unguarded-guard',
+                                  'import-interval-search-unchecked-mid-guard',
+                                  'import-interval-search-low-mid-guard',
+                                  'import-struct-fixed-array-elem-storage-guard',
+                                  'import-struct-fixed-array-member-kind-guard'}
             if order_guard:
                 helper_order_control(directory, name, False)
             source = mutation_source(directory, name)

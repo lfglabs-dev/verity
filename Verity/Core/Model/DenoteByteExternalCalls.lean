@@ -51,7 +51,8 @@ def commitCalleeWorld (caller callee : Verity.ContractState) : Verity.ContractSt
     selector := caller.selector
     memory := caller.memory
     byteMemory := caller.byteMemory
-    returndata := caller.returndata }
+    returndata := caller.returndata
+    blockHashes := caller.blockHashes }
 
 section CommitCalleeWorld
 
@@ -100,6 +101,9 @@ variable (caller callee : Verity.ContractState)
 
 @[simp] theorem commitCalleeWorld_blockNumber :
     (commitCalleeWorld caller callee).blockNumber = caller.blockNumber := rfl
+
+@[simp] theorem commitCalleeWorld_blockHashes :
+    (commitCalleeWorld caller callee).blockHashes = caller.blockHashes := rfl
 
 @[simp] theorem commitCalleeWorld_chainId :
     (commitCalleeWorld caller callee).chainId = caller.chainId := rfl

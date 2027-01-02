@@ -42,7 +42,7 @@ ANCHOR = 'from "Contracts/SolidityImportSmoke" entry "CustomErrorDynamicSequence
 PROFILE = ('using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, '
            'bytecodeHash := "none" }')
 SENDER = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266'
-COMPILERS = {'0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536',
+COMPILERS = {'0.8.27': '0.8.27+commit.40a35a09', '0.8.28': '0.8.28+commit.7893614a', '0.8.34': '0.8.34+commit.80d5c536',
              '0.8.38': '0.8.38+commit.1835d247'}
 # `corrupted` (slot 3): a short-form length word of 32, which no valid encoding has.
 CORRUPTED_SLOT, CORRUPTED_WORD = 3, 64

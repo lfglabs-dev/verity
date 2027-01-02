@@ -90,4 +90,13 @@ contract InterfaceMultiReturnArgRejections {
             ? IMultiArgTarget(srcA).pair(a, b)
             : IMultiArgTarget(srcB).pair({b: _checkSecond(b), a: _checkFirst(a)});
     }
+
+    // A nested `view` call is admitted (`nestedExternalArg`); a state-changing one is not.
+    function nestedNonviewArg(address src, address probe, uint256 x) external returns (uint256, bool) {
+        return IMultiArgTarget(src).pair(IScalarCommit(probe).next(), x);
+    }
+}
+
+interface IScalarCommit {
+    function next() external returns (uint256);
 }

@@ -53,12 +53,14 @@ concurrency:
 env:
   VERIFY_CACHE_BUCKET: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
   VERIFY_MAIN_CACHE_BUCKET: ref-main
-  TURBO_LEAN_COMMIT: ee4c29c8626d4b606ce36d6024d4e2220559d229 # main (#955)
+  TURBO_LEAN_COMMIT: 6dd21383e587a6f2b4dd74de6230de90ac46cec1 # main (#1006)
 
 jobs:
   turbo-lean-verify:
     name: Turbo-Lean Two-Level CAS & Theorem Shard Check
-    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-auto-min8c-max16c-min16g-max40g-ubuntu-2604' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'lfglabs-dev/verity' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'lean-auto-min8c-max16c-min16g-max32g-ubuntu-2604' || 'ubuntu-latest' }}
+    # 32 GiB at most: lean.ci's overflow machines have no 40 GiB size, so a 40 GiB job waits
+    # for a free engine, for hours when they are busy. The job peaks at about 15 GiB.
     # Sized for a cold CAS: the audit build, the BASE/HEAD statement builds and `pr-verify`'s
     # sequential csimp posture pass all run in this job, and a 90 min cap has cancelled it before.
     timeout-minutes: 180
@@ -145,7 +147,7 @@ jobs:
 
       - name: Install pinned turbo-lean CLI binary
         id: turbo-lean
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ee4c29c8626d4b606ce36d6024d4e2220559d229
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@6dd21383e587a6f2b4dd74de6230de90ac46cec1
 
       - name: Expose turbo-lean on PATH
         shell: bash
@@ -185,7 +187,7 @@ jobs:
       - name: Import restored .tlpack CAS bundle and cas.lean.ci modules/cones
         shell: bash
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 20
         env:
           TRUSTED_CACHE_WRITE: ${{ steps.cache-trust.outputs.trusted_cache_write }}
         run: |

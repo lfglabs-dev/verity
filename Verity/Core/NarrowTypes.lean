@@ -1,6 +1,10 @@
+module
+
 /- First-class Solidity narrow integers and fixed bytes. -/
 
-import Verity.Core.Int256
+public import Verity.Core.Int256
+
+public section
 
 namespace Verity.Core
 
@@ -136,3 +140,5 @@ instance : BEq (BytesN bytes) := ⟨fun a b => decide (a = b)⟩
 end BytesN
 
 end Verity.Core
+
+end

@@ -21,7 +21,15 @@ from solidity_differential.engine import HarnessError, command, write_json
 from solidity_differential.mutations import release, snapshot
 
 IMPORT = 'Compiler/SolidityImport/Import.lean'
+SLICE_CONCAT = ('solidity_differential.check_calldata_slice_concat', '--transactions', '520',
+                '--seed', '3265', 'Contracts.SolidityImportSmoke.CalldataSliceConcatSequenceModel')
+HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '697',
+               '--seed', '3265', 'Contracts.SolidityImportSmoke.YulHeaderWordLoadSequenceModel')
+FRESH_TAIL = 'Compiler/SolidityImport/Lowering/FreshParamTail.lean'
+EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
 YUL_MCOPY = 'Compiler/SolidityImport/YulBufferMcopy.lean'
+YUL_BYTE_STORE = 'Compiler/SolidityImport/YulByteStore.lean'
+ABI_LOWERING = 'Compiler/SolidityImport/AbiLowering.lean'
 TRANSPORT = 'Compiler/SolidityImport/TransportBarriers.lean'
 DENOTE = 'Verity/Core/Model/Denote.lean'
 RAWDISPATCH = 'Verity/Core/Model/DenoteRawDispatch.lean'
@@ -30,6 +38,9 @@ PRECOMPILE = 'Compiler/SolidityImport/PrecompileResponderMocks.lean'
 REENTRANT_MOCK = 'Compiler/SolidityImport/ReentrantCallResponderMocks.lean'
 YUL = ('solidity_differential.check_yul_memory_call', '--transactions', '64', '--seed', '2531',
        'Contracts.SolidityImportSmoke.YulMemoryCallSequenceModel')
+RETURNDATA_COPY = ('solidity_differential.check_yul_memory_call', '--variant', 'returndata-copy',
+                   '--transactions', '145', '--seed', '2531',
+                   'Contracts.SolidityImportSmoke.YulReturndataCopySequenceModel')
 YUL_VALUE = ('solidity_differential.check_yul_memory_call', '--variant', 'value',
              '--transactions', '96', '--seed', '2531',
              'Contracts.SolidityImportSmoke.ValueCallSequenceModel')
@@ -55,9 +66,27 @@ REENTRANT_WRITE = ('solidity_differential.check_reentrant_callback', '--only', '
                    '--transactions', '64', '--seed', '2911',
                    'Contracts.SolidityImportSmoke.PostCallWriteSequenceModel')
 
+DELEGATE = ('solidity_differential.check_low_level_delegatecall', '--transactions', '160', '--seed', '3265',
+            'Contracts.SolidityImportSmoke.LowLevelDelegatecallSequenceModel')
+
 NONVIEW = ('solidity_differential.check_nonview_typed_call', '--case', 'word',
            '--cell', '0.8.34-via-ir', '--transactions', '144', '--seed', '2842',
            'Compiler.SolidityImport.ReentrantCallResponderMocks')
+EVAL_ORDER = ('solidity_differential.check_eval_order_typed_call', '--case', 'order',
+              '--cell', '0.8.28-legacy', '--transactions', '271', '--seed', '3265',
+              'Compiler.SolidityImport.ReentrantCallResponderMocks')
+CALL_ASSIGN = ('solidity_differential.check_call_result_assignment', '--case', 'assign',
+               '--cell', '0.8.28-legacy', '--transactions', '288', '--seed', '3265',
+               'Compiler.SolidityImport.ReentrantCallResponderMocks')
+TRY_IN_HELPER = ('solidity_differential.check_try_in_helper', '--case', 'helper',
+                 '--cell', '0.8.28-legacy', '--transactions', '337', '--seed', '3265',
+                 'Compiler.SolidityImport.ReentrantCallResponderMocks')
+UNCHECKED_BRANCH = ('solidity_differential.check_try_in_helper', '--case', 'unchecked',
+                    '--cell', '0.8.34-via-ir', '--transactions', '301', '--seed', '3265',
+                    'Compiler.SolidityImport.ReentrantCallResponderMocks')
+LOOP_RETURN = ('solidity_differential.check_try_in_helper', '--case', 'loop-return',
+               '--cell', '0.8.34-via-ir', '--transactions', '141', '--seed', '3265',
+               'Compiler.SolidityImport.ReentrantCallResponderMocks')
 NONVIEW_NARROW = ('solidity_differential.check_nonview_typed_call', '--case', 'narrow',
                   '--cell', '0.8.34-via-ir', '--transactions', '261', '--seed', '2842',
                   'Compiler.SolidityImport.ReentrantCallResponderMocks')
@@ -74,6 +103,52 @@ THIS_VALUE = (
     'solidity_differential.check_low_level_staticcall', '--single', '--pipeline', 'via-ir',
     '--part', 'this', '--transactions', '180', '--seed', '2948',
     'Contracts.SolidityImportSmoke.ThisValueSequenceModel')
+BYTE_LOAD = ('solidity_differential.check_yul_byte_buffer_load', '--pipeline', 'via-ir',
+             'Contracts.SolidityImportSmoke.YulByteBufferLoadModel')
+OVERLOAD_DISPATCH = ('solidity_differential.check_overload_dispatch', '--pipeline', 'via-ir',
+                     'Contracts.SolidityImportSmoke.OverloadDispatchModel')
+YUL_CONSTANT = ('solidity_differential.check_yul_constant_binding', '--pipeline', 'via-ir',
+                'Contracts.SolidityImportSmoke.YulConstantBindingModel')
+SELF_BALANCE = ('solidity_differential.check_self_balance_order', '--cell', '0.8.34-via-ir',
+                '--transactions', '216', '--seed', '3281',
+                'Compiler.SolidityImport.ReentrantCallResponderMocks')
+EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'
+HAZARDS = 'Compiler/SolidityImport/Lowering/EvalOrderHazards.lean'
+BYTE_PTR = ('solidity_differential.check_yul_byte_pointer_reassign', '--pipeline', 'via-ir',
+            'Contracts.SolidityImportSmoke.YulBytePointerReassignModel')
+BYTE_CURSOR_KECCAK = ('solidity_differential.check_yul_bytes_cursor_load_keccak', '--pipeline', 'via-ir',
+                      'Contracts.SolidityImportSmoke.YulBytesCursorLoadKeccakModel')
+
+SCRATCH_OUTPUT = 'Contracts/SolidityImportSmoke/ScratchOutputCallChecks.lean'
+SCRATCH_BATCH = 'Contracts/SolidityImportSmoke/ScratchOutputBatchChecks.lean'
+# The leftover word asked for by the world at the read instead of the frame's entry world.
+SCRATCH_CURRENT_WORLD = (DENOTE,
+    '  let some word := adversary.leftoverWord entry state.externalCallIndex\n',
+    '  let some word := adversary.leftoverWord { entry with world := state.world } state.externalCallIndex\n')
+
+CALL_ASSIGN_RETURN = '  return converted.pre.push (.letVar binding converted.expr) ++ rest\n'
+
+
+# The end of `lowerInterfaceStaticCall`'s ordered argument path.
+ELEMENT_CALL = '    let callPre := pre.push (.ecm mod (target.expr :: words.toList))\n'
+
+
+def call_assign_early_target(selected):
+    """`lowerHoistedAssignment`'s result with the target statements matching the Lean match arms
+    `selected` moved before the call, when they depend on nothing that stays after it."""
+    return (
+        '  let mut early : Array Stmt := #[]\n'
+        '  let mut late : Array Stmt := #[]\n'
+        '  let mut blocked := #[binding]\n'
+        '  for stmt in rest.pop do\n'
+        f'    let selected := match stmt with {selected}\n'
+        '    if selected && !(collectStmtNames stmt).any (blocked.contains ·) then\n'
+        '      early := early.push stmt\n'
+        '    else\n'
+        '      late := late.push stmt\n'
+        '      if let .letVar name _ := stmt then blocked := blocked.push name\n'
+        '  return early ++ converted.pre.push (.letVar binding converted.expr) ++ late ++\n'
+        '    rest.back?.toArray\n')
 
 
 def rejection_case(case):
@@ -94,6 +169,44 @@ def positive_case(module, case, expected_diagnostic):
     return ('positive_control', module, case, expected_diagnostic)
 
 
+def campaign_failure_case(module, options, expected, *extra_modules):
+    """A mutant that a campaign without a divergence report must fail: the campaign must pass
+    unmodified and fail mutated with `expected` in its output."""
+    return ('campaign_failure', module, options, expected, extra_modules)
+
+
+def encoded_call_campaign(*entries, cell='0.8.34-via-ir'):
+    """The A/B/C campaign of #3265's encoded view calls, restricted to `entries`."""
+    return ('solidity_differential.check_encoded_call_argument', '--cell', cell,
+            *(option for entry in entries for option in ('--only', entry)),
+            '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
+def element_campaign(case, *entries):
+    """The A/B/C campaign of #3265's calldata element arguments, restricted to `entries`."""
+    return ('solidity_differential.check_calldata_element_call_argument', '--case', case,
+            '--cell', '0.8.34-via-ir', *(option for entry in entries for option in ('--only', entry)),
+            '--transactions', '64', '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
+def block_hash_campaign(case, *entries):
+    """The A/B/C campaign of #3265's `blockhash(n)`, restricted to `entries`."""
+    return ('solidity_differential.check_blockhash', '--case', case, '--cell', '0.8.34-via-ir',
+            *(option for entry in entries for option in ('--only', entry)),
+            '--seed', '3265', 'Compiler.SolidityImport.CallResponderMocks')
+
+
+# The model's answer to `blockhash(n)`, and the same with other window bounds (`DenoteBlockHash`
+# proves the window, so its own definition cannot be mutated).
+BLOCK_HASH_READ = ('  let some hash := DenoteBlockHash.blockHashWord? state.world (wordNormalize number)\n'
+                   '    | throw "block hash was not supplied"\n')
+
+
+def block_hash_window(condition):
+    return ('  let n := wordNormalize number\n  let current := state.world.blockNumber.val\n'
+            f'  let hash := if {condition} then ((state.world.blockHashes n).map (·.val)).getD 0 else 0\n')
+
+
 def guard_check_case(lean_file, expected_expr):
     """A Lean `#guard` classifier check: `lean_file` must elaborate unmodified and fail on a
     `#guard` assertion mentioning `expected_expr` when mutated."""
@@ -107,8 +220,63 @@ MUTANTS = {
     'import-yul-call-kind': (IMPORT,
         'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module isStatic result) xs.toList],',
         'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module true result) xs.toList],', YUL),
+    # Call output over a scratch word the block did not write. A model that fixes the leftover
+    # bytes to zero, one that drops the returned prefix and one that takes the word of a complete
+    # return as arbitrary each fail a check of `ScratchOutputCallChecks.lean`; the admission
+    # guards fail their located rejection.
+    'import-scratch-leftover-zero': (IMPORT,
+        'return some #[.ecm (Compiler.ECM.YulScratchLeftover.module leftover) [.literal 0],',
+        'return some #[.letVar leftover (.literal 0),',
+        guard_check_case(SCRATCH_OUTPUT, 'strict (returning (zeros 31)) one == some true')),
+    'import-scratch-leftover-prefix': (IMPORT,
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList),',
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     (xs.set! 4 (.literal 0)).toList),',
+        guard_check_case(SCRATCH_OUTPUT, 'raw (returning [17]) junk')),
+    'import-scratch-leftover-complete-return': (IMPORT,
+        'return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList),',
+        'return { pre := #[.ecm (Compiler.ECM.YulMemoryCall.module false result)\n'
+        '                     xs.toList] ++ leftover,',
+        guard_check_case(SCRATCH_OUTPUT, 'strict (returning (Denote.wordBytes 0)) w')),
+    'import-scratch-leftover-shared-guard': (IMPORT,
+        '  if written.testBit yulLeftoverWordBit then\n', '  if false then\n',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-two-calls')),
+    'import-scratch-leftover-byte-write-guard': (IMPORT,
+        'let written := markYulWrittenBytes e.yulWrittenBytes off 1', 'let written := e.yulWrittenBytes',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-byte-write')),
+    # Two frames of a batch reach the read in equal worlds with different words on the EVM.
+    'denote-scratch-leftover-current-world': (*SCRATCH_CURRENT_WORLD,
+        guard_check_case(SCRATCH_BATCH, 'probeBatch traced model lastKey == some (true, 1)')),
+    'denote-scratch-leftover-current-world-campaign': (*SCRATCH_CURRENT_WORLD,
+        campaign_failure_case('solidity_differential.check_scratch_output_call',
+            ('--batch',),
+            'model differs from an EVM route given its own leftover words',
+            'Contracts.SolidityImportSmoke.ScratchLeftoverWords')),
+    'import-scratch-leftover-part-guard': (IMPORT,
+        '      if yulMasksLeftoverWord (← get) fname args then\n', '      if false then\n',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections',
+         'leftover-shifted-read')),
+    # `returndatasize() >= 0x20`-guarded `staticcall(..., 0x00, 0x20)` over unwritten scratch `0x00`.
+    'import-yul-staticcall-guarded-scratch-guard-drop': (IMPORT, 'if (isStatic && !allowGuardedStaticcallLeftover) || valueArg?.isSome then pure none', 'if valueArg?.isSome then pure none', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall')),
+    'import-yul-staticcall-guarded-scratch-eq-bound': (IMPORT, '(yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x20)) ||', '(yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x1f)) ||', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-eq-31')),
+    'import-yul-staticcall-guarded-scratch-gt-bound': (IMPORT, '| some ("gt", #[a, b]) => yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x1f)', '| some ("gt", #[a, b]) => yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x1e)', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-gt-30')),
+    'import-yul-staticcall-guarded-scratch-clobber-guard': (IMPORT, 'userFns.contains fname || !yulNonClobberingBuiltins.contains fname ||', 'false ||', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-clobbered-rd')),
+    'import-yul-staticcall-guarded-scratch-tail-check': (IMPORT, 'let tail := stmts.extract (i + 1) stmts.size', 'let tail := stmts.extract (i + 1) (min (i + 2) stmts.size)', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-second-unguarded')),
+    'import-yul-staticcall-guarded-scratch-mload-offset-guard': (IMPORT, '| some n => if n < 0x20 then none else some false\n                    | none => none', '| some n => if n < 0x20 then none else some false\n                    | none => yulExprScratch0Safe userFns rdFresh rdGuarded false fuel a', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-bool-offset')),
+    'import-yul-staticcall-guarded-scratch-user-fn-guard': (IMPORT, 'userFns.contains fname || !yulNonClobberingBuiltins.contains fname ||', '!yulNonClobberingBuiltins.contains fname ||', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-shadowed-clz')),
+    'import-yul-staticcall-guarded-scratch-yul-fn-guard': (IMPORT, 'let allowGuardedStaticcall := allowGuardedStaticcall && !(← get).yulFnsGet.inFunction', 'let allowGuardedStaticcall := allowGuardedStaticcall', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-yul-fn')),
+    'import-yul-staticcall-guarded-scratch-fun-fuel-guard': (IMPORT, 'private def yulDefinedFunNames : Nat → Json → Option (Array String)\n  | 0, _ => none', 'private def yulDefinedFunNames : Nat → Json → Option (Array String)\n  | 0, _ => some #[]', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-deep-shadowed-clz')),
+    'import-yul-staticcall-guarded-scratch-expr-clobber-guard': (IMPORT, 'else if yulNodeMayClobberRd userFns 256 node then fold false false false args', 'else if yulNodeMayClobberRd userFns 256 node then fold false rdGuarded false args', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'leftover-staticcall-expr-call-clobber')),
     'import-yul-returndata-bubble': (IMPORT,
         'out := out.push .revertReturndata', 'out := out.push .revertEmpty', YUL),
+    'import-yul-returndata-revert-prefix-len': (IMPORT, 'let revSize : Expr := if prefixLen == 0 then .localVar lenVar else .add (.localVar lenVar) (.literal prefixLen)', 'let revSize : Expr := .localVar lenVar', RETURNDATA_COPY),
+    'import-yul-returndata-revert-src-offset': (IMPORT, '.returndataCopy (mkAddr copyOff) (.localVar srcVar) (.localVar lenVar),', '.returndataCopy (mkAddr copyOff) (.literal 0) (.localVar lenVar),', guard_check_case('Contracts/SolidityImportSmoke/YulReturndataCopySequenceModel.lean', 'oobHalts')),
+    'import-yul-returndata-copy-temp-ptr': (EXPR_HELPERS, 'if isTemp then\n      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!', 'if false then\n      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!', positive_case('solidity_differential.check_yul_memory_call_rejections', 'copy-bump-first-temp', 'unsupported Yul expression statement returndatacopy')),
+    'import-yul-returndata-revert-written-guard': (IMPORT, 'unless (List.range (copyOff - revOff)).all (sb.writtenBytes.testBit <| revOff + ·) do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-unwritten-free-ptr')),
+    'import-yul-returndata-revert-len-guard': (IMPORT, 'unless rLit == cLit + prefixLen && optPureEq rOther? cOther? do', 'unless optPureEq rOther? cOther? do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-revert-len-over')),
+    'import-yul-returndata-revert-src-overflow-guard': (IMPORT, 'if (yulScratchConstNat? env.yulNames sbName cargs[1]!).any (· ≥ 2 ^ 64) then', 'if false then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'returndata-src-overflow')),
     'denote-yul-call-copy-length': (DENOTE,
         'let copied := Nat.min outSize observed.returndata.length',
         'let copied := Nat.min outSize (observed.returndata.length - 1)', YUL),
@@ -126,6 +294,16 @@ MUTANTS = {
     'reentrant-callback-commit-world': (REENTRANT_MOCK,
         'else .success (commitCallback counted result.world) (returnBytes world account) touched',
         'else .success counted (returnBytes world account) touched', REENTRANT_WRITE),
+    # `atom` leaves `address(this).balance` unbound again, so a multi-value `return` reads it
+    # after the next component's call, past the callee's payment (`tupleBalanceThenCall`). The
+    # mutant is in `atom`: `isAtom .selfBalance = false` is pinned by a `decide` witness.
+    'import-self-balance-unbound': (EXPR_HELPERS,
+        '  if v.pre.isEmpty && isAtom v.expr then',
+        '  if v.pre.isEmpty && (isAtom v.expr || v.expr matches .selfBalance) then', SELF_BALANCE),
+    # The paying responder credits nothing in Denote: the model's balances fall behind.
+    'reentrant-value-pay-caller': (REENTRANT_MOCK,
+        '      let counted := answeredWorld world account valueCalls',
+        '      let counted := countCall world account', SELF_BALANCE),
     'ecm-yul-call-value': (ECM,
         'YulExpr.call "call" [gas, target, .lit 0, inOffset, inSize, outOffset, outSize]',
         'YulExpr.call "call" [gas, target, .lit 1, inOffset, inSize, outOffset, outSize]', YUL),
@@ -412,6 +590,13 @@ MUTANTS = {
                          '!onlyClosedCallStateWindows')),
     # 3. Dropping the no-persistent-write-or-log guard in `onlySelfDelegatePostCheckWindows`
     #    causes the classifier `#guard` on `[selfDelegateStmt, persistentWrite]` to fail.
+    # A raw storage-array read (an array-valued mapping member of a namespaced struct) after a
+    # typed call that the post-call classifiers no longer see: the open window loses its flags.
+    'transport-post-call-raw-array-read': (TRANSPORT,
+        '| .storageArrayLength _\n    | .storageArrayElement _ _ | .tload _',
+        '| .storageArrayLength _\n    | .tload _',
+        guard_check_case('Contracts/SolidityImportSmoke/NamespacedMappingArrayChecks.lean',
+                         'flags ir "pingThenLast"')),
     'transport-self-delegate-post-persistent-write': (TRANSPORT,
         'noPersistentWriteOrLogAfterSelfDelegateList transientFields false body &&',
         'true &&',
@@ -424,6 +609,23 @@ MUTANTS = {
         'if isClosedSelfDelegateCall mod then .letVar (mod.resultVars.headD "") (.literal 0)',
         guard_check_case('Contracts/SolidityImportSmoke/SelfDelegateBatchChecks.lean',
                          '!onlySelfDelegatePostCheckWindows')),
+    # Post-delegatecall storage-free log window guards (`onlyClosedPostDelegateLogWindows`):
+    'transport-post-delegate-log-window': (TRANSPORT,
+        'onlyLogAfterDelegateList false body &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-storage-guard': (TRANSPORT,
+        '| .emit _ values => values.all exprStorageFree', '| .emit _ _ => true',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-loop-guard': (TRANSPORT,
+        '!b.any stmtContainsClosedDelegateCall &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
+    'transport-post-delegate-log-cei-guard': (TRANSPORT,
+        '(Compiler.CompilationModel.stmtListCEIViolation erasedDelegate false).isNone &&', 'true &&',
+        guard_check_case('Contracts/SolidityImportSmoke/PostDelegatecallEventChecks.lean',
+                         '!onlyClosedPostDelegateLogWindows')),
     # External `try` with typed catch clauses (#2700): each mutant must fail an Anvil-derived
     # observation `#guard` of `TryCatchClauseChecks.lean`.
     # `Error(string)` decoding starts at 0x43 bytes instead of 0x44 (a 67-byte payload with a
@@ -468,12 +670,12 @@ MUTANTS = {
     # the two-statement optional-bool sequence makes an empty answer pass, and dropping the
     # reassigned-returndata guard turns its located rejection into a successful import.
     'import-value-free-call-kind': (IMPORT,
-        '    (.ecm (Compiler.ECM.YulMemoryCall.module false result)',
-        '    (.ecm (Compiler.ECM.YulMemoryCall.module true result)', VALUE_FREE),
+        '    else Compiler.ECM.YulMemoryCall.module false result',
+        '    else Compiler.ECM.YulMemoryCall.module true result', VALUE_FREE),
     'import-value-free-call-payload-size': (IMPORT,
-        '      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
-        '      [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)), .literal 0,'
-        ' .literal 0])', VALUE_FREE),
+        '    (.ecm module [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
+        '    (.ecm module [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)),'
+        ' .literal 0, .literal 0])', VALUE_FREE),
     'import-value-free-call-returndata-size': (IMPORT,
         '  return #[\n    bindValue size .returndataSize,\n    bindValue pointer (.literal 0x80),',
         '  return #[\n    bindValue size (.add .returndataSize (.literal 1)),\n'
@@ -524,6 +726,191 @@ MUTANTS = {
     'import-msgdata-buffer-words': (IMPORT,
         'let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)',
         'let wordCount := Expr.literal 1', MSG_DATA),
+    # Sibling evaluation order beside a typed call (#3265). 1. The value of an ordered helper
+    # argument is no longer bound at its position: the result of an internal helper on the call's
+    # left (`_bump()`, which returns `total`) is read after the call and its re-entrant `poke`
+    # (`argsBumpThenCall`).
+    'import-eval-order-call-args-read-late': (IMPORT,
+        '      else if orderedStatefulArgs && !(val.pre.isEmpty && (val.expr matches .literal _)) then',
+        '      else if false && orderedStatefulArgs then', EVAL_ORDER),
+    # 2. The argument preludes run right to left: an internal helper on the call's right
+    # (`_bump()`) runs before the call and its re-entrant `poke` (`argsCallThenBump`).
+    'import-eval-order-call-args-swap-order': (IMPORT,
+        '        (fun acc v => match v with | .scalar s => acc ++ s.pre | _ => acc) #[]',
+        '        (fun acc v => match v with | .scalar s => s.pre ++ acc | _ => acc) #[]', EVAL_ORDER),
+    # 3. A multi-value helper `return` runs its components right to left (`tupleReadThenCall`).
+    'import-eval-order-tuple-swap-order': (IMPORT,
+        '                pre := pre ++ v.pre\n                let finalExpr ← match v.expr with\n'
+        '                  | .localVar name => do\n'
+        '                      if isMutableLocalBinding (← get) name then\n'
+        '                        let snap ← fresh\n'
+        '                        pre := pre.push (.letVar snap (.localVar name))\n'
+        '                        pure (.localVar snap)\n'
+        '                      else\n'
+        '                        pure v.expr\n'
+        '                  | .literal n => pure (.literal n)\n',
+        '                pre := v.pre ++ pre\n                let finalExpr ← match v.expr with\n'
+        '                  | .localVar name => do\n'
+        '                      if isMutableLocalBinding (← get) name then\n'
+        '                        let snap ← fresh\n'
+        '                        pre := pre.push (.letVar snap (.localVar name))\n'
+        '                        pure (.localVar snap)\n'
+        '                      else\n'
+        '                        pure v.expr\n'
+        '                  | .literal n => pure (.literal n)\n', EVAL_ORDER),
+    # A typed call's result assigned to an element or a member (#3265). The first two run part of
+    # the target before the call: each moves the target statements it selects, except the final
+    # write and whatever depends on the right-hand side's temporary or on a statement that stays.
+    # 1. The index or key, the base slot and the bounds check run before the call (raw slot reads
+    # stay): `storageElement` uses the index and the length from before `poke`.
+    'import-call-assign-bounds-before-call': (IMPORT, CALL_ASSIGN_RETURN,
+        call_assign_early_target('| .letVar _ (.storageArrayElement _ _) => false | _ => true'),
+        CALL_ASSIGN),
+    # 2. Only the packed slot read (and the literal slot it reads) runs before the call:
+    # `packedNamespaced` writes back the neighbour from before `poke`.
+    'import-call-assign-packed-read-before-call': (IMPORT, CALL_ASSIGN_RETURN,
+        call_assign_early_target(
+            '| .letVar _ (.storageArrayElement _ _) => true | .letVar _ (.literal _) => true '
+            '| _ => false'),
+        CALL_ASSIGN),
+    # 3. The write is dropped: the call runs, the element or member keeps its old word.
+    'import-call-assign-drop-write': (IMPORT, CALL_ASSIGN_RETURN,
+        '  return converted.pre.push (.letVar binding converted.expr)\n', CALL_ASSIGN),
+    # Typed view calls inside encoded arguments (#3265). An `abi.encodeCall` argument's call runs
+    # after the arguments on its right: the wrong failure wins.
+    'import-encoded-call-after-sibling': (IMPORT,
+        '        pre := pre ++ value.pre ++ snapPre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n',
+        '        pre := value.pre ++ snapPre ++ pre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n', encoded_call_campaign('encodeCallData')),
+    # The same in an outer typed call's argument list.
+    'import-encoded-call-after-typed-sibling': (IMPORT,
+        '      let value ← atom raw\n      pre := pre ++ value.pre\n'
+        '      let word := cleanHelperResultExpr targetTy value\n      if ordered',
+        '      let value ← atom raw\n      pre := value.pre ++ pre\n'
+        '      let word := cleanHelperResultExpr targetTy value\n      if ordered', encoded_call_campaign('putCallThenGuard')),
+    # The inner call still runs, but its result is dropped from the encoded words.
+    'import-encoded-call-result-dropped': (IMPORT,
+        '        pre := pre ++ value.pre ++ snapPre\n        words := words ++ [snapped]\n'
+        '  return (pre, words)\n',
+        '        pre := pre ++ value.pre ++ snapPre\n'
+        '        words := words ++ [if value.pre.isEmpty then snapped else .literal 0]\n'
+        '  return (pre, words)\n', encoded_call_campaign('encodeCallData')),
+    # The encoding buffer's head is allocated before the arguments' calls, not after them.
+    'import-encoded-call-buffer-first': (IMPORT,
+        '    pre := pre ++ (AbiEncoding.reserve pointer headFinish '
+        '(.literal (32 * headWords.size))).toArray\n',
+        '    pre := (AbiEncoding.reserve pointer headFinish '
+        '(.literal (32 * headWords.size))).toArray ++ pre\n', encoded_call_campaign('encodeCallBytes')),
+    # Legacy runs a `using for` receiver before the arguments, as via-IR does.
+    'import-attached-receiver-first': (IMPORT,
+        '  if receiverLast then\n'
+        '    pre := pre.extract receiverEnd pre.size ++ pre.extract 0 receiverEnd\n',
+        '', encoded_call_campaign('receiverHashed', cell='0.8.34-legacy')),
+    # A `nonpayable` inner call is admitted as if it were `view`; a call in an index is admitted.
+    'import-encoded-call-view-guard': (IMPORT,
+        '  return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env\n',
+        '  return isView || !assignmentIn j\n',
+        ('rejection', 'solidity_differential.check_encoded_call_argument_rejections',
+         'nonview-encode-call')),
+    'import-encoded-call-index-guard': (IMPORT,
+        '  rejectEncodedInterfaceCall index\n', '',
+        ('rejection', 'solidity_differential.check_encoded_call_argument_rejections', 'index')),
+    # Calldata elements as typed call arguments (#3265). 1. The arguments' checks (index bounds,
+    # dirty words, divisors) run after the call: a callee is entered, or its failure wins.
+    'import-element-argument-check-after-call': (IMPORT, ELEMENT_CALL,
+        '    let isCheck : Stmt → Bool := fun | .ite .. => true | _ => false\n'
+        '    let callPre := (pre.filter (!isCheck ·)).push (.ecm mod (target.expr :: words.toList)) ++\n'
+        '      pre.filter isCheck\n', element_campaign('view', 'word', 'narrowPair')),
+    # 2. The checks are lost: an index out of range reads past the array.
+    'import-element-argument-check-dropped': (IMPORT, ELEMENT_CALL,
+        '    let isCheck : Stmt → Bool := fun | .ite .. => true | _ => false\n'
+        '    let callPre := (pre.filter (!isCheck ·)).push (.ecm mod (target.expr :: words.toList))\n',
+        element_campaign('view', 'word')),
+    # 3. The arguments are evaluated right to left: the wrong failure wins.
+    'import-element-argument-order': (IMPORT,
+        '        pre := pre ++ word.pre\n        words := words.push word.expr\n',
+        '        pre := word.pre ++ pre\n        words := words.push word.expr\n',
+        element_campaign('view', 'indexThenDivision', 'divisionThenIndex')),
+    # 4. The callee's code is checked before the arguments of a call without return values.
+    'import-element-argument-after-code-check': (IMPORT,
+        '  let mut pre := target.pre\n  -- `I(a).f{value: v}(args)`: both pipelines',
+        '  let early ← fresh\n'
+        '  let mut pre := target.pre ++ (if codeCheck then #[\n'
+        '    .ecm (Compiler.ECM.SolidityExtCodeSize.module early) [target.expr],\n'
+        '    .ite (.eq (.localVar early) (.literal 0)) [.revertEmpty] []] else #[])\n'
+        '  -- `I(a).f{value: v}(args)`: both pipelines', element_campaign('call', 'note')),
+    # 5. A storage element is admitted with the calldata ones.
+    'import-element-argument-location-guard': (IMPORT,
+        '      ty.endsWith " calldata" || ty.endsWith " memory") &&\n',
+        '      ty.endsWith " calldata" || ty.contains " storage" || ty.endsWith " memory") &&\n',
+        ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
+         'storage-element')),
+    # 6. Under ABI coder v1, elements whose word legacy code cleans are admitted too.
+    'import-element-argument-coder-v1': (IMPORT,
+        '  if hasElementArg && env.abiCoderV1 then\n', '  if hasElementArg && false then\n',
+        ('rejection', 'solidity_differential.check_calldata_element_call_argument_rejections',
+         'coder-v1-memory-element')),
+    # `blockhash(n)` (#3265).
+    # 1-4. The 256-block window: one block too long, one too short, the current block included, no window.
+    'denote-block-hash-window-long': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 257'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-window-short': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 255'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-current-block': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n ≤ current ∧ current ≤ n + 256'), block_hash_campaign('builtin', 'hashOf')),
+    'denote-block-hash-no-window': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('True'), block_hash_campaign('builtin', 'hashOf')),
+    # 5. A hash the world does not supply reads as `0`.
+    'denote-block-hash-missing-is-zero': (DENOTE, BLOCK_HASH_READ,
+        block_hash_window('n < current ∧ current ≤ n + 256'),
+        ('campaign_failure', 'solidity_differential.check_blockhash',
+         ('--case', 'builtin', '--cell', '0.8.34-via-ir', '--only', 'hashOf'),
+         'a missing block hash was answered', ['Compiler.SolidityImport.CallResponderMocks'])),
+    # 6. The block number runs after the other packed arguments: the wrong failure wins.
+    'import-block-hash-late-argument': (IMPORT,
+        '    pre := pre ++ buffer.pre\n    buffers := buffers.set! idx buffer\n'
+        '  for (idx, name, slot, arg) in deferred do\n',
+        '    pre := if (field? arg "expression").bind (optStr · "name") == some "blockhash" then\n'
+        '      pre ++ buffer.pre else buffer.pre ++ pre\n    buffers := buffers.set! idx buffer\n'
+        '  for (idx, name, slot, arg) in deferred do\n',
+        block_hash_campaign('builtin', 'hashThenDivision')),
+    # 7. A user function named `blockhash` is taken for the builtin.
+    'import-block-hash-by-name': (IMPORT, '      if calleeId == -5 then\n',
+        '      if optStr callee "name" == some "blockhash" then\n', block_hash_campaign('shadow')),
+    # `try` inside an internal helper with a result (#3265).
+    # 1. The rest of the helper also runs after a clause that returned (`named`).
+    'import-try-helper-return-falls-through': (IMPORT,
+        '          pure (#[.letVar dest (.literal 0)] ++ pre, some (.localVar dest))\n',
+        '          let (tail, result) ← lowerHelperFrom rest retName inTail\n'
+        '          let again := match result with\n'
+        '            | some expr => tail.push (.assignVar dest expr)\n'
+        '            | none => #[]\n'
+        '          pure (#[.letVar dest (.literal 0)] ++ pre ++ again, some (.localVar dest))\n',
+        TRY_IN_HELPER),
+    # 2. `return true` and `return false` give the other clause's result (`condition`).
+    'import-try-helper-other-clause-result': (IMPORT,
+        '            pure (clausePre.push (.assignVar dest expr))\n',
+        '            let other := match expr with\n'
+        '              | .literal n => Expr.literal (1 - n)\n'
+        '              | expr => expr\n'
+        '            pure (clausePre.push (.assignVar dest other))\n', TRY_IN_HELPER),
+    # 3. The callee that re-enters and then reverts keeps its writes and the callback's. A failed
+    # response carries no world, so the mutant commits it as a success with no data.
+    'reentrant-callback-revert-commits': (REENTRANT_MOCK,
+        '            else if isRevertAfter world account then .revert [] touched',
+        '            else if isRevertAfter world account then\n'
+        '              .success (commitCallback counted result.world) [] touched', TRY_IN_HELPER),
+    # The next branch of an `if` or a `try` in a helper keeps the arithmetic mode the previous one
+    # ended with: `unchecked` is lost, or leaks into checked code (#3300).
+    'import-helper-branch-unchecked-scope': (IMPORT,
+        '             yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }\n',
+        '             yulMemoryStructs := saved.yulMemoryStructs }\n', UNCHECKED_BRANCH),
+    # The statements after the enclosing branch run although a loop inside it returned.
+    'import-helper-loop-return-continues': (IMPORT,
+        '      pure (.ite (.eq (.localVar retFlag) (.literal 0)) (← kRest).toList post.toList)\n',
+        '      pure (.ite (.literal 1) (← kRest).toList post.toList)\n',
+        LOOP_RETURN),
     # A narrow signed word is no longer checked for sign extension: `int8` accepts 128 and 255.
     'import-nonview-signed-word-guard': (IMPORT,
         '              (.eq word (.signextend (.literal (bits / 8 - 1)) word))))',
@@ -565,13 +952,246 @@ MUTANTS = {
         '    let origins0 := #[c2.rootPtrVar]',
         ('rejection', 'solidity_differential.check_proxy_factory_rejections',
          'clobbered-creation-code-loop-mcopy')),
+    # Bounded dynamic/unaligned Yul `mload` over modelled `bytes`/`string memory` buffers.
+    'import-yul-byte-load-bounds-guard': (YUL_MCOPY,
+        '      proveLeq st (rawOff.add (.ofConst site.readEnd))\n'
+        '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst 32))', '      true',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'off-by-one')),
+    'import-yul-byte-load-header-guard': (YUL_MCOPY,
+        '      proveLeq st (.ofConst 32) rawOff &&\n',
+        '      proveLeq st (.ofConst 0) rawOff &&\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'dynamic-below-32')),
+    'import-yul-byte-load-short-string-taint': (YUL_MCOPY,
+        '  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.ptrVar)',
+        '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'short-string-alias')),
+    'import-yul-byte-load-shr-span': (IMPORT,
+        '    else if fname == "shr" && k < 256 then pure ((256 - k + 7) / 8) else return none',
+        '    else if fname == "shr" && k < 256 then pure ((256 - k) / 8) else return none',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'narrow-shr-oob')),
+    'import-yul-byte-load-offset-drop': (IMPORT,
+        '    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))',
+        '    else Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr litSum offVars)', BYTE_LOAD),
+    # `bytes.concat` with calldata slices: a slice end past its base, or a start past its end
+    # read as an empty slice (without any check the length wraps and the model cannot run).
+    'import-slice-concat-end-bound': (IMPORT,
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n',
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    .letVar offVar offExpr,\n', SLICE_CONCAT),
+    'import-slice-concat-start-bound': (IMPORT,
+        '    AbiLowering.guard (.le (.localVar startVar) (.localVar endVar)),\n'
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n',
+        '    .ite (.lt (.localVar endVar) (.localVar startVar)) [.assignVar startVar (.localVar endVar)] [],\n'
+        '    AbiLowering.guard (.le (.localVar endVar) baseLen),\n'
+        '    .letVar offVar offExpr,\n', SLICE_CONCAT),
+    # `mload(add(p, k))` over the length word: its part of the word, the proof of the payload
+    # bytes, the zeros after a parameter that is no longer followed by fresh memory, and the
+    # cleanup of the dirty narrow local at its uses. Taking a parameter that is not the last one
+    # has no mutant: the model allocates every later memory parameter, whatever its type, so
+    # `loadBeforeAnyWrite` refuses these roots too (`header-not-last-parameter` and its neighbours
+    # hold either way).
+    'import-yul-header-load-length-part': (IMPORT,
+        '  let word := Expr.bitOr (.shl (.literal (8 * k)) (.localVar sizeVar))\n',
+        '  let word := Expr.bitOr (.literal 0)\n', HEADER_LOAD),
+    'import-yul-header-load-payload-proof': (IMPORT,
+        '  let sites := if payloadEnd == 0 then #[] else\n',
+        '  let sites := if payloadEnd < 32 then #[] else\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load', 'header-packed-short')),
+    'import-yul-header-load-heap-untouched': (FRESH_TAIL,
+        '      leavesHeapAlone env true names last [((field? fn "id").bind (·.getNat?.toOption)).getD 0]\n'
+        '        code &&\n', '',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-after-struct')),
+    # The two conditions for those zeros: a `bytes` constant is copied to memory by solc only, and
+    # the lowered root must not write memory before the load, whatever the source looks like.
+    'import-yul-header-load-reference-expression': (FRESH_TAIL,
+        '  if (field? j "typeDescriptions").isSome && isReferenceType (typeOf j) then isNameOf names j else\n',
+        '',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-constant-statement')),
+    'import-yul-header-load-lowered-write': (FRESH_TAIL,
+        '        code &&\n'
+        '      loadBeforeAnyWrite body cb.memoryPointer cb.lengthBinding site.sizeVar\n',
+        '        code\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'header-payload-write')),
+    # via-IR compares the uncleaned index with the length of a storage array.
+    'import-yul-header-load-storage-index': (IMPORT,
+        '      if env.viaIR && readsPastPayload then\n', '      if false then\n',
+        ('rejection', 'solidity_differential.check_yul_byte_buffer_load',
+         'narrow-index-fixed-read')),
+    'import-yul-header-load-narrow-cleanup': (IMPORT,
+        '                  | .literal n => .literal (n % 2 ^ width)\n'
+        '                  | _ => Expr.bitAnd v.expr (.literal (2^width-1))\n',
+        '                  | .literal n => .literal (n % 2 ^ width)\n'
+        '                  | _ => v.expr\n', HEADER_LOAD),
+    # Low-level `address.delegatecall(data)`: lowering it as a CALL, keeping the caller's
+    # storage after a successful delegatecall, or dropping the revert data of a failed one
+    # must each diverge against the A/B/C delegatecall campaign.
+    'import-delegatecall-as-call': (IMPORT,
+        '  let module := if delegate then Compiler.ECM.YulMemoryDelegateCall.module result\n',
+        '  let module := if delegate then Compiler.ECM.YulMemoryCall.module false result\n',
+        DELEGATE),
+    'denote-delegatecall-caller-storage-kept': (DENOTE,
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied',
+        'let world := (if kind == .delegatecall then state.world else observed.world).copyPhysicalMemory\n'
+        '    (rawPhysicalByte observed.returndata) outOffset 0 copied',
+        DELEGATE),
+    'denote-delegatecall-revert-data-dropped': (DENOTE,
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied\n'
+        '  return (.continue { state with\n'
+        '    world := { world with rawReturndata := Option.some observed.returndata }',
+        'let world := observed.world.copyPhysicalMemory (rawPhysicalByte observed.returndata)\n'
+        '    outOffset 0 copied\n'
+        '  return (.continue { state with\n'
+        '    world := { world with rawReturndata := Option.some (if kind == .delegatecall &&'
+        ' !observed.success then [] else observed.returndata) }',
+        DELEGATE),
+    # The bound-length forwarding revert `let size := mload(ret) revert(add(32, ret), size)`
+    # (`yulBoundLengthRevert?`): reverting one byte short in that branch alone must diverge on
+    # the 4- and 100-byte bubbles of `upgradeAndCall`.
+    'import-bound-length-revert-size': (IMPORT,
+        '    return buffer.pre.push (.revertMemory buffer.pointer buffer.size)\n',
+        '    return buffer.pre.push (.revertMemory buffer.pointer (.sub buffer.size (.literal 1)))\n',
+        DELEGATE),
+    'import-bytes-memory-head-tail-zero': (ABI_LOWERING,
+        '  , .mstore (.add (.add freePointer (.literal 32)) (.localVar lengthBinding)) (.literal 0) ]\n\n/-- Allocate',
+        '  ]\n\n/-- Allocate', BYTE_LOAD),
+    # A constant keyed by its bare name is any other binding of that name in scope (#3289).
+    'import-yul-constant-declaration-key': (EXPR_HELPERS,
+        '  s!"{name}@{id}"\n\n/-- The external references of a block by Yul name',
+        '  let _ := id; name\n\n/-- The external references of a block by Yul name', YUL_CONSTANT),
+    # A sum counts as a cursor into the fresh buffer whatever it adds (#3265): the write into
+    # another live buffer, or through two added pointers, no longer raises the hazard.
+    'import-yul-cursor-any-sum': (HAZARDS,
+        '  leaves.size ≥ 2 && (leaves.filter isBuffer).size == 1 &&\n'
+        '    leaves.all fun leaf => isBuffer leaf || isYulBufOffsetLeaf (baseBufs ++ pointers) leaf',
+        '  let _ := isBuffer; let _ := isYulBufOffsetLeaf pointers\n  leaves.size ≥ 2',
+        ('rejection', 'solidity_differential.check_yul_buffer_cursor_sum', 'other-buffer')),
+    'import-yul-cursor-second-pointer': (HAZARDS,
+        '      let pointers := memoryPointerNames 128 fn\n', '      let pointers := #[]\n',
+        ('rejection', 'solidity_differential.check_yul_buffer_cursor_sum', 'two-pointers')),
+    # `mstore8` outside the memory the model tracks (#3290).
+    'import-yul-mstore8-fixed-address-guard': (IMPORT,
+        '            if off < 0x40 then\n              modify fun e =>\n'
+        '                let written := markYulWrittenBytes',
+        '            if off < 0x60 then\n              modify fun e =>\n'
+        '                let written := markYulWrittenBytes',
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'free-pointer-first-byte')),
+    # The arena flow check still refuses this root, with another diagnostic at another place.
+    'import-yul-mstore8-computed-address-guard': (EXPR_HELPERS,
+        '      | .computedMstore8 op =>\n          unless !flow.exhausted &&',
+        '      | .computedMstore8 op =>\n          unless true || !flow.exhausted &&',
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'arena-argument-offset')),
+    'import-yul-mstore8-payload-bound': (YUL_BYTE_STORE,
+        "          s == s' && (k + (wordMod - k')) % wordMod < min (st3.range n).1 (2 ^ 64)",
+        "          s == s' && (k + (wordMod - k')) % wordMod ≤ min (st3.range n).1 (2 ^ 64)",
+        ('rejection', 'solidity_differential.check_yul_byte_store', 'payload-past-end')),
+    # One iteration more than the loop has writes below a payload that is filled exactly.
+    'import-yul-mstore8-loop-extra-iteration': (YUL_BYTE_STORE,
+        '              if entered.contains s.facts then\n', '              if true then\n',
+        positive_case('solidity_differential.check_yul_byte_store', 'payload-cursor-exact',
+                      "must be proved inside a byte buffer's payload")),
+    # Without the single pass every iteration splits `a` again, until the work limit refuses.
+    'import-yul-mstore8-loop-one-pass': (YUL_BYTE_STORE,
+        '    if once && !assigned.any keep.contains then\n', '    if false then\n',
+        positive_case('solidity_differential.check_yul_byte_store', 'payload-loop-one-pass',
+                      "must be proved inside a byte buffer's payload")),
+    'import-yul-scratch-revert-empty': (IMPORT,
+        '                  out := out.push (.revertMemory addrExpr (.literal size))',
+        '                  out := out.push .revertEmpty',
+        ('solidity_differential.check_stateful', '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol', '--model-driver', 'Contracts/SolidityImportSmoke/YulScratchRevertSequenceModel.lean', '--transactions', '26', '--seed', '2806', '--change-prefix', *map(str, range(22)), 'Contracts.SolidityImportSmoke.YulScratchRevertSequenceModel')),
+    'import-yul-scratch-revert-offset': (IMPORT,
+        '                  let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)\n                  out := out.push (.revertMemory addrExpr (.literal size))',
+        '                  out := out.push (.revertMemory (.localVar sb.binding) (.literal size))',
+        ('solidity_differential.check_stateful', '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol', '--model-driver', 'Contracts/SolidityImportSmoke/YulScratchRevertSequenceModel.lean', '--transactions', '26', '--seed', '2806', '--change-prefix', *map(str, range(22)), 'Contracts.SolidityImportSmoke.YulScratchRevertSequenceModel')),
+    'import-yul-scratch-revert-written-guard': (IMPORT, 'unless (List.range size).all (fun k => sb.writtenBytes.testBit (off + k)) do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-cond-write')),
+    # One `mstore8` marks one byte, not the one after it.
+    'import-yul-scratch-revert-mstore8-width': (IMPORT,
+        'Nat.lor cur.writtenBytes (Nat.shiftLeft 1 off)', 'Nat.lor cur.writtenBytes (Nat.shiftLeft 3 off)',
+        ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-mstore8-tail')),
+    'import-yul-scratch-revert-bump-guard': (IMPORT, 'unless off + size ≤ bump do', 'unless true do', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-bump-short')),
+    'import-yul-scratch-fn-extcodecopy-guard': (IMPORT, 'if callerScratchBase || (← get).arenaState.yulScratchBase.isSome then', 'if (← get).arenaState.yulScratchBase.isSome then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-fn-extcodecopy')),
+    'import-yul-lit-val-number-guard': (IMPORT, 'if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then', 'if optStr e "nodeType" == some "YulLiteral" then', ('rejection', 'solidity_differential.check_yul_memory_call_rejections', 'scratch-revert-str-lit-64')),
+    'import-yul-byte-ptr-bounds-guard': (YUL_MCOPY, '      proveLeq st (ptrOff.add newLen) (expandAff st (.ofVar (.prog site.srcSizeVar)))', '      true', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'off-by-one-payload')),
+    'import-yul-byte-ptr-header-guard': (YUL_MCOPY, '      proveLeq st (.ofConst 32) ptrOff &&\n', '      proveLeq st (.ofConst 0) ptrOff &&\n', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'below-header-dynamic')),
+    'import-yul-byte-ptr-short-string-taint': (YUL_MCOPY, '  checkBufferSites stmts sites shortStringPtrVars (fun ts s => ts.contains s.srcPtrVar)', '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'short-string-source')),
+    'import-yul-byte-ptr-clobber-guard': (YUL_MCOPY, '    hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar) ||\n      (clobberPtrVars.any tainted.contains)', '    hasStructBytesElemWrite || (mcopySites.any fun m => tainted.contains m.dstPtrVar)', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'mutated-source-buf')),
+    'import-yul-byte-ptr-memload-invalidation': (YUL_MCOPY, 'private def clearMemIf (dirty : Bool) (st : AbsState) : AbsState :=\n  if dirty then { st with memLoads := #[] } else st', 'private def clearMemIf (_dirty : Bool) (st : AbsState) : AbsState :=\n  st', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'stale-memload-after-mstore')),
+    'import-yul-byte-ptr-offset-drop': (IMPORT, '    .letVar newDataVar (.add (.localVar hdrVar) (.literal 32))] ++ assignStmts)', '    .letVar newDataVar (.localVar hdrVar)] ++ assignStmts)', BYTE_PTR),
+    'import-yul-byte-ptr-unguarded-mload': (IMPORT, '      if !env.repointedBytePtrVars.isEmpty then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', '      if false then\n        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray', ('rejection', 'solidity_differential.check_yul_byte_pointer_reassign', 'unguarded-mload-loop-backedge')),
+    # The first overload solc lists, not the one it chose (#3265).
+    'import-overload-first-candidate': (EXPR_HELPERS,
+        '        failAt j "ambiguous declaration"\n  pure i\n',
+        '        failAt j "ambiguous declaration"\n      return candidates[0]!\n  pure i\n',
+        OVERLOAD_DISPATCH),
+    # The declaration the call names, not its most derived override.
+    'import-overload-override-skipped': (EXPR_HELPERS,
+        '  candId == targetId ||\n    (inherited && name? candId',
+        '  candId == targetId ||\n    (false && name? candId',
+        OVERLOAD_DISPATCH),
+    # `super` that follows `baseFunctions` only skips a base the named function is unrelated to.
+    'import-super-signature-dispatch': (EXPR_HELPERS,
+        '      ((signature? targetId).isSome && signature? candId',
+        '      (false && signature? candId', OVERLOAD_DISPATCH),
+    # A library function judged by the contract's function of the same signature.
+    'import-overload-library-target': (EXPR_HELPERS,
+        '  let inherited := (env.funContractId.find? targetId).any env.linearizedBases.contains\n',
+        '  let inherited := true\n',
+        ('solidity_differential.check_overload_dispatch', '--pipeline', 'legacy',
+         'Contracts.SolidityImportSmoke.OverloadDispatchModel')),
+    # `function (bytes calldata)` and `function (bytes memory)` parameters taken as one type.
+    'import-overload-function-type-location': (EXPR_HELPERS,
+        '    pure (declared, optStr p "storageLocation" == some "storage")\n',
+        '    pure (declared.replace "_calldata_ptr" "_memory_ptr",\n'
+        '      optStr p "storageLocation" == some "storage")\n', OVERLOAD_DISPATCH),
+    # A call of another contract judged by this contract's function of the same signature.
+    'import-overload-foreign-call-target': (EXPR_HELPERS,
+        '      -- that is known, whatever this contract declares under the same signature.\n      some id\n',
+        '      some ((resolveInContracts env env.linearizedBases.toList id).getD id)\n',
+        ('rejection', 'solidity_differential.check_overload_dispatch',
+         'foreign-call-of-implemented-interface')),
+    # Bounded Yul byte-buffer cursor `mload` and `keccak256`.
+    'import-yul-bytes-cursor-snapshot-drop': (IMPORT,
+        '          let snapBuf : EncodedBytes :=\n            { buf with pointer := .localVar ptrSnap, size := .localVar sizeSnap }\n          let cur : YulBufferCursor :=\n            { declId, buffer := snapBuf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }',
+        '          let cur : YulBufferCursor :=\n            { declId, buffer := buf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-cursor-offset-drop': (IMPORT,
+        '  let (pre, extraOffVars) ← lowerYulByteOffVars addrNode others lowerYulFn\n  let offVars := cursorOffVars ++ extraOffVars',
+        '  let (pre, extraOffVars) ← lowerYulByteOffVars addrNode others lowerYulFn\n  let offVars := extraOffVars',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-keccak-offset-drop': (IMPORT,
+        '    if rawLitOff ≥ 32 then\n      Expr.add (.localVar bufPtrVar) (buildMcopyOffsetExpr (rawLitOff - 32) hashOffVars)',
+        '    if rawLitOff ≥ 32 then\n      Expr.add (.localVar bufPtrVar) (buildMcopyOffsetExpr rawLitOff hashOffVars)',
+        BYTE_CURSOR_KECCAK),
+    'import-yul-bytes-keccak-bounds-guard': (YUL_MCOPY,
+        '        proveLeq stPos (rawOff.add lenAff)\n          ((expandAff stPos (.ofVar (.prog site.sizeVar))).add (.ofConst 32))',
+        '        true',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-off-by-one')),
+    'import-yul-bytes-keccak-header-guard': (YUL_MCOPY,
+        '        proveLeq stPos (.ofConst 32) rawOff &&\n',
+        '        proveLeq stPos (.ofConst 0) rawOff &&\n',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-dynamic-below-header')),
+    'import-yul-bytes-keccak-short-string-taint': (YUL_MCOPY,
+        '  checkBufferSites stmts sites shortStringPtrVars (fun ts k => ts.contains k.ptrVar)',
+        '  checkBufferSites stmts sites shortStringPtrVars (fun _ _ => false)',
+        ('rejection', 'solidity_differential.check_yul_bytes_cursor_load_keccak', 'keccak-short-string')),
 }
 MODULES = ['Compiler.SolidityImport.Import', 'Compiler.SolidityImport.Differential',
            'Compiler.SolidityImport.SequenceRunner', 'Compiler.SolidityImport.Transactions',
            'Compiler.SolidityImport.CallResponderMocks',
            'Compiler.SolidityImport.ReentrantCallResponderMocks',
            'Compiler.SolidityImport.StaticOracleMocks',
+           'Compiler.SolidityImport.ModelResponders',
            'Compiler.Codegen', 'Compiler.Yul.PrettyPrint']
+
+
+KINDS = ('rejection', 'positive_control', 'guard_check', 'campaign_failure')
 
 
 def environment(directory):
@@ -613,6 +1233,16 @@ def guard_check(directory, campaign, output):
     return result.returncode, log
 
 
+def campaign_failure(directory, campaign, output):
+    _, module, options, _, _ = campaign
+    result = subprocess.run([sys.executable, '-m', module, *options, '--output', str(output)],
+                            cwd=directory, env=environment(directory), text=True,
+                            capture_output=True, timeout=10800)
+    log = result.stdout + result.stderr
+    output.with_suffix('.log').write_text(log)
+    return result.returncode, log
+
+
 def mutation_campaign(output, selected=None):
     root = Path.cwd()
     for name in selected or MUTANTS:
@@ -624,8 +1254,9 @@ def mutation_campaign(output, selected=None):
     reports = []
     for name in selected or MUTANTS:
         relative, before, after, campaign = MUTANTS[name]
-        kind = campaign[0] if campaign[0] in ('rejection', 'positive_control', 'guard_check') else 'runtime'
-        modules = MODULES if kind != 'runtime' else [*MODULES, campaign[-1]]
+        kind = campaign[0] if campaign[0] in KINDS else 'runtime'
+        extra = campaign[-1] if kind == 'campaign_failure' else [campaign[-1]] if kind == 'runtime' else []
+        modules = [*MODULES, *extra]
         directory = output / name
         snapshot(directory)
         try:
@@ -638,6 +1269,10 @@ def mutation_campaign(output, selected=None):
                 code, log = guard_check(directory, campaign, directory / '.lake/baseline-guard')
                 if code:
                     raise HarnessError(f'{name}: unmodified classifier guard failed\n{log[-2000:]}')
+            elif kind == 'campaign_failure':
+                code, log = campaign_failure(directory, campaign, directory / '.lake/baseline-campaign')
+                if code:
+                    raise HarnessError(f'{name}: unmodified campaign failed\n{log[-2000:]}')
             else:
                 code, baseline = runtime(directory, campaign, directory / '.lake/baseline')
                 if code or baseline['divergences'] or not baseline['transactions']:
@@ -666,6 +1301,11 @@ def mutation_campaign(output, selected=None):
                 if code == 0 or 'did not evaluate to `true`' not in log or expected_expr not in log:
                     raise HarnessError(f'{name}: classifier guard did not detect mutation\n{log[-2000:]}')
                 entry = {'kind': 'classifier-guard', 'file': campaign[1]}
+            elif kind == 'campaign_failure':
+                code, log = campaign_failure(directory, campaign, directory / '.lake/mutated-campaign')
+                if code == 0 or campaign[3] not in log:
+                    raise HarnessError(f'{name}: campaign did not detect the mutation\n{log[-2000:]}')
+                entry = {'kind': 'campaign-failure', 'expected': campaign[3]}
             else:
                 mutated = directory / '.lake/mutated'
                 code, report = runtime(directory, campaign, mutated)

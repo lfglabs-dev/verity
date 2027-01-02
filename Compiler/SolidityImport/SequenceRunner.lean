@@ -267,6 +267,17 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
     world := { world.writeAccount (Address.ofNat account)
       { current with balance := Uint256.ofNat bal } with
       selfBalance := Uint256.ofNat bal }
+  -- Block hashes as the EVM routes' chain has them, by block number. The model applies the
+  -- 256-block window itself, so hashes outside it may be given too; a read of a hash inside the
+  -- window that is missing here is an instrumentation error.
+  if let .ok rows := input.getObjVal? "blockHashes" then
+    let hashes ← (← rows.getArr?).toList.mapM pair
+    unless (hashes.map Prod.fst).eraseDups.length == hashes.length do
+      throw "duplicate block hash"
+    unless hashes.all (fun row => row.1 < 2^256 && row.2 < 2^256) do
+      throw "block number or hash exceeds 256 bits"
+    world := { world with blockHashes := fun number =>
+      (hashes.find? (·.1 == number)).map fun row => Uint256.ofNat row.2 }
   -- The deployment's immutables, by name: the same values for every transaction.
   let immutableRows ← match input.getObjVal? "immutables" with
     | .error _ => pure []
@@ -364,7 +375,7 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
         | .revert result => do
             let some revertBytes := result.revertData
               | throw "raw rejection must carry exact revert bytes"
-            pure (result.success, revertBytes, initial, ([] : List (Nat × Nat)),
+            pure (result.success, result.invalid, revertBytes, initial, ([] : List (Nat × Nat)),
               result.events)
         | .execute fn bindings selector => do
             let execWorld ← match creditIncomingValue initial tx.msgValue with
@@ -378,6 +389,8 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
               model.events (rollbackWorld := initial)
             unless traced.frame.success == pub.success do
               throw "traced raw execution status differs from public Denote"
+            unless traced.frame.invalid == pub.invalid do
+              throw "traced raw INVALID status differs from public Denote"
             unless traced.frame.world.selfBalance == pubWorld.selfBalance &&
                 (traced.frame.world.accountWorld (Address.ofNat account)).balance ==
                   (pubWorld.accountWorld (Address.ofNat account)).balance do
@@ -391,6 +404,9 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
                     words.flatMap wordBytes
               unless traced.frame.data == expected do
                 throw "traced raw return data differs from public Denote"
+            else if pub.invalid then
+              unless traced.frame.data.isEmpty do
+                throw "traced raw INVALID carried return bytes"
             else
               let some expected := pub.revertData
                 | throw "raw rejection must carry exact revert bytes"
@@ -408,7 +424,7 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
                   pure (some (owner, slot))
               | .transient _ => pure none
               | _ => throw "unencoded model storage key"
-            pure (pub.success, traced.frame.data, traced.frame.world, touched, pub.events)
+            pure (pub.success, pub.invalid, traced.frame.data, traced.frame.world, touched, pub.events)
       else do
         let name ← transaction.getObjValAs? String "function"
         -- A call that selects no function of the model (`defaultDispatch`): empty calldata, which has
@@ -459,16 +475,18 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
           | none => revertedResult oracle model initial
         let result : TracedFrameResult ←
           match entry with
-          | none => pure ⟨⟨false, [], initial⟩, []⟩
+          | none => pure ⟨⟨false, [], initial, false⟩, []⟩
           | some fn =>
-              if reverts then pure ⟨⟨false, [], initial⟩, []⟩ else
+              if reverts then pure ⟨⟨false, [], initial, false⟩, []⟩ else
               match bindExternalParams selector fn.bindingParams args with
-              | none => pure ⟨⟨false, [], initial⟩, []⟩
+              | none => pure ⟨⟨false, [], initial, false⟩, []⟩
               | some bindings =>
                   executeTracedBody oracle (effectiveFields model) initial
                     bindings fn.body model.events model.errors selector tracedByteCalls immutables
         unless result.frame.success == publicResult.success do
           throw "traced execution status differs from public Denote"
+        unless result.frame.invalid == publicResult.invalid do
+          throw "traced INVALID status differs from public Denote"
         if publicResult.success then
           -- A byte-level return carries its exact bytes; the word projection is the older ABI path.
           let expected := match publicResult.returnData with
@@ -480,7 +498,9 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
           unless result.frame.data == expected do
             throw "traced return data differs from public Denote"
         if !publicResult.success then
-          if let some bytes := publicResult.revertData then
+          if publicResult.invalid then
+            unless result.frame.data.isEmpty do throw "traced INVALID carried return bytes"
+          else if let some bytes := publicResult.revertData then
             unless result.frame.data == bytes do throw "traced revert bytes differ from public Denote"
         let touched ← result.touched.filterMapM fun key =>
           match key with
@@ -491,9 +511,9 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
               pure (some (owner, slot))
           | .transient _ => pure none
           | _ => throw "unencoded model storage key"
-        pure (publicResult.success, result.frame.data, result.frame.world, touched,
-          publicResult.events)
-    let (success, data, newWorld, touched, events) := outcome
+        pure (publicResult.success, publicResult.invalid, result.frame.data, result.frame.world,
+          touched, publicResult.events)
+    let (success, invalid, data, newWorld, touched, events) := outcome
     let touched := touched.eraseDups
     let slots := (touched ++ observed).eraseDups
     world := newWorld
@@ -505,7 +525,8 @@ def execute (model : CompilationModel) (oracle : DenoteOracle) (input : Json)
       throw "traced raw events differ from public Denote"
     let deployment ← observeDeployment account world transaction
     rows := rows.push (Json.mkObj <| [
-      ("id", toJson ident), ("status", toJson (if success then "ok" else "revert")),
+      ("id", toJson ident),
+      ("status", toJson (if success then "ok" else if invalid then "invalid" else "revert")),
       ("data", toJson (hexBytes data)),
       ("touched", toJson (touched.map fun (owner, slot) => [hexAddress owner, hexWord slot])),
       ("storage", toJson (slots.map fun (owner, slot) =>

@@ -1,5 +1,9 @@
+module
+
 import Verity.EVM.Uint256
-import Verity.Core.Uint256
+public import Verity.Core.Uint256
+
+public section
 
 namespace Verity.EVM.MemoryModel
 
@@ -43,7 +47,7 @@ def callWithReturnBuffer
            else m i
 
 /-- Two half-open ranges are disjoint. -/
-def Disjoint (lo1 hi1 lo2 hi2 : Nat) : Prop :=
+@[expose] def Disjoint (lo1 hi1 lo2 hi2 : Nat) : Prop :=
   hi1 ≤ lo2 ∨ hi2 ≤ lo1
 
 /-- A CALL with output buffer `[outOff, outOff+outSize)` preserves every
@@ -101,3 +105,5 @@ theorem memory_frame_under_arbitrary_callee
   · simp [hIn]
 
 end Verity.EVM.MemoryModel
+
+end

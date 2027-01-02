@@ -5,8 +5,8 @@ under `onlyClosedCallStateWindows` (carrying `reentrancyAdversarial` and
 `solidity_post_call_state_access`), every closed shape below imports cleanly: value-free and
 value-bearing calls alike, low-level (`target.call{value: v}`) and typed
 (`IPayableHook(target).hook{value: v}()`, a single `value` option). Disallowed post-CALL shapes
-(a code-hash read after a CALL, `delegatecall`, and a typed call with a `gas` option beside
-`value`) fail with exact `Fixture.sol:line:column` diagnostics.
+(a code-hash read after a CALL, a storage write after `delegatecall`, and a typed call with a
+`gas` option beside `value`) fail with exact `Fixture.sol:line:column` diagnostics.
 
 All non-closed external interactions currently reject earlier during lowering with their
 construct-specific diagnostics; the post-CALL `onlyClosedCallStateWindows` check at the
@@ -24,6 +24,10 @@ MESSAGES = {
     'codehash-after-call': 'code hash read after an external call or create2 is unsupported',
     'external-call': 'external contract calls are outside this slice',
     'call-options': 'external call options other than a single `value` are outside this slice',
+    'post-call-barrier': ('storage reads, storage writes and logs after an external CALL are '
+                          'supported only when every external interaction of the function is a '
+                          'closed transport: another interaction follows a CALL that may re-enter '
+                          'this contract'),
 }
 CALL = 'IHook(target).hook();'
 TRY = 'try IHook(target).hook() {{{success}}} catch {{{failure}}}'
@@ -52,9 +56,12 @@ CASES = [
     ('value-call-then-write',
      '(bool ok, bytes memory data) = target.call{value: 1}("");\n'
      '        require(ok, Failed());\n        pending = value + data.length;', None),
+    # `target.delegatecall(data)` lowers to the closed delegatecall transport (#3265): only
+    # storage-free statements and logs may follow it, so the write after it is rejected at the
+    # function definition.
     ('delegatecall-then-write',
      '(bool ok,) = target.delegatecall("");\n        require(ok, Failed());\n        pending = value;',
-     ('target.delegatecall', 'MemberAccess', 'external-call')),
+     ('function checked', 'FunctionDefinition', 'post-call-barrier')),
     # A typed call with a `value` option after a value-free one, and a typed value call between
     # state accesses, are admitted (`{value: v}` on typed calls, `check_value_call_options.py`);
     # these two exact fixtures are checked against re-entering, reverting, gas-exhausting,

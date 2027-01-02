@@ -982,6 +982,32 @@ ROOT_PARAM_CALLS = (_struct_string_member_calls, _struct_array_param_calls, _byt
 ROOT_PARAM_SIGNATURES = {sig: gen for gen in ROOT_PARAM_CALLS for sig, _ in gen()}
 
 
+# Calls of the `NamespacedMappingKeysSequence` and `NamespacedMappingBytesSequence` fixtures, as raw
+# calldata words: reads at permuted keys, keys with dirty upper bits (the ABI decoder reverts), and
+# `bytes` / `string` calldata of every length class, written over longer and shorter values.
+_CALLDATA_TAIL = 0x1122334455667788990011223344556677889900112233445566778899001122
+NAMESPACED_MAPPING_CALLS = {
+    'order(uint256)': [[0], [5], [1], [16], [11], [3], [18], [2], [7], [12], [27], [42], [4], [9], [14]],
+    'mix(uint256)': [[0], [7 * 18], [1], [1 + 18 * 31], [1 + 18 * 32], [1 + 18 * 99], [1 + 18 * 200], [2], [14], [2],
+                     [3], [3 + 600], [3 + 1800], [4], [10], [16], [5], [23], [11], [2 ** 256 - 1]],
+    'cubeAt(uint256,uint256,uint256)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]],
+    'cellAt(address,bytes32,uint8)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [0, 1, 0x102], [(1 << 160) + 2, 1, 0]],
+    'quotaAt(bytes32,int16,bool,address)': [[0, (1 << 256) - 1, 0, 0], [1, 0xffff, 0, 0], [1, 0, 2, 1],
+                                            [2, 0, 0, 1 << 160], [1, 0, 0, 1]],
+    'listAt(uint256,uint256,uint256)': [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 2, 2]],
+    'setBlob(uint256,bytes)': [
+        [1, 64, 100, _CALLDATA_TAIL, _CALLDATA_TAIL ^ 1, _CALLDATA_TAIL ^ 2, 0xdeadbeef << 224],
+        [1, 64, 33, _CALLDATA_TAIL, 0xab << 248], [1, 64, 31, _CALLDATA_TAIL], [1, 64, 32, _CALLDATA_TAIL],
+        [1, 64, 5, _CALLDATA_TAIL], [1, 64, 0], [1, 64, 33, 1], [1, 1 << 64, 0]],
+    'setNote(bytes32,address,string)': [
+        [2, 1, 96, 40, _CALLDATA_TAIL, _CALLDATA_TAIL], [2, 1, 96, 3, 0x616263 << 232],
+        [1, 2, 96, 32, _CALLDATA_TAIL], [1, (1 << 160) + 2, 96, 0]],
+    'blobAt(uint256)': [[0], [1], [2], [3]],
+    'noteAt(bytes32,address)': [[0, 0], [0, 1], [1, 2], [2, 1], [2, 0], [1, 1 << 160]],
+    'deepAt(uint256,uint256,uint256)': [[0, 1, 0], [1, 0, 0], [2, 1, 0], [0, 0, 0], [1, 2, 1]],
+}
+
+
 # `T[] calldata` arrays with narrow elements copied to memory (CalldataNarrowArrayCopy*Sequence):
 # clean, in-range edge and out-of-range elements. Legacy codegen cleans the copy
 # (uint8 256 -> 0, bool 2 -> 1, address / uint64 / bytes4 masked); via-IR reverts.
@@ -1030,8 +1056,9 @@ def main():
                         help='like --immutable-sender, for immutables of any type: SPEC '
                              'sender:INDEX or word:N appends the next constructor argument '
                              '(after any --immutable-sender ones) and gives the model that '
-                             'value; deployer or chainid only gives the model the deployment '
-                             'sender or chain id, the value an inline initializer installs, and '
+                             'value; deployer, chainid or self only gives the model the deployment '
+                             'sender, chain id or contract address, the value an installed '
+                             'immutable takes, and '
                              'model:N gives the model N and appends it to the compiled '
                              "constructor's arguments only, for an immutable the source writes "
                              "without a constructor argument (`X++`, a state variable initializer)")
@@ -1247,12 +1274,23 @@ def main():
         'approve(address,uint256)',
         'spend(address,uint256)',
         'allowance(address,address)',
+        'membersOf(uint256)',
+        'votersOf(uint256,bytes32)',
+        'marksOf(address)',
+        'nodeCount(uint256)',
+        *NAMESPACED_MAPPING_CALLS,
         'scanLarge(uint256,uint256,uint32)',
         'countUntilBreak(uint256,uint256)',
         'packAndSlice(bytes,bytes,uint256)',
         'inspectCalldata((uint8,uint8,uint8,bytes,bool),uint256)',
         'inspectMemory((uint8,uint8,uint8,bytes,bool),bytes)',
         'decodeCalldata(bytes)',
+        'tinySigned(uint8)',
+        'mediumSigned(uint24)',
+        'halfSigned(int16)',
+        'wideSigned(uint256)',
+        'fullSigned(uint256)',
+        'nestedSigned(uint8,int16)',
     ):
         if extra_name in source['methodIdentifiers']:
             names.append(extra_name)
@@ -1290,6 +1328,7 @@ def main():
             immutables.append((name, int(senders[int(index)], 16)))
         constructor_words = ''.join(format(value, '064x') for _, value in immutables)
         model_only_words = []
+        self_immutables = []
         for spec in args.immutable:
             name, _, value = spec.partition('=')
             kind, _, operand = value.partition(':')
@@ -1302,6 +1341,9 @@ def main():
                 continue
             elif value == 'chainid' and name:
                 immutables.append((name, int(node.rpc('eth_chainId'), 16)))
+                continue
+            elif value == 'self' and name:
+                self_immutables.append(name)
                 continue
             elif kind == 'model' and name and operand.isdigit() and int(operand) < 2 ** 256:
                 immutables.append((name, int(operand)))
@@ -1358,6 +1400,7 @@ def main():
         if deployed['receipt']['status'] != '0x1':
             raise HarnessError('source fixture deployment failed')
         account = deployed['receipt']['contractAddress']
+        immutables.extend((name, int(account, 16)) for name in self_immutables)
         initial_storage = []
         if args.dirty_mappings:
             def mapping_slot(base, key):
@@ -1404,11 +1447,28 @@ def main():
                           [('spend(address,uint256)', [o, 3]) for o in owners] +
                           [('spend(address,uint256)', [o, 50]) for o in owners] + [('read()', [])])
         calls.extend(two_key_prefix[:max(0, args.transactions - len(calls))])
+    if 'votersOf(uint256,bytes32)' in source['methodIdentifiers']:
+        # Whole-array returns of array-valued mapping members of a namespaced struct, for every
+        # key the `change` prefix writes, then the summary read.
+        ids = [1, 2, 1 << 255]
+        array_prefix = ([('membersOf(uint256)', [i]) for i in ids + [3]] +
+                        [('votersOf(uint256,bytes32)', [i, d]) for i in ids for d in (0, 1, 2)] +
+                        [('marksOf(address)', [0x1000 + k]) for k in range(4)] +
+                        [('nodeCount(uint256)', [i]) for i in ids] + [('read()', [])])
+        calls.extend(array_prefix[:max(0, args.transactions - len(calls))])
+    for signature, choices in NAMESPACED_MAPPING_CALLS.items():
+        if signature in source['methodIdentifiers']:
+            calls.extend([(signature, list(words)) for words in choices][:max(0, args.transactions - len(calls))])
     if 'notDelegated()' in source['methodIdentifiers']:
         # Reads of address immutables: the constructor-argument ones and the address(this) one.
         immutable_prefix = [('isGuard()', []), ('notDelegated()', []), ('payeeCredit()', []),
                             ('read()', [])]
         calls.extend(immutable_prefix[:max(0, args.transactions - len(calls))])
+    if 'tinySigned(uint8)' in source['methodIdentifiers']:
+        getter_prefix = [('change(uint256)', [(0xff << 16) | (0x800105 << 24) | (1 << 51)]),
+                         ('tinySigned(uint8)', [1]), ('mediumSigned(uint24)', [5]),
+                         ('nestedSigned(uint8,int16)', [1, (1 << 256) - 2])]
+        calls.extend(getter_prefix[:max(0, args.transactions - len(calls))])
     if 'scalarWords()' in source['methodIdentifiers']:
         # Reads of scalar immutables: constructor arguments, installed initializers, a literal
         # initializer and an unwritten one, through a tuple, arithmetic and public getters.
@@ -2154,6 +2214,12 @@ def main():
         name = rng.choice(names)
         if name == names[0]:
             call_args = [rng.choice([0, 1, (1 << args.argument_bits) - 1, rng.getrandbits(args.argument_bits)])]
+        elif name in ('membersOf(uint256)', 'nodeCount(uint256)'):
+            call_args = [rng.choice([1, 2, 1 << 255, 0])]
+        elif name == 'votersOf(uint256,bytes32)':
+            call_args = [rng.choice([1, 2, 1 << 255]), rng.choice([0, 1, 2])]
+        elif name == 'marksOf(address)':
+            call_args = [0x1000 + rng.randrange(4)]
         elif name == 'redeemRewards(bytes)':
             call_args = rng.choice([[32, 0], [32, 5, 0x1122334455 << 216], [32, 32, (1 << 256) - 1], [32, 33, 1], [64, 0]])
         elif name == 'inspectBytes(bytes,uint256)':
@@ -2187,6 +2253,8 @@ def main():
             call_args = [rng.choice((0, 1, 3, 4, 255, (1 << 256) - 2, (1 << 256) - 1))]
         elif name in ('execAsmGuard(uint256)', 'execSubstituted(uint256)', 'execBranch(uint256)'):
             call_args = [rng.choice((0, 1, 2, 3, 4, 5, 13, 14, 15, 0x1234, 0xabcd3))]
+        elif name in NAMESPACED_MAPPING_CALLS:
+            call_args = list(rng.choice(NAMESPACED_MAPPING_CALLS[name]))
         elif name in NARROW_COPY_CALLS:
             call_args = rng.choice(NARROW_COPY_CALLS[name])
         elif name == 'echoNarrow(uint8[])':

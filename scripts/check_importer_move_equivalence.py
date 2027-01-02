@@ -381,6 +381,7 @@ MUTANT_TABLES = {
     "check_abi_mutations": "import",
     "check_account_storage_mutations": "Verity/Core.lean",
     "check_byte_call_mutations": "Verity/Core/Model/Denote.lean",
+    "check_contract_constant_mutations": "path",
     "check_create2_struct_emit_mutations": "path",
     "check_deployment_world_mutations": "Verity/Core/Model/DenoteCreate2.lean",
     "check_environment_mutations": "import",
@@ -391,8 +392,10 @@ MUTANT_TABLES = {
     "check_hashing_mutations": "path",
     "check_interface_static_call_mutations": "path",
     "check_interface_word_static_call_mutations": "path",
+    "check_legacy_invalid": "path",
     "check_linked_library_call_rejections": "path",
     "check_memory_call_mutations": "path",
+    "check_yul_scratch_call_input_mutations": "path",
     "check_multiple_dynamic_abi_mutations": "path",
     "check_nested_dynamic_struct_abi_mutations": "path",
     "check_scalar_array_abi_mutations": "path",
@@ -401,6 +404,8 @@ MUTANT_TABLES = {
     "check_stateful_comparison_and_struct_map_rhs": "path",
     "check_storage_mutations": "router",
     "check_struct_abi_mutations": "path",
+    "check_struct_mapping_memory_key_mutations": "path",
+    "check_unmodelled_deployment_mutations": "import",
     "mutations": "path",
 }
 # Scripts whose MUTANTS table is not an anchor table, with the reason.

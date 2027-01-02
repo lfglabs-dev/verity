@@ -13,6 +13,7 @@ import Compiler.SolidityImport.TypesAndRecords
 import Compiler.SolidityImport.TransportBarriers
 import Compiler.SolidityImport.LibraryCallGuard
 import Compiler.SolidityImport.YulBufferMcopy
+import Compiler.SolidityImport.YulByteStore
 
 open Lean Meta Elab Command
 
@@ -97,6 +98,7 @@ inductive YulArenaSiteKind where
   | freePointerWrite (operand : Expr)
   | computedMload (operand : Expr)
   | computedMstore (operand : Expr)
+  | computedMstore8 (operand : Expr)
   | zeroFillCalldatacopy (dstOperand : Expr) (srcOperand : Expr) (lenOperand : Expr) (srcNode : Json)
 
 /-- Recorded inline-assembly scratch-arena site awaiting whole-root provenance and isolation checks. -/
@@ -108,18 +110,26 @@ structure YulArenaSite where
 
 /-- Active non-bumping inline-assembly scratch base (`let m := mload(0x40)`) whose lifetime
 is confined to its declaring Yul block and whose writes are statically bounded and tracked
-by byte bitmask for `keccak256`. -/
+by byte bitmask for `keccak256`, `revert`, a contiguous `returndatacopy` + `revert`, or call inputs. -/
 structure YulScratchBase where
   yulName : String
   binding : String
   declNode : Json
   writtenBytes : Nat := 0
   sawKeccak : Bool := false
+  sawRevert : Bool := false
+  sawCall : Bool := false
+  /-- Dynamic `bytes`/`string calldata` slices `(off, lengthBinding)` copied unconditionally into
+      `[binding + off, binding + off + lengthBinding)` from validated `CalldataBytesParam`s
+      (`off ≤ yulScratchBaseMaxBytes`, `!inMemory`, `!signedTail`, `offsetBinding != ""`). -/
+  copiedSlices : Array (Nat × String) := #[]
 
 /-- Root-sticky state for inline-assembly scratch-arena checks, stored on `BytesStructEnv` so
 `Env` stays below Lean 4.31's 1024-byte small-constructor allocator limit (`mi_malloc_small`). -/
 structure YulArenaRootState where
   sites : Array YulArenaSite := #[]
+  /-- `mstore8` writes into byte buffers awaiting `unprovedByteStoreSites`. -/
+  byteStores : Array ByteStoreSite := #[]
   /-- Per-root scalarized `Struct memory` allocations `(startBinding, memberBindings)`,
       never cleared on block or helper scope exit. -/
   flatStructAllocs : Array (String × Array String) := #[]
@@ -194,9 +204,13 @@ structure BytesStructEnv where
       length (or at `data` when empty) does not match solc's word-padded layout, such as
       `extract_returndata` of a low-level `staticcall` (`checkYulByteWordLoads`). -/
   unpaddedByteDataBindings : Array String := #[]
-  /-- `(pointer, mloadNode, file, stack)` of every inline-assembly word load from a
-      `bytes memory` buffer's payload (`yulByteBufferLoad?`), rechecked over the whole body. -/
-  yulByteWordLoadSites : Array (Expr × Json × String × List Nat) := #[]
+  /-- `(pointer, mloadNode, file, stack, provedNonEmpty)` of Yul `bytes memory` payload loads. -/
+  yulByteWordLoadSites : Array (Expr × Json × String × List Nat × Bool) := #[]
+  yulBytePtrSites : Array BytePtrSite := #[]
+  repointedBytePtrVars : Array String := #[]
+  repointedByteDecls : Array Nat := #[]
+  /-- The root loads a word across the length word of a buffer (`yulHeaderStraddlingLoad`). -/
+  yulHeaderLoads : Bool := false
   /-- `(srcPtr, siteNode, file, stack, isLinkedCopy)` of every memory-to-memory
       `copyLinkedBytesBuffer` (`true`) or memory-backed byte-index read `b[i]` (`false`)
       in the current root, rechecked against `shortStringPtrVars`. -/
@@ -220,6 +234,11 @@ structure BytesStructEnv where
   /-- `returns (T[][] memory)` (`functionNestedArrayReturn?`): scalar element type string,
   model element type, ABI scalar kind, and optional named result declaration id. -/
   rootNestedArrayReturn : Option (String × ParamType × SolidityAbi.ScalarKind × Option Nat) := none
+  /-- Result slots (binding, type, whether named) of a root with several static results, at
+  least one a flat struct, one slot per struct leaf (`functionStaticStructTupleReturn?`). -/
+  rootStructTupleReturn : Option (Array (String × String × Bool)) := none
+  /-- Whether `Profile.optimizerRuns` is enabled (used to gate 0.7.6 optimizer bugs). -/
+  optimizerEnabled : Bool := false
 
 /-- Survey-mode channel (`Profile.collectUnsupported`). It is made of `IO.Ref`s
 so that what it records survives the `StateT` rollback of a failed statement. -/
@@ -259,6 +278,10 @@ structure CodeReadSite where
 structure Env extends BytesStructEnv where
   /-- Selected solc pipeline: eager operand order and raw narrow stack words can differ. -/
   viaIR : Bool := true
+  /-- Whether the selected `evmVersion` provides EIP-3198 `BASEFEE` (London and later).
+  Defaults to `false` (fail closed) so pre-London targets never capture a user-defined Yul
+  function named `basefee` as the opcode. -/
+  hasBasefee : Bool := false
   /-- Some collected source unit is decoded with ABI coder v1 (`pragma abicoder v1`, or solc
   0.7.6 without `pragma abicoder v2`). Legacy ABI coder v1 copies a calldata array to memory
   raw, without the v2 copy's cleanup. -/
@@ -433,7 +456,9 @@ structure Env extends BytesStructEnv where
   yulScratch0 : Bool := false
   yulScratch32 : Bool := false
   /-- Bytes below `0x80` that the current inline-assembly block wrote unconditionally
-      (bit `i` is byte `i`), by fixed-address `mstore`s outside any `if` body. -/
+      (bit `i` is byte `i`), by fixed-address `mstore`s and `mstore8`s outside any `if` body. Bit `0x80`
+      (`yulLeftoverWordBit`) says instead that an external call copied its return data over
+      arbitrary leftover bytes at word `0x00`. -/
   yulWrittenBytes : Nat := 0
   /-- Bindings of `let p := mload(0x40)` saves admitted by `yulFreePointerSave?` in the
       current root: the only destinations a bubbled revert may copy the return data to. -/
@@ -455,6 +480,9 @@ structure Env extends BytesStructEnv where
   shortStringPtrVars : Array String := #[]
   /-- Lowered buffer-to-buffer `mcopy` sites in the current root awaiting `Stmt` range proof. -/
   mcopySites : Array McopySite := #[]
+  yulByteLoadSites : Array ByteLoadSite := #[]
+  yulByteKeccakSites : Array ByteKeccakSite := #[]
+  newBytesHeaders : Array (String × Nat) := #[]
   /-- AST ids of the typed-interface staticcalls the current statement may
       lower (`admittedInterfaceCallIds` of its whole initializer, right-hand
       side or expression statement). Each id is consumed when lowered. -/
@@ -551,15 +579,19 @@ def mArr (j : Json) : M (Array Json) := liftM (arr j)
 def mBool (j : Json) : M Bool := liftM (bool j)
 def mNat (j : Json) : M Nat := liftM (flexNat j)
 def mKind (j : Json) : M String := liftM (nodeKind j)
-/-- Declaration id from a scalar or array `t_userDefinedValueType$_..._$<id>` `typeIdentifier`.
+/-- Declaration id from the `typeIdentifier` of a user-defined value type
+`t_userDefinedValueType$_..._$<id>`, or of an array of any depth whose elements have that type.
+An array of mappings or functions has no such id, even when a key, a value or the signature names
+a user-defined type.
 `solc` escapes `$` inside the identifier as `$$$`, so after `"t_userDefinedValueType$_"` the
 first `"_$"`-delimited segment that parses as a `Nat` is the AST declaration id. -/
 private def udvtDeclIdFromTypeIdentifier? (tid : String) : Option Nat :=
-  if tid.startsWith "t_userDefinedValueType$_" || tid.startsWith "t_array$_" then
-    match tid.splitOn "t_userDefinedValueType$_" with
-    | _ :: after :: _ => (after.splitOn "_$").tail.findSome? String.toNat?
-    | _ => none
-  else none
+  match (tid.splitOn "t_array$_").dropWhile (· == "") with
+  | elem :: _ =>
+      if elem.startsWith "t_userDefinedValueType$_" then
+        (elem.splitOn "_$").tail.findSome? String.toNat?
+      else none
+  | [] => none
 
 def mType (j : Json) : M String := do
   let raw ← liftM (typeString j)
@@ -649,6 +681,18 @@ def failAt (j : Json) (why : String) : M α := do
       { file, line, column, kind, reason, closure := frames }, referencedDecls j))
   throwError "{file}:{line}:{column}: {kind}: {why}\n{excerpt}"
 
+/-- `k`, or `fallback` if it fails. Unlike a bare `try`, a failure also leaves no trace in the
+sink of `collectUnsupported`, which the state rollback does not cover: a leftover `failAt` site
+would make the root look like it failed. -/
+def tryQuietly (k : M α) (fallback : α) : M α := do
+  let sink? := (← get).unsupportedSink
+  let pending ← match sink? with
+    | some sink => sink.pending.get
+    | none => pure none
+  try k catch _ =>
+    if let some sink := sink? then sink.pending.set pending
+    return fallback
+
 /-- Reject the call `at_` to `fn`, which has no implementation. solc dispatches
 an internal call to the most-derived override in the target's inheritance
 chain, and only an abstract target can leave that override missing, so the
@@ -735,12 +779,39 @@ def sameVirtualFamily (env : Env) (candId targetId : Nat) : Bool :=
   let targetClosure := baseFunctionClosure env targetId
   candClosure.any targetClosure.contains
 
+/-- What solc compares to match an override: the function's name and its parameter types, a
+calldata parameter counting as a memory one. The declared type (`typeName`) carries no location
+of its own, but keeps those inside a function type, which solc does tell apart. `none` for
+constructors, `receive`, `fallback` and free functions, which nothing overrides. -/
+def overrideSignature? (fn : Json) : Option (String × Array (String × Bool)) := do
+  guard (optStr fn "kind" == some "function")
+  let name ← optStr fn "name"
+  let parameters ← (field? fn "parameters").bind (field? · "parameters")
+  let types ← (← parameters.getArr?.toOption).mapM fun p => do
+    let declared ← ((field? p "typeName").bind (field? · "typeDescriptions")).bind
+      (optStr · "typeIdentifier")
+    pure (declared, optStr p "storageLocation" == some "storage")
+  return (name, types)
+
+/-- True when a call of `targetId` may dispatch to `candId`. solc matches by signature, not by
+`baseFunctions`: `super.f()` reaches the `f` of the next contract in C3 order even when that
+one does not override the `f` the call names (two unrelated bases, joined further down). Only a
+function of the contract's own bases dispatches: a library, free or foreign function runs as named. -/
+def dispatchesTo (env : Env) (candId targetId : Nat) : Bool :=
+  let signature? (id : Nat) := (env.funs.find? id).bind overrideSignature?
+  let name? (id : Nat) := (env.funs.find? id).bind (optStr · "name")
+  let inherited := (env.funContractId.find? targetId).any env.linearizedBases.contains
+  candId == targetId ||
+    (inherited && name? candId == name? targetId &&
+      ((signature? targetId).isSome && signature? candId == signature? targetId ||
+        sameVirtualFamily env candId targetId))
+
 /-- Resolve `targetFnId` across `searchContracts` (in C3 most-derived-first order),
-    preferring the first implemented declaration in the same virtual family. -/
+    preferring the first implemented declaration with the same signature. -/
 def resolveInContracts (env : Env) (searchContracts : List Nat) (targetFnId : Nat) : Option Nat := Id.run do
   for cid in searchContracts do
     for candId in env.contractFuns.find? cid |>.getD #[] do
-      if sameVirtualFamily env candId targetFnId then
+      if dispatchesTo env candId targetFnId then
         if let some candFn := env.funs.find? candId then
           let implemented := (field? candFn "implemented").bind (fun v => v.getBool?.toOption) |>.getD true
           let hasBody := match field? candFn "body" with
@@ -750,7 +821,7 @@ def resolveInContracts (env : Env) (searchContracts : List Nat) (targetFnId : Na
             return some candId
   for cid in searchContracts do
     for candId in env.contractFuns.find? cid |>.getD #[] do
-      if sameVirtualFamily env candId targetFnId then
+      if dispatchesTo env candId targetFnId then
         return some candId
   return none
 
@@ -760,13 +831,18 @@ def resolveSuperFn? (env : Env) (caller? : Option Nat) (id : Nat) : Option Nat :
   let idx ← env.linearizedBases.findIdx? (· == cid)
   resolveInContracts env (env.linearizedBases.extract (idx + 1) env.linearizedBases.size).toList id
 
+/-- Solidity 0.8 spells `super`'s type `"type(contract super C)"`; 0.7.6 spells it
+    `"contract super C"`. -/
+def isSuperContractType (ty : String) : Bool :=
+  ty.startsWith "type(contract super " || ty.startsWith "contract super "
+
 /-- Follow the same dispatch as lowering when inspecting a call for effects. The caller
     is the body currently being inspected, not necessarily the top inlining frame. -/
 def effectCallTarget? (env : Env) (seen : List Nat) (callee : Json) (id : Nat) : Option Nat :=
   if optStr callee "nodeType" == some "MemberAccess" then
     let base := (field? callee "expression").getD Json.null
     let ty := (field? base "typeDescriptions").bind (optStr · "typeString")
-    if ty.any (·.startsWith "type(contract super ") then
+    if ty.any isSuperContractType then
       if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "super" &&
           (field? base "referencedDeclaration").bind (·.getInt?.toOption) == some (-25) then
         resolveSuperFn? env (seen.head? <|> env.stack.head?) id
@@ -778,38 +854,34 @@ def effectCallTarget? (env : Env) (seen : List Nat) (callee : Json) (id : Nat) :
           env.funContractId.find? id == baseCid then
         some id
       else none
+    else if ((field? callee "typeDescriptions").bind (optStr · "typeIdentifier")).any
+        (·.startsWith "t_function_external_") &&
+        (field? base "referencedDeclaration").bind (·.getInt?.toOption) != some (-28) then
+      -- Not `this.f()`: a call of another contract runs that contract's code: the interface it names is all
+      -- that is known, whatever this contract declares under the same signature.
+      some id
     else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
   else some ((resolveInContracts env env.linearizedBases.toList id).getD id)
 
+/-- The declaration solc bound `j` to (negative for a builtin). `overloadedDeclarations` lists
+the candidates solc chose from. The choice is final only among functions: solc then converts
+the arguments to that declaration's parameters, and virtual dispatch starts from it. Any other
+overloaded name (an event or a builtin), or a choice outside its own candidates, is rejected. -/
 def refInt (j : Json) : M Int := do
   let some declaration := field? j "referencedDeclaration"
     | failAt j "expression has no supported declaration reference"
   let i ← match declaration.getInt? with
     | .ok i => pure i
     | .error e => failAt j e
-  match field? j "overloadedDeclarations" with
-  | some over =>
-      let xs ← mArr over
-      if xs.size ≠ 0 then
-        let env ← get
-        let sameFamily ← if i ≥ 0 && env.funs.contains i.toNat then do
-          let targetClosure := baseFunctionClosure env i.toNat
-          let mut ok := true
-          for x in xs do
-            let xid ← mNat x
-            let sharesOrigin := env.funs.contains xid &&
-              (baseFunctionClosure env xid).any fun bx =>
-                targetClosure.any fun bi =>
-                  match env.funContractId.find? bx, env.funContractId.find? bi with
-                  | some cx, some ci => cx == ci
-                  | _, _ => false
-            unless sameVirtualFamily env xid i.toNat || sharesOrigin do
-              ok := false
-          pure ok
-        else
-          pure false
-        unless sameFamily do failAt j "ambiguous declaration"
-  | none => pure ()
+  if let some over := field? j "overloadedDeclarations" then
+    let candidates ← (← mArr over).mapM fun x =>
+      match x.getInt? with
+      | .ok id => pure id
+      | .error e => failAt j e
+    unless candidates.isEmpty do
+      let funs := (← get).funs
+      unless candidates.contains i && candidates.all (fun id => id ≥ 0 && funs.contains id.toNat) do
+        failAt j "ambiguous declaration"
   pure i
 
 def fresh : M String := do
@@ -941,9 +1013,32 @@ def convertStructCalldataToMemory (descriptor : MemParam) (at_ : Json) :
     return (checks, { descriptor with calldataLocation := false, originAbiStem := originStem })
   failAt at_ "struct reference has no supported complete ABI schema"
 
+/-- The memory copy of an `S[] calldata` value (a `rootArrayWord` view whose `<stem>_data` and
+`<stem>_length` are bound and validated): the conversion's statements and the memory view. -/
+def convertStructArrayCalldataToMemory (descriptor : MemParam) (at_ : Json) :
+    M (Array Stmt × MemParam) := do
+  let some schema := descriptor.schema | failAt at_ "missing ABI schema"
+  let some word := descriptor.rootArrayWord | failAt at_ "expected a struct array value"
+  let some member := schema[word]? | failAt at_ "missing ABI schema member"
+  let legacyStatic := !(← get).viaIR && (member matches .structArray ..)
+  let copyStem ← freshAbiStem schema true (rootArray := true)
+  let body := AbiRootLowering.convertArrayFromCalldata (.localVar (descriptor.abiStem ++ "_data"))
+    (.localVar (descriptor.abiStem ++ "_length")) copyStem word member legacyStatic
+  modify fun e =>
+    { e with encodingMemory := true,
+             usedBytesMemberStruct := e.usedBytesMemberStruct || schemaHasBytesMember schema }
+  return (body.toArray,
+    { descriptor with calldataLocation := false, abiStem := copyStem, originAbiStem := copyStem })
+
+/-- An expression that `atom` leaves unbound and a consumer may place later than its source
+position: a literal, a binding, or a constant of the transaction. A read of state that a call can
+change is not, `address(this).balance` (`Expr.selfBalance`) included, since a callee can pay the
+contract: `atom` binds it to a temporary at its own position, as it binds a storage read, so a
+later sibling's call (a multi-value `return` component, an inlined helper's body reading the
+parameter) cannot move the read past the payment. -/
 def isAtom : Expr → Bool
   | .literal _ | .localVar _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
-  | .caller | .contractAddress | .chainid | .selfBalance | .txOrigin | .baseFee | .gasPrice => true
+  | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
   | _ => false
 
 partial def targetAssignedIds (t : Json) : List Nat :=
@@ -1169,9 +1264,11 @@ mutual
               !isPureOrView || !noMods || !hasBody || jsonHasCustomRevert env (fnId :: seen) body
 end
 
+/-- An expression whose value no sibling can change: a literal, a parameter, an immutable or a
+constant of the transaction. Not `address(this).balance`, which a call can change (`isAtom`). -/
 def isOrderIndependentSibling : Expr → Bool
   | .literal _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
-  | .caller | .contractAddress | .chainid | .selfBalance | .txOrigin | .baseFee | .gasPrice => true
+  | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
   | _ => false
 
 partial def evalConstExpr? (env : RBMap String Nat compare) : Expr → Option Nat
@@ -1310,13 +1407,15 @@ def atom (v : Val) : M Val := do
     pure { pre := v.pre.push (.letVar n v.expr), expr := .localVar n }
 
 /-- Whether `expr` may evaluate to the executing contract's address: it mentions
-`address(this)` (`Expr.contractAddress`) or a binding recorded by
-`noteSelfAddress`. An over-approximation: any mention counts. -/
+`address(this)` (`Expr.contractAddress`), a binding recorded by `noteSelfAddress`, or an
+immutable installed from an expression mentioning `address(this)`. An over-approximation:
+any mention counts. -/
 def mayBeSelfAddress (expr : Expr) : M Bool := do
   let bindings := (← get).selfAddressBindings
   return expr.anyDeep fun
     | .contractAddress => true
     | .localVar name => bindings.contains name
+    | .immutable name => bindings.contains ("immutable:" ++ name)
     | _ => false
 
 /-- Record that `binding` may hold the executing contract's address when `value` may. -/
@@ -1571,7 +1670,7 @@ def checkYulByteWordLoads (body : Array Stmt) : M Unit := do
                      (fun acc b => if acc.contains b then acc else acc.push b)
                      e.unpaddedByteDataBindings }
       noteUnpaddedByteDataStmts body
-    for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
+    for (pointer, node, file, stack, _) in (← get).yulByteWordLoadSites do
       if exprMentionsBinding (← get).unpaddedByteDataBindings pointer then
         let savedFile := (← get).currentFile
         let savedStack := (← get).stack
@@ -1587,8 +1686,9 @@ def checkYulByteWordLoads (body : Array Stmt) : M Unit := do
                    (fun acc b => if acc.contains b then acc else acc.push b)
                    e.zeroSlotByteDataBindings }
     noteZeroSlotByteDataStmts body
-    for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
-      if exprMentionsBinding (← get).zeroSlotByteDataBindings pointer then
+    for (pointer, node, file, stack, provedNonEmpty) in (← get).yulByteWordLoadSites do
+      if (!provedNonEmpty || !(← get).bytesStructLoadedPtrs.isEmpty) &&
+          exprMentionsBinding (← get).zeroSlotByteDataBindings pointer then
         let savedFile := (← get).currentFile
         let savedStack := (← get).stack
         modify fun e => { e with currentFile := file, stack := stack }
@@ -1638,7 +1738,7 @@ def checkLinkedReturnByteWordLoads (body : Array Stmt) : M Unit := do
       if !tainted.contains binding && exprMentionsBinding tainted value then
         tainted := tainted.push binding
     if tainted.size == before then break
-  for (pointer, node, file, stack) in (← get).yulByteWordLoadSites do
+  for (pointer, node, file, stack, _) in (← get).yulByteWordLoadSites do
     if exprMentionsBinding tainted pointer then
       let savedFile := (← get).currentFile
       let savedStack := (← get).stack
@@ -3995,6 +4095,9 @@ def checkYulArenaSites (body : Array Stmt) : M Unit := do
       | .computedMstore op =>
           unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
             failAt site.node "Yul mstore requires a fixed address below 0x80"
+      | .computedMstore8 op =>
+          unless !flow.exhausted && exprIsArenaPtr arenaBindings op && !flow.unseededKeys.contains (arenaOpKey op) do
+            failAt site.node "Yul mstore8 at a computed address must stay inside memory the model tracks"
       | .zeroFillCalldatacopy dstOp srcOp lenOp srcNode =>
           let validSrc := match srcOp with
             | .calldatasize => true
@@ -4442,7 +4545,7 @@ private def yulLitNat? (e : Json) : Option Nat :=
     (optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?
   else none
 
-private def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
+def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
   if optStr e "nodeType" == some "YulFunctionCall" &&
       (field? e "functionName").bind (optStr · "name") == some fname then
     match field? e "arguments" with
@@ -4450,12 +4553,12 @@ private def yulCallArgs? (e : Json) (fname : String) : Option (Array Json) :=
     | _ => none
   else none
 
-private def yulExprCallArgs? (st : Json) (fname : String) : Option (Array Json) :=
+def yulExprCallArgs? (st : Json) (fname : String) : Option (Array Json) :=
   if optStr st "nodeType" == some "YulExpressionStatement" then
     (field? st "expression").bind (yulCallArgs? · fname)
   else none
 
-private def yulIdentName? (e : Json) : Option String :=
+def yulIdentName? (e : Json) : Option String :=
   if optStr e "nodeType" == some "YulIdentifier" then optStr e "name" else none
 
 private def isYulZeroArgCall (e : Json) (fname : String) : Bool :=
@@ -4643,8 +4746,15 @@ private def isBytesMemoryDecl (decl : Json) : Bool :=
   optStr decl "storageLocation" == some "memory" &&
     (declTypeStr decl == "bytes" || declTypeStr decl == "bytes memory")
 
+/-- The Yul name under which every pass sees a reference to the constant `name` declared by
+AST node `id` (`declarationKeyedConstants`). Two declarations never share it, and no Solidity
+or Yul identifier contains `@`, so no other binding can stand in for the constant (#3289). -/
+def yulConstantName (name : String) (id : Nat) : String :=
+  s!"{name}@{id}"
+
 /-- The external references of a block by Yul name, each to a plain (suffix-free,
-single-word) declaration: a local of the closure body (`false`) or a constant (`true`).
+single-word) declaration: a local of the closure body (`false`) or a constant (`true`). A constant
+goes under its `yulConstantName`, the name the block's Yul AST has for it.
 State variables that are not constants, transient variables, `.slot` and `.offset`
 references make it `none`. -/
 private def plainExternalRefs? (decls constants : RBMap Nat Json compare) (asm : Json) :
@@ -4666,7 +4776,8 @@ private def plainExternalRefs? (decls constants : RBMap Nat Json compare) (asm :
       | none, some c => some (c, true)
       | none, none => none
     guard (optStr decl "mutability" != some "transient")
-    let name ← optStr decl "name"
+    let declared ← optStr decl "name"
+    let name := if isConst then yulConstantName declared id else declared
     match acc.find? name with
     | some (prev, _) =>
         guard ((field? prev "id").bind (·.getNat?.toOption) == some id)
@@ -4689,116 +4800,83 @@ private def yulStatements? (asm : Json) : Option (Array Json) := do
   guard (optStr ast "nodeType" == some "YulBlock")
   (field? ast "statements").bind (·.getArr?.toOption)
 
-/-- Matches the standard OpenZeppelin v5 `LowLevelCall.returnData()` inline-assembly block
-that allocates a `bytes memory` buffer at the free-memory pointer and copies the complete
-return data into it:
-
-    result := mload(0x40)
-    mstore(result, returndatasize())
-    returndatacopy(add(result, 0x20), 0x00, returndatasize())
-    mstore(0x40, add(result, add(0x20, returndatasize())))
-
-Also admits an optional leading `let size := returndatasize()` and standard 32-byte-aligned
-free-memory pointer updates. Returns `some resName` on match. -/
+/-- Matches an inline-assembly block that allocates a `bytes memory` buffer at the free-memory
+pointer and copies the complete return data into it, writing the length word, copying
+`returndatasize()` bytes to `add(p, 0x20)` from offset `0`, and advancing `0x40` past the payload
+(in any order of those three statements). Admits an optional `let size := returndatasize()`
+before or after the `mload(0x40)`, direct `res := mload(0x40)` or a temporary
+`let p := mload(0x40)` followed by `res := p`, and unaligned or 32-byte-aligned free-memory
+pointer updates. Returns `some resName` on match. -/
 def matchYulReturndataCopyBlock? (stmts : Array Json) : Option String := do
-  let yulLit? (e : Json) : Option Nat :=
-    if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then
-      (optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?
-    else none
-  let yulCall? (e : Json) (fname : String) : Option (Array Json) :=
-    if optStr e "nodeType" == some "YulFunctionCall" &&
-        (field? e "functionName").bind (optStr · "name") == some fname then
-      match field? e "arguments" with
-      | some (.arr args) => some args
-      | _ => none
-    else none
-  let yulExprCall? (st : Json) (fname : String) : Option (Array Json) :=
-    if optStr st "nodeType" == some "YulExpressionStatement" then
-      (field? st "expression").bind (yulCall? · fname)
-    else none
-  let isIdent (e : Json) (name : String) : Bool :=
-    optStr e "nodeType" == some "YulIdentifier" && optStr e "name" == some name
-  let isRds (e : Json) : Bool :=
-    match yulCall? e "returndatasize" with
-    | some #[] => true
-    | _ => false
-  let (szVar?, rest) : Option String × Array Json :=
-    if stmts.size == 5 then
-      let st0 := stmts[0]!
-      if optStr st0 "nodeType" == some "YulVariableDeclaration" then
-        match field? st0 "variables", field? st0 "value" with
-        | some (.arr #[v]), some val =>
-            if optStr v "type" == some "" && isRds val then
-              match optStr v "name" with
-              | some nm => (some nm, stmts.extract 1 5)
-              | none => (none, #[])
-            else (none, #[])
-        | _, _ => (none, #[])
-      else (none, #[])
-    else if stmts.size == 4 then
-      (none, stmts)
-    else (none, #[])
-  guard (rest.size == 4)
-  let isLen (e : Json) : Bool :=
-    isRds e || szVar?.any (isIdent e ·)
-  -- 1. `res := mload(0x40)`
-  let stAssign := rest[0]!
-  guard (optStr stAssign "nodeType" == some "YulAssignment")
-  let resName ← match field? stAssign "variableNames", field? stAssign "value" with
-    | some (.arr #[v]), some val =>
-        if optStr v "nodeType" == some "YulIdentifier" then
-          match yulCall? val "mload" with
-          | some #[a] => if yulLit? a == some 0x40 then optStr v "name" else none
-          | _ => none
-        else none
-    | _, _ => none
-  let isResPlus (e : Json) (off : Nat) : Bool :=
-    match yulCall? e "add" with
-    | some #[a, b] => (isIdent a resName && yulLit? b == some off) ||
-                      (isIdent b resName && yulLit? a == some off)
-    | _ => false
-  -- 2. `mstore(res, len)`
-  let #[mDst, mLen] ← yulExprCall? rest[1]! "mstore" | none
-  guard (isIdent mDst resName && isLen mLen)
-  -- 3. `returndatacopy(add(res, 0x20), 0, len)`
-  let #[cDst, cSrc, cLen] ← yulExprCall? rest[2]! "returndatacopy" | none
-  guard (isResPlus cDst 0x20 && yulLit? cSrc == some 0 && isLen cLen)
-  -- 4. `mstore(0x40, <fmpUpdate>)`
-  let #[fmpSlot, fmpVal] ← yulExprCall? rest[3]! "mstore" | none
-  guard (yulLit? fmpSlot == some 0x40)
+  let isIdent (e : Json) (name : String) : Bool := yulIdentName? e == some name
+  let isRds (e : Json) : Bool := isYulZeroArgCall e "returndatasize"
+  let untypedLet? (st : Json) : Option (String × Json) := do
+    guard (optStr st "nodeType" == some "YulVariableDeclaration")
+    let #[v] ← (field? st "variables").bind (·.getArr?.toOption) | none
+    guard (optStr v "type" == some "")
+    return (← optStr v "name", ← field? st "value")
+  let isMloadFmp (e : Json) : Bool :=
+    (yulCallArgs? e "mload").any fun a => a.size == 1 && yulLitNat? a[0]! == some 0x40
+  let allocOf (st : Json) : Option (String × Bool) :=
+    match yulSingleAssign? st with
+    | some (nm, val) => if isMloadFmp val then some (nm, false) else none
+    | none => (untypedLet? st).bind fun (nm, val) => if isMloadFmp val then some (nm, true) else none
+  let rdsLetOf (st : Json) : Option String := do
+    let (nm, val) ← untypedLet? st
+    guard (isRds val)
+    return nm
+  guard (stmts.size ≥ 4 && stmts.size ≤ 6)
+  let (szVar?, ptrName, isTemp, bodyStart) ←
+    match rdsLetOf stmts[0]!, allocOf stmts[1]! with
+    | some sz, some (p, tmp) => some (some sz, p, tmp, 2)
+    | _, _ =>
+        let (p, tmp) ← allocOf stmts[0]!
+        match rdsLetOf stmts[1]! with
+        | some sz => some (some sz, p, tmp, 2)
+        | none => some (none, p, tmp, 1)
+  guard (szVar? != some ptrName)
+  let (resName, bodyEnd) ←
+    if isTemp then
+      let (res, rhs) ← yulSingleAssign? stmts[stmts.size - 1]!
+      guard (isIdent rhs ptrName && res != ptrName && szVar? != some res)
+      some (res, stmts.size - 1)
+    else some (ptrName, stmts.size)
+  guard (bodyEnd == bodyStart + 3)
+  let isLen (e : Json) : Bool := isRds e || szVar?.any (isIdent e ·)
+  let isAddPair (e : Json) (p q : Json → Bool) : Bool :=
+    (yulCallArgs? e "add").any fun a => a.size == 2 &&
+      ((p a[0]! && q a[1]!) || (p a[1]! && q a[0]!))
+  let isPtrPlus (e : Json) (off : Nat) : Bool :=
+    isAddPair e (isIdent · ptrName) (yulLitNat? · == some off)
+  let isPtrPlusLen (e : Json) : Bool := isAddPair e (isIdent · ptrName) isLen
   let isNot31 (e : Json) : Bool :=
-    match yulCall? e "not" with
-    | some #[a] => yulLit? a == some 0x1f
-    | _ => false
-  let isAddLitLen (e : Json) (k : Nat) : Bool :=
-    match yulCall? e "add" with
-    | some #[a, b] => (isLen a && yulLit? b == some k) || (isLen b && yulLit? a == some k)
-    | _ => false
+    (yulCallArgs? e "not").any fun a => a.size == 1 && yulLitNat? a[0]! == some 0x1f
+  let isAddLitLen (e : Json) (k : Nat) : Bool := isAddPair e isLen (yulLitNat? · == some k)
   let isAligned (e : Json) (k : Nat) : Bool :=
-    match yulCall? e "and" with
-    | some #[a, b] => (isAddLitLen a k && isNot31 b) || (isAddLitLen b k && isNot31 a)
-    | _ => false
-  let fmpOk : Bool :=
-    match yulCall? fmpVal "add" with
-    | some #[a, b] =>
-        (isIdent a resName && (isAddLitLen b 0x20 || isAligned b 0x3f)) ||
-        (isIdent b resName && (isAddLitLen a 0x20 || isAligned a 0x3f)) ||
-        (isResPlus a 0x20 && (isLen b || isAligned b 0x1f)) ||
-        (isResPlus b 0x20 && (isLen a || isAligned a 0x1f))
-    | _ =>
-        match yulCall? fmpVal "and" with
-        | some #[a, b] =>
-            let checkInner (inner : Json) : Bool :=
-              match yulCall? inner "add" with
-              | some #[x, y] =>
-                  (isResPlus x 0x20 && isAddLitLen y 0x1f) ||
-                  (isResPlus y 0x20 && isAddLitLen x 0x1f) ||
-                  (isIdent x resName && isAddLitLen y 0x3f) ||
-                  (isIdent y resName && isAddLitLen x 0x3f)
-              | _ => false
-            (checkInner a && isNot31 b) || (checkInner b && isNot31 a)
-        | _ => false
-  guard fmpOk
+    (yulCallArgs? e "and").any fun a => a.size == 2 &&
+      ((isAddLitLen a[0]! k && isNot31 a[1]!) || (isAddLitLen a[1]! k && isNot31 a[0]!))
+  let fmpOk (fmpVal : Json) : Bool :=
+    isAddPair fmpVal (isIdent · ptrName) (fun b => isAddLitLen b 0x20 || isAligned b 0x3f) ||
+    isAddPair fmpVal (isPtrPlus · 0x20) (fun b => isLen b || isAligned b 0x1f) ||
+    isAddPair fmpVal isPtrPlusLen (yulLitNat? · == some 0x20) ||
+    (yulCallArgs? fmpVal "and").any fun a => a.size == 2 &&
+      let innerOk (x : Json) : Bool :=
+        isAddPair x (isPtrPlus · 0x20) (isAddLitLen · 0x1f) ||
+        isAddPair x (isIdent · ptrName) (isAddLitLen · 0x3f)
+      (innerOk a[0]! && isNot31 a[1]!) || (innerOk a[1]! && isNot31 a[0]!)
+  let mut sawLen := false
+  let mut sawCopy := false
+  let mut sawFmp := false
+  for st in stmts.extract bodyStart bodyEnd do
+    if let some #[d, v] := yulExprCallArgs? st "mstore" then
+      if isIdent d ptrName && isLen v then sawLen := true
+      else if yulLitNat? d == some 0x40 && fmpOk v then sawFmp := true
+      else failure
+    else if let some #[cDst, cSrc, cLen] := yulExprCallArgs? st "returndatacopy" then
+      guard (isPtrPlus cDst 0x20 && yulLitNat? cSrc == some 0 && isLen cLen)
+      sawCopy := true
+    else failure
+  guard (sawLen && sawCopy && sawFmp)
   return resName
 
 /-- `ok := staticcall(gas(), t, add(d, 0x20), mload(d), 0, 0)` or
@@ -5275,6 +5353,9 @@ theorem address_not_fullWordYulScalar : isFullWordYulScalar .address = false := 
 
 theorem witness_isAtom_caller :
     isAtom .caller = true := by decide
+
+theorem witness_isAtom_selfBalance_false :
+    isAtom .selfBalance = false := by decide
 
 theorem witness_isAtom_add_false :
     isAtom (.add (.literal 1) (.literal 2)) = false := by decide

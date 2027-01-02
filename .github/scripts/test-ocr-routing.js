@@ -153,6 +153,19 @@ function testLargeLeanPacketized() {
   assert.strictEqual(decision.packets[0].end_line, 12);
 }
 
+function testLeanModuleSystemImportsTriggerChangedImports() {
+  const signalsFor = line => {
+    const leanFile = file('Verity/ModuleImports.lean', 10, 0);
+    leanFile.hunks = [hunk('Verity/ModuleImports.lean', 20, [['add', line]])];
+    return router.buildReviewPackets([leanFile])[0].signals;
+  };
+  for (const line of ['import Foo', 'public import Foo', 'meta import Foo',
+    'public meta import Foo', 'import all Foo']) {
+    assert.ok(signalsFor(line).includes('changed imports'), line);
+  }
+  assert.ok(!signalsFor('public section').includes('changed imports'));
+}
+
 function testLeanCommentDoesNotTriggerSorrySignal() {
   const leanFile = file('Compiler/Proofs/Comment.lean', 10, 0);
   leanFile.hunks = [hunk('Compiler/Proofs/Comment.lean', 20, [
@@ -2240,6 +2253,7 @@ async function run() {
   testBaseOnlyLeanChangesDoNotRouteThroughLeanPath();
   testLargeLeanPacketized();
   testLargeDiffStillProducesBoundedSemanticPlan();
+  testLeanModuleSystemImportsTriggerChangedImports();
   testLeanCommentDoesNotTriggerSorrySignal();
   testLeanBlockCommentDoesNotTriggerSorrySignal();
   testLeanBlockCommentStateFromContextDoesNotTriggerSignals();

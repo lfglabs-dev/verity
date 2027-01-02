@@ -187,7 +187,7 @@ private def persistentWrite : Stmt := .setStorage "counter" (.literal 1)
 #guard !onlySelfDelegatePostCheckWindows
   [.forEach "i" (.literal 2) [selfDelegateStmt], persistentWrite]
 
--- Negative: log (`emit` or `rawLog`) after self-delegatecall stays rejected.
+-- Negative: logs are excluded from `onlySelfDelegatePostCheckWindows` (storage-free `emit` uses `onlyClosedPostDelegateLogWindows`).
 #guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, .emit "Done" [.literal 1]]
 #guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, .rawLog [] (.literal 0) (.literal 0)]
 

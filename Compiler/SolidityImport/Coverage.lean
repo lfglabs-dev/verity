@@ -161,7 +161,7 @@ def callBytesBoolCovered (mod : Compiler.ECM.ExternalCallModule) (args : List Ex
 
 /-- The closed byte transports admitted by the importer: the typed-interface
 `staticcall`, `create2` over physical memory, ABI event logs, the optional-bool
-low-level `call`, `<address>.code.length`, `<address>.code` and the memory
+low-level `call`, `<address>.code.length`, `<address>.code`, `blockhash` and the memory
 `return`. Each has a dedicated Denote arm whose metadata must equal its
 canonical module. -/
 def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List Expr) : Bool :=
@@ -190,6 +190,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
   | some (.extCodeHash resultVar) =>
       mod == Compiler.ECM.SolidityExtCodeHash.module resultVar && args.length == 1 &&
         exprListCovered args
+  | some (.blockHash resultVar) =>
+      mod == Compiler.ECM.SolidityBlockHash.module resultVar && args.length == 1 &&
+        exprListCovered args
   | some (.extCodeCopy resultVar) =>
       mod == Compiler.ECM.SolidityExtCodeCopy.module resultVar && args.length == 1 &&
         exprListCovered args
@@ -204,6 +207,8 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
       mod == Compiler.ECM.PaddedCalldataInput.module sizeVar && args.length == 1 && exprListCovered args
   | some .revertMemory =>
       mod == Compiler.ECM.SolidityRevertMemory.module && args.length == 2 && exprListCovered args
+  | some .invalid =>
+      mod == Compiler.ECM.SolidityInvalid.module && args.isEmpty
   | some (.yulMemoryCall isStatic resultVar) =>
       mod == Compiler.ECM.YulMemoryCall.module isStatic resultVar && args.length == 5 &&
         exprListCovered args
@@ -212,6 +217,9 @@ def closedTransportCovered (mod : Compiler.ECM.ExternalCallModule) (args : List 
         exprListCovered args
   | some (.yulMemoryDelegateCall resultVar) =>
       mod == Compiler.ECM.YulMemoryDelegateCall.module resultVar && args.length == 5 &&
+        exprListCovered args
+  | some (.scratchLeftover resultVar) =>
+      mod == Compiler.ECM.YulScratchLeftover.module resultVar && args.length == 1 &&
         exprListCovered args
   | none => false
 
@@ -532,6 +540,17 @@ theorem execStmt_ecm_yulMemoryDelegateCall_arm (oracle : DenoteOracle) (fields :
           (Compiler.ECM.YulMemoryDelegateCall.module resultVar) resultVar args with
        | .ok (outcome, _) => outcome
        | .error _ => .revert) := rfl
+
+/-- The closed scratch-leftover arm binds the adversary's word; an instrumentation error is a
+payload-free `.revert`. -/
+theorem execStmt_ecm_scratchLeftover_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.YulScratchLeftover.module resultVar) args) =
+      (match executeByteScratchLeftover oracle fields state
+          (Compiler.ECM.YulScratchLeftover.module resultVar) resultVar args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
 theorem execStmt_ecm_extCodeSize_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) (resultVar : String) (args : List Expr) :
     execStmt oracle fields state (.ecm (Compiler.ECM.SolidityExtCodeSize.module resultVar) args) =
@@ -547,6 +566,16 @@ theorem execStmt_ecm_extCodeHash_arm (oracle : DenoteOracle) (fields : List Fiel
     execStmt oracle fields state (.ecm (Compiler.ECM.SolidityExtCodeHash.module resultVar) args) =
       (match executeByteExtCodeHash oracle fields state
           (Compiler.ECM.SolidityExtCodeHash.module resultVar) resultVar args with
+       | .ok outcome => outcome
+       | .error _ => .revert) := rfl
+
+/-- The closed block-hash arm reads the supplied hashes through the 256-block window; an
+instrumentation error (a hash in the window that was not supplied) is a payload-free `.revert`. -/
+theorem execStmt_ecm_blockHash_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (resultVar : String) (args : List Expr) :
+    execStmt oracle fields state (.ecm (Compiler.ECM.SolidityBlockHash.module resultVar) args) =
+      (match executeByteBlockHash oracle fields state
+          (Compiler.ECM.SolidityBlockHash.module resultVar) resultVar args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
 
@@ -609,6 +638,15 @@ theorem execStmt_ecm_revertMemory_arm (oracle : DenoteOracle) (fields : List Fie
           Compiler.ECM.SolidityRevertMemory.module args with
        | .ok outcome => outcome
        | .error _ => .revert) := rfl
+
+/-- The closed `INVALID` arm halts with `.invalid` when given no arguments, and
+fails closed with payload-free `.revert` on malformed arguments. -/
+theorem execStmt_ecm_invalid_arm (oracle : DenoteOracle) (fields : List Field)
+    (state : DenoteState) (args : List Expr) :
+    execStmt oracle fields state (.ecm Compiler.ECM.SolidityInvalid.module args) =
+      (if Compiler.ECM.SolidityInvalid.module == Compiler.ECM.SolidityInvalid.module &&
+          args.isEmpty then .invalid
+       else .revert) := rfl
 
 theorem execStmt_revertEmpty_arm (oracle : DenoteOracle) (fields : List Field)
     (state : DenoteState) :
@@ -1169,7 +1207,7 @@ def denoteScalarBody
       { world := { world with blockTimestamp := Verity.Core.Uint256.ofNat timestamp }
         bindings := bindings } body with
   | .stop state | .continue state | .return _ state => state.observedReturnWords
-  | .revert | .revertWithData _ => none
+  | .revert | .revertWithData _ | .invalid => none
 
 private theorem boolAnd2 {a b : Bool} (h : (a && b) = true) : a = true ∧ b = true := by
   cases a <;> cases b <;> simp_all
@@ -1182,7 +1220,7 @@ private theorem boolAnd3 {a b c : Bool} (h : (a && b && c) = true) :
 A revert has no successor state. -/
 def preservesWorld (origin : DenoteState) : StmtOutcome → Prop
   | .continue next | .stop next | .return _ next => next.world = origin.world
-  | .revert | .revertWithData _ => True
+  | .revert | .revertWithData _ | .invalid => True
 
 mutual
 
@@ -1253,6 +1291,7 @@ theorem execStmtList_slice_world
         simpa [preservesWorld, hExec] using hone
       · rename_i value next
         simpa [preservesWorld, hExec] using hone
+      · simp [preservesWorld]
       · simp [preservesWorld]
       · simp [preservesWorld]
 

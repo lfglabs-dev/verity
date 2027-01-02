@@ -26,6 +26,7 @@ solidity_profile tailAssemblyRangeRead where
 solidity_import rangeReads from "Contracts/SolidityImportSmoke" entry "TailAssemblyRangeRead.sol"
   using tailAssemblyRangeRead
   contract TailAssemblyRangeRead
+  deployment_not_modelled
   function loadRange(bytes32, uint256)
   function loadRangeSwapped(uint256, bytes32)
   function loadRangeFromLocals(uint256, uint256)
@@ -74,6 +75,7 @@ mload(0x40)
 solidity_import echoForm from "Contracts/SolidityImportSmoke" entry "TailAssemblyRangeRead.sol"
   using tailAssemblyRangeRead
   contract TailAssemblyRangeRead
+  deployment_not_modelled
   function echoRange(bytes32, uint256)
 
 -- The exact block over a count type the lowering does not model.
@@ -86,6 +88,7 @@ mload(0x40)
 solidity_import narrowForm from "Contracts/SolidityImportSmoke" entry "TailAssemblyRangeRead.sol"
   using tailAssemblyRangeRead
   contract TailAssemblyRangeRead
+  deployment_not_modelled
   function loadRangeNarrow(bytes32, uint8)
 
 end SolidityImportSmoke.TailAssemblyRangeReadChecks

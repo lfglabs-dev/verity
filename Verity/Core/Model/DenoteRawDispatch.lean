@@ -233,6 +233,8 @@ def denoteSelectedWithWorld (oracle : DenoteOracle) (spec : CompilationModel) (f
   | .revert => (revertedResult oracle spec rollbackWorld, rollbackWorld)
   | .revertWithData data =>
       ({ (revertedResult oracle spec rollbackWorld) with revertData := some data }, rollbackWorld)
+  | .invalid =>
+      ({ (revertedResult oracle spec rollbackWorld) with invalid := true }, rollbackWorld)
 
 /-- Execute a selected entrypoint on a frame entered through the transaction's own bytes. -/
 def denoteSelected (oracle : DenoteOracle) (spec : CompilationModel) (fn : FunctionSpec)
@@ -337,6 +339,9 @@ theorem denoteSelectedWithWorld_revert_restores (oracle : DenoteOracle) (spec : 
   · simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     simp [successResult] at hf
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
   · simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     rfl

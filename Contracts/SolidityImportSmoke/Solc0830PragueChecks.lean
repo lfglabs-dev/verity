@@ -56,7 +56,7 @@ private def stepFn (m : CompilationModel) (name : String) (args : List Nat)
         match execStmtList oracle (effectiveFields m)
             { world, bindings, errors := m.errors } fn.body with
         | .stop out | .continue out | .return _ out => out.world
-        | .revert | .revertWithData _ => world
+        | .revert | .revertWithData _ | .invalid => world
   return (r.success, r.revertData, r.returnWords, post)
 
 private def twoAccumulatesThenRead (m : CompilationModel) :
@@ -114,7 +114,7 @@ solidity_import rejAmsterdam from "Contracts/SolidityImportSmoke" entry "Solc083
   function readStep()
 
 /--
-error: this importer is pinned to solc 0.7.6+commit.7338295f or 0.8.38+commit.1835d247 or 0.8.35+commit.47b9dedd or 0.8.34+commit.80d5c536 or 0.8.33+commit.64118f21 or 0.8.30+commit.73712a01 or 0.8.28+commit.7893614a or 0.8.26+commit.8a97fa7a or 0.8.24+commit.e11b9ed9 or 0.8.20+commit.a1b79de6 or 0.8.19+commit.7dd6d404 or 0.8.10+commit.fc410830, not 0.8.30+commit.deadbeef
+error: this importer is pinned to solc 0.7.6+commit.7338295f or 0.8.38+commit.1835d247 or 0.8.35+commit.47b9dedd or 0.8.34+commit.80d5c536 or 0.8.33+commit.64118f21 or 0.8.30+commit.73712a01 or 0.8.28+commit.7893614a or 0.8.27+commit.40a35a09 or 0.8.26+commit.8a97fa7a or 0.8.24+commit.e11b9ed9 or 0.8.20+commit.a1b79de6 or 0.8.19+commit.7dd6d404 or 0.8.10+commit.fc410830, not 0.8.30+commit.deadbeef
 -/
 #guard_msgs in
 solidity_import rejBadCommit from "Contracts/SolidityImportSmoke" entry "Solc0830PragueFixture.sol"

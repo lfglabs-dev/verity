@@ -107,6 +107,30 @@ structure LinkedLibraryCall where
 def LinkedLibraryCall.toText (u : LinkedLibraryCall) : String :=
   s!"  linked library {u.library}.{u.function} decl {u.declId} at {u.file}:{u.line}:{u.column}"
 
+/-- Deployment code of the target's C3 chain that has an effect the model lacks.
+`CompilationModel.constructor` only installs the immutables the importer binds
+(`bindChainImmutables`); every other effect of deployment is left out: constructor statements
+along the whole inheritance chain, constructor modifiers, base-constructor arguments and state
+variable initializers. A write to a bound immutable whose computation has no other effect is
+modelled (the model takes its value as a constructor argument or reads it from the source) and
+is never listed. Nor is a computation that can only revert (checked arithmetic, a division, an
+index, an enum conversion): it rules out some deployments and leaves no state the model lacks.
+A `require`, `assert` or `revert` is listed all the same. A proof that starts from a deployed state must not assume the model's
+constructor produced it. -/
+structure UnmodelledDeployment where
+  file : String
+  line : Nat
+  column : Nat
+  /-- solc AST `nodeType` of the deployment code left out. -/
+  kind : String
+  /-- The chain contract the code belongs to. -/
+  contract : String
+  reason : String
+  deriving Repr, BEq
+
+def UnmodelledDeployment.toText (d : UnmodelledDeployment) : String :=
+  s!"  {d.file}:{d.line}:{d.column} {d.kind}: {d.reason} (in {d.contract})"
+
 /-- Static status of one root. Without `collectUnsupported` a root is listed
 only if it was importable. With it, a root whose lowering recorded a construct
 is listed with `unsupported` non-empty and `denoteCovered = false`; such a root
@@ -196,11 +220,24 @@ structure ImportReport where
   /-- The certified dispatch surface, present only for a whole-contract import. A raw transaction
   runner refuses to dispatch without it. -/
   certifiedDispatch : Option CertifiedDispatch := none
+  /-- Deployment code with an effect the model lacks, in deployment order (base contracts
+  first). Empty when the model's constructor matches the deployment's effect on the
+  contract's state. -/
+  unmodelledDeployment : List UnmodelledDeployment := []
   deriving Repr, BEq
 
 /-- Whether some root recorded an unsupported construct (`collectUnsupported`). -/
 def ImportReport.hasUnsupported (r : ImportReport) : Bool :=
   r.functions.any (!·.unsupported.isEmpty)
+
+/-- The located diagnostic for `unmodelledDeployment`, when it is not empty. -/
+def ImportReport.unmodelledDeploymentText? (r : ImportReport) : Option String :=
+  if r.unmodelledDeployment.isEmpty then none else
+    some <| String.intercalate "\n" <|
+      (s!"deployment not modelled: {r.unmodelledDeployment.length} site(s) of {r.contract}'s " ++
+        "deployment code have effects the model's constructor does not perform; a property of " ++
+        "the deployed initial state does not follow from the model") ::
+      r.unmodelledDeployment.map UnmodelledDeployment.toText
 
 /-- Stable, reviewable inventory of the translated closure and explicit exclusions. -/
 def ImportReport.toText (r : ImportReport) : String := Id.run do
@@ -222,6 +259,8 @@ def ImportReport.toText (r : ImportReport) : String := Id.run do
     lines := lines ++ [s!"storage {name} keys {keys}"]
   for m in r.opaqueMembers do
     lines := lines ++ [s!"opaque {m.field}.{m.name} {m.solcType} word {m.wordOffset} byte {m.byteOffset}"]
+  for d in r.unmodelledDeployment do
+    lines := lines ++ [s!"deployment not modelled {d.file}:{d.line}:{d.column} {d.kind} in {d.contract}: {d.reason}"]
   return String.intercalate "\n" lines ++ "\n"
 
 end Compiler.CompilationModel.SolidityImport

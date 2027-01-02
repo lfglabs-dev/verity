@@ -1,1 +1,3 @@
-import Compiler.Yul.PatchRulesCatalog
+module
+
+public import Compiler.Yul.PatchRulesCatalog

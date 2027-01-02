@@ -186,7 +186,7 @@ theorem ite_and_forEach_check (o : DenoteOracle) :
         have hcont : pre200 (lookupValue s.bindings "x") (idx + 1) after := by
           simpa [hres, LoopOutcomePost] using hrun
         exact hcont.2
-    | stop _ | «return» _ _ | revert | revertWithData _ => simp [hres, LoopOutcomePost] at hrun
+    | stop _ | «return» _ _ | revert | revertWithData _ | invalid => simp [hres, LoopOutcomePost] at hrun
 
 /-- Negative control (semantic): a composition rule dropping terminal exits of the prefix is unsound. -/
 theorem not_triple_seq_ignoring_terminal_exit (o : DenoteOracle) (fs : List Field) :

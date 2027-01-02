@@ -16,6 +16,8 @@ import Compiler.SolidityImport.Legacy
 import Compiler.SolidityImport.ExprHelpers
 import Compiler.SolidityImport.Lowering.EvalOrderHazards
 import Compiler.SolidityImport.Lowering.ArrayLengthShrink
+import Compiler.SolidityImport.Lowering.FreshParamTail
+import Compiler.SolidityImport.Lowering.NarrowStorageIndex
 import Compiler.SolidityImport.StorageLayout
 import Compiler.SolidityImport.InlineAssemblyShims
 import Compiler.SolidityImport.SourceDigest
@@ -62,6 +64,14 @@ private structure SolcRelease where
   supportsViaIR : Bool
   /-- Pinned names solc spells differently, e.g. the next planned fork is `@future`. -/
   evmNameAliases : Array (String × String) := #[]
+  /-- Whether solc generates code for `transient` state variables. solc 0.8.27 parses them
+  and reports their `transientStorageLayout`, but its code generators (legacy and via-IR)
+  fail with `UnimplementedFeatureError`; releases before 0.8.27 reject them while parsing. -/
+  generatesTransientStateVars : Bool := true
+  /-- Whether the legacy code generator compiles `require(bool, Error)`. solc 0.8.26
+  introduced the overload via-IR only: its legacy pipeline accepts it during analysis but
+  fails at code generation (`UnimplementedFeatureError`); 0.8.27 compiles it on both. -/
+  legacyRequireCustomError : Bool := true
 
 private def solcReleases : Array SolcRelease := #[
   { longVersion := "0.7.6+commit.7338295f",
@@ -171,6 +181,24 @@ private def solcReleases : Array SolcRelease := #[
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := true },
+  { longVersion := "0.8.27+commit.40a35a09",
+    binaryName := "solc-0.8.27",
+    sha256s := #[
+      "b9977d500c17cba6f0032ca939ef98c4decf6363f19f386d05fb02f708115264",
+      "8c406fa5cab9bd0a175da02c652072f814c3d06205a2fd6d92bc152599a6aabb"],
+    banners := #[
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.27+commit.40a35a09.Linux.g++",
+      "solc, the solidity compiler commandline interface\n" ++
+        "Version: 0.8.27+commit.40a35a09.Darwin.appleclang"],
+    hasNoImportCallbackFlag := true,
+    -- solc 0.8.27 is the first release naming `prague` (its default target is `cancun`).
+    supportedEvmVersions := #[
+      "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
+      "petersburg", "constantinople", "byzantium",
+      "spuriousDragon", "tangerineWhistle", "homestead"],
+    supportsViaIR := true,
+    generatesTransientStateVars := false },
   { longVersion := "0.8.26+commit.8a97fa7a",
     binaryName := "solc-0.8.26",
     sha256s := #[
@@ -184,7 +212,8 @@ private def solcReleases : Array SolcRelease := #[
       "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
-    supportsViaIR := true },
+    supportsViaIR := true,
+    legacyRequireCustomError := false },
   { longVersion := "0.8.24+commit.e11b9ed9",
     binaryName := "solc-0.8.24",
     sha256s := #[
@@ -247,14 +276,20 @@ private def solcReleases : Array SolcRelease := #[
       "byzantium", "spuriousDragon", "tangerineWhistle", "homestead"],
     supportsViaIR := false }]
 
-private def resolveSolcRelease (profile : Profile) : MetaM SolcRelease := do
+/-- The pinned release `profile` names, if it supports the profile's EVM version and pipeline. -/
+private def solcReleaseFor? (profile : Profile) : Except String SolcRelease := do
   let some release := solcReleases.find? (·.longVersion == profile.solc)
-    | throwError "this importer is pinned to solc {String.intercalate " or " (solcReleases.map (·.longVersion)).toList}, not {profile.solc}"
+    | throw s!"this importer is pinned to solc {String.intercalate " or " (solcReleases.map (·.longVersion)).toList}, not {profile.solc}"
   unless release.supportedEvmVersions.contains profile.evmVersion do
-    throwError "evmVersion {profile.evmVersion} is not supported for solc {release.longVersion}"
+    throw s!"evmVersion {profile.evmVersion} is not supported for solc {release.longVersion}"
   if profile.viaIR && !release.supportsViaIR then
-    throwError "viaIR is not supported for solc {release.longVersion}"
+    throw s!"viaIR is not supported for solc {release.longVersion}"
   pure release
+
+private def resolveSolcRelease (profile : Profile) : MetaM SolcRelease := do
+  match solcReleaseFor? profile with
+  | .ok release => pure release
+  | .error e => throwError e
 
 /-- The `evmVersion` spelling this release's `--standard-json` accepts. Pinned
 aliases keep the importer's vocabulary independent of a compiler build that
@@ -263,6 +298,26 @@ private def solcEvmVersion (release : SolcRelease) (evmVersion : String) : Strin
   match release.evmNameAliases.find? (fun entry => entry.1 == evmVersion) with
   | some entry => entry.2
   | none => evmVersion
+
+/-- The compiler settings `importSlice` passes solc for `profile`, other than `outputSelection`
+and `remappings`, in the same order: EVM version (with this release's spelling), metadata hash,
+optimizer, pipeline (when the release has one) and the experimental flag a fork name needs.
+`verity-import-check` discovers contracts with them, so discovery compiles what the import
+compiles (#3265 B09). Fails as `resolveSolcRelease` does on an unpinned release or setting. -/
+def profileSolcSettings (profile : Profile) : Except String (List (String × Json)) := do
+  let release ← solcReleaseFor? profile
+  let solcEvm := solcEvmVersion release profile.evmVersion
+  pure <| [("evmVersion", Json.str solcEvm),
+    ("metadata", Json.mkObj [("bytecodeHash", Json.str profile.bytecodeHash)]),
+    ("optimizer", Json.mkObj [("enabled", Json.bool profile.optimizerRuns.isSome),
+      ("runs", profile.optimizerRuns.getD 200)])] ++
+    (if release.supportsViaIR then [("viaIR", Json.bool profile.viaIR)] else []) ++
+    (if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else [])
+
+/-- Whether `evmVersion` includes EIP-3198 `BASEFEE` (London and later). Fail closed on
+earlier or unknown names so pre-London user-defined Yul `function basefee()` stays unbound. -/
+private def evmVersionHasBasefee (evmVersion : String) : Bool :=
+  ["london", "paris", "shanghai", "cancun", "prague", "osaka", "amsterdam"].contains evmVersion
 
 private def buildField (types item : Json) (isTransient : Bool := false) : M FieldInfo := do
   let name ← mStr (← mField item "label")
@@ -302,6 +357,27 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
       unless length > 0 do throwError "fixed storage array length must be positive"
       let base ← liftM (layoutType types baseId)
       let baseLabel ← mStr (← mField base "label")
+      if elementLabel == baseLabel &&
+          (normalizeSolcLayoutType (← get) baseId).startsWith "t_struct(" then
+        let some sid := resolveStructIdFromSolcType? (← get) baseId
+          | throwError "unsupported fixed storage array struct element: {label}"
+        let rawInfo ← try resolveRawStructInfo sid Json.null catch _ =>
+          throwError "unsupported fixed storage array struct element: {label}"
+        unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
+            rawInfo.subStructs.isEmpty && rawInfo.bytesMembers.isEmpty &&
+            rawInfo.fixedArrays.isEmpty && rawInfo.opaqueMemberNames.isEmpty &&
+            !rawInfo.scalars.isEmpty && rawInfo.wordCount > 0 &&
+            rawInfo.scalars.all (fun m => !m.ty.startsWith "enum ") do
+          throwError "unsupported fixed storage array struct element: {label}"
+        unless (← mStr (← mField base "encoding")) == "inplace" &&
+            (← mNat (← mField base "numberOfBytes")) == rawInfo.wordCount * 32 do
+          throwError "fixed storage array base layout disagrees with {baseLabel}"
+        unless (← mNat (← mField top "numberOfBytes")) == length * rawInfo.wordCount * 32 do
+          throwError "fixed storage array footprint disagrees with {label}"
+        let field : Field := { name, ty := .uint256, slot := some slot }
+        return { slot, field, keyCount := 0, memberNames := #[], opaqueNames := #[],
+                 fixedArrayLength := some length, fixedArrayType := label,
+                 fixedArrayStructId := some sid }
       unless elementLabel == baseLabel && baseLabel.startsWith "uint" do
         throwError "fixed storage arrays require unsigned scalar elements: {label}"
       let some width := bitsOf baseLabel
@@ -520,6 +596,7 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
       throwError "unsupported scalar mapping value encoding {leafEncoding} for {name}"
     let rawLeafType ← mStr (← mField structTy "label")
     let leafType := (← get).userValueTypes.find? rawLeafType |>.getD rawLeafType
+    let signedWidth? : Option Nat := (signedBitsOf leafType).filter (· < 256)
     let width ←
       if leafType == "bool" then pure 8
       else if leafType == "address" || leafType == "address payable" || leafType.startsWith "contract " then pure 160
@@ -529,6 +606,7 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
         unless bits > 0 && bits ≤ 256 && bits % 8 == 0 do
           throwError "invalid mapping uint width {bits}"
         pure bits
+      else if let some bits := signedWidth? then pure bits
       else throwError "unsupported scalar mapping value type {rawLeafType}"
     let bytes ← mNat (← mField structTy "numberOfBytes")
     unless bytes * 8 == width do
@@ -543,7 +621,8 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
     let field : Field := { name, ty, slot := some slot }
     return { slot, field, keyCount := if key2.isSome then 2 else 1,
              memberNames := #[], opaqueNames := #[], scalarMapping := true,
-             booleanMapping := leafType == "bool" }
+             booleanMapping := leafType == "bool",
+             signedMembers := (signedWidth?.map fun w => ("__solidity_value", w)).toArray }
   let (members', names, skipped, booleanMembers, structFixedArrays, structMappings, structDynamicArrays,
       structBytesMembers, subStructs, signedMembers, fixedBytesMembers) ←
     decodeStructLayoutMembers name "" 0 types structTy
@@ -559,6 +638,18 @@ private def buildField (types item : Json) (isTransient : Bool := false) : M Fie
 
 /-- Marks a layout item that came from solc's `transientStorageLayout`. -/
 private def transientLayoutKey : String := "verityTransientLayout"
+
+/-- The first `require(bool, Error)` call below `j`, by the callee's solc type identifier. -/
+private partial def requireWithErrorCall? (j : Json) : Option Json :=
+  match j with
+  | .obj kvs =>
+      let callee := (field? j "expression").bind (field? · "typeDescriptions")
+      if optStr j "nodeType" == some "FunctionCall" &&
+          (callee.bind (optStr · "typeIdentifier")) ==
+            some "t_function_require_pure$_t_bool_$_t_error_$returns$__$" then some j
+      else kvs.foldl (fun acc _ v => acc <|> requireWithErrorCall? v) none
+  | .arr xs => xs.foldl (fun acc v => acc <|> requireWithErrorCall? v) none
+  | _ => none
 
 /-- Record a transient state variable in the current root's closure. -/
 private def noteTransientField (info : FieldInfo) : M Unit := do
@@ -825,6 +916,29 @@ private def writeRawFixedArrayElement (pre : Array Stmt) (arrSlot : Expr)
   let writeStmts ←
     writeStorageDynamicArrayElementAtUnchecked baseSlot arrInfo.elemType indexExpr valExpr deleting
   return pre ++ #[rawFixedArrayBound arrInfo indexExpr, .letVar baseSlot arrSlot] ++ writeStmts
+
+/-- Element `index` of a top-level fixed-size storage array `S[N]` of flat value structs:
+checks `index < length` (`Panic(0x32)` by default, or `oobStmt` for public getters) before
+computing `baseSlot + index * wordCount` and returning `SPath.rawSlot elemSid`. -/
+private def storageFixedStructElementPath (pre : Array Stmt) (fieldName : String)
+    (baseSlot length elemSid : Nat) (indexExpr : Expr) (at_ : Json)
+    (oobStmt : Stmt := .panicCode (.literal 0x32)) : M (Array Stmt × SPath) := do
+  modify fun e => { e with usedRawStorage := true }
+  if fieldName != "" then
+    markField fieldName
+  let rawInfo ← resolveRawStructInfo elemSid at_
+  let capturedIdx ← fresh
+  let elemSlot ← fresh
+  let idxExpr := Expr.localVar capturedIdx
+  let wordOff :=
+    if rawInfo.wordCount == 1 then idxExpr else Expr.mul idxExpr (.literal rawInfo.wordCount)
+  let slotExpr := if baseSlot == 0 then wordOff else Expr.add (.literal baseSlot) wordOff
+  let stmts : Array Stmt := #[
+    .letVar capturedIdx indexExpr,
+    .ite (.lt idxExpr (.literal length)) [] [oobStmt],
+    .letVar elemSlot slotExpr
+  ]
+  return (pre ++ stmts, .rawSlot elemSid (.localVar elemSlot))
 
 /-- solc's guard before a storage array grows, for value and struct elements alike:
 `if iszero(lt(oldLen, 2^64)) { panic_error_0x41() }`, before the new length is written. It
@@ -1156,6 +1270,13 @@ private def writeStructMappingElement (pre : Array Stmt) (path : SPath) (mapInfo
       .setStorageArrayElement rawStorageFieldName slotExpr newWord
     ]
 
+/-- Rejects a write to `member`, which is not a scalar of the raw-slot struct. -/
+private def failRawStructMember {α : Type} (rawInfo : RawStructInfo) (member : String)
+    (target : Json) : M α := do
+  if rawInfo.opaqueMemberTypes.any (·.1 == member) then
+    failAt target (rawInfo.opaqueMemberReason member)
+  failAt target s!"member {member} is unsupported in raw-slot struct"
+
 private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ : Json) : M Val := do
   if let .rawSlot structId baseSlot := path then
     let rawInfo ← resolveRawStructInfo structId at_
@@ -1192,6 +1313,13 @@ private def memberRead (pre : Array Stmt) (path : SPath) (member : String) (at_ 
       | none => read
   pure { pre, expr }
 
+/-- Sign-extend a loaded narrow signed (`int8`..`int248`) scalar mapping lane, matching
+solc's `cleanup_from_storage_t_intN` while ignoring dirty upper slot bits. -/
+private def signExtendScalarMapping (info : FieldInfo) (word : Expr) : Expr :=
+  match info.signedMembers.find? (·.1 == "__solidity_value") with
+  | some (_, width) => Expr.signextend (.literal (width / 8 - 1)) word
+  | none => word
+
 /-- The slot solc assigns to a storage struct reached by a top-level or mapping-indexed path,
 from the resolved storage layout: the value of `<pointer>.slot` in inline assembly. -/
 private def storageStructPathSlot (path : SPath) (at_ : Json) : M (Array Stmt × Expr) := do
@@ -1225,6 +1353,7 @@ private def scalarMappingRead (pre : Array Stmt) (path : SPath) (at_ : Json) : M
   unless info.scalarMapping && info.keyCount == count do
     failAt at_ "storage or memory path used as a value"
   markField name
+  let read := signExtendScalarMapping info read
   -- Solidity cleans a storage bool by testing the loaded byte for nonzero.
   let expr := if info.booleanMapping then Expr.logicalNot (.logicalNot read) else read
   pure { pre, expr }
@@ -1443,7 +1572,9 @@ private def readAbiMember (id : Nat) (pre : Array Stmt) (member : String) (at_ :
         if 0 < bits && bits < 256 && bits % 8 == 0 then
           pre := pre.push (.ite
             (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord)) [] [.revertEmpty])
-    let expr := if (← get).explicitAbi then Expr.localVar modelParam else Expr.param modelParam
+    -- With an explicit prelude the model parameter is not bound at entry, and its name
+    -- cannot be reused for a local, so the member is its (immutable) calldata head word.
+    let expr := if (← get).explicitAbi then rawWord else Expr.param modelParam
     return { pre, expr }
   failAt at_ "struct member has no supported complete ABI schema"
 
@@ -1623,7 +1754,7 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
       pure none
   if let some (buf, lhsNode, k) := tailMatched? then
     modify fun e => { e with yulByteWordLoadSites :=
-      e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack) }
+      e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false) }
     let lhsVal ← lowerYulFn lhsNode
     let addrVar ← fresh
     let remVar ← fresh
@@ -1639,23 +1770,19 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
       (.shl (.localVar shiftVar) (.mload (.localVar alignedVar)))
       (.shr (.sub (.literal 256) (.localVar shiftVar)) (.mload (.add (.localVar alignedVar) (.literal 32))))
     return some { pre, expr := wordExpr }
-  let matched? ← do
-    if let some off ← yulPositiveWordOffsetLiteral? outerArgs[1]! then
-      if let some buf ← yulByteBufferByName? outerArgs[0]! then
-        modify fun e => { e with yulByteWordLoadSites :=
-          e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack) }
-        pure (some (buf, off))
-      else
-        pure none
-    else if let some off ← yulPositiveWordOffsetLiteral? outerArgs[0]! then
-      if let some buf ← yulByteBufferByName? outerArgs[1]! then
-        modify fun e => { e with yulByteWordLoadSites :=
-          e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack) }
-        pure (some (buf, off))
-      else
-        pure none
-    else
-      pure none
+  let isRepointed (n : Json) (buf : EncodedBytes) : M Bool := do
+    if buf.repointed then return true
+    let env ← get
+    return (← yulBytesLocal? n).any fun (id, _) => env.repointedByteDecls.contains id
+  let mut matched? : Option (EncodedBytes × Nat) := none
+  for (bNode, oNode) in [(outerArgs[0]!, outerArgs[1]!), (outerArgs[1]!, outerArgs[0]!)] do
+    if matched?.isNone then
+      if let some off ← yulPositiveWordOffsetLiteral? oNode then
+        if let some buf ← yulByteBufferByName? bNode then
+          if !(← isRepointed bNode buf) then
+            modify fun e => { e with yulByteWordLoadSites :=
+              e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false) }
+            matched? := some (buf, off)
   let some (buf, off) := matched? | return none
   return some {
     pre := buf.pre,
@@ -1665,6 +1792,12 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json)
 /-- End of the memory solc reserves: scratch space `0x00`–`0x3f`, the free-memory pointer at
 `0x40` and the zero slot at `0x60`. Inline assembly may use fixed addresses below it. -/
 private def yulReservedMemoryEnd : Nat := 0x80
+
+/-- Bit of `yulWrittenBytes` (just past the bytes it tracks, so every save, restore and merge of
+that field covers it) set once an external call of the block copied its return data to
+`0x00`–`0x1f` over bytes the block did not write. The word is then the copied prefix followed by
+arbitrary bytes, and only `mload(0x00)` may read it. -/
+private def yulLeftoverWordBit : Nat := yulReservedMemoryEnd
 
 /-- The zero slot at `0x60`, which Solidity relies on being zero. -/
 private def yulZeroSlot : Nat := 0x60
@@ -1718,8 +1851,8 @@ private def yulBytePayloadAddress? (node : Json) : M (Option Val) := do
         return some { pre := buf.pre, expr := buf.pointer }
   return none
 
-/-- Like `yulBytePayloadAddress?`, returning `(declId, ptrVar)` when `node` is `add(buf, 0x20)`
-over an unshadowed `bytes`/`string memory` buffer backed by `.localVar ptrVar`. -/
+/-- Like `yulBytePayloadAddress?`, returning `(declId, ptrVar)` when `node` is `add(buf, 0x20)` over
+an unshadowed `bytes`/`string memory` buffer backed by `.localVar` or `.add (.localVar _) 32`. -/
 private def yulBytePayloadTarget? (node : Json) : M (Option (Nat × String)) := do
   unless (← mKind node) == "YulFunctionCall" do return none
   unless (← mStr (← mField (← mField node "functionName") "name")) == "add" do return none
@@ -1733,8 +1866,9 @@ private def yulBytePayloadTarget? (node : Json) : M (Option (Nat × String)) := 
         if let some declId := env.yulMemoryStructs.find? name then
           if let some buf := env.byteBuffers.find? declId <|> env.stringBuffers.find? declId then
             if (← yulPositiveWordOffsetLiteral? offNode) == some 32 then
-              if let .localVar ptrVar := buf.pointer then
-                return some (declId, ptrVar)
+              match buf.pointer with
+              | .localVar ptrVar | .add (.localVar ptrVar) (.literal 32) => return some (declId, ptrVar)
+              | _ => pure ()
   return none
 
 /-- `add(buf, 0x20)` with size `mload(buf)` over the same `bytes memory` local: exactly its
@@ -1765,6 +1899,201 @@ private def checkYulCallRange (offNode sizeNode : Json) (off size : Expr) (limit
     if lo + n ≤ limit && (List.range n).all fun k => written.testBit (lo + k) then return
   failAt offNode message
 
+/-- `call(…, 0x00, 0x20)` in a block that wrote no byte of that word: a return of fewer than 32
+bytes leaves some of solc's own bytes there. Store an arbitrary word first
+(`YulScratchLeftover`, compiled to `mload(0x00)`, so the store changes nothing in the compiled
+contract), and let the call copy over it. `none` for every other output range. -/
+private def yulLeftoverCallOutput? (outNode : Json) (off size : Expr) :
+    M (Option (Array Stmt)) := do
+  let (.literal 0, .literal 32) := (off, size) | return none
+  let written := (← get).yulWrittenBytes
+  if (List.range 32).all written.testBit then return none
+  if written.testBit yulLeftoverWordBit then
+    failAt outNode "Yul call output shares scratch word 0x00 with an earlier call of this block"
+  if (List.range 32).any written.testBit then return none
+  let leftover ← fresh
+  modify fun e =>
+    { e with yulWrittenBytes := markYulWrittenBytes e.yulWrittenBytes yulLeftoverWordBit 1 }
+  return some #[.ecm (Compiler.ECM.YulScratchLeftover.module leftover) [.literal 0],
+    .mstore (.literal 0) (.localVar leftover)]
+
+/-- `shr`, `shl`, `byte` or `and` of a literal and `mload(0x00)` while that word holds a call's
+output over leftover bytes (`yulLeftoverWordBit`). -/
+private def yulMasksLeftoverWord (env : Env) (fname : String) (args : Array Json) : Bool :=
+  let literal (node : Json) : Bool := optStr node "nodeType" == some "YulLiteral"
+  let word0 (node : Json) : Bool :=
+    optStr node "nodeType" == some "YulFunctionCall" &&
+      (field? node "functionName").bind (optStr · "name") == some "mload" &&
+      (match field? node "arguments" with
+       | some (.arr #[a]) => ((optStr a "value").bind fun raw =>
+           Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0
+       | _ => false)
+  !env.yulScratch0 && env.yulWrittenBytes.testBit yulLeftoverWordBit &&
+    ["shr", "shl", "byte", "and"].contains fname && args.any literal && args.any word0
+
+private def yulStrictNatLit? (n : Json) : Option Nat := do
+  guard (optStr n "nodeType" == some "YulLiteral" && optStr n "kind" == some "number" && optStr n "type" == some "")
+  (optStr n "value").bind fun r => (Compiler.Hex.parseHexNat? r <|> r.toNat?).filter (· < 2 ^ 256)
+private def yulFnCall? (n : Json) : Option (String × Array Json) := do
+  guard (optStr n "nodeType" == some "YulFunctionCall")
+  let f ← (field? n "functionName").bind (optStr · "name")
+  match field? n "arguments" with | some (.arr xs) => some (f, xs) | _ => none
+private def yulIsReturndatasize (n : Json) : Bool := match yulFnCall? n with | some ("returndatasize", #[]) => true | _ => false
+private def yulIsFullWordRdGuard (n : Json) : Bool := match yulFnCall? n with
+  | some ("eq", #[a, b]) =>
+      (yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x20)) ||
+      (yulIsReturndatasize b && (yulStrictNatLit? a).any (· ≥ 0x20))
+  | some ("gt", #[a, b]) => yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x1f)
+  | some ("lt", #[a, b]) => yulIsReturndatasize b && (yulStrictNatLit? a).any (· ≥ 0x1f)
+  | some ("iszero", #[inner]) => match yulFnCall? inner with
+      | some ("lt", #[a, b]) => yulIsReturndatasize a && (yulStrictNatLit? b).any (· ≥ 0x20)
+      | some ("gt", #[a, b]) => yulIsReturndatasize b && (yulStrictNatLit? a).any (· ≥ 0x20)
+      | _ => false
+  | _ => false
+private def yulPureWordBuiltins : List String :=
+  ["add", "sub", "mul", "div", "sdiv", "mod", "smod", "and", "or", "xor", "byte", "shl", "shr", "sar", "signextend",
+   "lt", "gt", "slt", "sgt", "eq", "iszero", "not", "clz", "addmod", "mulmod", "calldatasize", "callvalue", "caller",
+   "address", "timestamp", "number", "chainid", "origin", "basefee", "gasprice", "returndatasize"]
+private def yulNonClobberingBuiltins : List String := yulPureWordBuiltins ++
+  ["exp", "tload", "sload", "mload", "keccak256", "calldataload", "selfbalance", "extcodesize",
+   "mstore", "mstore8", "mcopy", "revert", "return", "returndatacopy", "calldatacopy", "extcodecopy", "sstore", "tstore"]
+private def yulDefinedFunNames : Nat → Json → Option (Array String)
+  | 0, _ => none
+  | fuel + 1, .arr xs => xs.foldlM (fun acc x => (yulDefinedFunNames fuel x).map (acc ++ ·)) #[]
+  | fuel + 1, j@(.obj kvs) =>
+      let own := if optStr j "nodeType" == some "YulFunctionDefinition" then
+        (optStr j "name").map (#[·]) |>.getD #[] else #[]
+      kvs.foldl (fun acc _ v => acc.bind fun a => (yulDefinedFunNames fuel v).map (a ++ ·)) (some own)
+  | _ + 1, _ => some #[]
+private def yulOffsetMayBeLow (o : Json) : Bool :=
+  match yulStrictNatLit? o with | some n => n < 0x20 | none => optStr o "nodeType" != some "YulIdentifier"
+private def yulNodeMayClobberRd (userFns : Array String) : Nat → Json → Bool
+  | 0, _ => true
+  | fuel + 1, .arr xs => xs.any (yulNodeMayClobberRd userFns fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      if optStr j "nodeType" == some "YulFunctionDefinition" then false
+      else (match yulFnCall? j with
+        | some (fname, args) =>
+            userFns.contains fname || !yulNonClobberingBuiltins.contains fname ||
+            match fname, args with
+            | "mstore", #[o, _] => match yulStrictNatLit? o with
+                | some k => 0 < k && k < 0x20 | none => optStr o "nodeType" != some "YulIdentifier"
+            | "mstore8", #[o, _] => yulOffsetMayBeLow o
+            | "mcopy", #[d, _, s] | "returndatacopy", #[d, _, s] | "calldatacopy", #[d, _, s]
+            | "extcodecopy", #[_, d, _, s] => yulStrictNatLit? s != some 0 && yulOffsetMayBeLow d
+            | _, _ => false
+        | none => false) || kvs.foldl (fun acc _ v => acc || yulNodeMayClobberRd userFns fuel v) false
+  | _ + 1, _ => false
+private def yulCondImpliesFullWordRd (userFns : Array String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, n => if yulNodeMayClobberRd userFns 256 n then false else if yulIsFullWordRdGuard n then true
+      else match yulFnCall? n with
+        | some ("and", #[a, b]) => yulCondImpliesFullWordRd userFns fuel a || yulCondImpliesFullWordRd userFns fuel b
+        | some ("iszero", #[x]) => match yulFnCall? x with | some ("iszero", #[y]) => yulCondImpliesFullWordRd userFns fuel y | _ => false
+        | _ => false
+private def yulFlattenAndFuel : Nat → Json → Array Json
+  | 0, n => #[n]
+  | fuel + 1, n => match yulFnCall? n with | some ("and", #[a, b]) => yulFlattenAndFuel fuel a ++ yulFlattenAndFuel fuel b | _ => #[n]
+private def yulExprScratch0Safe (userFns : Array String) (rdFresh rdGuarded : Bool) (pureOnly : Bool := false) : Nat → Json → Option Bool
+  | 0, _ => none
+  | fuel + 1, node => match optStr node "nodeType" with
+      | some "YulLiteral" | some "YulIdentifier" => some false
+      | some "YulFunctionCall" => match yulFnCall? node with
+          | none => none
+          | some (fname, args) =>
+              let fold (fr gd pu : Bool) (xs : Array Json) :=
+                xs.foldlM (init := false) fun s a => (yulExprScratch0Safe userFns fr gd pu fuel a).map (s || ·)
+              if pureOnly then match fname, args with
+                | "mload", #[a] => if yulStrictNatLit? a == some 0 then some true else none
+                | _, _ => if !userFns.contains fname && yulPureWordBuiltins.contains fname then fold false false true args else none
+              else if yulNodeMayClobberRd userFns 256 node then fold false false false args
+              else match fname, args with
+                | "mload", #[a] => match yulStrictNatLit? a with
+                    | some 0 => if rdGuarded then some true else none
+                    | some n => if n < 0x20 then none else some false
+                    | none => none
+                | "keccak256", #[off, sz] =>
+                    if yulOffsetMayBeLow off && yulStrictNatLit? sz != some 0 then none
+                    else fold rdFresh rdGuarded false args
+                | "mload", _ | "keccak256", _ => none
+                | "and", _ =>
+                    if !rdGuarded && rdFresh && (yulFlattenAndFuel (fuel + 1) node).any (yulCondImpliesFullWordRd userFns fuel) then
+                      (yulFlattenAndFuel (fuel + 1) node).foldlM (init := false) fun s c =>
+                        match yulExprScratch0Safe userFns rdFresh false false fuel c with
+                        | some r => some (s || r)
+                        | none => (yulExprScratch0Safe userFns false false true fuel c).map (s || ·)
+                    else fold rdFresh rdGuarded false args
+                | _, _ => fold rdFresh rdGuarded false args
+      | _ => none
+private def yulStmtsSafeAfterStaticcallLeftover (userFns : Array String) (rdFresh rdGuarded : Bool) : Nat → Array Json → Option (Bool × Bool × Bool × Bool)
+  | 0, _ => none
+  | fuel + 1, stmts =>
+      let blk (n : Json) (k : String) := match (field? n k).bind (field? · "statements") with | some (.arr ss) => some ss | _ => none
+      stmts.foldlM (init := (false, rdFresh, rdGuarded, false)) fun (over, fresh, guarded, saw) stmt => do
+        if over then some (true, fresh, guarded, saw)
+        else match optStr stmt "nodeType" with
+        | some "YulVariableDeclaration" | some "YulAssignment" =>
+            match (field? stmt "value").filter (!·.isNull) with
+            | none => if optStr stmt "nodeType" == some "YulAssignment" then none else some (false, fresh, guarded, saw)
+            | some val =>
+                let s ← yulExprScratch0Safe userFns fresh guarded false fuel val
+                let ok := !yulNodeMayClobberRd userFns 256 val
+                some (false, fresh && ok, guarded && ok, saw || s)
+        | some "YulExpressionStatement" =>
+            let expr ← field? stmt "expression"; let (fname, args) ← yulFnCall? expr
+            let s ← yulExprScratch0Safe userFns fresh guarded false fuel expr
+            let ok := !yulNodeMayClobberRd userFns 256 stmt
+            match fname, args with
+            | "mstore", #[off, _] => some (yulStrictNatLit? off == some 0, fresh && ok, guarded && ok, saw || s)
+            | "mcopy", #[_, src, sz] | "revert", #[src, sz] | "return", #[src, sz] =>
+                if yulStrictNatLit? sz != some 0 && yulOffsetMayBeLow src then none else some (false, fresh && ok, guarded && ok, saw || s)
+            | _, _ => some (false, fresh && ok, guarded && ok, saw || s)
+        | some "YulIf" =>
+            let cond ← field? stmt "condition"; let sC ← yulExprScratch0Safe userFns fresh guarded false fuel cond
+            let ok := !yulNodeMayClobberRd userFns 256 cond; let (f1, g1) := (fresh && ok, guarded && ok)
+            let (_, bf, bg, sb) ← yulStmtsSafeAfterStaticcallLeftover userFns f1 (g1 || (f1 && yulCondImpliesFullWordRd userFns fuel cond)) fuel (← blk stmt "body")
+            some (false, f1 && bf, g1 && bg, saw || sC || sb)
+        | some "YulSwitch" =>
+            let expr ← field? stmt "expression"; let sE ← yulExprScratch0Safe userFns fresh guarded false fuel expr
+            let ok := !yulNodeMayClobberRd userFns 256 expr; let (f1, g1) := (fresh && ok, guarded && ok)
+            let isRd := f1 && yulIsReturndatasize expr
+            let .arr cs := (field? stmt "cases").getD .null | none
+            let (af, ag, sCs) ← cs.foldlM (init := (f1, g1, false)) fun (af, ag, as) c => do
+              let cg := g1 || (isRd && optStr c "value" != some "default" && ((field? c "value").bind yulStrictNatLit?).any (· ≥ 0x20))
+              let (_, bf, bg, sb) ← yulStmtsSafeAfterStaticcallLeftover userFns f1 cg fuel (← blk c "body")
+              some (af && bf, ag && bg, as || sb)
+            some (false, af, ag, saw || sE || sCs)
+        | some "YulForLoop" =>
+            let (po, f1, g1, sP) ← yulStmtsSafeAfterStaticcallLeftover userFns fresh guarded fuel (← blk stmt "pre")
+            if po then some (true, f1, g1, saw || sP)
+            else
+              let cond ← field? stmt "condition"; let bS ← blk stmt "body"; let pS ← blk stmt "post"
+              let ok := !yulNodeMayClobberRd userFns 256 cond && !yulNodeMayClobberRd userFns 256 (.arr bS) && !yulNodeMayClobberRd userFns 256 (.arr pS)
+              let (lf, lg) := (f1 && ok, g1 && ok)
+              let sC ← yulExprScratch0Safe userFns lf lg false fuel cond
+              let (_, _, _, sB) ← yulStmtsSafeAfterStaticcallLeftover userFns lf lg fuel bS
+              let (_, _, _, sPo) ← yulStmtsSafeAfterStaticcallLeftover userFns lf lg fuel pS
+              some (false, lf, lg, saw || sP || sC || sB || sPo)
+        | some "YulBlock" =>
+            let .arr inner := (field? stmt "statements").getD .null | none
+            let (_, iF, iG, sI) ← yulStmtsSafeAfterStaticcallLeftover userFns fresh guarded fuel inner
+            some (false, iF, iG, saw || sI)
+        | some "YulBreak" | some "YulContinue" | some "YulLeave" | some "YulFunctionDefinition" => some (false, fresh, guarded, saw)
+        | _ => none
+private def yulTailGuardsStaticcallLeftover (userFns : Array String) (stmts : Array Json) (i : Nat) : Bool :=
+  let rhs? : Option Json := match optStr stmts[i]! "nodeType" with
+    | some "YulVariableDeclaration" => match field? stmts[i]! "variables" with | some (.arr #[_]) => (field? stmts[i]! "value").filter (!·.isNull) | _ => none
+    | some "YulAssignment" => match field? stmts[i]! "variableNames" with | some (.arr #[_]) => field? stmts[i]! "value" | _ => none
+    | _ => none
+  match rhs?.bind yulFnCall? with
+  | some ("staticcall", args) =>
+      let tail := stmts.extract (i + 1) stmts.size
+      args.size == 6 &&
+      match (yulDefinedFunNames 128 (.arr tail)).bind fun tailFns =>
+          yulStmtsSafeAfterStaticcallLeftover (userFns ++ tailFns) true false 128 tail with
+      | some (_, _, _, true) => true | _ => false
+  | _ => false
+
 /-- The aligned scratch words, `0x00` and `0x20`. -/
 private def yulScratchWords : List Nat := [0, 32]
 
@@ -1793,6 +2122,70 @@ private def yulScratchWordAfterMcopy (word : Nat → Expr) (dst src size w : Nat
     | [] => Expr.literal 0
     | e :: es => es.foldl Expr.bitOr e
   some (.bitOr (.bitAnd (word w) (.literal (2 ^ 256 - 1 - mask))) (.bitAnd copied (.literal mask)))
+
+/-- Scratch word `w` after copying `size` bytes from zero-padded code words `codeWords` starting
+at `codeOff` into `[dst, dst + size)` (`dst + size ≤ 0x40`), or `none` when `w` is untouched.
+Bytes outside `[dst, dst + size)` keep their prior value from `mload(w)`. -/
+private def yulScratchWordAfterCodeCopy (codeWords : List (Nat × Expr))
+    (dst codeOff size w : Nat) : Option Expr :=
+  let lo := max dst w
+  let hi := min (dst + size) (w + 32)
+  if hi ≤ lo then none else
+  let mask := yulByteMask (lo - w) (hi - w)
+  let moved := codeWords.filterMap fun (s, word) =>
+    if dst + s ≤ w + codeOff then
+      let d := w + codeOff - (dst + s)
+      if d < 32 then some (if d == 0 then word else Expr.shl (.literal (8 * d)) word) else none
+    else
+      let d := dst + s - (w + codeOff)
+      if d < 32 then some (Expr.shr (.literal (8 * d)) word) else none
+  let copied := match moved with
+    | [] => Expr.literal 0
+    | e :: es => es.foldl Expr.bitOr e
+  let keep := 2 ^ 256 - 1 - mask
+  some (if keep == 0 then copied
+        else .bitOr (.bitAnd (.mload (.literal w)) (.literal keep)) (.bitAnd copied (.literal mask)))
+
+/-- Partially written scratch-word load `mload(0)` / `mload(0x20)` wrapped in a literal `shr`,
+`shl`, `byte`, or nonzero `and` mask that discards every byte not set in `yulWrittenBytes`.
+Leaves fully written scratch words to the ordinary `lowerYul` path unchanged. -/
+private def yulMaskedScratchMload? (env : Env) (fname : String) (args : Array Json) : Option Expr :=
+  let litNat? (node : Json) : Option Nat := do
+    guard (optStr node "nodeType" == some "YulLiteral" &&
+      optStr node "kind" == some "number" && optStr node "type" == some "")
+    let raw ← optStr node "value"
+    (Compiler.Hex.parseHexNat? raw <|> raw.toNat?).filter (· < 2 ^ 256)
+  let scratchOff? (node : Json) : Option Nat := do
+    guard (optStr node "nodeType" == some "YulFunctionCall" &&
+      (field? node "functionName").bind (optStr · "name") == some "mload")
+    let some (.arr #[a]) := field? node "arguments" | none
+    match litNat? a with
+    | some 0 => if env.yulScratch0 then none else some 0
+    | some 32 => if env.yulScratch32 then none else some 32
+    | _ => none
+  let allWritten (off : Nat) (need : Nat → Bool) : Bool :=
+    (List.range 32).all fun k => !need k || env.yulWrittenBytes.testBit (off + k)
+  match fname, args with
+  | "shr", #[sNode, wNode] => do
+      let s ← litNat? sNode; let off ← scratchOff? wNode
+      guard (s < 256 && allWritten off (fun k => k < (256 - s + 7) / 8))
+      some (.shr (.literal s) (.mload (.literal off)))
+  | "shl", #[sNode, wNode] => do
+      let s ← litNat? sNode; let off ← scratchOff? wNode
+      guard (s < 256 && allWritten off (fun k => s / 8 ≤ k))
+      some (.shl (.literal s) (.mload (.literal off)))
+  | "byte", #[iNode, wNode] => do
+      let idx ← litNat? iNode; let off ← scratchOff? wNode
+      guard (idx < 32 && env.yulWrittenBytes.testBit (off + idx))
+      some (.byte (.literal idx) (.mload (.literal off)))
+  | "and", #[aNode, bNode] =>
+      let maskOk (mask off : Nat) : Bool :=
+        0 < mask && allWritten off (fun k => Nat.land mask (yulByteMask k (k + 1)) != 0)
+      (do let m ← litNat? aNode; let off ← scratchOff? bNode; guard (maskOk m off)
+          some (.bitAnd (.literal m) (.mload (.literal off)))) <|>
+      (do let off ← scratchOff? aNode; let m ← litNat? bNode; guard (maskOk m off)
+          some (.bitAnd (.mload (.literal off)) (.literal m)))
+  | _, _ => none
 
 /-- The `yulNames` key of a `<p>.offset` reference at Yul source position `src`
 (`bindYulExternalConstants`). No Yul identifier contains `@`, so an ordinary identifier
@@ -1969,6 +2362,246 @@ private def parseYulScratchBaseAddr (yulNames : RBMap String Expr compare) (sb :
         .invalid node s!"Yul scratch address from {sb.yulName} must be {sb.yulName} or add({sb.yulName}, const)"
     go 0 0 0
 
+/-- Split a Yul `add(...)` (or bare cursor/identifier) into `(srcId, srcBuf, rawLitSum,
+cursorOffVars, others)` for a unique unshadowed modelled `bytes`/`string memory` buffer or
+`YulBufferCursor` (`< 2^64` literal sum; cursor offsets include the `+ 32` payload header). -/
+private def parseYulByteAddTerms? (allowBareIdent : Bool) (addrNode : Json)
+    (allowCursor : Bool := false) :
+    M (Option (Nat × EncodedBytes × Nat × List String × Array Json)) := do
+  let isAdd := optStr addrNode "nodeType" == some "YulFunctionCall" &&
+    (field? addrNode "functionName").bind (optStr · "name") == some "add"
+  let isIdent := optStr addrNode "nodeType" == some "YulIdentifier"
+  unless isAdd || ((allowBareIdent || allowCursor) && isIdent) do return none
+  let mut base? : Option (Nat × EncodedBytes × Bool × Nat × List String) := none
+  let mut litSum : Nat := 0
+  let mut others : Array Json := #[]
+  for t in (if isAdd then flattenYulAddTerms 64 addrNode else #[addrNode]) do
+    if let some n := yulScratchConstNat? RBMap.empty "" t then
+      unless n < 2 ^ 64 && litSum + n < 2 ^ 64 do return none
+      litSum := litSum + n
+    else if optStr t "nodeType" == some "YulIdentifier" then
+      let name ← mStr (← mField t "name")
+      let env ← get
+      if allowCursor && env.yulBufCursors.contains name then
+        let some cur := env.yulBufCursors.find? name | return none
+        if base?.isSome then return none
+        base? := some (cur.declId, cur.buffer, true, cur.litOffset, cur.offsetVars)
+      else
+        let id? :=
+          if env.yulCursorOnlyNames.contains name || env.yulDeclaredNames.contains name then none
+          else match env.yulNames.find? name with
+            | none => env.yulMemoryStructs.find? name
+            | some (.localVar hdr) => (env.newBytesHeaders.find? (·.1 == hdr)).map (·.2)
+            | some _ => none
+        let hit? := id?.bind fun id =>
+          if env.shortStringBuffers.contains id then none
+          else (env.byteBuffers.find? id <|> env.stringBuffers.find? id).filter
+            (fun b => !b.shortStringAlloc && b.pre.isEmpty) |>.map (id, ·)
+        match hit? with
+        | some (id, buf) =>
+            if base?.isSome || (!isAdd && !allowBareIdent) then return none
+            base? := some (id, buf, false, 0, [])
+        | none => others := others.push t
+    else others := others.push t
+  let some (id, buf, fromCursor, baseLitOff, cursorOffVars) := base? | return none
+  let rawLitSum := if fromCursor then 32 + baseLitOff + litSum else litSum
+  unless rawLitSum < 2 ^ 64 do return none
+  return some (id, buf, rawLitSum, cursorOffVars, others)
+
+private def noteRepointedDecl (id : Nat) : M Unit :=
+  modify fun e => if e.repointedByteDecls.contains id then e
+    else { e with repointedByteDecls := e.repointedByteDecls.push id }
+
+/-- Lower dynamic scalar offset summands into fresh SSA bindings after operand-order checking. -/
+private def lowerYulByteOffVars (parentNode : Json) (others : Array Json)
+    (lowerFn : Json → M Val) : M (Array Stmt × List String) := do
+  let otherVals ← others.mapM lowerFn
+  checkYulOperandOrder parentNode otherVals
+  let mut pre : Array Stmt := #[]; let mut offVars : List String := []
+  for ov in otherVals do
+    let v ← fresh; pre := pre ++ ov.pre |>.push (.letVar v ov.expr); offVars := offVars ++ [v]
+  return (pre, offVars)
+
+/-- `mload(add(buf, k))` with a literal `0 < k < 32`, observing bytes `[0, readEnd)`: the low
+`32 - k` bytes of the length word, then the first `k` payload bytes. The payload bytes observed
+are a load at offset 32 that must be proved like any other (`unprovedByteLoadSites`). -/
+private def yulHeaderStraddlingLoad (mloadNode : Json) (buf : EncodedBytes) (k readEnd : Nat) :
+    M Val := do
+  let ptrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
+  let payloadEnd := readEnd + k - 32
+  let env ← get
+  let sites := if payloadEnd == 0 then #[] else
+    #[{ ptrVar, offVars := [], litOff := 32, readEnd := payloadEnd, sizeVar,
+        node := mloadNode, file := env.currentFile, stack := env.stack : ByteLoadSite }]
+  modify fun e =>
+    { e with encodingMemory := true, yulHeaderLoads := true,
+             yulByteWordLoadSites := e.yulByteWordLoadSites.push
+               (buf.pointer, mloadNode, e.currentFile, e.stack, payloadEnd != 0),
+             yulByteLoadSites := e.yulByteLoadSites ++ sites }
+  let word := Expr.bitOr (.shl (.literal (8 * k)) (.localVar sizeVar))
+    (.shr (.literal (256 - 8 * k)) (.mload (.localVar ptrVar)))
+  return { pre := #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size, .letVar resVar word],
+           expr := .localVar resVar }
+
+/-- Lower `mload(add(buf, ...))` or `mload(cur)` / `mload(add(cur, ...))` on a modelled
+`bytes`/`string memory` buffer observing bytes `[0, readEnd)`, deferring the exact-`Nat` payload
+proof to `unprovedByteLoadSites`. -/
+private def yulDynamicByteBufferLoad? (mloadNode addrNode : Json) (readEnd : Nat)
+    (lowerYulFn : Json → M Val) : M (Option Val) := do
+  let some (_, buf, litSum, cursorOffVars, others) ← parseYulByteAddTerms? false addrNode true
+    | return none
+  if others.isEmpty && cursorOffVars.isEmpty && litSum == 0 then return none
+  if others.isEmpty && cursorOffVars.isEmpty && litSum < 32 then
+    return some (← yulHeaderStraddlingLoad mloadNode buf litSum readEnd)
+  let savedEnv ← get
+  unless others.all (yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256) do
+    return none
+  let (pre, extraOffVars) ← lowerYulByteOffVars addrNode others lowerYulFn
+  let offVars := cursorOffVars ++ extraOffVars
+  let ptrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
+  let addrExpr :=
+    if litSum ≥ 32 then Expr.add (.localVar ptrVar) (buildMcopyOffsetExpr (litSum - 32) offVars)
+    else Expr.add (.localVar ptrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))
+  let envNow ← get
+  let site : ByteLoadSite :=
+    { ptrVar, offVars, litOff := litSum, readEnd, sizeVar,
+      node := mloadNode, file := envNow.currentFile, stack := envNow.stack }
+  modify fun e =>
+    { e with encodingMemory := true,
+             yulByteWordLoadSites :=
+               e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, true),
+             yulByteLoadSites := e.yulByteLoadSites.push site }
+  let tail : Array Stmt :=
+    #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size, .letVar resVar (.mload addrExpr)]
+  return some { pre := pre ++ tail, expr := .localVar resVar }
+
+/-- Lower `keccak256(addr, len)` over a modelled `bytes`/`string memory` buffer payload
+(`add(buf, ...)` or `YulBufferCursor` `cur` / `add(cur, ...)`), deferring the exact-`Nat` slice
+proof (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)`) to `unprovedByteKeccakSites`. -/
+private def yulDynamicByteBufferKeccak? (keccakNode addrNode lenNode : Json)
+    (lowerYulFn : Json → M Val) : M (Option Val) := do
+  let some (_, buf, rawLitOff, cursorOffVars, others) ← parseYulByteAddTerms? false addrNode true
+    | return none
+  if others.isEmpty && cursorOffVars.isEmpty && rawLitOff < 32 then return none
+  let savedEnv ← get
+  unless others.all (yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256) do
+    return none
+  let otherVals ← others.mapM lowerYulFn
+  let lenVal ← lowerYulFn lenNode
+  checkYulOperandOrder keccakNode (otherVals.push lenVal)
+  let mut pre : Array Stmt := #[]
+  for ov in otherVals do pre := pre ++ ov.pre
+  pre := pre ++ lenVal.pre
+  let mut extraOffVars : List String := []
+  for ov in otherVals do
+    let v ← fresh; pre := pre.push (.letVar v ov.expr); extraOffVars := extraOffVars ++ [v]
+  let hashOffVars := cursorOffVars ++ extraOffVars
+  let lenVar ← fresh; let bufPtrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
+  let hashAddr :=
+    if rawLitOff ≥ 32 then
+      Expr.add (.localVar bufPtrVar) (buildMcopyOffsetExpr (rawLitOff - 32) hashOffVars)
+    else
+      Expr.add (.localVar bufPtrVar) (.sub (buildMcopyOffsetExpr rawLitOff hashOffVars) (.literal 32))
+  let envNow ← get
+  let site : ByteKeccakSite :=
+    { ptrVar := bufPtrVar, lenVar, sizeVar, offVars := hashOffVars, litOff := rawLitOff,
+      node := keccakNode, file := envNow.currentFile, stack := envNow.stack }
+  modify fun e =>
+    { e with encodingMemory := true,
+             yulByteKeccakSites := e.yulByteKeccakSites.push site }
+  let tail : Array Stmt :=
+    #[.letVar lenVar lenVal.expr, .letVar bufPtrVar buf.pointer, .letVar sizeVar buf.size,
+      .letVar resVar (.keccak256 hashAddr (.localVar lenVar))]
+  return some { pre := pre ++ tail, expr := .localVar resVar }
+
+/-- Narrow `readEnd` for literal-indexed `byte(k, mload(a))` / `shr(s, mload(a))`. -/
+private def yulNarrowedByteBufferLoad? (fname : String) (kNode innerNode : Json)
+    (lowerYulFn : Json → M Val) : M (Option Val) := do
+  let some k := yulScratchConstNat? RBMap.empty "" kNode | return none
+  let readEnd ← if fname == "byte" && k < 32 then pure (k + 1)
+    else if fname == "shr" && k < 256 then pure ((256 - k + 7) / 8) else return none
+  unless optStr innerNode "nodeType" == some "YulFunctionCall" &&
+      (field? innerNode "functionName").bind (optStr · "name") == some "mload" do return none
+  let some (.arr #[addrNode]) := field? innerNode "arguments" | return none
+  let wrap (e : Expr) : Expr :=
+    if fname == "byte" then .byte (.literal k) e else .shr (.literal k) e
+  if let some v ← yulMemoryArrayElementLoad? addrNode lowerYulFn then
+    return some { v with expr := wrap v.expr }
+  if let some v ← yulByteBufferLoad? innerNode addrNode lowerYulFn then
+    return some { v with expr := wrap v.expr }
+  return (← yulDynamicByteBufferLoad? innerNode addrNode readEnd lowerYulFn).map
+    fun v => { v with expr := wrap v.expr }
+
+/-- Resolve a validated `bytes`/`string calldata` parameter's `.offset` reference in Yul
+(bound by `bindYulExternalConstants` with `offsetBinding != ""`, so `offset < 2^64`,
+`data = 4 + offset + 32`, and `data + length ≤ calldatasize()`). -/
+private def yulScratchCalldataParam? (env : Env) (node : Json) : Option CalldataBytesParam := do
+  guard (optStr node "nodeType" == some "YulIdentifier")
+  let src ← optStr node "src"
+  guard (src != "")
+  let .localVar dataB ← env.yulNames.find? (yulCalldataOffsetKey src) | none
+  (env.calldataBytes.toList.find? fun (_, cb) =>
+    !cb.inMemory && !cb.signedTail && cb.offsetBinding != "" &&
+      cb.dataBinding == dataB && cb.lengthBinding != "").map Prod.snd
+
+/-- Resolve a validated `bytes`/`string calldata` parameter's `.length` binding in Yul. -/
+private def yulScratchCalldataLengthBinding? (env : Env) (node : Json) : Option String := do
+  guard (optStr node "nodeType" == some "YulIdentifier")
+  let src ← optStr node "src"
+  guard (src != "")
+  let .localVar lenB ← env.yulNames.find? (yulCalldataLengthKey src) | none
+  return lenB
+
+/-- Resolve the active non-bumping `YulScratchBase` as a `call`/`staticcall`/`delegatecall` input
+range `(ptr [+ off], size)`. Rejects a dirtied `0x40`, non-constant `size`, out-of-bounds range,
+and any unwritten byte in `[off, off + size)`. -/
+private def resolveYulScratchCallInput? (callNode inOffNode inSizeNode : Json) (fname : String) :
+    M (Option (Expr × Expr)) := do
+  let envNow ← get
+  let some sb := envNow.arenaState.yulScratchBase | return none
+  match parseYulScratchBaseAddr envNow.yulNames sb inOffNode with
+  | .notBase => return none
+  | .invalid errNode msg => failAt errNode msg
+  | .offset off =>
+      if envNow.arenaState.yulFreePointerDirty then
+        failAt callNode s!"Yul scratch {fname} cannot use a dirtied free-memory pointer"
+      let some size := yulScratchConstNat? envNow.yulNames sb.yulName inSizeNode
+        | failAt inSizeNode s!"Yul scratch {fname} input length must be a compile-time constant"
+      unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+        failAt callNode s!"Yul scratch {fname} input range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+      unless (List.range size).all (fun b => sb.writtenBytes.testBit (off + b)) do
+        failAt callNode s!"Yul scratch {fname} input range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+      let addrExpr :=
+        if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+      return some (addrExpr, .literal size)
+
+/-- Lower `[target, inOffset, inSize, outOffset, outSize]` for a Yul memory call, admitting an
+active non-bumping `YulScratchBase` solely at the input-range positions (`inOffset`, `inSize`). -/
+private def lowerYulCallOperands (callNode : Json) (fname : String) (operands : Array Json)
+    (lower : Json → M Val) : M (Array Expr × Bool) := do
+  let scratchInput? ← resolveYulScratchCallInput? callNode operands[1]! operands[2]! fname
+  let mut xs : Array Expr := #[]
+  for i in List.range operands.size do
+    let operand := operands[i]!
+    let v ← match i, scratchInput? with
+      | 1, some (addrExpr, _) => pure { pre := #[], expr := addrExpr }
+      | 2, some (_, sizeExpr) => pure { pre := #[], expr := sizeExpr }
+      | _, _ =>
+          match ← yulBytePayloadAddress? operand with
+          | some v => pure v
+          | none => lower operand
+    unless v.pre.isEmpty do failAt operand s!"Yul {fname} operands must be effect-free"
+    xs := xs.push v.expr
+  return (xs, scratchInput?.isSome)
+
+private def markYulScratchCall : M Unit :=
+  modify fun e =>
+    match e.arenaState.yulScratchBase with
+    | some cur =>
+        { e with encodingMemory := true,
+                 arenaState := { e.arenaState with yulScratchBase := some { cur with sawCall := true } } }
+    | none => e
+
 /-- Hook that inlines a call to a user-defined Yul function: the call node, the number of results
 the call site consumes (`0` in statement position, `1` as an expression), and the inlined statements
 with the expression holding the result. `none` means the name is not a user-defined Yul function, so
@@ -1978,7 +2611,8 @@ private abbrev YulUserCallHook := Json → Nat → M (Option Val)
 /-- Lower a Yul expression. `lowerUser?` inlines a call to a user-defined Yul function where one is
 visible; it is `none` in the positions where the importer rejects such a call instead of lowering it
 (every statement slice passes it, lowered expressions inherit it). -/
-private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := none) :
+private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := none)
+    (allowGuardedStaticcallLeftover : Bool := false) :
     M Val := do
   match ← mKind j with
   | "YulLiteral" =>
@@ -2005,10 +2639,10 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       let name ← mStr (← mField j "name")
       let env ← get
       if env.yulCursorOnlyNames.contains name then
-        failAt j s!"Yul byte-buffer cursor {name} may only be used in mcopy"
+        failAt j s!"Yul byte-buffer cursor {name} may only be used in mcopy, mload or keccak256"
       if let some sb := env.arenaState.yulScratchBase then
         if sb.yulName == name then
-          failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore/keccak256"
+          failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore, keccak256, revert or a call input"
       -- A narrow named result holds the raw stack word, as solc's does: Yul reads see it and
       -- Solidity consumers clean it (#2912).
       -- `<p>.offset` / `<p>.length` of a root `bytes calldata` parameter and of a view set by
@@ -2036,6 +2670,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
             return v
           if let some v ← yulByteBufferLoad? j args[0]! (lowerYul · lowerUser?) then
             return v
+          if let some v ← yulDynamicByteBufferLoad? j args[0]! 32 (lowerYul · lowerUser?) then
+            return v
           -- A scratch word this block wrote, the zero slot, `0x40` free-memory pointer, or a
           -- verified arena pointer (`checkYulArenaSites`). Anything else below 0x80 holds what
           -- solc's code generator left there, which the model does not reproduce.
@@ -2057,6 +2693,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
               if addr.pre.isEmpty && off + 32 ≤ yulReservedMemoryEnd then
                 let env ← get
                 unless (off == 0 && env.yulScratch0) || (off == 32 && env.yulScratch32) ||
+                    (off == 0 && env.yulWrittenBytes.testBit yulLeftoverWordBit) ||
                     off == yulZeroSlot do
                   failAt j "Yul mload below 0x80 must read a scratch word this block wrote or the zero slot"
                 return { pre := #[], expr := .mload (.literal off) }
@@ -2090,16 +2727,14 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           failAt gasArg "Yul delegatecall must forward gas(); the call boundary supplies the allowance"
         -- operands: target, input offset and size, output offset and size.
         let operands := args.extract 1 6
-        let mut xs : Array Expr := #[]
-        for operand in operands do
-          let v ← match ← yulBytePayloadAddress? operand with
-            | some v => pure v
-            | none => lowerYul operand lowerUser?
-          unless v.pre.isEmpty do failAt operand "Yul delegatecall operands must be effect-free"
-          xs := xs.push v.expr
+        let (xs, isScratchInput) ←
+          lowerYulCallOperands j "delegatecall" operands (lowerYul · lowerUser?)
         let x (i : Nat) : Expr := xs.getD i (.literal 0)
-        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
-          "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
+        if isScratchInput then
+          markYulScratchCall
+        else
+          checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+            "Yul delegatecall input must be a bytes memory payload or bytes this block wrote below 0x80"
         checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
           "Yul delegatecall output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
         if !(x 4 matches .literal 0) then
@@ -2137,23 +2772,23 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           else
             pure none
         -- Yul evaluates arguments right to left; effect-free operands make the order moot.
+        -- `add(buf, 0x20)` of a `bytes memory` local is admitted only as a call operand; an active
+        -- non-bumping scratch base is admitted only at the input-range positions (`inOffset`, `inSize`).
         let operands := if isStatic then args.extract 1 6 else #[args[1]!] ++ args.extract 3 7
-        let mut xs : Array Expr := #[]
-        for operand in operands do
-          -- `add(buf, 0x20)` of a `bytes memory` local is the address of its payload; it is
-          -- admitted only here, where the call consumes the address (the model's
-          -- allocations differ from solc's, so the address itself is not a value).
-          let v ← match ← yulBytePayloadAddress? operand with
-            | some v => pure v
-            | none => lowerYul operand lowerUser?
-          unless v.pre.isEmpty do failAt operand s!"Yul {fname} operands must be effect-free"
-          xs := xs.push v.expr
+        let (xs, isScratchInput) ← lowerYulCallOperands j fname operands (lowerYul · lowerUser?)
         -- operands: target, input offset and size, output offset and size.
         let x (i : Nat) : Expr := xs.getD i (.literal 0)
-        checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
-          s!"Yul {fname} input must be a bytes memory payload or bytes this block wrote below 0x80"
-        checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
-          s!"Yul {fname} output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
+        if isScratchInput then
+          markYulScratchCall
+        else
+          checkYulCallRange operands[1]! operands[2]! (x 1) (x 2) yulReservedMemoryEnd
+            s!"Yul {fname} input must be a bytes memory payload or bytes this block wrote below 0x80"
+        let leftover? ←
+          if (isStatic && !allowGuardedStaticcallLeftover) || valueArg?.isSome then pure none
+          else yulLeftoverCallOutput? operands[3]! (x 3) (x 4)
+        if leftover?.isNone then
+          checkYulCallRange operands[3]! operands[4]! (x 3) (x 4) 0x40
+            s!"Yul {fname} output must be a bytes memory payload or scratch bytes this block wrote below 0x40"
         if !(x 4 matches .literal 0) then
           if let some (outDeclId, outPtrVar) ← yulBytePayloadTarget? operands[3]! then
             modify fun e =>
@@ -2170,6 +2805,14 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           -- and failure refund match EVM semantics.
           return { pre := #[.ecm (Compiler.ECM.YulMemoryValueCall.module result)
                              [x 0, value.expr, x 1, x 2, x 3, x 4]],
+                   expr := .bitAnd (.localVar result) (.literal 1) }
+        if let some leftover := leftover? then
+          if isStatic then
+            return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module true result)
+                       xs.toList),
+                     expr := .bitAnd (.localVar result) (.literal 1) }
+          return { pre := leftover.push (.ecm (Compiler.ECM.YulMemoryCall.module false result)
+                     xs.toList),
                    expr := .bitAnd (.localVar result) (.literal 1) }
         -- CALL and STATICCALL produce a success bit, not the first returndata word.
         -- Expose that bound to the ordinary narrow-assignment checker.
@@ -2217,9 +2860,11 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         return { pre := #[], expr := .returndataSize }
       if fname == "create2" then
         failAt j "Yul create2 must be the whole value of a Yul assignment or variable declaration"
+      let hasBasefee := (← get).hasBasefee
       let expectedArity? : Option Nat := match fname with
         | "caller" | "address" | "timestamp" | "number" | "chainid"
-        | "selfbalance" | "origin" | "calldatasize" | "callvalue" => some 0
+        | "selfbalance" | "origin" | "gasprice" | "calldatasize" | "callvalue" => some 0
+        | "basefee" => if hasBasefee then some 0 else none
         | "iszero" | "not" | "tload" | "sload" | "clz" => some 1
         | "add" | "sub" | "mul" | "div" | "sdiv" | "mod" | "smod" | "exp"
         | "and" | "or" | "xor" | "byte" | "shl" | "shr" | "sar" | "signextend"
@@ -2236,6 +2881,11 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         | failAt j s!"unsupported Yul builtin {fname}"
       unless args.size == expectedArity do
         failAt j s!"unsupported Yul builtin {fname}"
+      if let some masked := yulMaskedScratchMload? (← get) fname args then
+        return { pre := #[], expr := masked }
+      if yulMasksLeftoverWord (← get) fname args then
+        failAt j ("Yul read of part of a scratch word holding call output over leftover bytes; " ++
+          "read the whole word with mload(0x00)")
       if fname == "keccak256" && args.size == 2 then
         if let some (sliceOff, sliceSize) ← yulMemoryArrayPayloadSlice? args[0]! args[1]! then
           return { pre := #[], expr := .keccak256 sliceOff sliceSize }
@@ -2248,12 +2898,22 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
           | .offset off =>
               if envNow.arenaState.yulFreePointerDirty then
                 failAt j "Yul scratch keccak256 cannot use a dirtied free-memory pointer"
-              let some size := yulScratchConstNat? envNow.yulNames sb.yulName args[1]!
-                | failAt args[1]! "Yul scratch keccak256 length must be a compile-time constant"
-              unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
-                failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
-              unless (List.range size).all (fun i => sb.writtenBytes.testBit (off + i)) do
-                failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+              let sizeExpr ←
+                match yulScratchConstNat? envNow.yulNames sb.yulName args[1]! with
+                | some size =>
+                    unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+                      failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+                    unless (List.range size).all (fun i => sb.writtenBytes.testBit (off + i)) do
+                      failAt j s!"Yul scratch keccak256 range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+                    pure (Expr.literal size)
+                | none =>
+                    match yulScratchCalldataLengthBinding? envNow args[1]! with
+                    | some lenB =>
+                        unless sb.copiedSlices.contains (off, lenB) do
+                          failAt j s!"Yul scratch keccak256 dynamic slice at offset {off} was not copied from matching calldata above mload(0x40)"
+                        pure (Expr.localVar lenB)
+                    | none =>
+                        failAt args[1]! "Yul scratch keccak256 length must be a compile-time constant"
               modify fun e =>
                 match e.arenaState.yulScratchBase with
                 | some cur =>
@@ -2261,8 +2921,13 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
                              arenaState := { e.arenaState with yulScratchBase := some { cur with sawKeccak := true } } }
                 | none => e
               let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
-              return { pre := #[], expr := .keccak256 addrExpr (.literal size) }
+              return { pre := #[], expr := .keccak256 addrExpr sizeExpr }
           | .notBase => pure ()
+        if let some bufHash ← yulDynamicByteBufferKeccak? j args[0]! args[1]! (lowerYul · lowerUser?) then
+          return bufHash
+      if (fname == "byte" || fname == "shr") && args.size == 2 then
+        if let some v ← yulNarrowedByteBufferLoad? fname args[0]! args[1]! (lowerYul · lowerUser?) then
+          return v
       let mut pre : Array Stmt := #[]
       let mut xs : Array Expr := #[]
       let mut vals : Array Val := #[]
@@ -2317,8 +2982,8 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
       | "origin", #[] => pure { pre, expr := .txOrigin }
       | "calldatasize", #[] => pure { pre, expr := .calldatasize }
       | "callvalue", #[] => pure { pre, expr := .msgValue }
-      -- Unreachable while the arity table above omits them: Yul basefee() / gasprice() stay
-      -- rejected until a differential route pins a base fee and a gas price (#2831).
+      -- `basefee` is gated by `hasBasefee` (London+, EIP-3198); pinned fee differential checks
+      -- (`YulFeeContext`) exercise both builtins against `solc`.
       | "basefee", #[] => pure { pre, expr := .baseFee }
       | "gasprice", #[] => pure { pre, expr := .gasPrice }
       | "keccak256", #[a, b] => do
@@ -2503,6 +3168,25 @@ private def yulForwardedBytes? (args : Array Json) : M (Option EncodedBytes) := 
   let some (lengthId, _) ← yulBytesLocal? only | return none
   return if lengthId == declId then some buffer else none
 
+/-- A complete Yul block of exactly `let n := mload(b)` and `revert(add(b, 0x20), n)` (either
+`add` operand order) over the unshadowed `bytes memory` local `b`: the forwarding revert
+`revert(add(b, 0x20), mload(b))` with the length read into a block-local name first. Nothing
+runs between the read and the revert, and both operands are effect free, so the reverted bytes
+are exactly `b`'s. Any other block, including one that reassigns `n`, keeps its own path. -/
+private def yulBoundLengthRevert? (stmts : Array Json) : M (Option EncodedBytes) := do
+  let #[decl, stmt] := stmts | return none
+  unless (← mKind decl) == "YulVariableDeclaration" do return none
+  let #[var] ← mArr (← mField decl "variables") | return none
+  let name ← mStr (← mField var "name")
+  let some value := (field? decl "value").filter (!·.isNull) | return none
+  unless (← mKind stmt) == "YulExpressionStatement" do return none
+  let call ← mField stmt "expression"
+  unless (← mKind call) == "YulFunctionCall" do return none
+  unless (← mStr (← mField (← mField call "functionName") "name")) == "revert" do return none
+  let #[offset, size] ← mArr (← mField call "arguments") | return none
+  unless (← mKind size) == "YulIdentifier" && optStr size "name" == some name do return none
+  yulForwardedBytes? #[offset, value]
+
 /-- `mload(buffer)`: the length word of the `bytes memory` local `declId`. -/
 private def yulBytesLength? (node : Json) (declId : Nat) : M Bool := do
   unless (← mKind node) == "YulFunctionCall" do return false
@@ -2561,9 +3245,10 @@ private def lowerYulCreate2? (node : Json) (lowerYulFn : Json → M Val) : M (Op
                 expr := .bitAnd (.localVar result) (.literal (2 ^ 160 - 1)) }
 
 /-- A Yul assignment or declaration value; `create2` is admitted only here. -/
-private def lowerYulValue (node : Json) (lowerUser? : Option YulUserCallHook := none) : M Val := do
+private def lowerYulValue (node : Json) (lowerUser? : Option YulUserCallHook := none)
+    (allowGuardedStaticcallLeftover : Bool := false) : M Val := do
   if let some value ← lowerYulCreate2? node (lowerYul · lowerUser?) then return value
-  lowerYul node lowerUser?
+  lowerYul node lowerUser? allowGuardedStaticcallLeftover
 
 private def lowerAssembly (j : Json) (retName : String) : M Val := do
   if (← get).firstInlineAssembly.isNone then
@@ -2606,12 +3291,71 @@ private def yulNonInternalCallIn : Nat → Json → Bool
         found || ((child matches .obj _ | .arr _) && yulNonInternalCallIn fuel child)) false
   | _, _ => false
 
+/-- Strip redundant parentheses (single-component, non-inline tuples). -/
+private partial def unparenJson (j : Json) : Json :=
+  if optStr j "nodeType" == some "TupleExpression" &&
+      (field? j "isInlineArray").bind (·.getBool?.toOption) == some false then
+    match field? j "components" with
+    | some (.arr #[only]) => if only.isNull then j else unparenJson only
+    | _ => j
+  else j
+
+/-- Whether `j` directly indexes a resolved top-level struct fixed storage array (`rows[i]`). -/
+private def isStructFixedArrayElementExpr (j : Json) : M Bool := do
+  let j := unparenJson j
+  unless (← mKind j) == "IndexAccess" do return false
+  let base := unparenJson (← mField j "baseExpression")
+  unless (← mKind base) == "Identifier" do return false
+  let id ← refInt base
+  if id < 0 then return false
+  let some decl := (← get).stateVars.find? id.toNat | return false
+  let name ← mStr (← mField decl "name")
+  return ((← get).fieldsByName.find? name).any (·.fixedArrayStructId.isSome)
+
+/-- Whether declaration `id` is one whose member call the typed interface-call routes lower: a
+function of an interface, a public state variable's getter, or a `virtual` or `nonpayable`
+contract function with at most one result. -/
+private def interfaceCallDecl (env : Env) (id : Nat) : Bool :=
+  match env.funContractId.find? id with
+  | some cid =>
+      if env.contractKinds.find? cid == some "interface" then
+        true
+      else if env.contractKinds.find? cid == some "contract" then
+        if let some vdecl := env.stateVars.find? id then
+          optStr vdecl "visibility" == some "public" && (optStr vdecl "functionSelector").isSome
+        else if let some fdecl := env.funs.find? id then
+          let isVirt := (field? fdecl "virtual").bind (·.getBool?.toOption) == some true
+          let isNonpayable := optStr fdecl "stateMutability" == some "nonpayable"
+          match (field? fdecl "returnParameters").bind (field? · "parameters") with
+          | some (.arr rets) => (isVirt || isNonpayable) && rets.size ≤ 1
+          | _ => false
+        else
+          false
+      else
+        false
+  | none => false
+
+/-- A call `I(a).f(...)` of `interfaceCallDecl` on a contract-typed receiver other than `this`:
+the calls `isInterfaceExternalCall` admits. `this.f()`, a call through a function-typed member
+and a library call are not. -/
+private def typedInterfaceCallee (env : Env) (callee : Json) : Bool :=
+  optStr callee "nodeType" == some "MemberAccess" &&
+    match field? callee "expression" with
+    | some baseRaw =>
+        let base := unparenJson baseRaw
+        !(optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this") &&
+          ((field? base "typeDescriptions").bind (optStr · "typeString")).any
+            (·.startsWith "contract ") &&
+          ((field? callee "referencedDeclaration").bind (·.getNat?.toOption)).any
+            (interfaceCallDecl env)
+    | none => false
+
 /-- Fuel-bounded check for external, linked-library `DELEGATECALL`, bare low-level, or
 contract-creation calls inside `j` or transitively inside any internal function or modifier
 reachable from `j`. Returns `false` when all calls in `j` stay within inlined internal helpers. -/
-private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
+private def nonInternalCallInAux (typedOk : Bool) : Nat → Json → Env → List Nat → Bool
   | 0, _, _, _ => true
-  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux fuel · env seen)
+  | fuel + 1, .arr xs, env, seen => xs.any (nonInternalCallInAux typedOk fuel · env seen)
   | fuel + 1, .obj o, env, seen =>
       let j := Json.obj o
       let kind := optStr j "nodeType"
@@ -2622,20 +3366,20 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | some fn =>
               let modHas := match field? fn "modifiers" with
                 | some (.arr ms) => ms.any fun m =>
-                    let argHas := nonInternalCallInAux fuel m env (targetId :: seen)
+                    let argHas := nonInternalCallInAux typedOk fuel m env (targetId :: seen)
                     let mid? := (field? m "modifierName").bind (field? · "referencedDeclaration")
                       |>.bind (·.getNat?.toOption)
                     let bodyHas := match mid?, mid?.bind env.modifiers.find? with
                       | some mid, some modDecl =>
                           if seen.contains mid then false
-                          else nonInternalCallInAux fuel ((field? modDecl "body").getD .null)
+                          else nonInternalCallInAux typedOk fuel ((field? modDecl "body").getD .null)
                             env (mid :: targetId :: seen)
                       | _, _ => true
                     argHas || bodyHas
                 | _ => false
               let bodyNode := (field? fn "body").getD .null
               let bodyHas := if bodyNode.isNull then false
-                else nonInternalCallInAux fuel bodyNode env (targetId :: seen)
+                else nonInternalCallInAux typedOk fuel bodyNode env (targetId :: seen)
               modHas || bodyHas
       let own :=
         if kind == some "InlineAssembly" then
@@ -2645,7 +3389,8 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           let calleeKind := optStr callee "nodeType"
           let tyId := (field? callee "typeDescriptions").bind (optStr · "typeIdentifier") |>.getD ""
           if calleeKind == some "NewExpression" || calleeKind == some "FunctionCallOptions" ||
-              tyId.startsWith "t_function_external_" ||
+              (tyId.startsWith "t_function_external_" &&
+                !(typedOk && typedInterfaceCallee env callee)) ||
               tyId.startsWith "t_function_delegatecall_" ||
               tyId.startsWith "t_function_bare" ||
               tyId.startsWith "t_function_creation_" ||
@@ -2672,11 +3417,17 @@ private def nonInternalCallInAux : Nat → Json → Env → List Nat → Bool
           | none => false
         else false
       own || o.foldl (fun found _ child =>
-        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux fuel child env seen)) false
+        found || ((child matches .obj _ | .arr _) && nonInternalCallInAux typedOk fuel child env seen)) false
   | _, _, _, _ => false
 
 private def nonInternalCallIn (j : Json) (env : Env) : Bool :=
-  nonInternalCallInAux 2048 j env []
+  nonInternalCallInAux false 2048 j env []
+
+/-- `nonInternalCallIn`, except that a typed external call `I(a).f(...)` without call options
+(lowered in place by the typed interface-call routes, its receiver and arguments still
+checked here) does not count. -/
+private def untypedNonInternalCallIn (j : Json) (env : Env) : Bool :=
+  nonInternalCallInAux true 2048 j env []
 
 private def cleanHelperResultExpr (ty : String) (v : Val) : Expr :=
   if ty == "bool" then
@@ -2761,6 +3512,62 @@ private def yulStringPrefixLit? (node : Json) : M (Option (Nat × Nat)) := do
       word := word * 256 + b.toNat
     return some (byteLen, word * 2 ^ ((32 - byteLen) * 8))
   return none
+
+/-- Lower `p := rhs` for a mutable `bytes memory` variable `p` and buffer address `rhs` (`buf` or
+`add(buf, ...)`), deferring sub-slice proof to `unprovedBytePtrSites` and `clobberedBytePtrSites`. -/
+private def lowerYulBytePtrAssign? (stmt varNode rhsNode : Json) (refs : Array Json)
+    (hook : Option YulUserCallHook) : M (Option (Array Stmt)) := do
+  let vname ← mStr (← mField varNode "name"); let targetSrc ← mStr (← mField varNode "src")
+  let mut targetId? : Option Nat := none
+  for ref in refs do
+    if (← mStr (← mField ref "src")) == targetSrc then
+      unless !(← mBool (← mField ref "isOffset")) && !(← mBool (← mField ref "isSlot")) &&
+          (field? ref "suffix").isNone && (← mNat (← mField ref "valueSize")) == 1 do return none
+      targetId? := some (← mNat (← mField ref "declaration"))
+  let some targetId := targetId? | return none
+  let env ← get
+  let some targetBuf := env.byteBuffers.find? targetId | return none
+  if env.yulDeclaredNames.contains vname || env.yulCursorOnlyNames.contains vname ||
+      env.yulNames.contains vname || env.yulMemoryStructs.find? vname != some targetId then
+    failAt stmt s!"Yul assignment target {vname} is shadowed"
+  let targetVars : Sum (String × String) (String × String) ← match targetBuf.pointer, targetBuf.size with
+    | .localVar ptrB, .localVar sizeB => pure (.inl (ptrB, sizeB))
+    | .add (.localVar memPtr) (.literal 32), .localVar lenB => pure (.inr (memPtr, lenB))
+    | _, _ => failAt stmt s!"Yul assignment target {vname} is not a mutable bytes memory variable"
+  let some (srcId, srcBuf, litSum, _, others) ← parseYulByteAddTerms? true rhsNode
+    | failAt stmt "Yul bytes memory pointer reassignment requires an in-bounds buffer address add(buf, ...)"
+  if others.isEmpty && litSum == 0 then
+    let srcPtrVar ← fresh; let srcSizeVar ← fresh
+    let assignStmts : Array Stmt := match targetVars with
+      | .inl (p, s) => #[.assignVar p (.localVar srcPtrVar), .assignVar s (.localVar srcSizeVar)]
+      | .inr (m, l) => #[.assignVar m (match srcBuf.pointer with | .add h (.literal 32) => h | _ => .sub (.localVar srcPtrVar) (.literal 32)), .assignVar l (.localVar srcSizeVar)]
+    if srcBuf.repointed || (← get).repointedByteDecls.contains srcId then noteRepointedDecl targetId
+    let srcRep := (← get).repointedByteDecls.contains targetId
+    modify fun e => { e with byteBuffers := e.byteBuffers.insert targetId { targetBuf with hasCreationCodePrefix := false, repointed := targetBuf.repointed || srcRep }, initcodeTemplates := e.initcodeTemplates.filter (· != targetId) }
+    return some (#[.letVar srcPtrVar srcBuf.pointer, .letVar srcSizeVar srcBuf.size] ++ assignStmts)
+  if others.isEmpty && litSum < 32 then failAt stmt "Yul bytes memory pointer reassignment offset must be 0 or at least 0x20"
+  let savedEnv ← get
+  unless others.all (yulExprAllIdentsBound savedEnv.yulNames savedEnv.yulCursorOnlyNames 256) do
+    failAt stmt "Yul bytes memory pointer reassignment contains an unbound or cursor identifier"
+  let (pre, offVars) ← lowerYulByteOffVars rhsNode others (lowerYulValue · hook)
+  let srcPtrVar ← fresh; let srcSizeVar ← fresh; let hdrVar ← fresh; let newLenVar ← fresh; let newDataVar ← fresh
+  let hdrExpr :=
+    if litSum ≥ 32 then Expr.add (.localVar srcPtrVar) (buildMcopyOffsetExpr (litSum - 32) offVars)
+    else Expr.add (.localVar srcPtrVar) (.sub (buildMcopyOffsetExpr litSum offVars) (.literal 32))
+  let (dstPtrVar, assignStmts) : String × Array Stmt := match targetVars with
+    | .inl (p, s) => (newDataVar, #[.assignVar p (.localVar newDataVar), .assignVar s (.localVar newLenVar)])
+    | .inr (m, l) => (hdrVar, #[.assignVar m (.localVar hdrVar), .assignVar l (.localVar newLenVar)])
+  let envNow ← get
+  noteRepointedDecl targetId
+  modify fun e =>
+    { e with encodingMemory := true, initcodeTemplates := e.initcodeTemplates.filter (· != targetId),
+             byteBuffers := e.byteBuffers.insert targetId { targetBuf with hasCreationCodePrefix := false, repointed := true },
+             yulByteWordLoadSites := e.yulByteWordLoadSites.push (srcBuf.pointer, stmt, e.currentFile, e.stack, true),
+             yulBytePtrSites := e.yulBytePtrSites.push { srcPtrVar, offVars, litOff := litSum, srcSizeVar, newLenVar, dstPtrVar, node := stmt, file := envNow.currentFile, stack := envNow.stack },
+             repointedBytePtrVars := e.repointedBytePtrVars.push dstPtrVar }
+  return some (pre ++ #[.letVar srcPtrVar srcBuf.pointer, .letVar srcSizeVar srcBuf.size,
+    .letVar hdrVar hdrExpr, .letVar newLenVar (.mload (.localVar hdrVar)),
+    .letVar newDataVar (.add (.localVar hdrVar) (.literal 32))] ++ assignStmts)
 
 private def lowerYulDirectAssignmentTarget (j stmt varNode : Json) (refs : Array Json) (retName : String) (rhsVal : Val) (atRootAbiExit := false) : M Stmt := do
   let vname ← mStr (← mField varNode "name")
@@ -3195,19 +4002,21 @@ private partial def yulFreePointerUses (name : String) : Json → Nat
         else acc + yulFreePointerUses name items[i]!) 0
   | _ => 0
 
+private def yulLitVal? (e : Json) : Option Nat :=
+  if optStr e "nodeType" == some "YulLiteral" && optStr e "kind" == some "number" then
+    (optStr e "value").bind fun r => Compiler.Hex.parseHexNat? r <|> r.toNat?
+  else none
+
 /-- Whether any `mstore` inside `ast` writes to `0x40` (hex or decimal `64`). -/
 private def yulAstWritesFreePointer : Nat → Json → Bool
   | 0, _ => false
   | fuel + 1, .arr xs => xs.any (yulAstWritesFreePointer fuel)
   | fuel + 1, j@(.obj kvs) =>
-      let isLit64 (e : Json) : Bool :=
-        optStr e "nodeType" == some "YulLiteral" &&
-          ((optStr e "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40
       let here :=
         optStr j "nodeType" == some "YulFunctionCall" &&
           (field? j "functionName").bind (optStr · "name") == some "mstore" &&
           match field? j "arguments" with
-          | some (.arr #[a, _]) => isLit64 a
+          | some (.arr #[a, _]) => yulLitVal? a == some 0x40
           | _ => false
       here || kvs.foldl (fun acc _ v => acc || yulAstWritesFreePointer fuel v) false
   | _ + 1, _ => false
@@ -3226,6 +4035,95 @@ private def yulAstHasKeccakFor (name : String) : Nat → Json → Bool
       here || kvs.foldl (fun acc _ v => acc || yulAstHasKeccakFor name fuel v) false
   | _ + 1, _ => false
 
+private def yulReturndataRevertAt? (items : Array Json) (i : Nat) :
+    Option (Json × Array Json × Json × Array Json × Option (Json × Json) × Nat) :=
+  let fmpArg (s : Json) := (yulExprCallArgs? s "mstore").bind fun a =>
+    if a.size == 2 && yulLitVal? a[0]! == some 0x40 then some a[1]! else none
+  let pair (copy rev : Json) (bump? : Option (Json × Json)) (n : Nat) := do
+    let c ← yulExprCallArgs? copy "returndatacopy"; let r ← yulExprCallArgs? rev "revert"
+    guard (c.size == 3 && r.size == 2); return (copy, c, rev, r, bump?, n)
+  (if i + 2 < items.size then
+    (fmpArg items[i]!).bind (fun b => pair items[i + 1]! items[i + 2]! (some (items[i]!, b)) 3) <|>
+    (fmpArg items[i + 1]!).bind (fun b => pair items[i]! items[i + 2]! (some (items[i + 1]!, b)) 3)
+  else none) <|> (if i + 1 < items.size then pair items[i]! items[i + 1]! none 2 else none)
+
+/-- Whether `ast` contains a contiguous `returndatacopy` + `revert` (with an optional adjacent
+`mstore(0x40, ...)` advance) whose destination and revert offset both mention `name`. -/
+private def yulAstHasReturndataRevertFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr items =>
+      (List.range items.size).any fun i =>
+        let matched := (yulReturndataRevertAt? items i).any fun (_, cargs, _, rargs, _, _) =>
+          yulAstMentionsIdent name 64 cargs[0]! && yulAstMentionsIdent name 64 rargs[0]!
+        matched || yulAstHasReturndataRevertFor name fuel items[i]!
+  | fuel + 1, .obj kvs =>
+      kvs.foldl (fun acc _ v => acc || yulAstHasReturndataRevertFor name fuel v) false
+  | _ + 1, _ => false
+
+private def isYulScratchRevertStmt (name : String) (stmt : Json) (nonZero : Bool := false) : Bool :=
+  match yulExprCallArgs? stmt "revert" with
+  | some #[off, sz] =>
+      let k := optStr sz "nodeType"
+      yulAstMentionsIdent name 64 off && (k == some "YulLiteral" || k == some "YulIdentifier") &&
+        (!nonZero || yulLitVal? sz != some 0)
+  | _ => false
+
+private def yulAstHasScratchRevertFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs => xs.any (yulAstHasScratchRevertFor name fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      isYulScratchRevertStmt name j ||
+        kvs.foldl (fun acc _ v => acc || yulAstHasScratchRevertFor name fuel v) false
+  | _ + 1, _ => false
+
+private def yulTailRevertsScratch (name : String) (stmts : Array Json) (start : Nat) : Bool :=
+  Id.run do
+    for idx in [start:stmts.size] do
+      let s := stmts[idx]!
+      if isYulScratchRevertStmt name s (nonZero := true) then return true
+      match yulExprCallArgs? s "mstore" with
+      | some #[dst, _] => if !yulAstMentionsIdent name 64 dst then return false
+      | _ => return false
+    return false
+
+private def yulFpWritesOnlyRevertScratch (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs =>
+      (List.range xs.size).all fun i =>
+        let s := xs[i]!
+        match yulExprCallArgs? s "mstore" with
+        | some #[dst, rhs] =>
+            if yulLitVal? dst == some 0x40 then
+              yulAstMentionsIdent name 64 rhs && !yulAstWritesFreePointer fuel rhs &&
+                yulTailRevertsScratch name xs (i + 1)
+            else yulFpWritesOnlyRevertScratch name fuel s
+        | _ => yulFpWritesOnlyRevertScratch name fuel s
+  | fuel + 1, j@(.obj kvs) =>
+      let isRawFpWrite := (yulCallArgs? j "mstore").any fun a =>
+        a.size == 2 && yulLitVal? a[0]! == some 0x40
+      !isRawFpWrite && kvs.foldl (fun acc _ v => acc && yulFpWritesOnlyRevertScratch name fuel v) true
+  | _ + 1, _ => true
+
+/-- Whether any `staticcall`, `call`, or `delegatecall` inside `ast` mentions `name` in its input
+offset argument and passes a literal or identifier input size. -/
+private def yulAstHasCallInputFor (name : String) : Nat → Json → Bool
+  | 0, _ => false
+  | fuel + 1, .arr xs => xs.any (yulAstHasCallInputFor name fuel)
+  | fuel + 1, j@(.obj kvs) =>
+      let isConstSize (e : Json) : Bool :=
+        match optStr e "nodeType" with
+        | some "YulLiteral" | some "YulIdentifier" => true
+        | _ => false
+      let here :=
+        optStr j "nodeType" == some "YulFunctionCall" &&
+          match (field? j "functionName").bind (optStr · "name"), field? j "arguments" with
+          | some "staticcall", some (.arr #[_, _, inOff, inSize, _, _])
+          | some "delegatecall", some (.arr #[_, _, inOff, inSize, _, _])
+          | some "call", some (.arr #[_, _, _, inOff, inSize, _, _]) =>
+              yulAstMentionsIdent name 64 inOff && isConstSize inSize
+          | _, _ => false
+      here || kvs.foldl (fun acc _ v => acc || yulAstHasCallInputFor name fuel v) false
+  | _ + 1, _ => false
 private inductive YulFreePointerDeclKind where
   | none
   | saveRestore
@@ -3235,23 +4133,28 @@ private inductive YulFreePointerDeclKind where
 /-- Classify `let name := mload(0x40)` in the block `j`:
 - `saveRestore`: every other use of `name` restores `0x40` or places a bubbled revert.
 - `arena`: the block itself writes `0x40`, so `lowerYul` lowers `mload(0x40)` via `yulArenaSites`.
-- `scratchBase`: non-bumping block containing `keccak256` over `name`, admitted only for
-  statically bounded scratch `mstore` + `keccak256` over `name` with exact written-byte
+- `scratchBase`: non-bumping block (or terminal scratch-revert `0x40` bump) containing `keccak256`,
+  a bounded scratch `revert`, a bounded call input, or a contiguous `returndatacopy` + `revert`
+  (with optional adjacent `mstore(0x40, ...)`) over `name`, admitted only with exact written-byte
   tracking and no escape. -/
 private def classifyYulFreePointerDecl? (j stmt : Json) (name : String) : M YulFreePointerDeclKind := do
   let some value := (field? stmt "value").filter (!·.isNull) | return .none
   unless optStr value "nodeType" == some "YulFunctionCall" &&
       (field? value "functionName").bind (optStr · "name") == some "mload" do return .none
   let .arr #[addr] := (field? value "arguments").getD .null | return .none
-  unless optStr addr "nodeType" == some "YulLiteral" &&
-      ((optStr addr "value").bind fun raw => Compiler.Hex.parseHexNat? raw <|> raw.toNat?) == some 0x40 do
+  unless yulLitVal? addr == some 0x40 do
     return .none
   let ast := (field? j "AST").getD .null
   if yulIdentifierUses name ast == yulFreePointerUses name ast then
     return .saveRestore
+  if yulAstHasReturndataRevertFor name 256 ast then
+    return .scratchBase value
   if yulAstWritesFreePointer 256 ast then
+    if yulAstHasScratchRevertFor name 256 ast && yulFpWritesOnlyRevertScratch name 256 ast then
+      return .scratchBase value
     return .arena
-  if yulAstHasKeccakFor name 256 ast then
+  if yulAstHasKeccakFor name 256 ast || yulAstHasScratchRevertFor name 256 ast ||
+      yulAstHasCallInputFor name 256 ast then
     return .scratchBase value
   failAt value "Yul reads of the free-memory pointer may only restore it or place a bubbled revert"
 
@@ -3278,6 +4181,119 @@ private def isYulReturndataBubble (copy rev : Json) : M Bool := do
   let some dest ← identName cargs[0]! | return false
   let some payload ← identName rargs[0]! | return false
   return dest == payload && zeroSource && (← isSize cargs[2]!) && (← isSize rargs[1]!)
+
+private def pureExprEq : Expr → Expr → Bool
+  | .literal a, .literal b => a == b
+  | .localVar a, .localVar b | .param a, .param b => a == b
+  | .returndataSize, .returndataSize | .calldatasize, .calldatasize
+  | .caller, .caller | .contractAddress, .contractAddress | .msgValue, .msgValue => true
+  | .add a1 b1, .add a2 b2 | .sub a1 b1, .sub a2 b2 => pureExprEq a1 a2 && pureExprEq b1 b2
+  | _, _ => false
+
+private def optPureEq : Option Expr → Option Expr → Bool
+  | none, none => true | some a, some b => pureExprEq a b | _, _ => false
+
+private def splitYulAddWithBase (yulNames : RBMap String Expr compare) (baseName? : Option String)
+    (node : Json) : Option (Nat × Nat × Array Json) := do
+  let mut baseCount := 0; let mut litSum := 0; let mut others : Array Json := #[]
+  for t in flattenYulAddTerms 64 node do
+    if baseName?.any (yulIdentName? t == some ·) then baseCount := baseCount + 1
+    else if let some n := yulScratchConstNat? yulNames (baseName?.getD "") t then
+      guard (n < 2 ^ 64 && litSum + n < 2 ^ 64); litSum := litSum + n
+    else others := others.push t
+  return (baseCount, litSum, others)
+
+private def lowerOptionalPureTerm (hook : Option YulUserCallHook) (others : Array Json) :
+    M (Option (Option Expr)) := do
+  match others with
+  | #[] => return some none
+  | #[t] =>
+      let v ← lowerYul t hook
+      return if v.pre.isEmpty && pureExprEq v.expr v.expr then some (some v.expr) else none
+  | _ => return none
+
+private def yulReturndataFmpBumpOk (yulNames : RBMap String Expr compare) (baseName : String)
+    (targetLit : Nat) (targetOther? : Option Expr) (hook : Option YulUserCallHook)
+    (bump : Json) : M Bool := do
+  let isNot31 (e : Json) := (yulCallArgs? e "not").any fun a =>
+    a.size == 1 && yulLitVal? a[0]! == some 0x1f
+  let matchesSum (bn? : Option String) (wb wl : Nat) (n : Json) : M Bool := do
+    let some (bc, ls, os) := splitYulAddWithBase yulNames bn? n | return false
+    if bc != wb || ls != wl then return false
+    return (← lowerOptionalPureTerm hook os).any (optPureEq · targetOther?)
+  let matchesAnd (bn? : Option String) (wb wl : Nat) (n : Json) : M Bool := do
+    let some #[a, b] := yulCallArgs? n "and" | return false
+    if isNot31 b then matchesSum bn? wb wl a else if isNot31 a then matchesSum bn? wb wl b else pure false
+  if (← matchesSum (some baseName) 1 targetLit bump) ||
+     (← matchesAnd (some baseName) 1 (targetLit + 0x1f) bump) then return true
+  let some (1, ls, #[inner]) := splitYulAddWithBase yulNames (some baseName) bump | return false
+  if ls ≤ targetLit && ls % 32 == 0 then matchesAnd none 0 (targetLit + 0x1f - ls) inner else pure false
+
+/-- Lower a contiguous `returndatacopy(copyDst, src, len)` + `revert(revDst, revLen)` (with an
+optional adjacent `mstore(0x40, bump)` when targeting an active `yulScratchBase`) over either
+`yulScratchBase` (bounded by `yulScratchBaseMaxBytes`) or scratch memory below `0x40`. -/
+private def tryLowerYulReturndataRevert? (stmts : Array Json) (i : Nat)
+    (hook : Option YulUserCallHook) : M (Option (Nat × Array Stmt)) := do
+  let some (copy, cargs, rev, rargs, bump?, consumed) := yulReturndataRevertAt? stmts i | return none
+  let env ← get
+  let mut baseInfo? : Option (Option YulScratchBase × Expr × Nat × Nat) := none
+  if let some sb := env.arenaState.yulScratchBase then
+    match parseYulScratchBaseAddr env.yulNames sb cargs[0]!,
+          parseYulScratchBaseAddr env.yulNames sb rargs[0]! with
+    | .invalid errNode msg, _ | _, .invalid errNode msg => failAt errNode msg
+    | .offset copyOff, .offset revOff =>
+        if env.arenaState.yulFreePointerDirty then
+          failAt copy "Yul scratch returndatacopy cannot use a dirtied free-memory pointer"
+        unless revOff ≤ copyOff && copyOff ≤ yulScratchBaseMaxBytes do
+          failAt copy s!"Yul scratch returndatacopy range [{revOff}, {copyOff}) exceeds static bound {yulScratchBaseMaxBytes}"
+        unless (List.range (copyOff - revOff)).all (sb.writtenBytes.testBit <| revOff + ·) do
+          failAt rev s!"Yul scratch revert range [{revOff}, {copyOff}) reads unwritten bytes above mload(0x40)"
+        baseInfo? := some (some sb, Expr.localVar sb.binding, revOff, copyOff)
+    | _, _ => pure ()
+  if baseInfo?.isNone && bump?.isNone then
+    if let (some copyOff, some revOff) := (← yulNumber? cargs[0]!, ← yulNumber? rargs[0]!) then
+      if revOff ≤ copyOff && copyOff ≤ 0x40 then
+        unless (List.range (copyOff - revOff)).all (env.yulWrittenBytes.testBit <| revOff + ·) do
+          failAt rev "Yul revert with returndata requires every prefix scratch byte below 0x40 to be written on every path"
+        baseInfo? := some (none, Expr.literal 0, revOff, copyOff)
+  let some (sb?, baseExpr, revOff, copyOff) := baseInfo? | return none
+  let sbName := (sb?.map (·.yulName)).getD ""
+  if (yulScratchConstNat? env.yulNames sbName cargs[1]!).any (· ≥ 2 ^ 64) then
+    failAt cargs[1]! "Yul returndatacopy source offset exceeds 2^64 - 1"
+  if (yulScratchConstNat? env.yulNames sbName cargs[2]!).any (· ≥ 2 ^ 64) then
+    failAt cargs[2]! "Yul returndatacopy length exceeds 2^64 - 1"
+  noteReturndataRead copy
+  let srcVal ← lowerYul cargs[1]! hook; let lenVal ← lowerYul cargs[2]! hook
+  unless srcVal.pre.isEmpty && lenVal.pre.isEmpty &&
+      pureExprEq srcVal.expr srcVal.expr && pureExprEq lenVal.expr lenVal.expr do
+    failAt copy "Yul returndatacopy source and length must be pure scalar expressions"
+  let prefixLen := copyOff - revOff
+  let lenErr := "Yul revert length must equal the copied returndata length plus prefix bytes"
+  let some (_, cLit, cOthers) := splitYulAddWithBase env.yulNames none cargs[2]!
+    | failAt cargs[2]! "Yul returndatacopy length exceeds 2^64 - 1"
+  let some cOther? ← lowerOptionalPureTerm hook cOthers
+    | failAt cargs[2]! "Yul returndatacopy length must be a single scalar term plus an optional constant"
+  let some (_, rLit, rOthers) := splitYulAddWithBase env.yulNames none rargs[1]!
+    | failAt rargs[1]! "Yul revert length exceeds 2^64 - 1"
+  let some rOther? ← lowerOptionalPureTerm hook rOthers | failAt rev lenErr
+  unless rLit == cLit + prefixLen && optPureEq rOther? cOther? do failAt rev lenErr
+  if let some (bumpStmt, bump) := bump? then
+    let some sb := sb? | return none
+    unless ← yulReturndataFmpBumpOk env.yulNames sb.yulName (copyOff + cLit) cOther? hook bump do
+      failAt bumpStmt "Yul free-memory pointer update before returndatacopy revert must advance past the copied bytes"
+  if sb?.isSome then
+    modify fun e => match e.arenaState.yulScratchBase with
+      | some cur =>
+          let st := { e.arenaState with yulScratchBase := some { cur with sawRevert := true } }
+          { e with encodingMemory := true, arenaState := st }
+      | none => e
+  let mkAddr (off : Nat) : Expr :=
+    if off == 0 then baseExpr else if baseExpr matches .literal 0 then .literal off else .add baseExpr (.literal off)
+  let srcVar ← fresh; let lenVar ← fresh
+  let revSize : Expr := if prefixLen == 0 then .localVar lenVar else .add (.localVar lenVar) (.literal prefixLen)
+  return some (consumed, #[.letVar srcVar srcVal.expr, .letVar lenVar lenVal.expr,
+    .returndataCopy (mkAddr copyOff) (.localVar srcVar) (.localVar lenVar),
+    .revertMemory (mkAddr revOff) revSize])
 
 /-- Whether any `YulAssignment` inside `j` assigns to `name`. -/
 private partial def yulBlockAssigns (name : String) : Json → Bool
@@ -3521,12 +4537,15 @@ private partial def assignedBindings : Stmt → List String
   | .matchAdt _ _ branches => branches.flatMap fun (_, _, body) => body.flatMap assignedBindings
   | _ => []
 
-/-- Restore `yulScratchBase` to `snap`'s active base and `writtenBytes`, preserving `sawKeccak`
-when the same base was hashed inside the completed branch or loop body. -/
+/-- Restore `yulScratchBase` to `snap`'s active base and `writtenBytes`, preserving `sawKeccak`,
+`sawRevert`, and `sawCall` when the same base was consumed inside the completed branch or loop body. -/
 private def restoreYulScratchBase (snap cur : Option YulScratchBase) : Option YulScratchBase :=
   match snap, cur with
   | some s, some c =>
-      if s.binding == c.binding then some { s with sawKeccak := s.sawKeccak || c.sawKeccak }
+      if s.binding == c.binding then
+        some { s with sawKeccak := s.sawKeccak || c.sawKeccak,
+                      sawRevert := s.sawRevert || c.sawRevert,
+                      sawCall := s.sawCall || c.sawCall }
       else some s
   | some s, none => some s
   | none, _ => none
@@ -3857,7 +4876,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     (retName : String) (atRootAbiExit := false)
     (outerLocals : RBMap String String compare := RBMap.empty)
     (outerFreePointerSaves : Array String := #[])
-    (isContinuation : Bool := false) (allowFunDefs : Bool := true) :
+    (isContinuation : Bool := false) (allowFunDefs : Bool := true)
+    (callerScratchBase : Bool := false)
+    (allowGuardedStaticcall : Bool := true) :
     M (Array Stmt × RBMap String String compare) := do
   -- Inline a call to a user-defined Yul function visible in this block, `none` when `fname` is not
   -- one. The importer has no Yul call stack, so a body is emitted as statements of the call site:
@@ -3949,6 +4970,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
     -- `function inner` inside the body is visible to the statements around it.
     let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
       calleeLocals #[] (isContinuation := false)
+      (callerScratchBase := callerScratchBase || callerEnv.arenaState.yulScratchBase.isSome)
     -- Back to the caller's scope. The whole-root facts the body recorded (raw storage, memory
     -- encoding, copy/create2/code-read sites, the fresh-name counters) describe this root, not the
     -- path taken, so they stay.
@@ -3983,6 +5005,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
       modify fun e => { e with yulFns := some { e.yulFnsGet with
         funScopes := e.yulFnsGet.funScopes.push frame } }
       pushedFunScope := true
+  let allowGuardedStaticcall := allowGuardedStaticcall && !(← get).yulFnsGet.inFunction
+  let visibleYulFns := (← get).yulFnsGet.funScopes.foldl (fun a sc => sc.toList.foldl (fun b (k, _) => b.push k) a) #[]
   -- A nested Yul block inherits its enclosing block's `let` bindings, so an arm or an `if` body
   -- can assign an outer local; its own declarations live in this copy and do not escape.
   let mut yulLocals : RBMap String String compare := outerLocals
@@ -3995,11 +5019,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
   -- even when the save sits outside it.
   let mut freePointerSaves : Array String := outerFreePointerSaves
   let mut declaredScratchBase := false
-  let mut skipNext := false
+  let mut scratchBumpLimit : Option (String × Nat) := none
+  let mut skipCount : Nat := 0
   for i in [:stmts.size] do
     let stmt := stmts[i]!
-    if skipNext then
-      skipNext := false
+    if skipCount > 0 then
+      skipCount := skipCount - 1
       continue
     if i + 1 < stmts.size then
       if ← isYulReturndataBubble stmt stmts[i+1]! then
@@ -4016,8 +5041,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         if savedDest then
           noteReturndataRead stmt
           out := out.push .revertReturndata
-          skipNext := true
+          skipCount := 1
           continue
+    if let some (consumed, emitted) ← tryLowerYulReturndataRevert? stmts i hook then
+      out := out ++ emitted
+      skipCount := consumed - 1
+      continue
     match ← mKind stmt with
     | "YulVariableDeclaration" =>
         let vars ← mArr (← mField stmt "variables")
@@ -4103,8 +5132,13 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             let b ← fresh
             pre := pre.push (.letVar b ev.expr)
             extraVars := extraVars ++ [b]
+          let ptrSnap ← fresh
+          let sizeSnap ← fresh
+          pre := pre |>.push (.letVar ptrSnap buf.pointer) |>.push (.letVar sizeSnap buf.size)
+          let snapBuf : EncodedBytes :=
+            { buf with pointer := .localVar ptrSnap, size := .localVar sizeSnap }
           let cur : YulBufferCursor :=
-            { declId, buffer := buf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }
+            { declId, buffer := snapBuf, litOffset := litOff, offsetVars := baseOffVars ++ extraVars }
           modify fun e =>
             { e with yulNames := e.yulNames.erase vname,
                      yulMemoryArrays := e.yulMemoryArrays.erase vname,
@@ -4119,7 +5153,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             failAt stmt "Yul mload(0x40) cannot read a dirtied free-memory pointer"
           pure { pre := #[], expr := .mload (.literal 0x40) }
           else match valOpt with
-          | some valNode => lowerYulValue valNode hook
+          | some valNode =>
+              lowerYulValue valNode hook (allowGuardedStaticcall && yulTailGuardsStaticcallLeftover visibleYulFns stmts i)
           | none => pure { pre := #[], expr := .literal 0 }
         let binding ← freshFor vname
         if savesFreePointer then
@@ -4160,16 +5195,19 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         if let some sb := (← get).arenaState.yulScratchBase then
           if sb.yulName == vname then
             failAt stmt s!"Yul scratch base pointer {vname} cannot be reassigned"
+        let guardedStatic := allowGuardedStaticcall && yulTailGuardsStaticcallLeftover visibleYulFns stmts i
         if let some yulBinding := yulLocals.find? vname then
-          let v ← lowerYulValue (← mField stmt "value") hook
+          let v ← lowerYulValue (← mField stmt "value") hook guardedStatic
           out := out ++ v.pre |>.push (.assignVar yulBinding v.expr)
         else if (← get).yulFnsGet.inFunction then
           -- A Yul function body sees only its own parameters, return variables and `let`s: solc
           -- rejects an assignment to a surrounding Solidity variable there, so the importer must
           -- not silently lower it to one.
           failAt stmt s!"Yul function assigns {vname}, which is not one of its variables"
+        else if let some ptrStmts ← lowerYulBytePtrAssign? stmt varNode (← mField stmt "value") refs hook then
+          out := out ++ ptrStmts
         else
-          let v ← lowerYulValue (← mField stmt "value") hook
+          let v ← lowerYulValue (← mField stmt "value") hook guardedStatic
           let assignStmt ← lowerYulDirectAssignmentTarget j stmt varNode refs retName v atRootAbiExit
           out := out ++ v.pre |>.push assignStmt
     | "YulExpressionStatement" =>
@@ -4211,12 +5249,26 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           unless args.size == 2 do failAt expr "mstore requires two arguments"
           let envNow ← get
           if let some sb := envNow.arenaState.yulScratchBase then
+            let activeBump? := scratchBumpLimit.bind fun (b, lim) => if b == sb.binding then some lim else none
+            if yulLitVal? args[0]! == some 0x40 && !envNow.arenaState.yulFreePointerDirty &&
+                scratchBumpLimit.isNone && yulTailRevertsScratch sb.yulName stmts (i + 1) then
+              match parseYulScratchBaseAddr envNow.yulNames sb args[1]! with
+              | .invalid errNode msg => failAt errNode msg
+              | .offset bump =>
+                  unless bump ≤ yulScratchBaseMaxBytes do
+                    failAt expr s!"Yul scratch free-memory pointer advance {bump} exceeds static bound {yulScratchBaseMaxBytes}"
+                  let bumpExpr := if bump == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal bump)
+                  modify fun e => { e with encodingMemory := true, arenaState := { e.arenaState with yulFreePointerDirty := true } }
+                  scratchBumpLimit := some (sb.binding, bump)
+                  out := out.push (.mstore (.literal 64) bumpExpr)
+                  continue
+              | .notBase => pure ()
             match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
             | .invalid errNode msg => failAt errNode msg
             | .offset off =>
                 unless off + 32 ≤ yulScratchBaseMaxBytes do
                   failAt expr s!"Yul scratch mstore range [{off}, {off + 32}) exceeds static bound {yulScratchBaseMaxBytes}"
-                if envNow.arenaState.yulFreePointerDirty then
+                if envNow.arenaState.yulFreePointerDirty && activeBump?.isNone then
                   failAt expr "Yul scratch mstore cannot use a dirtied free-memory pointer"
                 let valVal ← lowerYul args[1]! hook
                 let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
@@ -4284,9 +5336,92 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               out := out ++ valAtom.pre ++ offAtom.pre |>.push (.mstore offAtom.expr valAtom.expr)
         else if fname == "mstore8" then
           unless args.size == 2 do failAt expr "mstore8 expects 2 arguments"
+          -- The byte at `addr`, written through the word that starts there. The other 31 bytes
+          -- keep their value, so only the byte's own address needs a bound (#3290).
+          let storeAt (addr value : Expr) : M (Array Stmt) := do
+            let word ← fresh
+            pure #[.letVar word (.mload addr),
+              .mstore addr (.bitOr (.shl (.literal 248) (.bitAnd value (.literal 0xff)))
+                (.bitAnd (.localVar word) (.literal (2 ^ 248 - 1))))]
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                unless off + 32 ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch mstore8 at offset {off} exceeds static bound {yulScratchBaseMaxBytes}"
+                if envNow.arenaState.yulFreePointerDirty then
+                  failAt expr "Yul scratch mstore8 cannot use a dirtied free-memory pointer"
+                let valVal ← atom (← lowerYul args[1]! hook)
+                let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+                let stored ← storeAt addrExpr valVal.expr
+                modify fun e =>
+                  match e.arenaState.yulScratchBase with
+                  | some cur =>
+                      let nextWritten := Nat.lor cur.writtenBytes (Nat.shiftLeft 1 off)
+                      { e with encodingMemory := true,
+                               arenaState := { e.arenaState with yulScratchBase := some { cur with writtenBytes := nextWritten } } }
+                  | none => e
+                out := out ++ valVal.pre ++ stored
+                continue
+            | .notBase => pure ()
           let addrVal ← atom (← lowerYul args[0]! hook)
           let valVal ← atom (← lowerYul args[1]! hook)
           checkYulOperandOrder expr #[addrVal, valVal]
+          if let .literal off := addrVal.expr then
+            -- Unlike `mstore`, one byte can neither save nor restore the free-memory pointer or
+            -- the zero slot, so only the scratch words are open to it. A computed address is
+            -- proved to lie elsewhere and leaves the scratch marks alone.
+            if off < 0x40 then
+              modify fun e =>
+                let written := markYulWrittenBytes e.yulWrittenBytes off 1
+                { e with yulWrittenBytes := written,
+                         yulScratch0 := e.yulScratch0 || (List.range 32).all written.testBit,
+                         yulScratch32 := e.yulScratch32 ||
+                           (List.range 32).all fun k => written.testBit (32 + k) }
+            else
+              -- No buffer can hold it, so the root is refused once it is lowered.
+              let site : ByteStoreSite :=
+                { wordAddr := addrVal.expr, addr := addrVal.expr, buffers := [],
+                  node := expr, file := (← get).currentFile, stack := (← get).stack }
+              modify fun e =>
+                { e with arenaState :=
+                    { e.arenaState with byteStores := e.arenaState.byteStores.push site } }
+          else
+            let env ← get
+            let buffers := (env.byteBuffers.toList ++ env.stringBuffers.toList).filterMap
+              fun (id, buf) =>
+                if buf.pre.isEmpty && !buf.shortStringAlloc && !env.shortStringBuffers.contains id
+                then some (id, buf) else none
+            if buffers.isEmpty then
+              unless exprCouldBeArenaPtr addrVal.expr do
+                failAt expr "Yul mstore8 at a computed address must stay inside memory the model tracks"
+              let site : YulArenaSite :=
+                { kind := .computedMstore8 addrVal.expr, node := expr,
+                  file := env.currentFile, stack := env.stack }
+              modify fun e =>
+                { e with encodingMemory := true,
+                         arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
+              out := out ++ addrVal.pre ++ valVal.pre ++ (← storeAt addrVal.expr valVal.expr)
+              continue
+            -- The address must be proved inside one of these buffers once the whole root is
+            -- lowered (`unprovedByteStoreSites`).
+            let site : ByteStoreSite :=
+              { wordAddr := AbiEncoding.byteWordOffset addrVal.expr, addr := addrVal.expr,
+                buffers := buffers.map fun (_, buf) => (buf.pointer, buf.size),
+                node := expr, file := env.currentFile, stack := env.stack }
+            modify fun e =>
+              { e with
+                arenaState := { e.arenaState with byteStores := e.arenaState.byteStores.push site }
+                byteBuffers := buffers.foldl (init := e.byteBuffers) fun acc (id, _) =>
+                  match acc.find? id with
+                  | some buf => acc.insert id { buf with hasCreationCodePrefix := false }
+                  | none => acc
+                initcodeTemplates := e.initcodeTemplates.filter
+                  fun id => !buffers.any (·.1 == id)
+                clobberPtrVars := match addrVal.expr with
+                  | .localVar ptrVar => e.clobberPtrVars.push ptrVar
+                  | _ => e.clobberPtrVars }
           let wordAddr := AbiEncoding.byteWordOffset addrVal.expr
           let shift := Expr.mul (.literal 8) (.sub (.literal 31) (AbiEncoding.byteLane addrVal.expr))
           let byteMask := Expr.shl shift (.literal 0xff)
@@ -4295,6 +5430,37 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           out := out ++ addrVal.pre ++ valVal.pre |>.push (.mstore wordAddr (.bitOr cleared newByte))
         else if fname == "revert" then
           unless args.size == 2 do failAt expr "revert requires two arguments"
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            let activeBump? := scratchBumpLimit.bind fun (b, lim) => if b == sb.binding then some lim else none
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                if envNow.arenaState.yulFreePointerDirty && activeBump?.isNone then
+                  failAt expr "Yul scratch revert cannot use a dirtied free-memory pointer"
+                let some size := yulScratchConstNat? envNow.yulNames sb.yulName args[1]!
+                  | failAt args[1]! "Yul scratch revert length must be a compile-time constant"
+                unless size ≤ yulScratchBaseMaxBytes && off + size ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch revert range [{off}, {off + size}) exceeds static bound {yulScratchBaseMaxBytes}"
+                if let some bump := activeBump? then
+                  unless off + size ≤ bump do
+                    failAt expr s!"Yul scratch revert range [{off}, {off + size}) exceeds free-memory pointer advance {bump}"
+                if size > 0 then
+                  unless (List.range size).all (fun k => sb.writtenBytes.testBit (off + k)) do
+                    failAt expr s!"Yul scratch revert range [{off}, {off + size}) reads unwritten bytes above mload(0x40)"
+                let wasBumped := activeBump?.isSome
+                if wasBumped then scratchBumpLimit := none
+                modify fun e =>
+                  { e with encodingMemory := true, arenaState := { e.arenaState with
+                    yulFreePointerDirty := !wasBumped && e.arenaState.yulFreePointerDirty,
+                    yulScratchBase := e.arenaState.yulScratchBase.map ({ · with sawRevert := true }) } }
+                if size == 0 then
+                  out := out.push .revertEmpty
+                else
+                  let addrExpr := if off == 0 then Expr.localVar sb.binding else .add (.localVar sb.binding) (.literal off)
+                  out := out.push (.revertMemory addrExpr (.literal size))
+                continue
+            | .notBase => pure ()
           if (← yulNumber? args[1]!) == some 0 then
             let offVal ← lowerYul args[0]! hook
             out := out ++ offVal.pre |>.push .revertEmpty
@@ -4478,6 +5644,36 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                   "wrote on every path")
         else if fname == "calldatacopy" then
           unless args.size == 3 do failAt expr "calldatacopy requires three arguments"
+          let envNow ← get
+          if let some sb := envNow.arenaState.yulScratchBase then
+            match parseYulScratchBaseAddr envNow.yulNames sb args[0]! with
+            | .invalid errNode msg => failAt errNode msg
+            | .offset off =>
+                if envNow.arenaState.yulFreePointerDirty then
+                  failAt expr "Yul scratch calldatacopy cannot use a dirtied free-memory pointer"
+                unless off ≤ yulScratchBaseMaxBytes do
+                  failAt expr s!"Yul scratch calldatacopy offset {off} exceeds static bound {yulScratchBaseMaxBytes}"
+                let some cb := yulScratchCalldataParam? envNow args[1]!
+                  | failAt args[1]! "Yul scratch calldatacopy source must be a validated bytes or string calldata parameter's .offset"
+                unless yulScratchCalldataLengthBinding? envNow args[2]! == some cb.lengthBinding do
+                  failAt args[2]! "Yul scratch calldatacopy length must match the copied calldata parameter's .length"
+                let addrExpr :=
+                  if off == 0 then Expr.localVar sb.binding
+                  else .add (.localVar sb.binding) (.literal off)
+                let slice := (off, cb.lengthBinding)
+                modify fun e =>
+                  match e.arenaState.yulScratchBase with
+                  | some cur =>
+                      let nextSlices :=
+                        if cur.copiedSlices.contains slice then cur.copiedSlices
+                        else cur.copiedSlices.push slice
+                      { e with encodingMemory := true,
+                               arenaState := { e.arenaState with
+                                 yulScratchBase := some { cur with copiedSlices := nextSlices } } }
+                  | none => e
+                out := out.push (.calldatacopy addrExpr (.localVar cb.dataBinding) (.localVar cb.lengthBinding))
+                continue
+            | .notBase => pure ()
           let dstVal ← lowerYul args[0]!
           let srcVal ← lowerYul args[1]!
           let lenVal ← lowerYul args[2]!
@@ -4506,6 +5702,71 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
                      arenaState := { e.arenaState with sites := e.arenaState.sites.push site } }
           out := out ++ lenAtom.pre ++ srcVal.pre ++ dstAtom.pre
             |>.push (.calldatacopy dstAtom.expr .calldatasize lenAtom.expr)
+        else if fname == "extcodecopy" then
+          unless args.size == 4 do failAt expr "extcodecopy requires four arguments"
+          let envNow ← get
+          let some dst := yulScratchConstNat? envNow.yulNames "" args[1]!
+            | failAt args[1]! "Yul extcodecopy destination must be a compile-time constant"
+          let some codeOff := yulScratchConstNat? envNow.yulNames "" args[2]!
+            | failAt args[2]! "Yul extcodecopy code offset must be a compile-time constant"
+          let some size := yulScratchConstNat? envNow.yulNames "" args[3]!
+            | failAt args[3]! "Yul extcodecopy size must be a compile-time constant"
+          unless dst + size ≤ 0x40 do
+            failAt expr "Yul extcodecopy destination range must lie inside scratch memory below 0x40"
+          let isSelfCall := optStr args[0]! "nodeType" == some "YulFunctionCall" &&
+            (field? args[0]! "functionName").bind (optStr · "name") == some "address" &&
+            (match field? args[0]! "arguments" with | some (.arr #[]) => true | _ => false)
+          let target ← if isSelfCall then
+              pure { expr := .contractAddress, pre := #[] }
+            else
+              let lowered ← lowerYul args[0]! hook
+              unless lowered.pre.isEmpty do
+                failAt args[0]! "Yul extcodecopy target must be effect-free"
+              lowerCodeReadTarget lowered expr
+                "code of an account that may be the executing contract is unsupported"
+          out := out ++ target.pre
+          if size == 0 then continue
+          if freePointerDirty || (← get).arenaState.yulFreePointerDirty then
+            failAt expr "Yul extcodecopy cannot run while the free-memory pointer is dirtied"
+          if callerScratchBase || (← get).arenaState.yulScratchBase.isSome then
+            failAt expr "Yul extcodecopy cannot run while an unbumped scratch-base pointer is active"
+          let firstWord := codeOff / 32
+          let lastWord := (codeOff + size - 1) / 32
+          let wordOffs := (List.range (lastWord - firstWord + 1)).filterMap fun k =>
+            let wo := (firstWord + k) * 32
+            if wo < 2 ^ 64 then some wo else none
+          let mut codeWords : List (Nat × Expr) := []
+          unless wordOffs.isEmpty do
+            modify fun e => { e with encodingMemory := true }
+            let savedFp ← fresh; let array ← fresh; let lenVar ← fresh
+            out := out ++ #[
+              .letVar savedFp (.mload (.literal 64)),
+              .ecm (Compiler.ECM.SolidityExtCodeCopy.module array) [target.expr],
+              .letVar lenVar (.mload (.localVar array))]
+            for wo in wordOffs do
+              let cw ← fresh
+              let raw := Expr.mload (.add (.localVar array) (.literal (32 + wo)))
+              let rem := Expr.sub (.localVar lenVar) (.literal wo)
+              let drop := Expr.mul (.literal 8) (.sub (.literal 32) rem)
+              let masked := Stmt.ite (.lt rem (.literal 32))
+                [.assignVar cw (.shl drop (.shr drop (.localVar cw)))] []
+              out := out ++ #[
+                .letVar cw (.literal 0),
+                .ite (.lt (.literal wo) (.localVar lenVar)) [.assignVar cw raw, masked] []]
+              codeWords := codeWords ++ [(wo, .localVar cw)]
+            out := out ++ #[
+              .calldatacopy (.localVar savedFp) .calldatasize
+                (.sub (.mload (.literal 64)) (.localVar savedFp)),
+              .mstore (.literal 64) (.localVar savedFp)]
+          for w in yulScratchWords do
+            if let some value := yulScratchWordAfterCodeCopy codeWords dst codeOff size w then
+              out := out.push (.mstore (.literal w) value)
+          modify fun e =>
+            let bytes := markYulWrittenBytes e.yulWrittenBytes dst size
+            { e with yulWrittenBytes := bytes,
+                     yulScratch0 := e.yulScratch0 || (List.range 32).all bytes.testBit,
+                     yulScratch32 := e.yulScratch32 ||
+                       (List.range 32).all fun k => bytes.testBit (32 + k) }
         else
           failAt stmt s!"unsupported Yul expression statement {fname} (unsupported statement InlineAssembly)"
     | "YulIf" =>
@@ -4516,7 +5777,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let bodyStmts ← mArr (← mField bodyNode "statements")
         let before ← get
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-          atRootAbiExit yulLocals freePointerSaves
+          atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         -- The body may not run, so nothing it declares or writes holds after the `if`: a `let`
         -- in the body stays scoped to it, and its scratch writes do not count as written.
         modify fun e => restoreYulBlockScope before e
@@ -4557,6 +5818,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let mut sawDefault := false
         let mut armWrittenIntersection : Option Nat := none
         let mut armSawKeccak := false
+        let mut armSawRevert := false
+        let mut armSawCall := false
         for c in cases do
           unless (← mKind c) == "YulCase" do failAt c "unsupported Yul switch case"
           let label? : Option Nat ←
@@ -4580,10 +5843,12 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
           let bodyStmts ← mArr (← mField (← mField c "body") "statements")
           rewind
           let (armOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName
-            atRootAbiExit yulLocals freePointerSaves
+            atRootAbiExit yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
           if let (some baseSb, some armSb) := (base.arenaState.yulScratchBase, (← get).arenaState.yulScratchBase) then
             if armSb.binding == baseSb.binding then
               armSawKeccak := armSawKeccak || armSb.sawKeccak
+              armSawRevert := armSawRevert || armSb.sawRevert
+              armSawCall := armSawCall || armSb.sawCall
               armWrittenIntersection := match armWrittenIntersection with
                 | none => some armSb.writtenBytes
                 | some acc => some (Nat.land acc armSb.writtenBytes)
@@ -4600,7 +5865,9 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
             { e with arenaState := { e.arenaState with
                 yulScratchBase := some { baseSb with
                   writtenBytes := mergedWritten,
-                  sawKeccak := baseSb.sawKeccak || armSawKeccak } } }
+                  sawKeccak := baseSb.sawKeccak || armSawKeccak,
+                  sawRevert := baseSb.sawRevert || armSawRevert,
+                  sawCall := baseSb.sawCall || armSawCall } } }
         let mut chain : Array Stmt := defaultArm
         for (n, armOut) in arms.reverse do
           chain := #[.ite (.eq (.localVar selVar) (.literal n)) armOut.toList chain.toList]
@@ -4652,7 +5919,8 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
               loopLocals := loopLocals.insert hoistName hoistBinding
           | none => preKept := preKept.push stmtPre
         let (preOut, postPreLocals) ← lowerYulStmtSliceWithLocals j preKept refs retName
-          atRootAbiExit loopLocals freePointerSaves
+          atRootAbiExit loopLocals freePointerSaves (callerScratchBase := callerScratchBase)
+          (allowGuardedStaticcall := false)
         let afterPre ← get
         let condVal ← lowerYul condNode hook
         if !condVal.pre.isEmpty || exprContainsCallLike condVal.expr then
@@ -4681,13 +5949,13 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         -- `body` and `post` are lowered unconditionally, so an unsupported statement inside a
         -- loop that would run zero times still fails closed at its own node.
         let (bodyOut, _) ← lowerYulStmtSliceWithLocals j bodyStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         -- `body` and `post` may not run at all, so the block-scoped Yul state they leave does
         -- not hold after the loop: rewind it to the state `init` left before lowering `post`.
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := none }
         let (postOut, _) ← lowerYulStmtSliceWithLocals j postStmts refs retName atRootAbiExit
-          postPreLocals freePointerSaves
+          postPreLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         modify fun e => restoreYulBlockScope afterPre e
         modify fun e => { e with yulLoopExit := outerLoopExit }
         let some boundExpr ← yulForLoopBound? condNode condVal.expr postStmts bodyStmts bodyOut
@@ -4832,7 +6100,7 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let innerStmts ← mArr (← mField stmt "statements")
         let before ← get
         let (innerOut, _) ← lowerYulStmtSliceWithLocals j innerStmts refs retName atRootAbiExit
-          yulLocals freePointerSaves
+          yulLocals freePointerSaves (callerScratchBase := callerScratchBase) (allowGuardedStaticcall := allowGuardedStaticcall)
         modify fun e => restoreYulBlockScope before e
         out := out ++ innerOut
     | kind => failAt stmt s!"unsupported Yul statement {kind}"
@@ -4866,18 +6134,19 @@ private partial def lowerYulStmtSliceWithLocals (j : Json) (stmts refs : Array J
         let restStmts := stmts.extract (i + 1) stmts.size
         let beforeRest ← get
         let (restOut, _) ← lowerYulStmtSliceWithLocals j restStmts refs retName atRootAbiExit
-          yulLocals freePointerSaves (isContinuation := true)
+          yulLocals freePointerSaves (isContinuation := true) (callerScratchBase := callerScratchBase)
+          (allowGuardedStaticcall := allowGuardedStaticcall)
         modify fun e => restoreYulBlockScope beforeRest e
         out := out.push (.ite guard restOut.toList [])
         break
   if zeroSlotDirty then
     failAt j "inline assembly must restore the zero slot at 0x60 to zero before it ends"
-  if freePointerDirty then
+  if freePointerDirty || scratchBumpLimit.isSome then
     failAt j "inline assembly must restore the free-memory pointer at 0x40 before it ends"
   if declaredScratchBase then
     if let some sb := (← get).arenaState.yulScratchBase then
-      unless sb.sawKeccak do
-        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256 over it"
+      unless sb.sawKeccak || sb.sawRevert || sb.sawCall do
+        failAt sb.declNode s!"Yul scratch base pointer {sb.yulName} requires at least one bounded keccak256, revert, or call over it"
     modify fun e => { e with arenaState := { e.arenaState with yulScratchBase := none } }
   if pushedFunScope then
     modify fun e => { e with yulFns := some { e.yulFnsGet with
@@ -5373,6 +6642,8 @@ private partial def lowerAssemblyStmts (j : Json) (retName : String) (atRootAbiE
       .ite (.localVar result)
         [.ecm Compiler.ECM.SolidityReturnRawMemory.module [.literal 64, .sub .returndataSize (.literal 64)]]
         [.revertReturndata]]
+  if let some buffer ← yulBoundLengthRevert? stmts then
+    return buffer.pre.push (.revertMemory buffer.pointer buffer.size)
   let savedScratch0 := (← get).yulScratch0
   let savedScratch32 := (← get).yulScratch32
   let savedWritten := (← get).yulWrittenBytes
@@ -5566,7 +6837,8 @@ private def argumentAt (call : Json) (i : Nat) : M Json := do
     | "MemberAccess" =>
         let base ← mField callee "expression"
         let baseTy ← mType base
-        pure !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract ")
+        pure !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract " ||
+          isSuperContractType baseTy)
     | _ => pure false
   if hasReceiver then
     if i == 0 then mField callee "expression" else pure args[i - 1]!
@@ -5755,7 +7027,7 @@ private partial def stmtAlwaysReverts (visited : List Nat) (s : Json) : M Bool :
           let baseTy ← mType base
           if baseTy.startsWith "type(library " then
             pure (some refId.toNat)
-          else if baseTy.startsWith "type(contract super " then
+          else if isSuperContractType baseTy then
             pure (effectCallTarget? env visited callee refId.toNat)
           else if baseTy.startsWith "type(contract " then
             pure (some refId.toNat)
@@ -5789,6 +7061,9 @@ private partial def helperReturns (s : Json) : M Bool := do
         | some j => if j.isNull then pure false else helperReturns j
         | none => pure false
       pure (yes && no)
+  | "TryStatement" =>
+      -- A failure no clause takes re-raises the return data, so only the clauses can fall through.
+      (← mArr (← mField s "clauses")).allM fun c => do helperReturns (← mField c "block")
   | _ => stmtAlwaysReverts [] s
 
 private def helperListReturns (stmts : Array Json) : M Bool := do
@@ -6104,14 +7379,25 @@ private def withAdmittedInterfaceCall (node? : Option Json) (k : M α) : M α :=
     modify fun e => { e with admittedInterfaceCalls := saved }
     throw error
 
-/-- Strip redundant parentheses (single-component, non-inline tuples). -/
-private partial def unparenJson (j : Json) : Json :=
-  if optStr j "nodeType" == some "TupleExpression" &&
-      (field? j "isInlineArray").bind (·.getBool?.toOption) == some false then
-    match field? j "components" with
-    | some (.arr #[only]) => if only.isNull then j else unparenJson only
-    | _ => j
-  else j
+/-- Sibling expressions (internal-call arguments, multi-value `return` components) whose
+order is observable only through state-changing calls, which the lowering can therefore order
+by binding each sibling's value to a temporary at its own position, in source order: more than
+one sibling, one of them makes a state-changing call (an internal helper or a typed external
+call), none assigns (`x = v`, `x++`: a written local stays rejected), none makes a call other
+than an inlined internal helper or a typed external call without options, every sibling is a
+scalar value (no memory reference a later sibling could write through), and no sibling writes
+memory another one reads. On solc 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR alike,
+these positions evaluate left to right and read a storage sibling at its own position (#3050,
+#3265). -/
+private def orderedScalarSiblings (nodes : Array Json) (env : Env) : Bool :=
+  let isScalar := fun (n : Json) =>
+    ((field? (unparenJson n) "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
+      (localParamType ty).isSome || env.userValueTypes.contains ty || ty.startsWith "int_const"
+  let hasMemoryHazard := (List.range nodes.size).any fun a =>
+    (List.range nodes.size).any fun b =>
+      a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  nodes.size > 1 && nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
+    !nodes.any (untypedNonInternalCallIn · env) && !hasMemoryHazard && nodes.all isScalar
 
 /-- A function call whose callee is a member of an interface-typed receiver and
 resolves to a declaration of an interface. Library and qualified base calls are
@@ -6126,28 +7412,11 @@ private def isInterfaceExternalCall (j : Json) : M Bool := do
   let base := unparenJson baseRaw
   if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this" then
     return false
-  unless (← mType base).startsWith "contract " do return false
+  let baseTy ← mType base
+  if isSuperContractType baseTy || !baseTy.startsWith "contract " then return false
   let id ← refInt callee
   unless id ≥ 0 do return false
-  let env ← get
-  match env.funContractId.find? id.toNat with
-  | some cid =>
-      if env.contractKinds.find? cid == some "interface" then
-        return true
-      else if env.contractKinds.find? cid == some "contract" then
-        if let some vdecl := env.stateVars.find? id.toNat then
-          return optStr vdecl "visibility" == some "public" &&
-            (optStr vdecl "functionSelector").isSome
-        else if let some fdecl := env.funs.find? id.toNat then
-          let rets ← mArr (← mField (← mField fdecl "returnParameters") "parameters")
-          let isVirt := (field? fdecl "virtual").bind (·.getBool?.toOption) == some true
-          let isNonpayable := optStr fdecl "stateMutability" == some "nonpayable"
-          return (isVirt || isNonpayable) && rets.size ≤ 1
-        else
-          return false
-      else
-        return false
-  | none => return false
+  return interfaceCallDecl (← get) id.toNat
 
 /-- A `bytes[] calldata` value or parameter. solc spells its type string `bytes calldata[]
 calldata` on references and `bytes[]` on declarations, so the type identifier is matched. -/
@@ -6221,6 +7490,21 @@ private def isLinkedLibraryCallSite (call : Json) : Bool :=
   optStr call "nodeType" == some "FunctionCall" &&
     optStr call "kind" == some "functionCall" &&
     isLibraryDelegateCall ((field? call "expression").getD Json.null)
+
+/-- Whether the helper being bound may write a memory struct it receives by reference. Parameters
+are bound with the callee's frame already on `env.stack`, so the callee itself is inspected: its
+`body`, and the arguments of its modifiers, which run before it. (Looking at the call `at_` instead
+would resolve `super` one contract too far.) A linked library, which `memoryWriteIn` does not
+follow, and a `body` that is not the one of the function on top of the stack count as writing. -/
+private def calleeMayWriteMemory (at_ body : Json) (env : Env) : Bool :=
+  let blockId := fun (block : Json) => (field? block "id").bind (·.getNat?.toOption)
+  isLinkedLibraryCallSite at_ ||
+    match env.stack.head?.bind env.funs.find? with
+    | none => true
+    | some fn =>
+        let own := (field? fn "body").bind blockId
+        own.isNone || own != blockId body || memoryWriteIn body env ||
+          ((field? fn "modifiers").map (memoryWriteIn · env)).getD false
 
 /-- A node of `j` that makes, or may make, a typed-interface call: the call itself, or a
 reference to an internal function (called, or passed as a function value) whose body or
@@ -6327,25 +7611,79 @@ private def isStructMappingElementTarget (env : Env) (j : Json) : Bool :=
       !valTy.contains "[" && !valTy.startsWith "bytes " && !valTy.startsWith "string " &&
       isStructMappingBase env base
 
-/-- solc evaluates an assignment's right-hand side before the target's index keys and
-bounds checks on both pipelines, while the lowering evaluates the target first. A
-typed-interface call can revert, so an assignment statement that makes one, directly or
-through an internal callee, is admitted only when its target cannot revert
-(`revertFreeAssignmentTarget`), or for a plain `=` to a scalar storage-struct mapping
-element whose lowering evaluates the right-hand side first (still rejecting calls in the
-target's own keys). -/
-private def checkInterfaceCallAssignmentOrder (statement : Json) : M Unit := do
-  let some expression := field? statement "expression" | return
-  unless optStr expression "nodeType" == some "Assignment" do return
-  let some target := field? expression "leftHandSide" | return
-  if revertFreeAssignmentTarget target then return
+/-- The kind of an assignment target, with its article, as diagnostics name it. -/
+private def assignmentTargetKind (target : Json) : String :=
+  let target := unparenJson target
+  match optStr target "nodeType" with
+  | some "IndexAccess" =>
+      if ((field? ((field? target "baseExpression").getD .null) "typeDescriptions").bind
+          (optStr · "typeString")).any (·.startsWith "mapping(") then "a mapping value"
+      else "an array element"
+  | some "MemberAccess" => "a struct member"
+  | some "TupleExpression" => "a tuple"
+  | some "Identifier" => "a variable"
+  | some "IndexRangeAccess" => "an array slice"
+  | some "FunctionCall" => "a function call result"
+  | some kind => s!"a {kind}"
+  | none => "an expression"
+
+/-- The kind of call `interfaceCallIn?` found, as diagnostics name it: a typed interface
+`STATICCALL` (`view`/`pure` callee), a typed interface `CALL`, or an internal call, a linked
+library call or a modifier whose body makes one. -/
+private def interfaceCallKind (call : Json) : M String := do
+  if ← isInterfaceExternalCall call then
+    let id ← refInt ((field? call "expression").getD .null)
+    let mutability := ((← get).funs.find? id.toNat).bind (optStr · "stateMutability")
+    if mutability == some "view" || mutability == some "pure" then
+      return "typed interface staticcall"
+    return "typed interface call"
+  if optStr call "nodeType" == some "ModifierInvocation" then
+    return "modifier that makes a typed interface call"
+  if isLibraryDelegateCall call then
+    return "linked library call that makes a typed interface call"
+  return "internal call that makes a typed interface call"
+
+/-- solc evaluates an assignment's whole right-hand side before the target's base, index
+keys, bounds checks and packed-slot reads, on both pipelines (0.8.24, 0.8.27, 0.8.28 and
+0.8.34: a re-entrant callee that shrinks the array, changes the index's storage source or
+writes a packed neighbour is observed by the target, and a reverting callee wins over an
+out-of-bounds index), while the lowering may evaluate the target first. A typed-interface
+call can revert or re-enter, so an assignment statement that makes one, directly or through
+an internal callee, is lowered as written only when its target cannot revert
+(`revertFreeAssignmentTarget`), or for a plain `=` to a scalar storage-struct mapping element
+whose lowering evaluates the right-hand side first (still rejecting calls in the target's own
+keys); `none` then. Otherwise it returns the right-hand side, which `lowerEffect` binds to a
+temporary first, when the call is only there, the target is not a tuple, the right-hand side
+holds no assignment and has a scalar value type; every other shape fails at the call with a
+message naming the call, the target and the reason. -/
+private def interfaceCallAssignmentHoist? (statement : Json) : M (Option Json) := do
+  let some expression := field? statement "expression" | return none
+  unless optStr expression "nodeType" == some "Assignment" do return none
+  let some target := field? expression "leftHandSide" | return none
+  if revertFreeAssignmentTarget target then return none
   let inspected :=
     if optStr expression "operator" == some "=" && isStructMappingElementTarget (← get) target then
       target
     else expression
-  if let some call ← interfaceCallIn? (← IO.mkRef #[]) inspected then
-    failAt call ("typed interface staticcall in an assignment to an array element or " ++
-      "computed key is unsupported: solc evaluates the right-hand side first")
+  let some call ← interfaceCallIn? (← IO.mkRef #[]) inspected | return none
+  let found := s!"{← interfaceCallKind call} in an assignment to {assignmentTargetKind target}"
+  let reject (why : String) : M (Option Json) :=
+    failAt call (found ++ " is unsupported: solc evaluates the right-hand side first, and " ++ why)
+  if (← interfaceCallIn? (← IO.mkRef #[]) target).isSome then
+    return ← reject "this call is in the assignment target"
+  if optStr (unparenJson target) "nodeType" == some "TupleExpression" then
+    return ← reject "tuple assignments are outside this slice"
+  let some rhs := field? expression "rightHandSide" | return none
+  if assignmentIn rhs then
+    return ← reject "a chained assignment or an assignment inside the right-hand side is outside this slice"
+  let rhsTy ← mType rhs
+  if (localParamType rhsTy).isNone || rhsTy.startsWith "enum " then
+    return ← reject s!"its right-hand side type {rhsTy} is not a non-enum scalar value type"
+  return some rhs
+
+/-- Declaration ids of the temporaries `lowerHoistedAssignment` binds: the right-hand side's
+own AST id above this offset, which no solc AST id reaches. -/
+private def hoistedValueIdBase : Nat := 2 ^ 60
 
 /-- The declaration called by a typed external call `I(a).f(...)` when `f` has no
 return values and is `nonpayable` or `payable`; such a call lowers only as a
@@ -6360,6 +7698,71 @@ private def interfaceVoidCallDecl? (j : Json) : M (Option Json) := do
   unless optStr decl "stateMutability" == some "nonpayable" ||
       optStr decl "stateMutability" == some "payable" do
     return none
+  return some decl
+
+/-- True when `j` is a direct `abi.encodeCall(f, (args...))` call expression. -/
+private def isAbiEncodeCallExpr (j : Json) : M Bool := do
+  let node := unparenJson j
+  unless (← mKind node) == "FunctionCall" && optStr node "kind" == some "functionCall" do
+    return false
+  let some callee := field? node "expression" | return false
+  unless optStr callee "nodeType" == some "MemberAccess" &&
+      optStr callee "memberName" == some "encodeCall" do
+    return false
+  let some base := field? callee "expression" | return false
+  unless (← mKind base) == "Identifier" && optStr base "name" == some "abi" do
+    return false
+  return (← refInt base) == -1
+
+/-- The declaration called by a typed external call `I(a).f(...)` when `f` is
+an interface `nonpayable` or `payable` declaration, returns a single `bytes memory`,
+and its arguments are at least one scalar parameter plus exactly one `bytes`
+parameter whose argument is an `abi.encodeCall` payload. Such a call lowers only as
+a whole expression statement discarding the decoded result. -/
+private def interfaceBytesResultCallDecl? (j : Json) : M (Option Json) := do
+  let some callee := field? j "expression" | return none
+  let id ← refInt callee
+  unless id ≥ 0 do return none
+  let env ← get
+  unless (env.funContractId.find? id.toNat).bind (env.contractKinds.find? ·) ==
+      some "interface" do
+    return none
+  let some decl := env.funs.find? id.toNat | return none
+  unless optStr decl "nodeType" == some "FunctionDefinition" do return none
+  unless optStr decl "stateMutability" == some "nonpayable" ||
+      optStr decl "stateMutability" == some "payable" do
+    return none
+  let some retsNode := field? decl "returnParameters" | return none
+  let some retsRaw := field? retsNode "parameters" | return none
+  let returns ← match retsRaw with
+    | .arr rs => pure rs
+    | _ => return none
+  unless returns.size == 1 do return none
+  let ret := returns[0]!
+  unless (← mType ret) == "bytes" && optStr ret "storageLocation" == some "memory" do
+    return none
+  let some paramsNode := field? decl "parameters" | return none
+  let some paramsRaw := field? paramsNode "parameters" | return none
+  let params ← match paramsRaw with
+    | .arr ps => pure ps
+    | _ => return none
+  let some argsRaw := field? j "arguments" | return none
+  let args ← match argsRaw with
+    | .arr xs => pure xs
+    | _ => return none
+  unless args.size == params.size do return none
+  unless (← mArr (← mField j "names")).isEmpty do return none
+  let mut bytesPayloads := 0
+  let mut scalarParams := 0
+  for i in [:params.size] do
+    let pty ← mType params[i]!
+    if pty == "bytes" || pty == "bytes memory" || pty == "bytes calldata" then
+      bytesPayloads := bytesPayloads + 1
+      unless ← isAbiEncodeCallExpr args[i]! do return none
+    else
+      unless (localParamType pty).isSome do return none
+      scalarParams := scalarParams + 1
+  unless bytesPayloads == 1 && scalarParams ≥ 1 do return none
   return some decl
 
 /-- Located diagnostic for a low-level `.call` outside the admitted statement sequence. -/
@@ -6404,6 +7807,45 @@ private structure TryParts where
   /-- No fallback clause: a failure that no arm takes re-raises its complete return data,
   and `no` is unused. -/
   bubble : Bool := false
+
+/-- Restores the lexical scope `saved`, with its arithmetic mode, at the end of an `if` branch or
+a `try` clause, keeping fresh names and discovered dependencies. -/
+private def restoreClauseScope (saved : Env) : M Unit :=
+  modify fun e =>
+    { e with values := saved.values, writableLocals := saved.writableLocals,
+             fnPtrs := saved.fnPtrs, paths := saved.paths, snapshots := saved.snapshots,
+             mems := saved.mems, abiElements := saved.abiElements,
+             calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays,
+             fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays,
+             byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers,
+             storageBytesVars := saved.storageBytesVars,
+             mutableStoragePtrs := saved.mutableStoragePtrs,
+             storageDynamicArrayVars := saved.storageDynamicArrayVars,
+             flatStructs := saved.flatStructs, scalarTy := saved.scalarTy,
+             yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays,
+             yulMemoryStructs := saved.yulMemoryStructs, unchecked := saved.unchecked }
+
+/-- `count` plus the number of nodes of `e`. -/
+private partial def exprNodes (count : Nat) (e : Expr) : Nat :=
+  e.children.foldl exprNodes (count + 1)
+
+/-- Number of statements and expression nodes of a lowered body, nested bodies included. -/
+private def loweredSize (body : List Stmt) : Nat :=
+  Stmt.foldList (fun n _ metadata => metadata.subexpressions.foldl exprNodes (n + 1)) 0 body
+
+/-- Rejects an `if` or `try` of an inlined helper whose continuation, copied into each of its
+`falling` branches that fall through (at least two), makes `branch` too large to elaborate:
+consecutive ones double the body each time. The bound is 5/4 of the recursion depth the model is
+elaborated with (at least 16384, so 20480). Lean's own failure at that depth has no location; the
+largest copied body it accepted when this was measured has 16911 nodes. -/
+private def checkCopiedContinuation (s : Json) (falling : Nat) (branch : Stmt) : M Unit := do
+  if falling < 2 then return
+  let depth := max 16384 (maxRecDepth.get (← getOptions))
+  let limit := depth + depth / 4
+  let size := loweredSize [branch]
+  if size > limit then
+    failAt s (s!"the statements after this one are copied into each of its {falling} branches " ++
+      s!"that fall through, and lower to {size} model nodes; the limit is {limit}")
 
 /-- The failure branch of a lowered `try`: the dispatch, each typed arm in order, then the
 fallback clause, or the re-raised return data when there is none. `lowerClause` lowers one
@@ -6525,6 +7967,24 @@ private def selfDelegateCallArg? (call : Json) : M (Option Json) := do
   let args ← mArr (← mField call "arguments")
   unless args.size == 1 do return none
   return some args[0]!
+
+/-- The `delegatecall` member of a low-level `target.delegatecall(payload)` on an
+`address`-typed receiver, or `none`. The syntactic self-dispatch `address(this).delegatecall`
+keeps its own path (`selfDelegateCallArg?`), and call options (`{gas: g}`) are not matched, so
+they keep their located rejection in `resolveCallTargetAndArgs`. -/
+private def lowLevelDelegatecallMember? (call : Json) : M (Option Json) := do
+  unless optStr call "nodeType" == some "FunctionCall" && optStr call "kind" == some "functionCall" do
+    return none
+  if (← selfDelegateCallArg? call).isSome then return none
+  let some calleeRaw := field? call "expression" | return none
+  let callee := unparenJson calleeRaw
+  unless optStr callee "nodeType" == some "MemberAccess" &&
+      optStr callee "memberName" == some "delegatecall" &&
+      (field? callee "referencedDeclaration").isNone do
+    return none
+  let some base := field? callee "expression" | return none
+  let ty ← mType base
+  return if ty == "address" || ty == "address payable" then some callee else none
 
 /-- `<account>.code` on an `address`-typed account. Total on every node. -/
 private def isAddressCodeAccess (node : Json) : M Bool := do
@@ -6885,6 +8345,26 @@ private def memArrayElementOf? (node : Json) :
   if let some (sid, fields) ← structMemArrayOf? node then
     return some (structMemArrayTag sid, .uint256, .uint ⟨31, by decide⟩, some (sid, fields))
   return none
+
+/-- The `S[] memory` descriptor of a fresh copy of the `S[] calldata` value `source` (elements of
+declaration `sid` and array schema `member`), after `effects`. -/
+private def copyStructArrayToMemory (source : MemParam) (sid : Nat)
+    (member : AbiSchema.Member) (effects : Array Stmt) (at_ : Json) :
+    M (Array Stmt × ScalarArrayParam) := do
+  let (copy, view) ← convertStructArrayCalldataToMemory source at_
+  let some word := view.rootArrayWord | failAt at_ "expected a struct array value"
+  let pointer := AbiRootLowering.memberArrayMemoryPointer view.abiStem word
+  let length ← fresh
+  return ((effects ++ copy).push (.letVar length (.mload (.localVar pointer))),
+    { param := "", elementType := structMemArrayTag sid, modelElementType := .uint256,
+      abiKind := .uint ⟨31, by decide⟩, inMemory := true, lengthBinding := length,
+      memoryPointer := pointer, elemStructId := some sid,
+      elemFields := match member with
+        | .structArray _ fields => fields
+        | _ => [],
+      elemDynMembers := match member with
+        | .dynamicStructArray _ fields => some fields
+        | _ => none })
 
 private partial def resolveStructDeclFromType (j : Json) : M (Nat × Json) := do
   if let some tn := field? j "typeName" then
@@ -8076,6 +9556,13 @@ private def astCallCountToFnGo : Nat → Json → Nat → Nat
           let own := if astCallTargetId? j == some targetFnId then 1 else 0
           o.foldl (fun acc _ v => acc + astCallCountToFnGo fuel v targetFnId) own
       | _ => 0
+
+/-- The flat memory struct local that the whole-struct reference `j` names. -/
+private def flatStructLocal? (j : Json) : M (Option FlatStructLocal) := do
+  unless (← mKind j) == "Identifier" && (← mType j).startsWith "struct " do return none
+  let id ← refInt j
+  if id < 0 then return none
+  return (← get).flatStructs.find? id.toNat
 
 private def isMutableLocalBinding (env : Env) (name : String) : Bool :=
   env.writableLocals.toList.any (fun (_, b) => b == name) ||
@@ -10470,6 +11957,164 @@ private def findArrayIndexWhileWitnessOut? (env : Env) (body : Json) (bodyWrites
             return some (idxBinding, arrLenExpr)
   return none
 
+private inductive IntervalUpdate where | lowMid | highMid | lowPlus1 | highMinus1
+/-- Path state for interval-narrowing search (`guard`: `0` none, `1` `lo<=hi`, `2` `lo<hi`, `3` `lo<mid<hi`). -/
+private structure IntervalPathState where
+  midId? : Option Nat := none
+  guard : Nat := 0
+  mustUpd : Bool := false
+  mayUpd : Bool := false
+  sawLowMid : Bool := false
+  sawNonStrictGap : Bool := false
+  sawNonEmptyOnly : Bool := false
+private def identNatIdOut? (raw : Json) : Option Nat :=
+  let j := stripParensOut raw; if optStr j "nodeType" == some "Identifier" then (field? j "referencedDeclaration").bind (·.getNat?.toOption) else none
+private def binOpPartsOut? (boundTy op : String) (raw : Json) : Option (Json × Json) :=
+  let j := stripParensOut raw
+  if optStr j "nodeType" == some "BinaryOperation" && isBuiltinOpOut j && optStr j "operator" == some op && (boundTy.isEmpty || ((field? j "typeDescriptions").bind (optStr · "typeString")) == some boundTy) then
+    some (stripParensOut ((field? j "leftExpression").getD .null), stripParensOut ((field? j "rightExpression").getD .null)) else none
+private def unwrapHalfOut? (env : Env) (boundTy : String) (raw : Json) : Option Json :=
+  (binOpPartsOut? boundTy "/" raw).bind (fun (l, r) => if parseNatConstOut env r == some 2 then some l else none) <|>
+  (binOpPartsOut? boundTy ">>" raw).bind (fun (l, r) => if parseNatConstOut env r == some 1 then some l else none)
+/-- Match `mid = floor((low + high) / 2)` in exact `boundTy`; rejects wrapping `unchecked` midpoints. -/
+private def matchIntervalMidpointOut? (env : Env) (st : Json) (lowId highId : Nat)
+    (boundTy : String) (inUnchk lowLeHighKnown : Bool) : Option Nat := do
+  let tyOk n := ((field? n "typeDescriptions").bind (optStr · "typeString")) == some boundTy
+  let symBin op e := (binOpPartsOut? boundTy op e).any fun (l, r) =>
+    tyOk l && tyOk r && ((isIdentRefOut l lowId && isIdentRefOut r highId) || (isIdentRefOut l highId && isIdentRefOut r lowId))
+  let (midId, rhsRaw) ← match optStr st "nodeType" with
+    | some "VariableDeclarationStatement" =>
+        let decls := (field? st "declarations").bind (·.getArr?.toOption) |>.getD #[]; let initVal := (field? st "initialValue").getD .null
+        guard (decls.size == 1 && !decls[0]!.isNull && !initVal.isNull && tyOk decls[0]!); some (← (field? decls[0]! "id").bind (·.getNat?.toOption), initVal)
+    | some "ExpressionStatement" =>
+        let e := stripParensOut ((field? st "expression").getD .null); guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+        let lhs := stripParensOut ((field? e "leftHandSide").getD .null); let mid ← identNatIdOut? lhs; guard (tyOk lhs && (env.writableLocals.find? mid).isSome)
+        some (mid, (field? e "rightHandSide").getD .null)
+    | _ => none
+  let rhs := stripParensOut rhsRaw; guard (midId != lowId && midId != highId && tyOk rhs)
+  let directSumHalf := !inUnchk && (unwrapHalfOut? env boundTy rhs).any (symBin "+")
+  let addMatch := (binOpPartsOut? boundTy "+" rhs).any fun (rl, rr) =>
+    let isDiff e := (unwrapHalfOut? env boundTy e).any fun d =>
+      (binOpPartsOut? boundTy "-" d).any fun (dl, dr) => isIdentRefOut dl highId && isIdentRefOut dr lowId
+    let isXor e := (unwrapHalfOut? env boundTy e).any (symBin "^")
+    ((!inUnchk || lowLeHighKnown) && ((isIdentRefOut rl lowId && isDiff rr) || (isDiff rl && isIdentRefOut rr lowId))) ||
+      (symBin "&" rl && isXor rr) || (isXor rl && symBin "&" rr)
+  guard (directSumHalf || addMatch); some midId
+private def refineIntervalGuardOut (lowId highId : Nat) (midId? : Option Nat) (cond : Json) (pol : Bool) (g : Nat) : Nat :=
+  (expandGuardConjunctsGo 8 cond pol).foldl (fun acc (c, p) => match normalizedGuardRel? c p with
+    | some (a, b, "<=") => if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 1 else acc
+    | some (a, b, "<") => if isIdentRefOut a lowId && isIdentRefOut b highId then Nat.max acc 2
+        else if midId?.any (fun m => isIdentRefOut a lowId && isIdentRefOut b m) then Nat.max acc 3
+        else if midId?.any (fun m => isIdentRefOut a m && isIdentRefOut b highId) then Nat.max acc 2 else acc
+    | _ => acc) g
+private def matchIntervalUpdateOut? (env : Env) (st : Json) (lowId highId midId : Nat) (boundTy : String) (bits : Nat) (inUnchk : Bool) : Option (IntervalUpdate × Bool) := do
+  guard (optStr st "nodeType" == some "ExpressionStatement" && !stmtHasNarrowingStepCastGo 8 st bits)
+  let e := stripParensOut ((field? st "expression").getD .null); guard (optStr e "nodeType" == some "Assignment" && optStr e "operator" == some "=")
+  let lhs := stripParensOut ((field? e "leftHandSide").getD .null); let rhs := stripParensOut ((field? e "rightHandSide").getD .null)
+  guard (((field? lhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy && ((field? rhs "typeDescriptions").bind (optStr · "typeString")) == some boundTy)
+  let isUnit op := (binOpPartsOut? boundTy op rhs).any fun (rl, rr) =>
+    (isIdentRefOut rl midId && parseNatConstOut env rr == some 1) || (op == "+" && parseNatConstOut env rl == some 1 && isIdentRefOut rr midId)
+  if isIdentRefOut lhs lowId && isIdentRefOut rhs midId then some (.lowMid, inUnchk)
+  else if isIdentRefOut lhs highId && isIdentRefOut rhs midId then some (.highMid, inUnchk)
+  else if isIdentRefOut lhs lowId && isUnit "+" then some (.lowPlus1, inUnchk)
+  else if isIdentRefOut lhs highId && isUnit "-" then some (.highMinus1, inUnchk) else none
+private def checkIntervalUpdateGuardOut (g : Nat) (upd : IntervalUpdate) (stepUnchk : Bool) : Option (Bool × Bool × Bool) :=
+  if g == 0 then none
+  else match upd with
+  | .lowMid => if g ≥ 3 then some (true, false, false) else none
+  | .highMid => if g ≥ 2 then some (false, g < 3, false) else none
+  | .lowPlus1 => if g ≥ 2 then some (false, g < 3, false) else if !stepUnchk then some (false, true, true) else none
+  | .highMinus1 => if g ≥ 3 then some (false, false, false) else if !stepUnchk then some (false, true, g < 2) else none
+private def countIntervalWritesOut (lowId highId : Nat) (midId? : Option Nat) (node : Json) : Nat :=
+  countTargetWritesInNodeGo 64 (isIdentRefOut · lowId) (some lowId) node + countTargetWritesInNodeGo 64 (isIdentRefOut · highId) (some highId) node +
+    (midId?.map (fun m => countTargetWritesInNodeGo 64 (isIdentRefOut · m) (some m) node)).getD 0
+private def joinIntervalPathStates : Option IntervalPathState → Option IntervalPathState → Option IntervalPathState
+  | some a, some b => some ⟨if a.midId? == b.midId? then a.midId? else none, Nat.min a.guard b.guard, a.mustUpd && b.mustUpd, a.mayUpd || b.mayUpd,
+      a.sawLowMid || b.sawLowMid, a.sawNonStrictGap || b.sawNonStrictGap, a.sawNonEmptyOnly || b.sawNonEmptyOnly⟩
+  | a?, b? => a? <|> b?
+/-- Path-sensitive interval-narrowing verification across blocks, branches, jumps, and guards. -/
+private def verifyIntervalPathsGo : Nat → Env → Nat → Nat → String → Nat → Bool → Option IntervalPathState → List Json →
+    (Bool × Bool × Option IntervalPathState × Option IntervalPathState)
+  | 0, _, _, _, _, _, _, _, _ => (false, false, none, none)
+  | _, _, _, _, _, _, _, cur, [] => (true, false, none, cur)
+  | fuel + 1, env, lowId, highId, boundTy, bits, inUnchk, cur, st :: rest =>
+      let go := verifyIntervalPathsGo fuel env lowId highId boundTy bits
+      match cur with
+      | none => go inUnchk none rest
+      | some ps =>
+          if !stmtContainsJumpGo 64 "Continue" st && stmtListAlwaysExitsLoopGo 16 env rest then (true, false, none, none)
+          else match optStr st "nodeType" with
+          | some "Block" | some "UncheckedBlock" =>
+              let (ok1, sk1, c1, cur1) := go (inUnchk || optStr st "nodeType" == some "UncheckedBlock") cur ((field? st "statements").bind (·.getArr?.toOption) |>.getD #[]).toList
+              if !ok1 then (false, sk1, none, none) else let (ok2, sk2, c2, cur2) := go inUnchk cur1 rest; (ok2, sk1 || sk2, joinIntervalPathStates c1 c2, cur2)
+          | some "Continue" =>
+              if !ps.mustUpd then (false, true, none, none) else let (ok2, sk2, c2, cur2) := go inUnchk none rest; (ok2, sk2, joinIntervalPathStates (some ps) c2, cur2)
+          | some "Break" | some "Return" | some "RevertStatement" => go inUnchk none rest
+          | some "IfStatement" =>
+              let cond := (field? st "condition").getD .null
+              if countIntervalWritesOut lowId highId ps.midId? cond > 0 then (false, false, none, none) else
+                let refG pol := if ps.mayUpd then ps else { ps with guard := refineIntervalGuardOut lowId highId ps.midId? cond pol ps.guard }
+                let toL k := let b := (field? st k).getD .null; if b.isNull then [] else [b]
+                let (okT, skT, cT, curT) := go inUnchk (some (refG true)) (toL "trueBody")
+                if !okT then (false, skT, none, none) else
+                  let (okF, skF, cF, curF) := go inUnchk (some (refG false)) (toL "falseBody")
+                  if !okF then (false, skT || skF, none, none) else
+                    let (okR, skR, cR, curR) := go inUnchk (joinIntervalPathStates curT curF) rest
+                    (okR, skT || skF || skR, joinIntervalPathStates (joinIntervalPathStates cT cF) cR, curR)
+          | _ =>
+              let hasCont := stmtContainsJumpGo 64 "Continue" st
+              if hasCont || stmtContainsJumpGo 64 "Break" st then (false, hasCont && !ps.mustUpd, none, none)
+              else if stmtAlwaysExitsLoopGo 16 env st then go inUnchk none rest
+              else match if !ps.mayUpd && ps.midId?.isNone then matchIntervalMidpointOut? env st lowId highId boundTy inUnchk (ps.guard ≥ 1) else none with
+              | some midId => go inUnchk (some { ps with midId? := some midId }) rest
+              | none =>
+                  let writes := countIntervalWritesOut lowId highId ps.midId? st
+                  if writes == 0 then
+                    let nextPs := if !ps.mayUpd && optStr st "nodeType" == some "ExpressionStatement" then
+                        let e := stripParensOut ((field? st "expression").getD .null)
+                        let refId := ((field? e "expression").bind (field? · "referencedDeclaration")).bind (·.getInt?.toOption)
+                        let args := (field? e "arguments").bind (·.getArr?.toOption) |>.getD #[]
+                        if optStr e "nodeType" == some "FunctionCall" && optStr e "kind" == some "functionCall" &&
+                            (refId == some (-18) || refId == some (-3)) && args.size ≥ 1 then
+                          { ps with guard := refineIntervalGuardOut lowId highId ps.midId? args[0]! true ps.guard } else ps
+                      else ps
+                    go inUnchk (some nextPs) rest
+                  else if writes == 1 && !ps.mayUpd then
+                    match ps.midId?.bind (matchIntervalUpdateOut? env st lowId highId · boundTy bits inUnchk) with
+                    | some (upd, stepUnchk) => match checkIntervalUpdateGuardOut ps.guard upd stepUnchk with
+                        | some (isLm, isNsg, isNeo) => go inUnchk (some ⟨ps.midId?, ps.guard, true, true,
+                            ps.sawLowMid || isLm, ps.sawNonStrictGap || isNsg, ps.sawNonEmptyOnly || isNeo⟩) rest
+                        | none => (false, false, none, none)
+                    | none => (false, false, none, none)
+                  else (false, false, none, none)
+private def collectIntervalCandidatesGo : Nat → Json → List (Nat × Nat)
+  | 0, _ => []
+  | fuel + 1, .arr xs => xs.toList.flatMap (collectIntervalCandidatesGo fuel)
+  | fuel + 1, j@(.obj o) =>
+      let k := optStr j "nodeType"
+      if k == some "ForStatement" || k == some "WhileStatement" then [] else
+        let own := if k == some "BinaryOperation" && ["+", "-", "&"].contains (optStr j "operator" |>.getD "") then
+            match identNatIdOut? ((field? j "leftExpression").getD .null), identNatIdOut? ((field? j "rightExpression").getD .null) with
+            | some a, some b => if a != b then [(a, b), (b, a)] else [] | _, _ => [] else []
+        o.foldl (fun acc _ v => acc ++ collectIntervalCandidatesGo fuel v) own
+  | _, _ => []
+private def findIntervalSearchBoundOut? (env : Env) (body : Json) (candidates : List (Nat × Nat)) (initGuard : Nat) (isWhileTrue : Bool) : (Option Nat × Bool) := Id.run do
+  let mut sawContSkip := false
+  for (lowId, highId) in candidates.eraseDups do
+    if lowId == highId || (env.writableLocals.find? lowId).isNone || (env.writableLocals.find? highId).isNone then continue
+    let some (boundTy, bits) := (match env.scalarTy.find? lowId, env.scalarTy.find? highId with
+      | some .uint256, some .uint256 => some ("uint256", 256)
+      | some (.uintN w1), some (.uintN w2) => if w1 == w2 && w1 > 0 && w1 ≤ 256 then some (s!"uint{w1}", w1) else none | _, _ => none) | continue
+    let (ok, contSkip, contSum?, fallSum?) := verifyIntervalPathsGo 128 env lowId highId boundTy bits env.unchecked (some { guard := initGuard }) [body]
+    if contSkip then sawContSkip := true
+    if ok then if let some finalS := joinIntervalPathStates contSum? fallSum? then if finalS.mustUpd then
+      let bNonExit := bits + (if finalS.sawLowMid && finalS.sawNonStrictGap then 1 else 0) +
+        (if finalS.sawNonEmptyOnly then 1 else 0)
+      let needsInnerExit := (initGuard < 2 && !finalS.sawNonEmptyOnly) || (finalS.sawLowMid && !finalS.sawNonStrictGap)
+      let maxIters := bNonExit + (if isWhileTrue || needsInnerExit then 1 else 0)
+      return (some maxIters, false)
+  return (none, sawContSkip)
+
 /--Proven bound plans for general `while (cond)` loops (`#2709`, `#3045`). -/
 private inductive ProvenWhilePlan where
   | linear (varNode boundNode : Json) (varTy boundTy : String) (bits k : Nat)
@@ -10477,6 +12122,7 @@ private inductive ProvenWhilePlan where
   | sentinelDec (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (checked : Bool)
   | sentinelInc (varNode sentNode : Json) (varTy sentTy : String) (bits : Nat) (narrowCap : Bool)
   | logBits (bits : Nat)
+  | intervalSearch (maxIters : Nat)
   | checkedDec (varBinding varTy : String) (k : Nat)
   | arrayIndex (idxBinding : String) (arrLenExpr : Expr)
   | rejectAt (atNode : Json) (msg : String)
@@ -10642,6 +12288,22 @@ private def findProvenWhilePlanOut? (env : Env) (loopNode cond body : Json)
               linSum.hasUncheckedStep linSum.varStrideNode?)
         else if linSum.continueSkipsProgress && pendingRejection?.isNone then
           pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
+  -- Bounded interval-narrowing `while (low <= high)` / `while (low < high)` with jumps or multi-statement body
+  if postStepBody?.isNone && forIterPost?.isNone then
+    if let some (lowId, highId, isStrict) := (do
+        let c := stripParensOut cond
+        guard (optStr c "nodeType" == some "BinaryOperation" && isBuiltinOpOut c)
+        let a ← identNatIdOut? ((field? c "leftExpression").getD .null)
+        let b ← identNatIdOut? ((field? c "rightExpression").getD .null)
+        match optStr c "operator" with
+        | some "<=" => some (a, b, false) | some ">=" => some (b, a, false)
+        | some "<" => some (a, b, true) | some ">" => some (b, a, true) | _ => none) then
+      if !isStrict || stmtContainsJumpGo 64 "Break" body || stmtContainsJumpGo 64 "Continue" body ||
+          stmtContainsReturnGo 64 body || (unwrapBlockOut body).size != 2 then
+        let (maxIters?, contSkip) := findIntervalSearchBoundOut? env body [(lowId, highId)] (if isStrict then 2 else 1) false
+        if let some maxIters := maxIters? then return some (.intervalSearch maxIters)
+        if contSkip && pendingRejection?.isNone then
+          pendingRejection? := some (loopNode, "continue inside a while loop must progress the loop bound on every path")
   -- Array-index witness (`while (cur != SENTINEL) { arr[idx] = cur; ... idx++; }`, #2709)
   let isSafeCondForWitness :=
     match optStr cond "nodeType" with
@@ -10797,6 +12459,7 @@ private def matchBidirectionalStepStmtGo :
 /-- Proven bound plans for general `while (true)` loops (`#3045 (2a, 2b)`). -/
 private inductive ProvenWhileTruePlan where
   | singleIter
+  | intervalSearch (maxIters : Nat)
   | checkedDec (varBinding varTy : String) (k : Nat) (extraIters : Nat)
   | arrayIndex (idxBinding : String) (arrLenExpr : Expr) (extraIters : Nat)
   | linearToTarget (curBinding : String) (initCurOverride? : Option (Nat × Json))
@@ -11045,6 +12708,11 @@ private def findProvenWhileTruePlanOut? (env : Env) (loopNode body : Json)
   -- 3. Direct guarded linear or bidirectional `while (true)` (`#3045 (2a-2)`)
   if let some plan := findSeqWhileTruePlanOut? env facts body bodyWrites initUnchk topStmts none 0 then
     return some plan
+  -- 3b. Guarded interval-narrowing `while (true)` search (`mid = floor((low + high) / 2)` with narrowing `break`/`continue`)
+  if forIterPost?.isNone then
+    let (maxIters?, intContSkip) := findIntervalSearchBoundOut? env body (collectIntervalCandidatesGo 64 body) 0 true
+    if let some maxIters := maxIters? then return some (.intervalSearch maxIters)
+    if intContSkip then pendingContSkip := true
   -- 4. Two-phase state machine `if (phase == 0) { initBranch } else { stepBranch }` (`#3045 (2a-1)`)
   let flat := flattenStmtsOut topStmts initUnchk
   for splitIdx in [:flat.size] do
@@ -11329,6 +12997,10 @@ private def lowerProvenWhilePlan (plan : ProvenWhilePlan) (cond body : Json) (bo
       let stmts ← emitBoundedWhileLoop cond body bodyWrites #[] (.literal bits) 0
         earlyExitGuard lowerExprFn lowerBody
       return some stmts
+  | .intervalSearch maxIters =>
+      let stmts ← emitBoundedWhileLoop cond body bodyWrites #[] (.literal maxIters) 0
+        earlyExitGuard lowerExprFn lowerBody
+      return some stmts
   | .checkedDec varBinding varTy k =>
       let countBinding ← fresh
       let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }
@@ -11526,6 +13198,8 @@ private def lowerProvenWhileTruePlan (plan : ProvenWhileTruePlan) (body : Json)
   | .rejectAt atN msg => failAt atN msg
   | .singleIter =>
       some <$> emitTrueLoops #[] (.literal 1) 0
+  | .intervalSearch maxIters =>
+      some <$> emitTrueLoops #[] (.literal maxIters) 0
   | .checkedDec varBinding varTy k extra =>
       let countBinding ← fresh
       let v0 := cleanHelperResultExpr varTy { pre := #[], expr := .localVar varBinding }
@@ -11998,6 +13672,7 @@ private partial def lowerExpr (j : Json) : M Val := do
       | .storageDynamicElement pre fieldName slotExpr elemTy index =>
           readStorageDynamicArrayElement pre fieldName slotExpr elemTy index
       | .structDynamicArray _ _ dynInfo =>
+          if dynInfo.lengthOnly then failAt j dynInfo.lengthOnlyReason
           failAt j s!"struct dynamic array member {dynInfo.member} requires an element index"
       | _ => failAt j "storage or memory path used as a value"
   | kind => failAt j s!"unsupported expression {kind}"
@@ -12144,10 +13819,15 @@ private partial def lowerRef (j : Json) : M Ref := do
                 pure v
               let aligned := word * 16 ^ (64 - hex.length)
               return .expr { pre := #[], expr := .literal aligned }
+        -- A contract- or interface-typed constant is its 160-bit address word, as a
+        -- value of that type is everywhere else (`lowerCast`, `convert`). solc only
+        -- accepts a compile-time constant initializer (TypeError 8349) and re-evaluates
+        -- it at each use, which is what lowering the initializer here does.
         unless (declared.startsWith "uint" && (bitsOf declared).isSome) ||
             declared == "bool" || (fixedBytesWidth? declared).isSome ||
             (signedBitsOf declared).isSome ||
-            declared == "address" || declared == "address payable" do
+            declared == "address" || declared == "address payable" ||
+            declared.startsWith "contract " do
           failAt j s!"unsupported numeric constant type {declared}"
         modify fun e => { e with constantStack := n :: e.constantStack }
         let rawValue ← lowerExpr initializer
@@ -12216,11 +13896,36 @@ private partial def lowerRef (j : Json) : M Ref := do
       let base ← lowerRef baseExpression
       let indexExpression ← mField j "indexExpression"
       let baseTy ← mType baseExpression
-      -- An outer mapping key can still be a reference to a writable local.
-      -- Do not defer its read across an inner key that can change it.
+      -- An outer mapping key can still be a reference to a writable local or read
+      -- memory/storage observed by the inner key. Do not defer its read across an
+      -- inner key that can change it; admit a memory-writing struct-mapping inner
+      -- key only when every outer key/slot is immutable, both sides stay internal
+      -- and free of assignments/stateful calls, and there is no memory-order hazard.
       match base with
-      | .structMapping .. =>
-          if assignmentIn indexExpression || memoryWriteIn indexExpression (← get) then
+      | .structMapping _ path _ =>
+          let env ← get
+          let rec isImmutableOuterExpr : Expr → Bool
+            | .literal _ | .param _ | .immutable _ | .blockTimestamp | .blockNumber
+            | .caller | .contractAddress | .chainid | .txOrigin | .baseFee | .gasPrice => true
+            | .localVar name => !isMutableLocalBinding env name
+            | .add a (.literal _) | .add (.literal _) a => isImmutableOuterExpr a
+            | _ => false
+          let outerKeysImmutable := match path with
+            | .zero _ => true
+            | .rawSlot _ baseSlot => isImmutableOuterExpr baseSlot
+            | .one _ k1 => isImmutableOuterExpr k1
+            | .two _ k1 k2 => isImmutableOuterExpr k1 && isImmutableOuterExpr k2
+            | .outer _ _ | .bytesSlot _ _ => false
+          let memoryKeyAdmissible :=
+            outerKeysImmutable &&
+              !statefulCallIn indexExpression env &&
+              !nonInternalCallIn indexExpression env &&
+              !assignmentIn baseExpression &&
+              !statefulCallIn baseExpression env &&
+              !nonInternalCallIn baseExpression env &&
+              !memoryWriteOrderHazard baseExpression indexExpression env
+          if assignmentIn indexExpression ||
+              (memoryWriteIn indexExpression env && !memoryKeyAdmissible) then
             failAt indexExpression "effectful inner mapping key requires outer key capture"
       | .path _ (.outer ..) =>
           if assignmentIn indexExpression || statefulCallIn indexExpression (← get) ||
@@ -12325,6 +14030,13 @@ private partial def lowerRef (j : Json) : M Ref := do
           let ty ← mType indexExpression
           unless ty.startsWith "uint" || ty.startsWith "int_const" do
             failAt j "fixed storage array index must be unsigned"
+          if let some elemSid := info.fixedArrayStructId then
+            let some length := info.fixedArrayLength | failAt j "missing fixed array layout"
+            unless (path matches .zero _) && info.keyCount == 0 do
+              failAt j "nested or mapped struct fixed storage arrays are outside this slice"
+            let (elemPre, elemPath) ←
+              storageFixedStructElementPath (pre ++ key.pre) name info.slot length elemSid key.expr j
+            return .path elemPre elemPath
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
           let captured ← fresh
@@ -12357,7 +14069,7 @@ private partial def lowerRef (j : Json) : M Ref := do
               let (name, _) := splitSPathField rawName
               let _ ← resolveField name j
           | .outer _ _ => failAt j "struct mapping element requires both outer mapping keys"
-          if let some innerKeyType := mapInfo.innerKeyType then
+          if let innerKeyType :: innerKeyTypes := mapInfo.innerKeyTypes then
             -- The outer key selects the inner mapping, whose slot is
             -- keccak256(key . memberSlot); the inner key is then an ordinary member key.
             -- `memberSlot` is the raw struct base plus the member offset, or, for a struct
@@ -12371,7 +14083,7 @@ private partial def lowerRef (j : Json) : M Ref := do
                   markStructMapping name mapInfo.member
                   computeSPathBaseSlot path info mapInfo.wordOffset j
               | .outer _ _ | .bytesSlot _ _ =>
-                  failAt j "two-key struct mapping member requires a storage struct path"
+                  failAt j "nested struct mapping member requires a storage struct path"
             modify fun e => { e with encodingMemory := true, usedRawStorage := true }
             let innerBase ← fresh
             let slotStmts : Array Stmt := baseStmts ++ #[
@@ -12380,7 +14092,23 @@ private partial def lowerRef (j : Json) : M Ref := do
               Stmt.letVar innerBase (.keccak256 (.literal 0) (.literal 64))]
             return .structMapping (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar innerBase))
               { mapInfo with member := s!"{mapInfo.member}[]", wordOffset := 0,
-                             keyType := innerKeyType, innerKeyType := none }
+                             keyType := innerKeyType, innerKeyTypes }
+          if mapInfo.valueDynamicArray.isSome || mapInfo.valueBytes.isSome then
+            -- `mapping(K => T[])`, `mapping(K => bytes)`, `mapping(K => string)`: the last key
+            -- selects the value, whose length or header word is at keccak256(key . mapSlot); it is
+            -- then an ordinary raw-slot storage array or `bytes`/`string` struct member.
+            let .rawSlot _ baseSlot := path
+              | failAt j "a dynamic mapping value requires a raw storage struct path"
+            modify fun e => { e with encodingMemory := true, usedRawStorage := true }
+            let leafSlot ← fresh
+            let slotStmts : Array Stmt := #[
+              Stmt.mstore (.literal 0) key.expr,
+              Stmt.mstore (.literal 32) (rawStructMemberSlot baseSlot mapInfo.wordOffset),
+              Stmt.letVar leafSlot (.keccak256 (.literal 0) (.literal 64))]
+            if let some isString := mapInfo.valueBytes then
+              return .path (pre ++ key.pre ++ slotStmts) (.bytesSlot ("", .localVar leafSlot) isString)
+            if let some dynInfo := mapInfo.valueDynamicArray then
+              return .structDynamicArray (pre ++ key.pre ++ slotStmts) (.rawSlot 0 (.localVar leafSlot)) dynInfo
           if let some valSid := mapInfo.valueStructId then
             let (slotStmts, slotExpr) ←
               if let .rawSlot _ baseSlot := path then do
@@ -12407,6 +14135,9 @@ private partial def lowerRef (j : Json) : M Ref := do
           pure (.structMappingElement ((pre ++ key.pre).push (.letVar captured key.expr))
             path mapInfo (.localVar captured))
       | .structDynamicArray pre path dynInfo =>
+          if dynInfo.lengthOnly && dynInfo.elemStructId.isNone then
+            unless dynInfo.member == "" do failAt j dynInfo.lengthOnlyReason
+            failAt j s!"elements of a storage {dynInfo.solcType} mapping value are outside this slice"
           let (outerCap, path) ← captureOuterSPath path
           let pre := pre ++ outerCap
           match path with
@@ -12799,7 +14530,7 @@ private partial def lowerRef (j : Json) : M Ref := do
               else if let some bInfo := rawInfo.bytesMembers.find? (·.member == member) then
                 pure (.path pre (.bytesSlot ("", rawStructMemberSlot baseSlot bInfo.wordOffset) bInfo.isString))
               else if rawInfo.opaqueMemberNames.contains member then
-                failAt j s!"{member} of {rawInfo.structName} has a storage type outside this slice"
+                failAt j (rawInfo.opaqueMemberReason member)
               else
                 failAt j s!"{member} is not a supported member of {rawInfo.structName}"
             else if let .bytesSlot (fieldName, slotExpr) isString := path then
@@ -13307,8 +15038,10 @@ private partial def lowerBinary (j : Json) : M Val := do
   let mut left := initLeft
   let mut right := initRight
   unless op == "&&" || op == "||" do
-    if (assignmentIn leftNode && (!right.pre.isEmpty || !isOrderIndependentSibling right.expr)) ||
-        (assignmentIn rightNode && (!left.pre.isEmpty || !isOrderIndependentSibling left.expr)) then
+    let lhsAssign := assignmentIn leftNode
+    let rhsAssign := assignmentIn rightNode
+    if (lhsAssign && (rhsAssign || !preservesAssignmentSibling left.pre.toList right)) ||
+        (rhsAssign && !preservesAssignmentSibling right.pre.toList left) then
       failAt j "assignment operand with non-atomic sibling requires explicit evaluation-order support"
     -- Reorder at each eager binary node, not just the ancestor of a slice.
     -- A literal has no effects to order; leave its empty prelude intact for
@@ -14132,13 +15865,57 @@ private partial def checkEncodingIndexedTarget (j : Json) : M Unit := do
     | failAt j "effectful ABI encoding argument is unsupported"
   unless (← mKind base) == "Identifier" do
     checkEncodingIndexedTarget base
+  rejectEncodedInterfaceCall index
   checkEncodingScalar index
+
+/-- Whether `j` is a typed external call `I(a).f(...)` without call options to a `view` function
+or a public state variable's getter, lowered in place by `lowerInterfaceStaticCall` (a
+`STATICCALL`), whose receiver and arguments neither write state or memory nor assign. As a scalar
+encoding argument it commits nothing, so it is ordered against its siblings only by its revert:
+it runs at the argument's position on solc 0.8.24, 0.8.28 and 0.8.34, legacy and via-IR, before
+the encoding buffer is allocated and before solc validates or reads any calldata or storage
+reference sibling (#3265). -/
+private partial def encodedInterfaceViewCall (j : Json) : M Bool := do
+  unless ← isInterfaceExternalCall j do return false
+  let env ← get
+  let callee ← mField j "expression"
+  let some id := (field? callee "referencedDeclaration").bind (·.getNat?.toOption) | return false
+  let isView := env.stateVars.contains id ||
+    (env.funs.find? id).any (optStr · "stateMutability" == some "view")
+  return isView && !statefulCallIn j env && !assignmentIn j && !memoryWriteIn j env
+
+/-- Rejects a typed external call inside `j`, where the enclosing encoding position (an index, an
+assigned value, a struct constructor component, either side of a computed `using for` receiver)
+does not admit one. A hashed buffer is left to its own encoding rules: a call inside it is
+admitted and runs where the hash is evaluated. -/
+private partial def rejectEncodedInterfaceCall (j : Json) : M Unit := do
+  match j with
+  | .arr xs => xs.forM rejectEncodedInterfaceCall
+  | .obj o =>
+      if optStr j "nodeType" == some "FunctionCall" then
+        let callee := (field? j "expression").getD .null
+        if (field? callee "referencedDeclaration").bind (·.getInt?.toOption) == some (-8) then
+          return
+        if ← isInterfaceExternalCall j then
+          failAt j "effectful ABI encoding argument is unsupported"
+      for (_, child) in o.toList do
+        if child matches .obj _ | .arr _ then rejectEncodedInterfaceCall child
+  | _ => pure ()
 
 /-- Some `abi.encode(...)` call inside `j` has a state-changing argument. Such an encoding
 is admitted (`lowerAbiEncodeArgs` with `orderedEffects`) and runs its effects in place, so
 an encoding that hashes it beside deferred sibling reads must not admit it. -/
 private partial def statefulAbiEncodeIn (j : Json) (env : Env) : Bool :=
   abiEncodeArgIn (statefulCallIn · env) j
+
+/-- Some `IndexAccess` node (`a[i]`, `m[k]`) inside `j`. -/
+private partial def indexAccessIn (j : Json) : Bool :=
+  match j with
+  | .arr xs => xs.any indexAccessIn
+  | .obj o =>
+      optStr j "nodeType" == some "IndexAccess" ||
+        o.foldl (fun found _ child => found || indexAccessIn child) false
+  | _ => false
 
 /-- Some `abi.encode(...)` call inside `j` has an argument satisfying `p`. -/
 private partial def abiEncodeArgIn (p : Json → Bool) (j : Json) : Bool :=
@@ -14222,11 +15999,17 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
         failAt j "effectful ABI encoding argument is unsupported"
       unless (← mKind (← mField j "leftHandSide")) == "Identifier" do
         failAt j "effectful ABI encoding argument is unsupported"
+      rejectEncodedInterfaceCall (← mField j "rightHandSide")
       checkEncodingScalar (← mField j "rightHandSide") ordered
   | "MemberAccess" =>
       if (field? j "referencedDeclaration").isNone &&
           (optStr j "memberName" == some "interfaceId" ||
            optStr j "memberName" == some "selector") then pure ()
+      else if (optStr j "memberName" == some "max" || optStr j "memberName" == some "min") &&
+          isTypeCallExpr (← mField j "expression") then
+        -- `type(T).max` / `type(T).min` is a compile-time constant (`lowerTypeBound`): no
+        -- read and no effect, at any position (#3265).
+        pure ()
       else
         let base ← mField j "expression"
         -- solc checks a storage `enum` ordinal only while ABI-encoding, after all arguments
@@ -14296,6 +16079,9 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
       else if optStr j "kind" == some "functionCall" then
         unless (← mArr (← mField j "names")).isEmpty do
           failAt j "effectful ABI encoding argument is unsupported"
+        -- A view call runs at its own position in every encoding caller; its receiver and
+        -- arguments are checked by `lowerInterfaceStaticCall`, which lowers them there.
+        if ← encodedInterfaceViewCall j then return
         let callee ← mField j "expression"
         if (← mKind callee) == "Identifier" || (← mKind callee) == "MemberAccess" then
           let refId := (field? callee "referencedDeclaration").bind (fun v => v.getInt?.toOption)
@@ -14324,6 +16110,10 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
               failAt j "effectful ABI encoding argument is unsupported"
             if storageEnumReadIn (← get) j then
               failAt j "effectful ABI encoding argument is unsupported"
+          else if refId == some (-5) && (← mKind callee) == "Identifier" && args.size == 1 then
+            -- `blockhash(n)` reads a value no sibling can change; only `n` can have an effect,
+            -- which runs at the argument's position (`lowerBlockHash`).
+            checkEncodingScalar args[0]! ordered
           else if let some id := refId then
             unless id >= 0 do
               failAt j "effectful ABI encoding argument is unsupported"
@@ -14346,6 +16136,11 @@ private partial def checkEncodingScalar (j : Json) (ordered : Bool := false) : M
               let base ← mField callee "expression"
               let baseTy ← mType base
               unless baseTy.startsWith "type(library " do
+                -- `bindHelperParams` orders the receiver and the arguments per pipeline; a
+                -- bare call on either side is still outside this slice.
+                rejectEncodedInterfaceCall base
+                unless (← mKind base) == "Identifier" || (← mKind base) == "Literal" do
+                  for arg in args do rejectEncodedInterfaceCall arg
                 if baseTy.startsWith "struct " then
                   checkEncodingStructRef base
                 else
@@ -14433,6 +16228,7 @@ private partial def checkExternalCallArgScalar (arg : Json) : M Unit := do
 private partial def checkEncodingStructArg (j : Json) : M Unit := do
   if (← mKind j) == "FunctionCall" && optStr j "kind" == some "structConstructorCall" then
     for arg in (← mArr (← mField j "arguments")) do
+      rejectEncodedInterfaceCall arg
       checkEncodingScalar arg
   else
     checkEncodingStructRef j
@@ -14714,7 +16510,8 @@ private partial def lowerPackedArgument (j : Json) : M EncodedBytes := do
   lowerEncodedBytes j (encodeOnly := true)
 
 /-- A storage `bytes` / `string` argument `args[idx]` of a multi-argument encoding
-(`abi.encode`, `abi.encodePacked`, `bytes.concat`, `string.concat`). Both solc 0.8.34 pipelines
+(`abi.encode`, `abi.encodePacked`, `bytes.concat`, `string.concat`), or such a component of a
+returned tuple. Both solc 0.8.34 pipelines
 evaluate such a reference (its keys, index checks, storage-pointer local) at its position but
 read the bytes (length, Panic 0x22 on a corrupt encoding, data) only while encoding, after
 every argument has run. Returns the reference prelude and the field and slot of the read the
@@ -14849,7 +16646,7 @@ private partial def isPureSelectorReceiver (j : Json) : M Bool := do
 
 /-- Resolve `<receiver>.<fn>` to its declaration and a 4-byte memory buffer
 containing the left-aligned 32-bit function selector. -/
-private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × EncodedBytes) := do
+private partial def memberFunctionSelectorDeclAndWord (fnExpr : Json) : M (Json × Nat) := do
   unless (← mKind fnExpr) == "MemberAccess" do
     failAt fnExpr "selector target must be a contract or interface member"
   let receiver ← mField fnExpr "expression"
@@ -14872,6 +16669,10 @@ private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × Enc
       | failAt fnExpr "invalid functionSelector hex digit"
     word := word * 16 + digit
   let padded := word * 16 ^ 56
+  return (decl, padded)
+
+private partial def lowerMemberFunctionSelector (fnExpr : Json) : M (Json × EncodedBytes) := do
+  let (decl, padded) ← memberFunctionSelectorDeclAndWord fnExpr
   let pointer ← fresh
   let finish ← fresh
   modify fun e => { e with encodingMemory := true }
@@ -16341,6 +18142,104 @@ private partial def signedTailCalldataBytes? (j : Json) :
     { param := "", offsetBinding := "", headerBinding := header, lengthBinding := length,
       dataBinding := data, isString, signedTail := true })
 
+/-- Evaluate the static parameters of an `abi.encodeCall` payload in source
+order, returning their ABI head words without allocating the payload buffer. -/
+private partial def lowerStaticEncodeCallWords (tupleNode : Json)
+    (params callArgs : Array Json) : M (Array Stmt × List Expr) := do
+  let mut pre : Array Stmt := #[]
+  let mut words := []
+  for idx in [:params.size] do
+      let p := params[idx]!
+      let arg := callArgs[idx]!
+      if arg.isNull then failAt tupleNode "empty abi.encodeCall tuple component"
+      let pty ← mType p
+      let argTy ← mType arg
+      if pty.startsWith "struct " && !pty.contains "[" then
+        let (pSid, pDecl) ← resolveStructDeclFromType p
+        let pMembers ← mArr (← mField pDecl "members")
+        if pMembers.isEmpty then
+          failAt p s!"unsupported ABI encoding argument type {pty}"
+        for mNode in pMembers do
+          let mTy ← mType mNode
+          unless (paramType mTy).isSome do
+            failAt p s!"unsupported ABI encoding argument type {pty}"
+          discard (validateEnumTypeIfNeeded mNode mTy)
+        unless argTy.startsWith "struct " && !argTy.contains "[" do
+          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
+        let (argSid, _) ← resolveStructDeclFromType arg
+        unless pSid == argSid do
+          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
+        let (sPre, sWords) ← lowerEncodedStaticStructWords arg (callArgs.extract (idx + 1) params.size)
+        pre := pre ++ sPre
+        words := words ++ sWords
+      else
+        unless (paramType pty).isSome do
+          failAt p s!"unsupported ABI encoding argument type {pty}"
+        checkEncodingScalar arg
+        let rawVal ← lowerExpr arg
+        let converted ← convert pty argTy rawVal arg
+        if let some b := bitsOf pty then
+          if b < 256 && (argTy.startsWith "int_const" && !argTy.startsWith "int_const -") then
+            if let .literal n := converted.expr then
+              unless n < 2 ^ b do
+                failAt arg s!"literal {n} exceeds width of {pty}"
+        let value ← atom converted
+        let (snapPre, snapped) ←
+          snapshotWordBeforeMemoryWrite (cleanHelperResultExpr pty value) (callArgs.extract (idx + 1) params.size)
+        pre := pre ++ value.pre ++ snapPre
+        words := words ++ [snapped]
+  return (pre, words)
+
+/-- Lower a direct `abi.encodeCall(f, (args...))` whose parameters are static
+scalars to the persistent `bytes memory` allocation solc performs for the
+request payload: a 32-byte length header followed by the selector and argument
+bytes, with the free pointer advanced exactly as solc advances it for the active
+pipeline (via-IR rounds the total allocation to whole words; legacy advances by
+`32 + payloadSize` without rounding). The returned `pointer` addresses the
+payload bytes after the header, so the value can be copied as a normal
+`EncodedBytes` slice. -/
+private partial def lowerAbiEncodeCallSolcBytes (j : Json) : M EncodedBytes := do
+  let node := unparenJson j
+  let args ← mArr (← mField node "arguments")
+  unless args.size == 2 do
+    failAt node "abi.encodeCall requires a function pointer and an argument tuple"
+  let (decl, selectorWord) ← memberFunctionSelectorDeclAndWord args[0]!
+  unless (← mKind decl) == "FunctionDefinition" do
+    failAt args[0]! "abi.encodeCall target must be a function declaration"
+  let params ← mArr (← mField (← mField decl "parameters") "parameters")
+  let tupleNode := args[1]!
+  let callArgs ← if (← mKind tupleNode) == "TupleExpression" then do
+    if ← mBool (← mField tupleNode "isInlineArray") then
+      failAt tupleNode "inline arrays are outside this slice"
+    mArr (← mField tupleNode "components")
+  else
+    pure #[tupleNode]
+  unless callArgs.size == params.size do
+    failAt tupleNode s!"abi.encodeCall argument count {callArgs.size} does not match declaration {params.size}"
+  for p in params do
+    let pty ← mType p
+    unless (paramType pty).isSome do
+      failAt node s!"abi.encodeCall payload parameter type {pty} is outside this slice"
+  let (argPre, words) ← lowerStaticEncodeCallWords tupleNode params callArgs
+  let payloadSize := 4 + 32 * words.length
+  let base ← fresh
+  let endName ← fresh
+  let totalSize : Expr :=
+    if (← get).viaIR then
+      Expr.bitAnd (.add (.literal (32 + payloadSize)) (.literal 31)) (.bitNot (.literal 31))
+    else
+      .literal (32 + payloadSize)
+  modify fun e => { e with encodingMemory := true }
+  let mut pre := argPre
+  pre := pre ++ (AbiEncoding.reserve base endName totalSize).toArray
+  pre := pre.push (.mstore (.localVar base) (.literal payloadSize))
+  pre := pre.push (.mstore (.add (.localVar base) (.literal 32)) (.literal selectorWord))
+  for (word, i) in words.zipIdx do
+    pre := pre.push (.mstore
+      (.add (.add (.localVar base) (.literal 32)) (.literal (4 + 32 * i))) word)
+  return { hasHeader := true, pre, pointer := .add (.localVar base) (.literal 32),
+           size := .literal payloadSize }
+
 /-- Encode complete admitted byte schemas, without name-based library rules.
 `toMemory`: the consumer is one where via-IR converts a calldata value to memory
 (`calldataBytesConversionGuard`); consumers call `lowerEncodedBytes`. -/
@@ -16485,6 +18384,7 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
         return { buffer with
           shortStringAlloc := buffer.shortStringAlloc ||
             (← get).shortStringBuffers.contains id.toNat,
+          repointed := buffer.repointed || (← get).repointedByteDecls.contains id.toNat,
           ownedFresh := false,
           ownedMutable := false }
       if let some buffer := (← get).stringBuffers.find? id.toNat then
@@ -16617,7 +18517,9 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
       if tname == "bytes" then
         for arg in args do
           let argTy ← mType arg
+          -- A slice checks its bounds where it stands, as in `abi.encodePacked` (`lowerCalldataSlice?`).
           unless argTy == "bytes" || argTy == "bytes memory" || argTy == "bytes calldata" ||
+              argTy == "bytes calldata slice" ||
               argTy == "bytes storage ref" || argTy == "bytes storage pointer" ||
               argTy == "bytes32" || argTy == "bytes4" || argTy == "bytes1" || argTy.startsWith "literal_string " do
             failAt arg s!"unsupported bytes.concat argument type {argTy}"
@@ -16859,49 +18761,8 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
             failAt callArgs[idx]! s!"abi.encodeCall parameter type {pty} beside a bytes parameter is outside this slice"
       let payload ← lowerAbiEncodeArgs callArgs (some params)
       return ← prefixSelector selBuffer payload
-    let mut pre := selBuffer.pre
-    let mut words := []
-    for idx in [:params.size] do
-      let p := params[idx]!
-      let arg := callArgs[idx]!
-      if arg.isNull then failAt args[1]! "empty abi.encodeCall tuple component"
-      let pty ← mType p
-      let argTy ← mType arg
-      if pty.startsWith "struct " && !pty.contains "[" then
-        let (pSid, pDecl) ← resolveStructDeclFromType p
-        let pMembers ← mArr (← mField pDecl "members")
-        if pMembers.isEmpty then
-          failAt p s!"unsupported ABI encoding argument type {pty}"
-        for mNode in pMembers do
-          let mTy ← mType mNode
-          unless (paramType mTy).isSome do
-            failAt p s!"unsupported ABI encoding argument type {pty}"
-          discard (validateEnumTypeIfNeeded mNode mTy)
-        unless argTy.startsWith "struct " && !argTy.contains "[" do
-          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
-        let (argSid, _) ← resolveStructDeclFromType arg
-        unless pSid == argSid do
-          failAt arg s!"abi.encodeCall argument type {argTy} does not match parameter {pty}"
-        let (sPre, sWords) ← lowerEncodedStaticStructWords arg (callArgs.extract (idx + 1) params.size)
-        pre := pre ++ sPre
-        words := words ++ sWords
-      else
-        unless (paramType pty).isSome do
-          failAt p s!"unsupported ABI encoding argument type {pty}"
-        checkEncodingScalar arg
-        let rawVal ← lowerExpr arg
-        let converted ← convert pty argTy rawVal arg
-        if let some b := bitsOf pty then
-          if b < 256 && (argTy.startsWith "int_const" && !argTy.startsWith "int_const -") then
-            if let .literal n := converted.expr then
-              unless n < 2 ^ b do
-                failAt arg s!"literal {n} exceeds width of {pty}"
-        let value ← atom converted
-        let (snapPre, snapped) ←
-          snapshotWordBeforeMemoryWrite (cleanHelperResultExpr pty value) (callArgs.extract (idx + 1) params.size)
-        pre := pre ++ value.pre ++ snapPre
-        words := words ++ [snapped]
-    return ← encodeSelectorAndWords selBuffer pre words
+    let (wordPre, words) ← lowerStaticEncodeCallWords args[1]! params callArgs
+    return ← encodeSelectorAndWords selBuffer (selBuffer.pre ++ wordPre) words
   unless optStr callee "memberName" == some "encode" do
     failAt callee "unsupported ABI encoding builtin"
   lowerAbiEncodeArgs args (orderedEffects := true)
@@ -16946,7 +18807,8 @@ argument is read by solc only while encoding, after every later argument has run
 stays rejected beside such a helper, as do the dynamic and other encoding forms. -/
 private partial def lowerAbiEncodeArgs (args : Array Json)
     (params? : Option (Array Json) := none) (orderedEffects : Bool := false)
-    (memoryCopy : Bool := false) (externalArgs : Bool := false) : M EncodedBytes := do
+    (memoryCopy : Bool := false) (externalArgs : Bool := false)
+    (solcPayloadBytes : Bool := false) : M EncodedBytes := do
   if args.size == 1 && params?.isNone then
     let arg0 := args[0]!
     let ty0 ← mType arg0
@@ -17122,7 +18984,10 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
               (args.extract (argIdx + 1) args.size).any (memoryWriteIn · (← get)) then
             failAt arg "memory bytes/string ABI encoding argument before a memory-writing sibling is unsupported"
         -- A return tuple (`memoryCopy`) assigns `bytes memory` results first: not modelled.
-        let buf ← lowerEncodedBytes arg (encodeOnly := !memoryCopy)
+        let buf ← if solcPayloadBytes && (← isAbiEncodeCallExpr arg) then
+            lowerAbiEncodeCallSolcBytes arg
+          else
+            lowerEncodedBytes arg (encodeOnly := !memoryCopy)
         let ptrVal ← if isAtom buf.pointer then pure { pre := #[], expr := buf.pointer } else atom { pre := #[], expr := buf.pointer }
         let sizeVal ← if isAtom buf.size then pure { pre := #[], expr := buf.size } else atom { pre := #[], expr := buf.size }
         pre := pre ++ buf.pre ++ ptrVal.pre ++ sizeVal.pre
@@ -17412,7 +19277,16 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
   let hoistable := fun (arg : Json) =>
     statefulCallIn arg env || assignmentIn arg ||
       (externalArgs && jsonHasCustomRevert env [] arg)
-  let ordered := (orderedEffects || externalArgs) && args.any hoistable
+  -- An indexed read (`a[i]`, `m[k]`, `s[i].f`) in an `abi.encode` argument is read, and its
+  -- bounds checked, at the argument's own position: both solc pipelines evaluate the
+  -- arguments left to right before encoding (#3265). Such a list takes the same ordered
+  -- route, each word bound at its position, unless a struct argument is present (a struct is
+  -- read only while encoding, so the list keeps the unordered route and its rejections).
+  let structArg := fun (arg : Json) =>
+    ((field? arg "typeDescriptions").bind (optStr · "typeString")).any
+      (fun ty => ty.startsWith "struct " && !ty.contains "[")
+  let ordered := (orderedEffects || externalArgs) && (args.any hoistable ||
+    (orderedEffects && args.any indexAccessIn && !args.any structArg))
   let mut pre := #[]
   let mut words := []
   for argIdx in [:args.size] do
@@ -17470,6 +19344,8 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
         return some (pre, name, .literal info.slot, elemTy, modelElemTy, abiKind, info.dynamicArrayStructId)
       return none
   | .structDynamicArray pre path dynInfo =>
+      if dynInfo.lengthOnly then
+        failAt at_ dynInfo.lengthOnlyReason
       if let .rawSlot _ baseSlot := path then
         let slotExpr := rawStructMemberSlot baseSlot dynInfo.wordOffset
         return some (pre, "", slotExpr, dynInfo.elemType, dynInfo.modelElemType, dynInfo.abiKind, dynInfo.elemStructId)
@@ -17486,6 +19362,13 @@ private partial def resolveStorageDynamicArrayTarget (ref : Ref) (at_ : Json) :
         return some (pre ++ slotStmts, "", slotExpr, dynInfo.elemType, dynInfo.modelElemType, dynInfo.abiKind, dynInfo.elemStructId)
   | _ => return none
 
+/-- Refuse a storage `bytes`/`string` argument read at its position beside a later argument that
+can revert or write. -/
+private partial def rejectBeforeEffects (arg : Json) (later : Array Json) : M Unit := do
+  for sibling in later do
+    unless ← orderInert sibling do
+      failAt arg "storage bytes/string conditional argument before a sibling that can revert or write is unsupported under via-IR"
+
 private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (directHelper : Bool := false) : M (Array CallArg) := do
   let args ← mArr (← mField j "arguments")
@@ -17493,8 +19376,9 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     | some recv => #[recv] ++ args
     | none => args
   -- Both 0.8.34 pipelines evaluate positional scalar arguments left to right. A
-  -- using-for receiver, however, runs last on legacy and first on via-IR. Admit
-  -- a pointer-producing receiver only beside effect-free scalar bindings/literals.
+  -- using-for receiver, however, runs last on legacy and first on via-IR:
+  -- `bindHelperParams` places its statements. Admit a pointer-producing receiver only
+  -- beside effect-free scalar bindings/literals.
   let env ← get
   let scalarLeaf := fun (n : Json) =>
     optStr n "nodeType" == some "Literal" ||
@@ -17556,21 +19440,27 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
     (field? j "reorderedScalarArguments" == some (.bool true) &&
       (nodes.filter (fun n => optStr n "nodeType" != some "Literal")).size == 1) ||
     (nodes.filter (fun n => !pureImmutableScalarLeaf n)).size == 1)
-  let isScalarCallArg := fun (n : Json) =>
-    ((field? (unparenJson n) "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
-      (localParamType ty).isSome || env.userValueTypes.contains ty || ty.startsWith "int_const"
   let hasArgMemoryHazard := (List.range nodes.size).any fun a =>
     (List.range nodes.size).any fun b =>
       a < b && memoryWriteOrderHazard nodes[a]! nodes[b]! env
+  -- A typed external call `I(a).f(...)` in an argument (directly or inside an inlined helper)
+  -- is ordered the same way: on solc 0.8.24, 0.8.27, 0.8.28 and 0.8.34, legacy and via-IR,
+  -- the receiver, the arguments and the call itself run at the argument's position, a sibling
+  -- on its left reads storage before the call (and before any callback it makes), a sibling on
+  -- its right after it, and a revert stops the later arguments (#3265). Only the arguments are
+  -- inspected: the callee's body runs after every argument is bound, and is lowered by its own
+  -- rules, as it is beside a lone stateful argument.
   let orderedStatefulArgs := !env.forwardingBytesTuple && directHelper &&
-    field? j "reorderedScalarArguments" != some (.bool true) &&
-    nodes.size > 1 && receiver?.isNone &&
-    nodes.any (statefulCallIn · env) && !nodes.any assignmentIn &&
-    !nonInternalCallIn j env && !hasArgMemoryHazard &&
-    nodes.all isScalarCallArg
+    field? j "reorderedScalarArguments" != some (.bool true) && receiver?.isNone &&
+    orderedScalarSiblings nodes env
   let mut vals : Array CallArg := #[]
-  for arg in nodes do
+  for (arg, argIdx) in nodes.zipIdx do
     let argTy ← mType arg
+    -- A storage `bytes`/`string` argument that does not resolve to one reference (a conditional)
+    -- is copied to memory at its position. Under via-IR solc copies it after every argument has
+    -- run, unless it is the receiver.
+    let copiedAtPosition := env.viaIR && (receiver?.isNone || argIdx > 0) &&
+      (argTy.splitOn " storage").length > 1
     let pointerCall := directHelper && nodes.size > 1 && (← mKind arg) == "FunctionCall" &&
       argTy.startsWith "struct " && (argTy.endsWith " storage pointer" || argTy.endsWith " storage ref") &&
       nodes.all (fun n => n == arg || (scalarLeaf n && (optStr n "nodeType" == some "Literal" ||
@@ -17655,7 +19545,8 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
                 unless rawSid == sid do
                   failAt arg "raw storage slot struct argument declaration differs"
                 let (spre, frozenSlot) ← capture slot
-                vals := vals.push (.storagePath sid (.rawSlot rawSid frozenSlot) (pre ++ spre))
+                let allowStorage := !(← isStructFixedArrayElementExpr arg)
+                vals := vals.push (.storagePath sid (.rawSlot rawSid frozenSlot) (pre ++ spre) allowStorage)
             | .bytesSlot (fieldName, slotExpr) isString =>
                 let (spre, frozenSlot) ← capture slotExpr
                 vals := vals.push (.storagePath sid (.bytesSlot (fieldName, frozenSlot) isString) (pre ++ spre))
@@ -17688,8 +19579,12 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       | .structMapping pre path mapInfo =>
           -- The helper's raw storage pointer carries no scalar packing metadata.
           -- Reconstructing it as a full-word mapping would clobber the high bytes.
-          if mapInfo.valueWidth < 256 || mapInfo.innerKeyType.isSome then
+          if mapInfo.valueWidth < 256 || !mapInfo.innerKeyTypes.isEmpty then
             failAt arg "packed or nested mapping storage arguments are outside this slice"
+          if mapInfo.valueDynamicArray.isSome then
+            failAt arg "dynamic array mapping storage arguments are outside this slice"
+          if mapInfo.valueBytes.isSome then
+            failAt arg "bytes or string mapping storage arguments are outside this slice"
           let (slotPre, mapSlotExpr) ← if let .rawSlot _ baseSlot := path then
             pure (#[], rawStructMemberSlot baseSlot mapInfo.wordOffset)
           else do
@@ -17706,18 +19601,20 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
           vals := vals.push (.storagePath valSid (.rawSlot valSid (.localVar binding))
             ((pre ++ slotPre).push (.letVar binding mapSlotExpr)))
       | .state name pre =>
-          -- A one-key mapping state variable of structs: the parameter aliases the variable
-          -- itself (`SPath.zero name` on a mapping-typed parameter; see `lowerRef`), so
-          -- `m[k]` in the helper is the same `.one name k` path as a direct `name[k]`.
-          -- Scalar-valued, nested and array-valued mappings keep the rejection below.
+          -- A one-key mapping state variable of structs or supported scalars: the parameter
+          -- aliases the variable itself (`SPath.zero name` on a mapping-typed parameter; see
+          -- `lowerRef`), so `m[k]` in the helper is the same `.one name k` path as a direct
+          -- `name[k]`, preserving layout slot, key cleaning, narrow-value packing and bool reads.
+          -- Nested, bytes/string and array-valued mappings keep the rejection below.
           let info ← resolveField name arg
           let valueTy := (argTy.splitOn " => ").drop 1 |> " => ".intercalate
-          unless info.keyCount == 1 && !info.scalarMapping && info.fixedArrayLength.isNone &&
+          unless info.keyCount == 1 && (info.scalarMapping || valueTy.startsWith "struct ") &&
+              !info.bytesStorage && info.fixedArrayLength.isNone &&
               info.dynamicArrayElemType.isNone && info.dynamicArrayStructId.isNone &&
-              valueTy.startsWith "struct " && !valueTy.contains "[" && !valueTy.contains "mapping(" do
-            failAt arg "only struct mapping storage arguments are supported"
+              info.thirdKeyMapping.isNone && !valueTy.contains "[" && !valueTy.contains "mapping(" do
+            failAt arg "only one-key struct or scalar mapping storage arguments are supported"
           vals := vals.push (.storagePath 0 (.zero name) pre)
-      | _ => failAt arg "only struct mapping storage arguments are supported"
+      | _ => failAt arg "only one-key struct or scalar mapping storage arguments are supported"
     else if let some (sid, _) ← structMemArrayOf? arg then
       -- `S[] memory`: the array pointer is passed (no copy), as solc does.
       let (arrPre, desc) ← lowerDynArrayValue arg (structMemArrayTag sid)
@@ -17727,9 +19624,12 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let .abiArray id memberIndex pre := ref then
         let some mem := (← get).mems.find? id
           | failAt arg "unknown struct dynamic array argument"
-        unless mem.calldataLocation && mem.rootArrayWord == some memberIndex && mem.rootArrayStructId.isSome do
-          failAt arg "only calldata root or storage struct dynamic array arguments are supported"
-        vals := vals.push (.memory mem pre)
+        if mem.calldataLocation && mem.rootArrayWord == some memberIndex && mem.rootArrayStructId.isSome then
+          vals := vals.push (.memory mem pre)
+        else
+          let some (view, viewPre) ← calldataMemberStructArray? mem memberIndex arg
+            | failAt arg "only calldata root or storage struct dynamic array arguments are supported"
+          vals := vals.push (.memory view (pre ++ viewPre))
       else if let some (pre, fieldName, slotExpr, elemTy, _, _, some elemSid) ← resolveStorageDynamicArrayTarget ref arg then
         let (spre, frozenSlot) ← do
           let env ← get
@@ -17759,7 +19659,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       let requireFixed (rawField : String) (keys : Nat) : M Unit := do
         let (field, _) := splitSPathField rawField
         let info ← resolveField field arg
-        unless info.fixedArrayLength.isSome && info.keyCount == keys do
+        unless info.fixedArrayLength.isSome && info.fixedArrayStructId.isNone && info.keyCount == keys do
           failAt arg "storage fixed array argument requires a fixed storage array"
       match ← lowerRef arg with
       | .path pre path =>
@@ -17855,6 +19755,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (cpre, cb) ← signedTailCalldataBytes? arg then
         vals := vals.push (.calldataBytes cb cpre)
         continue
+      if copiedAtPosition then rejectBeforeEffects arg (nodes.extract (argIdx + 1) nodes.size)
       let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.stringBuffer buf)
     else if argTy == "bytes calldata slice" then
@@ -17905,6 +19806,7 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
       if let some (cpre, cb) ← signedTailCalldataBytes? arg then
         vals := vals.push (.calldataBytes cb cpre)
         continue
+      if copiedAtPosition then rejectBeforeEffects arg (nodes.extract (argIdx + 1) nodes.size)
       let buf ← lowerEncodedBytes arg (encodeOnly := true)
       vals := vals.push (.byteBuffer buf)
     else if calldataBytesArrayTyped arg && (← rootBytesArrayParam? arg).isSome then
@@ -17945,6 +19847,31 @@ private partial def lowerCallArgs (j : Json) (receiver? : Option Json)
         | .scalar s => .scalar { s with pre := if idx == firstIdx then orderedArgPre else #[] }
         | other => other
   pure vals
+
+/-- An `S[]` member of a calldata struct as an `S[] calldata` value of its own: solc's
+`access_calldata_tail` checks run here, at the member access, and bind the data pointer and the
+length the value consists of. The view shares the parent's tuple pointer (ABI offsets are relative
+to it), like the root array view `MemParam.rootArrayWord`. -/
+private partial def calldataMemberStructArray? (mem : MemParam) (memberIndex : Nat) (at_ : Json) :
+    M (Option (MemParam × Array Stmt)) := do
+  unless mem.calldataLocation && mem.rootArrayWord.isNone do return none
+  let some member := mem.schema.bind (·[memberIndex]?) | return none
+  let elementWords ← match member with
+    | .structArray _ fields => pure fields.length
+    | .dynamicStructArray _ _ => pure 1
+    | _ => return none
+  let sid ← abiElementStructId mem memberIndex at_
+  unless sid ≥ 0 do return none
+  let schema := AbiRootLowering.rootArraySchema memberIndex member
+  let stem ← freshAbiStem schema false (rootArray := true)
+  let tuple := stem ++ "_calldata"
+  let view : MemParam :=
+    { structId := 0, param := "", structName := "", members := #[], calldataLocation := true,
+      schema := some schema, abiStem := stem, rootArrayWord := some memberIndex,
+      rootArrayStructId := some sid.toNat }
+  return some (view, #[Stmt.letVar tuple (.localVar (mem.abiStem ++ "_calldata"))] ++
+    (AbiLowering.staticArrayHead (.localVar tuple) memberIndex elementWords (stem ++ "_header")
+      (stem ++ "_length") (stem ++ "_data")).toArray)
 
 private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Array CallArg) := do
   let mut pre : Array Stmt := #[]
@@ -17988,9 +19915,9 @@ private partial def atomizeCallArgs (vals : Array CallArg) : M (Array Stmt × Ar
     | .calldataBytes desc cpre =>
         pre := pre ++ cpre
         out := out.push (.calldataBytes desc #[])
-    | .storagePath sid path spre =>
+    | .storagePath sid path spre allowStorage =>
         pre := pre ++ spre
-        out := out.push (.storagePath sid path #[])
+        out := out.push (.storagePath sid path #[] allowStorage)
     | .flatStruct sid sName members fpre byRef byRefBindings =>
         pre := pre ++ fpre
         out := out.push (.flatStruct sid sName members #[] byRef byRefBindings)
@@ -18047,7 +19974,7 @@ private partial def resolveFnPtrTarget (j : Json) : M Nat := do
         unless vis == "internal" || vis == "private" do
           failAt j "external library function pointers are outside this slice"
         pure id.toNat
-      else if baseTy.startsWith "type(contract super " then
+      else if isSuperContractType baseTy then
         let isSuper ← if (← mKind base) == "Identifier" && optStr base "name" == some "super" then
           pure ((← refInt base) == -25)
         else
@@ -18131,7 +20058,7 @@ private partial def resolveCallTargetAndArgs (j : Json) : M (Nat × Array CallAr
         if id < 0 then failAt callee "builtin call is outside this slice"
         if baseTy.startsWith "type(library " then
           pure (id.toNat, none)
-        else if baseTy.startsWith "type(contract super " then
+        else if isSuperContractType baseTy then
           let isSuper ← if (← mKind base) == "Identifier" && optStr base "name" == some "super" then
             pure ((← refInt base) == -25)
           else
@@ -18204,9 +20131,12 @@ the returned name is bound to its success bit (`1` or `0`).
 (`codeCheck := false`: solc omits the code-existence check when return data is
 expected) or a `view` / `pure` one (`isStatic`: `staticcall`). It also returns the
 calldata allocation, at least one word long, which a caller may reuse to read the first
-return word once the call is over. -/
+return word once the call is over. With `temporaryRequest := true` the request buffer
+is bound at the free pointer without advancing it, as solc writes calldata above the
+free pointer, so a caller decoding return data finalizes allocations from the same
+base solc uses. -/
 private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic : Bool)
-    (valueNode? : Option Json := none) :
+    (valueNode? : Option Json := none) (temporaryRequest : Bool := false) :
     M (Array Stmt × String × String) := do
   let callee ← mField j "expression"
   let params ← mArr (← mField (← mField decl "parameters") "parameters")
@@ -18269,6 +20199,7 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   let mut payloadSize := Expr.literal 0
   unless args.isEmpty do
     let payload ← lowerAbiEncodeArgs args (some params) (externalArgs := true)
+      (solcPayloadBytes := temporaryRequest)
     let ptr ← atom { pre := payload.pre, expr := payload.pointer }
     let payloadBytes ← atom { pre := #[], expr := payload.size }
     pre := pre ++ ptr.pre ++ payloadBytes.pre
@@ -18283,8 +20214,33 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
   let dataSize ← fresh
   let words := Expr.div (.add payloadSize (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
-  pre := pre ++ (AbiEncoding.reserve callBase callEnd
-    (.add (.literal 32) (.mul words (.literal 32)))).toArray
+  if temporaryRequest then
+    if args.isEmpty then
+      -- Zero-argument call: write the 4-byte selector at the free pointer without advancing it.
+      pre := pre.push (.letVar callBase (.mload (.literal 64)))
+    else
+      -- solc writes the calldata at the free pointer after argument evaluation
+      -- without advancing it. The encoded payload starts at that free pointer, so
+      -- shift its words up by one (backward, to preserve them) and restore the free
+      -- pointer to the base; a caller that decodes return data then finalizes
+      -- allocations from the same base solc uses.
+      let reverse ← fresh
+      let word ← fresh
+      pre := pre ++ #[
+        .letVar callBase payloadPtr,
+        .forEach index words [
+          .letVar reverse (.sub (.sub words (.literal 1)) (.localVar index)),
+          .letVar word
+            (.mload (.add (.localVar callBase) (.mul (.localVar reverse) (.literal 32)))),
+          .mstore
+            (.add (.add (.localVar callBase) (.literal 32))
+              (.mul (.localVar reverse) (.literal 32)))
+            (.localVar word)],
+        .mstore (.literal 64) (.localVar callBase)]
+      payloadPtr := .add (.localVar callBase) (.literal 32)
+  else
+    pre := pre ++ (AbiEncoding.reserve callBase callEnd
+      (.add (.literal 32) (.mul words (.literal 32)))).toArray
   pre := pre ++ #[
     .mstore (.localVar callBase) (.literal selector),
     .forEach index words [
@@ -18309,6 +20265,7 @@ private partial def lowerInterfaceCallStatus (j decl : Json) (codeCheck isStatic
 private partial def lowerInterfaceVoidCallStatus (j decl : Json) (valueNode? : Option Json := none) :
     M (Array Stmt × String) := do
   let (pre, success, _) ← lowerInterfaceCallStatus j decl true false valueNode?
+    (temporaryRequest := true)
   return (pre, success)
 
 /-- `I(a).f(args...)` as a whole expression statement (see `lowerInterfaceVoidCallStatus`):
@@ -18362,6 +20319,64 @@ private partial def lowerInterfaceValueCall? (j : Json) : M (Option (Array Stmt)
   let valueNode ← singleValueOption options
   return some (← lowerInterfaceVoidCall stripped decl (some valueNode))
 
+/-- `I(a).f(args...)` as a whole expression statement for a `nonpayable` or
+`payable` external function returning one discarded `bytes memory`: solc issues the
+same call sequence as `lowerInterfaceCallStatus` with `codeCheck := false` and
+`isStatic := false`, forwards a failed call's complete return data, and on success
+copies the complete return data, finalizes the allocation, and ABI-decodes the
+returned `bytes memory` (`abi_decode_bytes_fromMemory`) before discarding it: a
+short head, an offset past `2^64 - 1`, a head offset past the return data, or a
+tail past the return data reverts with no data; a length past `2^64 - 1` or an
+allocation past `2^64 - 1` panics with `0x41`. Unlike ABI coder v2, legacy solc
+under `pragma abicoder v1` checks the tail bounds before some allocation guards,
+so a returned length past `2^64 - 1` can revert with no data instead of
+`Panic(0x41)`; this route fails closed under ABI coder v1 on both pipelines. -/
+private partial def lowerInterfaceBytesResultCall (j decl : Json) : M (Array Stmt) := do
+  if (← get).abiCoderV1 then
+    failAt j "typed interface call with a discarded bytes result under ABI coder v1 is outside this slice"
+  let (pre, success, _) ← lowerInterfaceCallStatus j decl false false (temporaryRequest := true)
+  let rdSize ← fresh
+  let copyBase ← fresh
+  let copyEnd ← fresh
+  let relOff ← fresh
+  let byteLen ← fresh
+  let bytesPointer ← fresh
+  let nextFree ← fresh
+  let alignedRdSize := Expr.bitAnd
+    (.add (.localVar rdSize) (.literal 31)) (.bitNot (.literal 31))
+  let alignedSize := Expr.bitAnd
+    (.add (.add (.localVar byteLen) (.literal 32)) (.literal 31))
+    (.bitNot (.literal 31))
+  modify fun e => { e with encodingMemory := true }
+  let allocGuard (cond : Expr) : Stmt := .ite cond [] [.panicCode (.literal 0x41)]
+  let decode : Array Stmt := #[
+    .letVar rdSize .returndataSize,
+    .letVar copyBase (.mload (.literal 64)),
+    .returndataCopy (.localVar copyBase) (.literal 0) (.localVar rdSize),
+    .letVar copyEnd (.add (.localVar copyBase) alignedRdSize),
+    allocGuard (.le (.localVar copyEnd) (.literal (2 ^ 64 - 1))),
+    allocGuard (.ge (.localVar copyEnd) (.localVar copyBase)),
+    .mstore (.literal 64) (.localVar copyEnd),
+    AbiLowering.guard (.logicalNot (.lt (.localVar rdSize) (.literal 32))),
+    .letVar relOff (.mload (.localVar copyBase)),
+    AbiLowering.guard (.le (.localVar relOff) (.literal (2 ^ 64 - 1))),
+    AbiLowering.guard (.le (.add (.localVar relOff) (.literal 32)) (.localVar rdSize)),
+    .letVar byteLen (.mload (.add (.localVar copyBase) (.localVar relOff))),
+    allocGuard (.le (.localVar byteLen) (.literal (2 ^ 64 - 1)))
+  ] ++ (AbiEncoding.reserve bytesPointer nextFree alignedSize).toArray ++ #[
+    .mstore (.localVar bytesPointer) (.localVar byteLen),
+    AbiLowering.guard
+      (.le (.add (.add (.localVar relOff) (.literal 32)) (.localVar byteLen))
+        (.localVar rdSize)),
+    .returndataCopy (.add (.localVar bytesPointer) (.literal 32))
+      (.add (.localVar relOff) (.literal 32)) (.localVar byteLen),
+    .mstore (.add (.add (.localVar bytesPointer) (.localVar byteLen)) (.literal 32))
+      (.literal 0)
+  ]
+  return pre ++ #[
+    .ite (.eq (.localVar success) (.literal 0)) [.revertReturndata] []
+  ] ++ decode
+
 /-- Extract the address-valued receiver expression of a typed interface call.
 Admits an explicit `I(addr)` conversion of an `address` or `contract` (rejecting
 `address payable` so `I(payable(a))` keeps its diagnostic) as well as any
@@ -18403,7 +20418,8 @@ private partial def boolBytesReturnCall? (j : Json) : M (Option (Json × Option 
   let base := unparenJson baseRaw
   if optStr base "nodeType" == some "Identifier" && optStr base "name" == some "this" then
     return none
-  unless (← mType base).startsWith "contract " do return none
+  let baseTy ← mType base
+  if isSuperContractType baseTy || !baseTy.startsWith "contract " then return none
   let id ← refInt member
   unless id ≥ 0 do return none
   let env ← get
@@ -18675,6 +20691,21 @@ private partial def lowerInterfaceMultiStaticCall (j : Json) :
     retExprs := retExprs.push (.localVar wordVar, rawRTy)
   return (pre, retExprs)
 
+/-- `a[i]`, `s.m` and chains of them over a variable held in calldata or memory. The read
+checks its index and, in calldata, the word it loads. As a typed call's argument it is lowered
+and bound at its own position: both solc pipelines evaluate the callee's address, then the
+arguments left to right, before the encoding, any code check and the call (#3265). A storage
+element and any other base are not included. -/
+private partial def locatedElementRead (j : Json) : Bool :=
+  let base? := match optStr j "nodeType" with
+    | some "IndexAccess" => field? j "baseExpression"
+    | some "MemberAccess" => field? j "expression"
+    | _ => none
+  base?.any fun base =>
+    (((field? base "typeDescriptions").bind (optStr · "typeString")).any fun ty =>
+      ty.endsWith " calldata" || ty.endsWith " memory") &&
+    (optStr base "nodeType" == some "Identifier" || locatedElementRead base)
+
 /-- `I(a).f(args...)` for a `view` interface function returning a single
 `uint256`, `int256`, `bytes32`, `bytes4`, `bool`, `address` or `uint8`..`uint248` (and, under
 ABI coder v2, `int8`..`int248`, `bytes1`..`bytes31` or an `enum`; under ABI coder v1 only
@@ -18813,8 +20844,16 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
   let callId ← mNat (← mField j "id")
   modify fun e => { e with admittedInterfaceCalls := e.admittedInterfaceCalls.erase callId }
   -- A converted argument, or a computed one whose lowering needs a prelude, is converted
-  -- and cleaned below; any other argument takes the word path. The trial lowering runs on
-  -- a copy of the state without the unsupported-construct sink, then the state is restored.
+  -- and cleaned below, at its own position; any other argument takes the word path. The trial
+  -- lowering runs on a copy of the state without the unsupported-construct sink, then the
+  -- state is restored.
+  let needsPrelude (arg : Json) : M Bool := do
+    let saved ← get
+    set { saved with unsupportedSink := none }
+    let needed ← try pure !(← lowerExpr arg).pre.isEmpty catch e =>
+      if e.isInterrupt || e.isRuntime then throw e else pure true
+    set saved
+    return needed
   let hasExtendedArg ← (args.zip paramTypes).anyM fun (arg, ty) => do
     let argTy ← mType arg
     if argTy != ty && !(ty == "uint256" && argTy.startsWith "int_const " && !argTy.startsWith "int_const -") then
@@ -18822,13 +20861,20 @@ private partial def lowerInterfaceStaticCall (j : Json) : M Val := do
     let k ← mKind arg
     unless k == "BinaryOperation" || k == "FunctionCall" || k == "Conditional" ||
         k == "UnaryOperation" || k == "Assignment" || k == "TupleExpression" do return false
-    let saved ← get
-    set { saved with unsupportedSink := none }
-    let needsPrelude ← try pure !(← lowerExpr arg).pre.isEmpty catch e =>
-      if e.isInterrupt || e.isRuntime then throw e else pure true
-    set saved
-    return needsPrelude
-  if isNonpayableCallback || hasDynamicOrStructParam || hasExtendedScalarParam || hasExtendedArg then
+    needsPrelude arg
+  let orderedCall := isNonpayableCallback || hasDynamicOrStructParam || hasExtendedScalarParam || hasExtendedArg
+  -- An array element or struct member read from calldata or memory (#3265) goes the same way.
+  -- Reads and array decoders revert on a word that does not fit its type, as ABI coder v2
+  -- does; legacy code under ABI coder v1 cleans the word and goes on, so a call that only
+  -- this rule admits takes elements of one-word types there (as return words, #3095).
+  let hasElementArg ← if orderedCall then pure false else
+    args.anyM fun arg => do return locatedElementRead arg && (← needsPrelude arg)
+  if hasElementArg && env.abiCoderV1 then
+    for arg in args do
+      if locatedElementRead arg && !coderV1ReturnWordExact (← mType arg) then
+        failAt arg ("a calldata or memory element or member other than uint256, int256 and bytes32 as a typed " ++
+          "call argument is unsupported under ABI coder v1: legacy code cleans the word instead of reverting")
+  if orderedCall || hasElementArg then
     let rawTarget ← lowerExpr receiver
     let boundTarget ← atom { rawTarget with expr := cleanHelperResultExpr "address" rawTarget }
     let envAtStatic ← get
@@ -19117,6 +21163,22 @@ private partial def lowerExtCodeHash (member : Json) : M Val := do
   modify fun e => { e with codeHashSites := e.codeHashSites.push (result, member) }
   let read := Stmt.ecm (Compiler.ECM.SolidityExtCodeHash.module result) [target.expr]
   pure { pre := target.pre.push read, expr := .localVar result }
+
+/-- The global `blockhash(n)` as a `bytes32` word: `n` is evaluated at its position, with its own
+effects and checks, then `BLOCKHASH` runs through the closed block-hash transport. Denote answers
+it from the hashes supplied with the world, through the 256-block window
+(`DenoteBlockHash.blockHashWord?`). The hash is fixed for the transaction, so no later statement
+can change what was read. -/
+private partial def lowerBlockHash (j callee : Json) : M Val := do
+  unless optStr callee "name" == some "blockhash" &&
+      (← mType callee) == "function (uint256) view returns (bytes32)" do
+    failAt callee "blockhash must resolve to the global builtin"
+  let args ← mArr (← mField j "arguments")
+  unless args.size == 1 do failAt j "blockhash requires one block number"
+  let number ← atom (← convert "uint256" (← mType args[0]!) (← lowerExpr args[0]!) args[0]!)
+  let result ← fresh
+  let read := Stmt.ecm (Compiler.ECM.SolidityBlockHash.module result) [number.expr]
+  pure { pre := number.pre.push read, expr := .localVar result }
 
 /-- `<address>.code` of an address-typed account, as a fresh `bytes memory` buffer:
 `EXTCODESIZE` and `EXTCODECOPY` through the closed code-copy transport, which Denote
@@ -19563,9 +21625,18 @@ materializes the complete return (or revert) data as solc's `extract_returndata`
 (`bindReturndataLocal`). Nothing reverts by itself: `success` is an ordinary `bool`
 local and the caller decides what a failure means, so a 2-statement forwarding and
 optional-bool validation that follow, and every other use of either local, lower as
-ordinary statements. Effectful operands reject (evaluation order). -/
+ordinary statements. Effectful operands reject (evaluation order).
+
+With `delegate := true` the same sequence lowers `target.delegatecall(data)` (solc emits
+`delegatecall(gas(), target, p, len, 0, 0)` on both pipelines, with no `extcodesize` check)
+through the closed `YulMemoryDelegateCall` transport: the callee runs with the caller's
+storage, balance, `msg.sender` and `msg.value`, and Denote sends the request to the explicit
+byte-call adversary with the whole pre-world, so a success may commit any world (any storage
+or transient slot, balances, logs) and a failure keeps the pre-world with its exact revert
+data. Post-call rules are checked in `TransportBarriers` (`onlyClosedPostDelegateLogWindows`). -/
 private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
-    (mode : CallResultBinding) (init member : Json) : M (Array Stmt) := do
+    (mode : CallResultBinding) (init member : Json) (delegate : Bool := false) :
+    M (Array Stmt) := do
   let args ← mArr (← mField init "arguments")
   unless args.size == 1 do failAt init "low-level call takes exactly one bytes argument"
   let dataNode := args[0]!
@@ -19588,9 +21659,10 @@ private partial def lowerValueFreeCallInto (s : Json) (results : Array Json)
   let payloadSize ← atom { pre := #[], expr := payload.size }
   let result ← fresh
   modify fun e => { e with encodingMemory := true }
+  let module := if delegate then Compiler.ECM.YulMemoryDelegateCall.module result
+    else Compiler.ECM.YulMemoryCall.module false result
   let mut out := target.pre ++ payloadPtr.pre ++ payloadSize.pre |>.push
-    (.ecm (Compiler.ECM.YulMemoryCall.module false result)
-      [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
+    (.ecm module [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])
   unless data.isNull do
     out := out ++ (← bindCallReturndata mode data)
   unless success.isNull do
@@ -19848,9 +21920,9 @@ private partial def lowerSelfDelegatecallInto (s : Json) (results : Array Json)
   return out
 
 /-- A statement `(success, returndata) = <low-level call>;` that rebinds locals the source
-declared earlier, for the four admitted call forms: value-free `target.call(payload)`,
-value-carrying `target.call{value: v}(payload)`, `target.staticcall(payload)` and
-`address(this).delegatecall(payload)`. Either component may be omitted; a named component
+declared earlier, for the five admitted call forms: value-free `target.call(payload)`,
+value-carrying `target.call{value: v}(payload)`, `target.staticcall(payload)`,
+`target.delegatecall(payload)` and `address(this).delegatecall(payload)`. Either component may be omitted; a named component
 must be a declared writable `bool` / `bytes memory` local. `none` when the statement is not
 one of these shapes, so every other tuple assignment keeps its own path. -/
 private partial def lowerLowLevelCallAssignment? (s : Json) : M (Option (Array Stmt)) := do
@@ -19873,6 +21945,8 @@ private partial def lowerLowLevelCallAssignment? (s : Json) : M (Option (Array S
     return some (← lowerValueFreeCallInto s components .assign rhs member)
   if let some member ← lowLevelStaticcallMember? rhs then
     return some (← lowerStaticcallInto s components .assign rhs member)
+  if let some member ← lowLevelDelegatecallMember? rhs then
+    return some (← lowerValueFreeCallInto s components .assign rhs member (delegate := true))
   if let some payload ← selfDelegateCallArg? rhs then
     return some (← lowerSelfDelegatecallInto s components .assign payload)
   return none
@@ -19929,6 +22003,8 @@ private partial def lowerCall (j : Json) : M Val := do
         return { pre := pre.push modCheck ++ modVal.pre, expr := modVal.expr }
       if calleeId == -6 then
         return ← lowerEcrecover j callee
+      if calleeId == -5 then
+        return ← lowerBlockHash j callee
       if calleeId ≥ 0 then
         if let some ptr := (← get).fnPtrs.find? calleeId.toNat then
           let vals ← lowerCallArgs j none
@@ -20001,8 +22077,8 @@ private partial def lowerCall (j : Json) : M Val := do
   else
     failAt j s!"unsupported call kind {kind}"
 
-private partial def bindHelperParams (params : Array Json) (args : Array CallArg) (body : Json) (at_ : Json)
-    (savedYul : RBMap String Expr compare) : M (Array Stmt × RBMap String Expr compare) := do
+private partial def bindHelperParams (params : Array Json) (args : Array CallArg) (body : Json) (at_ : Json) :
+    M (Array Stmt × RBMap String Expr compare) := do
   let linkedCall := (← get).linkedLibrariesMatchSource && isLinkedLibraryCallSite at_
   -- A string literal bound to a `bytesN` parameter is its left-aligned word;
   -- convert it before `atomizeCallArgs` so the unused memory buffer is dropped.
@@ -20025,17 +22101,44 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
   -- solc converts calldata `bytes`/`string` arguments for memory parameters after
   -- evaluating every argument: under via-IR, a binding that may run the conversion
   -- check (`calldataBytesConversionGuard`) runs after all argument effects.
-  let convertsLate := (← get).viaIR && args.any fun
-    | .byteBuffer buf | .stringBuffer buf => buf.conversionCheck.isSome
-    | .calldataBytes desc _ => desc.signedTail
+  -- So does a storage `bytes`/`string` argument copied to memory (`Panic(0x22)` on an invalid
+  -- header word), and an `S[] calldata` argument copied to memory (its elements are decoded and
+  -- validated by the conversion).
+  -- An attached call (`x.f(a, b)`, one more parameter than call arguments) converts its receiver
+  -- before it evaluates the other arguments: `receiverFirst` keeps it out of the late group.
+  let attached := !linkedCall && params.size > 1 &&
+    ((field? at_ "arguments").bind (·.getArr?.toOption)).any (·.size + 1 == params.size)
+  let receiverFirst := (← get).viaIR && attached
+  let convertsLate := (← get).viaIR && args.zipIdx.any fun
+    | (.byteBuffer buf, _) | (.stringBuffer buf, _) => buf.conversionCheck.isSome
+    | (.calldataBytes desc _, _) => desc.signedTail
+    | (.storageBytes _ _, i) => args.size > 1 && !(receiverFirst && i == 0) &&
+        (params[i]?.bind (optStr · "storageLocation")) == some "memory"
+    | (.memory desc _, i) => args.size > 1 && !(receiverFirst && i == 0) &&
+        desc.calldataLocation && desc.rootArrayStructId.isSome &&
+        (params[i]?.bind (optStr · "storageLocation")) == some "memory"
     | _ => false
-  let (atomPre, args) ← if linkedCall || convertsLate then atomizeCallArgs args else pure (#[], args)
+  let (atomPre, args) ← if linkedCall || (convertsLate && !receiverFirst) then atomizeCallArgs args
+    else pure (#[], args)
+  -- The other arguments' own statements, placed behind the receiver's conversion below.
+  let (behindReceiver, args) ← if convertsLate && receiverFirst then do
+      let (rest, atomic) ← atomizeCallArgs (args.extract 1 args.size)
+      pure (rest, args.extract 0 1 ++ atomic)
+    else pure (#[], args)
   let mut pre : Array Stmt := atomPre
-  -- A caller's `<name>.slot` names its own storage parameter or local, which is out of
-  -- scope in the callee; state variable slots are rebound per assembly block.
-  let mut yul := savedYul.fold (fun acc name _ => if name.endsWith ".slot" then acc.erase name else acc)
-    savedYul
+  -- An attached call evaluates and converts its receiver first on via-IR, but after every
+  -- converted argument on legacy (solc 0.8.24, 0.8.28 and 0.8.34). Both orders bind the same
+  -- names; `receiverEnd` marks the end of the receiver's statements, which legacy moves behind
+  -- the arguments' below.
+  let receiverLast := !(← get).viaIR && attached
+  let mut receiverEnd := pre.size
+  -- Caller parameters and locals are never in scope inside a helper's inline assembly;
+  -- only this callee's parameters and per-block external references enter `yulNames`.
+  let mut yul : RBMap String Expr compare := RBMap.empty
   for i in [:params.size] do
+    if i == 1 then
+      receiverEnd := pre.size
+      pre := pre ++ behindReceiver
     let p := params[i]!
     let pname ← mStr (← mField p "name")
     let pid ← mNat (← mField p "id")
@@ -20064,6 +22167,17 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           match ← fixedBytesStringLiteral? pty argNode with
           | some word => pure (CallArg.scalar word)
           | none => pure arg
+      -- `S[] calldata` of a flat scalar struct to `S[] memory`: a fresh `S[] memory` value.
+      -- Its element struct is checked against the parameter's below.
+      | .memory desc effects =>
+          match desc.rootArrayStructId, desc.rootArrayWord.bind fun w => desc.schema.bind (·[w]?) with
+          | some sid, some member@(.structArray _ _) =>
+              if desc.calldataLocation && !linkedCall &&
+                  optStr p "storageLocation" == some "memory" then
+                let (copy, array) ← copyStructArrayToMemory desc sid member effects argNode
+                pure (CallArg.scalarArray array copy)
+              else pure arg
+          | _, _ => pure arg
       | _ => pure arg
     if pname != "" then
       modify fun e =>
@@ -20093,6 +22207,14 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             yul := yul.insert pname expr
         else
           let bound ← atom converted
+          let bound ← match bound.expr with
+            | .localVar name =>
+                if args.any (fun | .flatStruct _ _ _ _ _ (some ms) => ms.any (fun (_, _, b) => b == name) | _ => false) &&
+                    calleeMayWriteMemory at_ body (← get) then
+                  let snap ← fresh
+                  pure { pre := bound.pre.push (.letVar snap (.localVar name)), expr := .localVar snap }
+                else pure bound
+            | _ => pure bound
           pre := pre ++ bound.pre
           modify fun e => { e with values := e.values.insert pid bound.expr }
           if pname != "" then
@@ -20109,8 +22231,22 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           unless sid >= 0 && sid.toNat == elemSid do
             failAt p "reference argument struct declaration differs"
           let location := optStr p "storageLocation" |>.getD "default"
+          if descriptor.calldataLocation && location == "memory" then
+            -- `S[] calldata` to `S[] memory`: the parameter owns a fresh copy.
+            if linkedCall then
+              failAt argNode "a calldata struct array argument of a memory parameter of an external library function is outside this slice"
+            if (bodyAssignedIds body).contains pid then
+              failAt p "reassigned memory struct array parameter whose struct has string or bytes members is outside this slice"
+            let (copy, view) ← convertStructArrayCalldataToMemory descriptor p
+            pre := pre ++ effects ++ copy
+            modify fun e => { e with mems := e.mems.insert pid { view with param := pname } }
+            if pname != "" then
+              yul := yul.erase pname
+            continue
           unless descriptor.calldataLocation && location == "calldata" do
             failAt p "reference argument location conversion is unsupported"
+          if (unparenJson argNode |> (optStr · "nodeType")) == some "MemberAccess" then
+            failAt argNode "a struct array member of a calldata struct passed to a calldata parameter is outside this slice"
           if (bodyDirectAssignedIds body).contains pid then
             failAt p "reassigned calldata struct array parameter is outside this slice"
           pre := pre ++ effects
@@ -20352,6 +22488,10 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let location := optStr p "storageLocation" |>.getD "default"
         unless pty == "bytes" && (location == "memory" || (location == "calldata" && argTy == "bytes calldata")) do
           failAt p "byte buffer argument requires a bytes memory parameter"
+        if (← get).legacyWrapping && linkedCall then
+          failAt at_ "Solidity 0.7.6 linked library calls with bytes memory are outside this slice"
+        if (← get).legacyWrapping && argTy != "bytes memory" then
+          failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
         -- A computed calldata value over a signed-tail pointer: solc converts it
         -- here, after every argument (`EncodedBytes.conversionCheck`); bound to a
         -- calldata parameter, the helper's later conversions would lose the check.
@@ -20382,7 +22522,9 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           let retained : EncodedBytes :=
             { hasHeader := buffer.hasHeader, pre := #[], pointer := .localVar ptrBinding, size := .localVar sizeBinding,
               shortStringAlloc := buffer.shortStringAlloc,
-              hasCreationCodePrefix := keepCreationPrefix }
+              hasCreationCodePrefix := keepCreationPrefix,
+              repointed := buffer.repointed }
+          if buffer.repointed then noteRepointedDecl pid
           modify fun e =>
             { e with byteBuffers := e.byteBuffers.insert pid retained,
                      initcodeTemplatePtrs :=
@@ -20403,6 +22545,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
     | .stringBuffer buffer =>
         let location := optStr p "storageLocation" |>.getD "default"
         if pty == "bytes" && location == "memory" && argTy.startsWith "literal_string " then
+          if (← get).legacyWrapping then
+            failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
           let retained ← if linkedCall then do
             if buffer.shortStringAlloc then
               failAt argNode "ShortStrings assembly-allocated buffer passed to or returned from a linked library call is outside this slice"
@@ -20443,6 +22587,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let expectedTy := if descriptor.isString then "string" else "bytes"
         unless pty == expectedTy do
           failAt p s!"calldata {expectedTy} argument requires a {expectedTy} parameter"
+        if (← get).legacyWrapping && (linkedCall || !descriptor.inMemory || descriptor.isString) then
+          failAt p "Solidity 0.7.6 bytes helpers require an existing memory buffer"
         if location == "calldata" && !descriptor.inMemory then
           if (bodyAssignedIds body).contains pid then
             failAt p "reassigned calldata parameter is outside this slice"
@@ -20460,8 +22606,17 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             pure ({ hasHeader := copied.hasHeader, pre := #[], pointer := copied.pointer, size := copied.size,
                     ownedMutable := !(bodyAssignedIds body).contains pid } : EncodedBytes)
           else if descriptor.inMemory then do
-            pre := pre ++ effects
-            pure ({ hasHeader := !descriptor.isString, pre := #[], pointer := .add (.localVar descriptor.memoryPointer) (.literal 32), size := .localVar descriptor.lengthBinding } : EncodedBytes)
+            if (bodyAssignedIds body).contains pid then
+              let ptrBinding ← freshFor (if pname == "" then "bytes_ptr" else pname)
+              let sizeBinding ← fresh
+              pre := pre ++ effects ++ #[
+                .letVar ptrBinding (.add (.localVar descriptor.memoryPointer) (.literal 32)),
+                .letVar sizeBinding (.localVar descriptor.lengthBinding)
+              ]
+              pure ({ hasHeader := !descriptor.isString, pre := #[], pointer := .localVar ptrBinding, size := .localVar sizeBinding } : EncodedBytes)
+            else
+              pre := pre ++ effects
+              pure ({ hasHeader := !descriptor.isString, pre := #[], pointer := .add (.localVar descriptor.memoryPointer) (.literal 32), size := .localVar descriptor.lengthBinding } : EncodedBytes)
           else do
             let header ← fresh
             let pointer ← fresh
@@ -20502,7 +22657,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           failAt p s!"unsupported {pty} helper parameter location {location}"
         if pname != "" then
           yul := yul.erase pname
-    | .storagePath argSid path effects =>
+    | .storagePath argSid path effects allowStorage =>
         if pty.startsWith "mapping(" && optStr p "storageLocation" == some "storage" then
           pre := pre ++ effects
           modify fun e => { e with paths := e.paths.insert pid path }
@@ -20523,6 +22678,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         if location == "storage" then
           if (bodyAssignedIds body).contains pid then
             failAt p "reassigned storage struct parameters are outside this slice"
+          unless allowStorage do
+            failAt p "storage pointer to a struct fixed storage array element is outside this slice"
           pre := pre ++ effects
           modify fun e => { e with paths := e.paths.insert pid path }
         else if location == "memory" then
@@ -20768,6 +22925,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
           { e with fnPtrs := e.fnPtrs.insert pid ptr }
         if pname != "" then
           yul := yul.erase pname
+  if receiverLast then
+    pre := pre.extract receiverEnd pre.size ++ pre.extract 0 receiverEnd
   pure (pre, yul)
 
 private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots : Bool := true) : M (Array Stmt) := do
@@ -20782,7 +22941,9 @@ private partial def bindYulExternalConstants (j : Json) (allowAllStateVarSlots :
       if let some decl := env.numericConstants.find? n then
         if !(← mBool (← mField r "isOffset")) && !(← mBool (← mField r "isSlot")) &&
            (field? r "suffix").isNone && (← mNat (← mField r "valueSize")) == 1 then
-          let ident ← mStr (← mField decl "name")
+          -- Keyed by declaration: a parameter, local, import alias or another constant with the
+          -- same name is a different binding (#3289).
+          let ident := yulConstantName (← mStr (← mField decl "name")) n
           if !env.yulNames.contains ident then
             if env.constantStack.contains n then failAt j "cyclic constant initializer"
             let declared ← mType decl
@@ -21030,6 +23191,12 @@ private partial def lowerStringHelperStmts (stmts : List Json) : M EncodedBytes 
       | "VerityScopeEnd" =>
           restoreScopeEnd declStmt
           lowerStringHelperStmts (asmStmt :: rest)
+      | "TryStatement" =>
+          if ← stmtContainsReturn declStmt then
+            failAt declStmt "a returning try/catch in a string helper is outside this slice"
+          let tPre ← lowerHelperLoopBody declStmt
+          let tailBuf ← lowerStringHelperStmts (asmStmt :: rest)
+          return { tailBuf with pre := tPre ++ tailBuf.pre }
       | "IfStatement" =>
           if !(← stmtContainsReturn declStmt) then
             let iPre ← lowerHelperLoopBody declStmt
@@ -21159,7 +23326,7 @@ private partial def inlineNamedBytesFn (fn : Json) (params : Array Json) (args :
     (body r at_ : Json) (saved : Env) : M EncodedBytes := do
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   noteProfiledFn fn
   let ptrBinding ← freshFor rname
   let sizeBinding ← fresh
@@ -21225,7 +23392,7 @@ private partial def inlineStringFn (fnId : Nat) (args : Array CallArg) (at_ : Js
   unless rname == "" do failAt r "named string helper return is unsupported"
   unless rloc == "memory" && (rty == "string" || rty == "bytes") do
     failAt r "string helper return must be string memory or bytes memory"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -21251,7 +23418,8 @@ private partial def inlineStringFn (fnId : Nat) (args : Array CallArg) (at_ : Js
     return { copied with pre := boundPre ++ resBuf.pre ++ copied.pre }
   return { hasHeader := resBuf.hasHeader, pre := boundPre ++ resBuf.pre, pointer := resBuf.pointer, size := resBuf.size,
            shortStringAlloc := resBuf.shortStringAlloc,
-           hasCreationCodePrefix := resBuf.hasCreationCodePrefix }
+           hasCreationCodePrefix := resBuf.hasCreationCodePrefix,
+           repointed := resBuf.repointed }
 
 private partial def lowerArrayReinterpretAssembly? (declStmt asmStmt : Json) (rest : List Json) :
     M (Option (Array Stmt)) := do
@@ -21555,7 +23723,7 @@ private partial def inlineNestedArrayFn (fnId : Nat) (args : Array CallArg) (exp
     | failAt r "nested memory array helper return must be a scalar T[][] memory"
   unless (optStr r "storageLocation" |>.getD "default") == "memory" && retElemTy == expectedElemTy do
     failAt r "nested memory array helper return type or location mismatch"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let ptr ← freshFor (if rname == "" then "array" else rname)
@@ -21593,11 +23761,32 @@ private partial def inlineNestedArrayFn (fnId : Nat) (args : Array CallArg) (exp
              scalarTy := saved.scalarTy }
   pure (boundPre ++ initPre ++ bodyStmts, result)
 
+/-- An `S[] calldata` value converted to `S[] memory` (an initializer, an assignment's right side
+or a returned value): a fresh copy, for the element type tag `elemStr` (`structMemArrayTag`). -/
+private partial def calldataStructArrayCopy? (j : Json) (elemStr : String) :
+    M (Option (Array Stmt × ScalarArrayParam)) := do
+  let j ← stripParens j
+  let ty ← mType j
+  unless ty.startsWith "struct " && ty.endsWith "[] calldata" do return none
+  let .abiArray id memberIndex pre ← lowerRef j | return none
+  let some mem := (← get).mems.find? id | failAt j "unknown struct dynamic array"
+  let (source, effects) ←
+    if mem.calldataLocation && mem.rootArrayWord == some memberIndex then pure (mem, pre)
+    else do
+      let some (view, viewPre) ← calldataMemberStructArray? mem memberIndex j | return none
+      pure (view, pre ++ viewPre)
+  let some member := source.schema.bind (·[memberIndex]?) | failAt j "missing ABI schema member"
+  let some sid := source.rootArrayStructId | return none
+  unless structMemArrayTag sid == elemStr do
+    failAt j "dynamic memory array element type differs"
+  return some (← copyStructArrayToMemory source sid member effects j)
+
 /-- An `S[] memory` value whose struct `S` has `string`/`bytes` members
 (`dynStructMemArrayOf?`): a binding of such an array (an alias, no copy) or
 `new S[](len)`. Helper results, `abi.decode` and other sources are rejected. -/
 private partial def lowerDynStructArrayValue (j : Json) (sid : Nat) (schema : List AbiSchema.Member) :
     M (Array Stmt × ScalarArrayParam) := do
+  if let some copy ← calldataStructArrayCopy? j (structMemArrayTag sid) then return copy
   let j ← stripParens j
   let unsupported := "a memory struct array whose struct has string or bytes members must be " ++
     "new S[](length) or a local or named result of that array type"
@@ -21627,6 +23816,7 @@ private partial def lowerDynArrayValue (j : Json) (elemStr : String) :
   if let some (sid, schema) ← dynStructMemArrayOf? j then
     unless elemStr == structMemArrayTag sid do failAt j "dynamic memory array element type differs"
     return ← lowerDynStructArrayValue j sid schema
+  if let some copy ← calldataStructArrayCopy? j elemStr then return copy
   let some (elem, elemPty, abiKind, elemStruct?) ← memArrayElementOf? j
     | failAt j s!"expected a dynamic memory array value, found {← mType j}"
   unless elem == elemStr do failAt j "dynamic memory array element type differs"
@@ -21683,7 +23873,7 @@ returned pointer: the array is shared, never copied. -/
 private partial def inlineArrayFnGeneral (saved : Env) (fn : Json) (body : Json) (params : Array Json)
     (args : Array CallArg) (r : Json) (retElemTy : String) (at_ : Json) :
     M (Array Stmt × ScalarArrayParam) := do
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let some (_, elemPty, abiKind, elemStruct?) ← memArrayElementOf? r
     | failAt r "array helper return must be a supported scalar array"
   let rname ← mStr (← mField r "name")
@@ -21743,7 +23933,7 @@ private partial def inlineArrayFn (fnId : Nat) (args : Array CallArg) (expectedE
   let bodyStmtsJson ← mArr (← mField body "statements")
   if rname != "" || !(← bodyStmtsJson.allM straightLineArrayHelperStmt) then
     return ← inlineArrayFnGeneral saved fn body params args r retElemTy at_
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -21859,7 +24049,7 @@ private partial def inlineFixedArrayFn (fnId : Nat) (args : Array CallArg) (at_ 
     | failAt r "fixed-size memory array helper return must be a scalar T[N] memory"
   unless (optStr r "storageLocation" |>.getD "default") == "memory" do
     failAt r "fixed-size memory array helper return must be in memory"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let (allocPre, result) ← allocateZeroedFixedMemArray rname rty
@@ -21909,7 +24099,7 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
   unless rloc == "storage" && rty.startsWith "struct " && !rty.contains "[" do
     failAt r "storage pointer helper return must be a struct storage reference"
   let (retStructId, retStructDecl) ← resolveStructDeclFromType r
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
   let stmts ← mArr (← mField body "statements")
@@ -21940,6 +24130,8 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
           if isRetLhs then
             match ← lowerRef rhs with
             | .path rpre rpath =>
+                if ← isStructFixedArrayElementExpr rhs then
+                  failAt rhs "storage pointer to a struct fixed storage array element is outside this slice"
                 pre := pre ++ rpre
                 retPath? := some rpath
                 modify fun e => { e with paths := e.paths.insert retId rpath }
@@ -21971,6 +24163,8 @@ private partial def inlineStorageRefFn (fnId : Nat) (args : Array CallArg) (at_ 
           else
             match ← lowerRef retExpr with
             | .path rpre rpath =>
+                if ← isStructFixedArrayElementExpr retExpr then
+                  failAt retExpr "storage pointer to a struct fixed storage array element is outside this slice"
                 pre := pre ++ rpre
                 retPath? := some rpath
                 returned := true
@@ -22143,7 +24337,7 @@ private partial def inlineFlatStructFn (fnId : Nat) (args : Array CallArg) (at_ 
   unless !retMembers.isEmpty do
     failAt r s!"empty struct {retStructName} is unsupported"
   rejectUnsupportedBytesStructMember retMembers true
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   let mut memberBindings : Array (String × String × String) := #[]
@@ -22286,7 +24480,7 @@ private partial def trySignFlipSelfCall? (fnId : Nat) (args : Array CallArg) (at
              bodyAssigned := bodyAssignedIds fBodyJson, zeroInitLocals := #[] }
   let retName ← mStr (← mField rets[0]! "name")
   let retId ← mNat (← mField rets[0]! "id")
-  let (boundPre, yul) ← bindHelperParams params args fBodyJson at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args fBodyJson at_
   let mut pre := boundPre
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := some retId,
@@ -22344,7 +24538,7 @@ private partial def inlineFn (fnId : Nat) (args : Array CallArg) (at_ : Json) : 
   unless rets.size == 1 do failAt fn "only single-value helpers are inlined"
   let retName ← mStr (← mField rets[0]! "name")
   let retId ← mNat (← mField rets[0]! "id")
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   noteProfiledFn fn
@@ -22422,7 +24616,7 @@ private partial def inlineVoidFn (fnId : Nat) (args : Array CallArg) (at_ : Json
     failAt at_ s!"call arity {args.size} does not match declaration {params.size}"
   let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
   unless rets.isEmpty do failAt fn "expected void helper"
-  let (pre, yul) ← bindHelperParams params args body at_ savedYul
+  let (pre, yul) ← bindHelperParams params args body at_
   modify fun e => { e with yulNames := yul, helperResult := none, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, fixedArrayHelperResult := none, nestedArrayHelperResult := none }
   noteProfiledFn fn
   let (modStmts, modPost) ← lowerModifiers mods
@@ -22553,7 +24747,7 @@ private partial def inlineCalldataBytesFn (fnId : Nat) (args : Array CallArg) (a
   let rloc := optStr r "storageLocation" |>.getD "default"
   unless rloc == "calldata" && (← mType r) == "bytes" do
     failAt r "bytes calldata helper return must be bytes calldata"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   modify fun e =>
     { e with yulNames := yul, helperResult := none, helperReturnId := none,
              multiHelperResults := none, flatStructHelperResult := none,
@@ -22617,7 +24811,7 @@ private partial def inlineMultiFn (fnId : Nat) (args : Array CallArg) (at_ : Jso
     -- Do not let the general tuple-return path treat a buffer as a scalar.
     if ← stmtContainsReturn body then
       failAt fn "forwarded bytes tuple requires a helper with fallthrough results"
-  let (boundPre, yul) ← bindHelperParams params args body at_ savedYul
+  let (boundPre, yul) ← bindHelperParams params args body at_
   let mut pre := boundPre
   modify fun e => { e with yulNames := yul }
   let mut results : Array (String × String × Bool) := #[]
@@ -22876,7 +25070,7 @@ private partial def multiReturnCalleeFnIds? (j : Json) : M (Option (Array Nat)) 
       let id := raw.toNat
       let base ← mField callee "expression"
       let baseTy ← mType base
-      if baseTy.startsWith "type(contract super " then
+      if isSuperContractType baseTy then
         let env ← get
         let some callerFnId := env.stack.head? | return none
         let some callerCid := env.funContractId.find? callerFnId | return none
@@ -22969,19 +25163,46 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
       unless cs.size > 1 do
         failAt j "tuple expression requires multiple components"
       let shape? ← multiReturnSlotShape? j
-      let totalSlots := match shape? with
-        | some shape => shape.foldl (fun n s => n + if s.flatMemoryStruct then s.slots else 1) 0
-        | none => cs.size
+      -- A `bytes` / `string` component fills two target slots (pointer then size), the way a
+      -- direct `return (…, bytes(…))` of a multi-return helper does, so a component index
+      -- and the slot its first result lands in differ once a buffer expands. `slotIdx` tracks
+      -- that slot; a buffer expands only where both of its target slots are untyped buffer
+      -- slots (`none`), so a `bytes` / `string` value can never slip into a scalar target.
+      let isBufferTy : String → Bool := fun ty =>
+        ty == "bytes" || ty == "bytes memory" || ty == "bytes calldata" ||
+          ty == "string" || ty == "string memory" || ty == "string calldata" ||
+          ty.startsWith "literal_string"
+      let takesBufferSlots : Nat → String → Bool := fun slot ty =>
+        isBufferTy ty &&
+          (match expectedTypes with
+           | none => true
+           | some exp => (exp.getD slot none).isNone && (exp.getD (slot + 1) none).isNone)
+      let mut totalSlots : Nat := 0
+      for i in [:cs.size] do
+        let c := cs[i]!
+        let componentSlots := match shape? with
+          | some shape =>
+              let s := shape.getD i { slots := 1, flatMemoryStruct := false }
+              if s.flatMemoryStruct then s.slots else 1
+          | none => 1
+        let bufferExpands ← if c.isNull || componentSlots != 1 then pure false
+          else do
+            let rawTy ← mType c
+            pure (takesBufferSlots totalSlots rawTy)
+        totalSlots := totalSlots + (if bufferExpands then 2 else componentSlots)
       if let some exp := expectedTypes then
         unless totalSlots == exp.size do
           failAt j s!"tuple expression arity {totalSlots} does not match target arity {exp.size}"
       let mut pre : Array Stmt := #[]
       let mut rets : Array (Expr × String) := #[]
       let mut slotIdx : Nat := 0
+      -- Scalar components beside a state-changing call: each is bound at its own position
+      -- (`orderedScalarSiblings`, #3265).
+      let orderedComps := orderedScalarSiblings cs (← get)
       for i in [:cs.size] do
         let c := cs[i]!
         if c.isNull then failAt j "empty tuple component"
-        if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+        if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
           failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
         let rawTy ← mType c
         if ← hasBytesStructType c then
@@ -22992,6 +25213,18 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
           let baseTy := if rawTy.endsWith " memory" then (rawTy.dropEnd 7).toString else rawTy
           rets := rets.push (.localVar snap, baseTy)
           slotIdx := slotIdx + 1
+          continue
+        if takesBufferSlots slotIdx rawTy then
+          let isBytes := rawTy == "bytes" || rawTy == "bytes memory" || rawTy == "bytes calldata"
+          let rawBuf ← lowerEncodedBytes c
+          let buf ← if isBytes then ensureHeaderedBytes rawBuf else pure rawBuf
+          let ptrSnap ← fresh
+          let sizeSnap ← fresh
+          pre := pre ++ buf.pre
+          pre := pre.push (.letVar ptrSnap buf.pointer) |>.push (.letVar sizeSnap buf.size)
+          rets := rets.push (.localVar ptrSnap, if isBytes then "bytes" else "string")
+            |>.push (.localVar sizeSnap, "uint256")
+          slotIdx := slotIdx + 2
           continue
         if rawTy.startsWith "struct " && !rawTy.contains "[" && rawTy.endsWith " memory" then
           -- A flat memory struct component occupies one result slot per member,
@@ -23028,9 +25261,21 @@ private partial def lowerMultiBranch (j : Json) (expectedTypes : Option (Array (
                 pure (.localVar snap)
               else
                 pure val.expr
-          | _ => pure val.expr
+          | .literal n => pure (.literal n)
+          | other => do
+              if orderedComps then
+                -- An atom such as `address(this).balance`: read it here, before a later
+                -- component's call.
+                let snap ← fresh
+                pre := pre.push (.letVar snap other)
+                pure (.localVar snap)
+              else
+                pure other
         rets := rets.push (finalExpr, outTy)
         slotIdx := slotIdx + 1
+      if let some exp := expectedTypes then
+        unless rets.size == exp.size do
+          failAt j s!"lowered tuple arity {rets.size} does not match target arity {exp.size}"
       return (pre, rets)
   | "Conditional" =>
       let condNode ← mField j "condition"
@@ -23514,7 +25759,7 @@ private partial def callTargetAndArity? (call : Json) : M (Option (Nat × Nat)) 
       if id < 0 then return none
       let base ← mField callee "expression"
       let baseTy ← mType base
-      if baseTy.startsWith "type(contract super " then
+      if isSuperContractType baseTy then
         let env ← get
         let resolvedId := match env.stack.head?.bind (env.funContractId.find? ·) with
           | some callerCid =>
@@ -25300,16 +27545,27 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
   let bodyForPlan ← mField s "body"
   let bodyWritesForPlan := bodyAssignedIds bodyForPlan
   let bodyUncheckedForPlan ← loopBodyUsesUnchecked bodyForPlan
+  let mut deferredReject? : Option (Json × String) := none
   if let some plan := findProvenWhilePlanOut? envForPlan s cond bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
-    if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
-      return stmts
+    match plan with
+    | .rejectAt atN msg => deferredReject? := some (atN, msg)
+    | _ =>
+      if let some stmts ← lowerProvenWhilePlan plan cond bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody then
+        return stmts
   if (← mKind cond) == "BinaryOperation" && (← stmtContainsLoopJump "Break" bodyForPlan) &&
       !statefulCallIn cond envForPlan && !assignmentIn cond && !memoryWriteIn cond envForPlan then
     let bodyStmtsForPlan ← unwrapLoopBodyStmts bodyForPlan
     if allowReturn || !(← listContainsReturn bodyStmtsForPlan) then
       if let some truePlan := findProvenWhileTruePlanOut? envForPlan s bodyForPlan bodyWritesForPlan bodyUncheckedForPlan then
-        if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
-          return stmts
+        -- When both analyses reject, the condition's own rejection is the more precise one.
+        let bothReject := match truePlan with
+          | .rejectAt _ _ => deferredReject?.isSome
+          | _ => false
+        unless bothReject do
+          if let some stmts ← lowerProvenWhileTruePlan truePlan bodyForPlan bodyWritesForPlan earlyExitGuard lowerExpr lowerBody (cond? := some cond) then
+            return stmts
+  if let some (atN, msg) := deferredReject? then
+    failAt atN msg
   -- `while (!cond)` without a proven iteration bound is rejected in every contract.
   if (← mKind cond) == "UnaryOperation" && optStr cond "operator" == some "!" then
     if (← get).loopExit.isSome || earlyExitGuard.isSome then
@@ -25421,7 +27677,7 @@ private partial def lowerWhile (s : Json) (lowerBody : Json → M (Array Stmt))
       let some (lowMember, highMember) ← boundedRangePopBounds? fn sdecl | return none
       let (resolvedFnId, callArgs) ← resolveCallTargetAndArgs node
       unless resolvedFnId == fnId do return none
-      let #[.storagePath _ dequePath dequePre] := callArgs | return none
+      let #[.storagePath _ dequePath dequePre true] := callArgs | return none
       unless dequePre.isEmpty do return none
       return some (fnId, callArgs, dequePath, lowMember, highMember)
     let dequeMatch? ← do
@@ -25686,6 +27942,28 @@ private partial def guardAfterLoopExit (statement : Json) (rest : Array Stmt) : 
     | failAt statement "break or continue outside a supported helper loop"
   pure #[.ite (.eq (.localVar flag) (.literal 0)) rest.toList []]
 
+/-- The parts of a `try` statement in an inlined helper: the root lowering
+(`lowerInterfaceTryCall?`), with its rejections. -/
+private partial def helperTryParts (s : Json) : M TryParts := do
+  rejectThisTryCall s
+  let some parts ← lowerInterfaceTryCall? s
+    | failAt s "unsupported helper statement TryStatement"
+  pure parts
+
+/-- A `try` in an inlined helper whose continuation follows the statement: each clause is
+lowered in its own scope by `lowerClause`, and falls through to the statements after it. -/
+private partial def lowerHelperTry (s : Json) (lowerClause : List Json → M (Array Stmt)) :
+    M (Array Stmt) := do
+  let parts ← helperTryParts s
+  let saved ← get
+  let yesSetup ← parts.yesSetup
+  let yesOut ← lowerClause parts.yes.toList
+  restoreClauseScope saved
+  let (noOut, _) ← lowerTryFailure parts (restoreClauseScope saved) fun stmts => do
+    pure (← lowerClause stmts.toList, false)
+  pure (parts.condition.pre.push
+    (.ite parts.condition.expr (yesSetup ++ yesOut).toList noOut.toList))
+
 private partial def lowerHelperLoopBody (body : Json) : M (Array Stmt) := do
   let statements ← if (← mKind body) == "Block" then mArr (← mField body "statements") else pure #[body]
   lowerHelperLoopStmts statements.toList
@@ -25727,6 +28005,7 @@ private partial def lowerHelperLoopStmts (stmts : List Json) : M (Array Stmt) :=
         let noOut ← if no.isEmpty then pure #[] else lowerHelperLoopBody (← mField statement "falseBody")
         restore
         out := out ++ condition.pre |>.push (.ite condition.expr yesOut.toList noOut.toList)
+    | "TryStatement" => out := out ++ (← lowerHelperTry statement lowerHelperLoopStmts)
     | "Return" => failAt statement "return inside an inlined helper loop is unsupported"
     | kind => failAt statement s!"unsupported helper loop statement {kind}"
     if rest.isEmpty then return out
@@ -25775,6 +28054,8 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
               lowerHelperLoopStmtsWithReturn retFlag retVal noStmts.toList
             restore
             pure (condition.pre.push (.ite condition.expr yesOut.toList noOut.toList))
+        | "TryStatement" =>
+            lowerHelperTry statement (lowerHelperLoopStmtsWithReturn retFlag retVal)
         | "Return" =>
             if let some next := rest.head? then failAt next "statement after helper result"
             let expression := field? statement "expression" |>.getD Json.null
@@ -25804,10 +28085,11 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
                     failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
                   let mut pre : Array Stmt := #[]
                   let mut vals : Array Expr := #[]
+                  let orderedComps := orderedScalarSiblings cs (← get)
                   for i in [:cs.size] do
                     let c := cs[i]!
                     if c.isNull then failAt expression "empty return component"
-                    if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+                    if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
                       failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
                     let (_, rty, _) := results[i]!
                     let cTy ← mType c
@@ -25821,7 +28103,14 @@ private partial def lowerHelperLoopStmtsWithReturn (retFlag retVal : String) (st
                             pure (.localVar snap)
                           else
                             pure v.expr
-                      | _ => pure v.expr
+                      | .literal n => pure (.literal n)
+                      | other => do
+                          if orderedComps then
+                            let snap ← fresh
+                            pre := pre.push (.letVar snap other)
+                            pure (.localVar snap)
+                          else
+                            pure other
                     vals := vals.push finalExpr
                   for i in [:results.size] do
                     let (binding, _, _) := results[i]!
@@ -26078,6 +28367,13 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
           modify fun e => { e with yulNames := savedAsmYul }
           let (tail, result) ← lowerHelperFrom rest retName inTail
           pure (extPre ++ asmStmts ++ tail, result)
+        else if ← stmtAlwaysReverts [] s then
+          -- The block ends in `revert`: like a `revert` statement, it produces no result.
+          let savedAsmYul := (← get).yulNames
+          let extPre ← bindYulExternalConstants s
+          let asmStmts ← lowerAssemblyStmts s retName
+          modify fun e => { e with yulNames := savedAsmYul }
+          pure (extPre ++ asmStmts, some (.literal 0))
         else
           if let some next := rest.head? then failAt next "statement after helper result"
           let savedAsmYul := (← get).yulNames
@@ -26126,11 +28422,38 @@ private partial def lowerHelperFrom (stmts : List Json) (retName : String)
             | none => pre
           let branch := Stmt.ite condition.expr (assign yesPre yesResult).toList
             (assign noPre noResult).toList
+          checkCopiedContinuation s ((#[yesReturns, noReturns].filter (!·)).size) branch
           match yesResult, noResult with
           | some _, some _ =>
               pure (condition.pre.push (.letVar dest (.literal 0)) |>.push branch,
                 some (.localVar dest))
           | _, _ => failAt s "inlined helper does not return on every path"
+    | "TryStatement" =>
+        if ← helperReturns s then
+          if let some next := rest.head? then failAt next "statement after helper result"
+        let anyReturn ← stmtContainsReturn s
+        if !anyReturn && (!inTail || !rest.isEmpty || (← get).helperResult.isSome) then
+          -- No clause returns: the continuation is lowered once, after the statement.
+          let pre ← lowerHelperTry s fun stmts => do
+            pure (← lowerHelperFrom stmts retName false).1
+          let (tail, result) ← lowerHelperFrom rest retName inTail
+          pure (pre ++ tail, result)
+        else
+          -- As for a returning `if`, the continuation is lowered inside each clause that
+          -- falls through, and every clause assigns the helper's result.
+          let scopeMarker ← pushScopeEnd s
+          let dest ← fresh
+          let pre ← lowerHelperTry s fun stmts => do
+            let returns ← helperListReturns stmts.toArray
+            let body := if returns then stmts else stmts ++ scopeMarker :: rest
+            let (clausePre, result) ← lowerHelperFrom body retName inTail
+            let some expr := result
+              | failAt s "inlined helper does not return on every path"
+            pure (clausePre.push (.assignVar dest expr))
+          let falling ← (← mArr (← mField s "clauses")).filterM fun c => do
+            pure !(← helperReturns (← mField c "block"))
+          if let some branch := pre.back? then checkCopiedContinuation s falling.size branch
+          pure (#[.letVar dest (.literal 0)] ++ pre, some (.localVar dest))
     | kind => failAt s s!"unsupported helper statement {kind}"
 
 /-- `try this.f(args...)` is an external CALL to this contract: `f` runs in a new frame
@@ -26346,6 +28669,8 @@ private partial def voidHelperReturns (s : Json) : M Bool := do
         | some j => if j.isNull then pure false else voidHelperReturns j
         | none => pure false
       pure (yes && no)
+  | "TryStatement" =>
+      (← mArr (← mField s "clauses")).allM fun c => do voidHelperReturns (← mField c "block")
   | _ => stmtAlwaysReverts [] s
 
 private partial def stmtContainsReturn (s : Json) : M Bool := do
@@ -26384,6 +28709,11 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
   | [] => k
   | s :: rest =>
     let kRest : M (Array Stmt) := lowerVoidHelperFrom rest k
+    -- After a loop that may return: `k` holds the statements after the enclosing branches and
+    -- blocks, which a `return` skips as it skips `rest`; only the modifiers' code still runs.
+    let afterLoop (retFlag : String) : M Stmt := do
+      let post := (← get).helperPost
+      pure (.ite (.eq (.localVar retFlag) (.literal 0)) (← kRest).toList post.toList)
     match ← mKind s with
     | "Block" | "UncheckedBlock" =>
         let isUnchecked := (← mKind s) == "UncheckedBlock"
@@ -26443,10 +28773,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             failAt s "a return after a returning helper loop is outside this slice"
           let retFlag ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag "") (some retFlag)
-          let restStmts ← lowerVoidHelperFrom rest (pure #[])
-          let tailStmts ← k
-          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++
-            #[.ite (.eq (.localVar retFlag) (.literal 0)) restStmts.toList []] ++ tailStmts)
+          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++ #[← afterLoop retFlag])
         else
           let loopStmts ← lowerHelperLoop s lowerHelperLoopBody
           let tailStmts ← kRest
@@ -26457,10 +28784,7 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             failAt s "a return after a returning helper loop is outside this slice"
           let retFlag ← fresh
           let loopPre ← lowerHelperLoop s (lowerHelperLoopBodyWithReturn retFlag "") (some retFlag)
-          let restStmts ← lowerVoidHelperFrom rest (pure #[])
-          let tailStmts ← k
-          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++
-            #[.ite (.eq (.localVar retFlag) (.literal 0)) restStmts.toList []] ++ tailStmts)
+          pure (#[.letVar retFlag (.literal 0)] ++ loopPre ++ #[← afterLoop retFlag])
         else
           let loopStmts ← lowerHelperLoop s lowerHelperLoopBody
           let tailStmts ← kRest
@@ -26481,10 +28805,14 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
             let mut vals : Array Expr := #[]
             let mut resIdx : Nat := 0
             let mut structRefs : Array Nat := #[]
+            -- Storage `bytes`/`string` components, copied to memory once every component has run:
+            -- the pointer and size bindings, whether `bytes`, and the source.
+            let mut copies : Array (String × String × Bool × String × Expr × Json) := #[]
+            let orderedComps := orderedScalarSiblings cs (← get)
             for i in [:cs.size] do
               let c := cs[i]!
               if c.isNull then failAt expression "empty return component"
-              if cs.size > 1 && (statefulCallIn c (← get) || assignmentIn c) then
+              if cs.size > 1 && !orderedComps && (statefulCallIn c (← get) || assignmentIn c) then
                 failAt c "stateful or assignment expression in multi-return tuple requires explicit evaluation-order support"
               let cTy ← mType c
               if cTy.startsWith "struct " && !cTy.contains "[" then
@@ -26498,14 +28826,17 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                   vals := vals.push (.localVar snap)
                   resIdx := resIdx + 1
                 else
-                  let refs ← structValueRefIds c
-                  if refs.any structRefs.contains then
-                    failAt c "returning one memory struct in two tuple components (an alias) is outside this slice"
-                  structRefs := structRefs ++ refs
-                  if ← refersToByRefStruct c then
-                    failAt c "returning a memory struct parameter (an alias) is outside this slice"
-                  if ← refersToMemoryStructElement c then
-                    failAt c "returning a memory struct array element (an alias) is outside this slice"
+                  -- An alias handed to a caller, which may write through it. A root's results
+                  -- are encoded right after its `return`, so there a copy is exact.
+                  if (← get).rootStructTupleReturn.isNone || (← get).stack.length > 1 then
+                    let refs ← structValueRefIds c
+                    if refs.any structRefs.contains then
+                      failAt c "returning one memory struct in two tuple components (an alias) is outside this slice"
+                    structRefs := structRefs ++ refs
+                    if ← refersToByRefStruct c then
+                      failAt c "returning a memory struct parameter (an alias) is outside this slice"
+                    if ← refersToMemoryStructElement c then
+                      failAt c "returning a memory struct array element (an alias) is outside this slice"
                   if cTy.endsWith " memory" && !(← isStructValueSource c) &&
                       (cs.extract (i + 1) cs.size).any (memoryWriteIn · (← get)) then
                     failAt c "memory struct multi-return component before a memory-writing sibling is outside this slice"
@@ -26532,6 +28863,14 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                   -- captured here, in component order, into fresh bindings.
                   unless resIdx + 1 < results.size do
                     failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
+                  if let some (refPre, name, slot) ← deferredStorageBytesArgument? cs i then
+                    let ptrSnap ← fresh
+                    let sizeSnap ← fresh
+                    pre := pre ++ refPre
+                    copies := copies.push (ptrSnap, sizeSnap, rty == "bytes", name, slot, c)
+                    vals := vals.push (.localVar ptrSnap) |>.push (.localVar sizeSnap)
+                    resIdx := resIdx + 2
+                    continue
                   let rawBuf ← lowerEncodedBytes c
                   let buf ← if rty == "bytes" then ensureHeaderedBytes rawBuf else pure rawBuf
                   let ptrSnap ← fresh
@@ -26563,11 +28902,22 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
                         pure (.localVar snap)
                       else
                         pure v.expr
-                  | _ => pure v.expr
+                  | .literal n => pure (.literal n)
+                  | other => do
+                      if orderedComps then
+                        let snap ← fresh
+                        pre := pre.push (.letVar snap other)
+                        pure (.localVar snap)
+                      else
+                        pure other
                 vals := vals.push finalExpr
                 resIdx := resIdx + 1
             unless resIdx == results.size do
               failAt expression s!"multi-return helper return arity {cs.size} does not match {results.size}"
+            for (pointer, size, isBytes, name, slot, c) in copies do
+              let rawBuf ← lowerStorageBytesRead #[] name slot c
+              let buf ← if isBytes then ensureHeaderedBytes rawBuf else pure rawBuf
+              pre := pre ++ buf.pre ++ #[.letVar pointer buf.pointer, .letVar size buf.size]
             for i in [:results.size] do
               let (binding, _, _) := results[i]!
               pre := pre.push (.assignVar binding (vals.getD i (.literal 0)))
@@ -26686,10 +29036,10 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
           parts.arms.foldlM (fun any arm => do pure (any || (← listContainsReturn arm.body)))
             fallbackAny)
         let saved ← get
-        let restore : M Unit := modify fun e =>
-          { e with values := saved.values, writableLocals := saved.writableLocals, fnPtrs := saved.fnPtrs, paths := saved.paths,
-                   snapshots := saved.snapshots, mems := saved.mems, abiElements := saved.abiElements, calldataBytes := saved.calldataBytes, scalarArrays := saved.scalarArrays, fixedMemArrays := saved.fixedMemArrays, nestedMemArrays := saved.nestedMemArrays, byteBuffers := saved.byteBuffers, stringBuffers := saved.stringBuffers, storageBytesVars := saved.storageBytesVars, mutableStoragePtrs := saved.mutableStoragePtrs, storageDynamicArrayVars := saved.storageDynamicArrayVars, flatStructs := saved.flatStructs,
-                   scalarTy := saved.scalarTy, yulNames := saved.yulNames, yulMemoryArrays := saved.yulMemoryArrays, yulMemoryStructs := saved.yulMemoryStructs }
+        -- A branch that falls through lowers its continuation past the end of an enclosing
+        -- `unchecked` block, and one that returns may leave from inside its own: the next
+        -- branch and each continuation start from the scope and arithmetic mode of the statement.
+        let restore : M Unit := restoreClauseScope saved
         if !yesAny && !noAny then
           let yesSetup ← parts.yesSetup
           let yesStmts ← lowerVoidHelperFrom yes.toList (pure #[])
@@ -26707,8 +29057,12 @@ private partial def lowerVoidHelperFrom (stmts : List Json) (k : M (Array Stmt))
           let (noStmts, _) ← lowerTryFailure parts restore fun stmts => do
             let all ← clauseAll stmts
             pure (← lowerVoidHelperFrom stmts.toList (if all then pure #[] else kBranch), all)
-          pure (condition.pre.push (.ite condition.expr (yesSetup ++ yesStmts).toList
-            noStmts.toList))
+          let branch := Stmt.ite condition.expr (yesSetup ++ yesStmts).toList noStmts.toList
+          let fallbackFalls ← if parts.bubble then pure false else (!·) <$> clauseAll no
+          let armFalls ← parts.arms.filterM fun arm => (!·) <$> clauseAll arm.body
+          checkCopiedContinuation s
+            (((#[!yesAll, fallbackFalls].filter id).size) + armFalls.size) branch
+          pure (condition.pre.push branch)
     | "PlaceholderStatement" =>
         -- Only the body of the modifier being lowered by substitution (#2846) emits a marker;
         -- `lowerSubstitutedModifiers` replaces each one and checks the count.
@@ -26905,7 +29259,7 @@ private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array St
       .ite condVal.expr (yesPre.push (.assignVar dest yesPtr)).toList (noPre.push (.assignVar dest noPtr)).toList
     ]
     return (stmts, .localVar dest)
-  if let .mem rootId refPre ← (try lowerRef j catch _ => pure (.snapshot #[])) then
+  if let .mem rootId refPre ← (tryQuietly (lowerRef j) (.snapshot #[])) then
     if let some mem := (← get).mems.find? rootId then
       if mem.structId == sid && mem.schema.isSome then
         if mem.calldataLocation then
@@ -26954,7 +29308,7 @@ private partial def inlineBytesStructFn (fnId : Nat) (args : Array CallArg) (at_
       | none => pure false
     unless definitelyReturns do
       failAt fn "inlined struct helper does not return on every path"
-  let (boundPre, yul) ← bindHelperParams params args body at_ saved.yulNames
+  let (boundPre, yul) ← bindHelperParams params args body at_
   noteProfiledFn fn
   let (initPre, ptrBinding) ← if rname != "" then do
     let (allocPre, desc) ← zeroedBytesStructAlloc sid r
@@ -27930,6 +30284,8 @@ private partial def writeWholeStorageStruct (pre : Array Stmt) (path : SPath) (d
   let info ← resolveField name target
   if deleting then
     if let some length := info.fixedArrayLength then
+      if info.fixedArrayStructId.isSome then
+        failAt target "deleting a whole struct fixed storage array is outside this slice"
       unless info.keyCount == count do
         failAt target "fixed array mapping key count differs"
       markField name
@@ -28090,11 +30446,38 @@ private partial def mutableStoragePtrReassign (ptr : MutableStoragePtr) (path : 
       pure (snaps, #[.assignVar slot value])
   | _, _ => failAt at_ "storage pointer reassignment requires the same storage root"
 
+/-- Lower an assignment statement whose right-hand side `rhs` makes a typed-interface call
+(`interfaceCallAssignmentHoist?`) in solc's order: first the whole right-hand side, admitted
+and converted as a scalar local initializer is (`lowerLocalCore`), into a fresh temporary of
+its own type; then the assignment, `=` or compound, with that temporary as its right-hand
+side. The target's base, keys, bounds checks and packed-slot reads therefore all run after
+the call, against the state it committed, and the write follows them. -/
+private partial def lowerHoistedAssignment (statement rhs : Json) : M (Array Stmt) := do
+  let expression ← mField statement "expression"
+  let rhsTy ← mType rhs
+  let some scalarType := localParamType rhsTy
+    | failAt rhs s!"unsupported scalar right-hand side type {rhsTy}"
+  let value ← withAdmittedInterfaceCall (some rhs) (lowerExprAs rhsTy rhs)
+  let converted ← convert rhsTy rhsTy value rhs
+  let binding ← fresh
+  let tempId := hoistedValueIdBase + (← mNat (← mField rhs "id"))
+  modify fun e => { e with values := e.values.insert tempId (.localVar binding),
+                           scalarTy := e.scalarTy.insert tempId scalarType }
+  let temp := Json.mkObj [("nodeType", "Identifier"), ("id", toJson tempId),
+    ("name", binding), ("referencedDeclaration", toJson tempId),
+    ("overloadedDeclarations", Json.arr #[]), ("src", (field? rhs "src").getD .null),
+    ("typeDescriptions", (field? rhs "typeDescriptions").getD .null)]
+  let assignment := statement.setObjVal! "expression" (expression.setObjVal! "rightHandSide" temp)
+  let rest ← lowerEffectCore assignment
+  modify fun e => { e with values := e.values.erase tempId, scalarTy := e.scalarTy.erase tempId }
+  return converted.pre.push (.letVar binding converted.expr) ++ rest
+
 /-- An expression statement admits its own typed-interface call, or the right-hand
 side of a plain `=` to an unindexed identifier; `lowerBinary` relaxes its sibling
 order check for a `==`/`!=` operand that is an admitted call. An assignment to a
-target that can revert rejects any typed-interface call
-(`checkInterfaceCallAssignmentOrder`). -/
+target that can revert makes a typed-interface call only in its right-hand side,
+which `lowerHoistedAssignment` evaluates first; any other shape rejects
+(`interfaceCallAssignmentHoist?`). -/
 private partial def lowerEffect (statement : Json) : M (Array Stmt) := do
   let admitted := (field? statement "expression").bind fun expression =>
     if optStr expression "nodeType" == some "Assignment" then
@@ -28104,8 +30487,9 @@ private partial def lowerEffect (statement : Json) : M (Array Stmt) := do
       else none
     else some expression
   recoverAt statement #[] <| withAdmittedInterfaceCall admitted do
-    checkInterfaceCallAssignmentOrder statement
-    let out ← lowerEffectCore statement
+    let out ← match ← interfaceCallAssignmentHoist? statement with
+      | some rhs => lowerHoistedAssignment statement rhs
+      | none => lowerEffectCore statement
     if let some expression := field? statement "expression" then
       if optStr expression "nodeType" == some "UnaryOperation" &&
           optStr expression "operator" == some "delete" then
@@ -28152,6 +30536,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
     if ← isInterfaceExternalCall expression then
       if let some decl ← interfaceVoidCallDecl? expression then
         return ← lowerInterfaceVoidCall expression decl
+      if let some decl ← interfaceBytesResultCallDecl? expression then
+        return ← lowerInterfaceBytesResultCall expression decl
       if ← isInterfaceMultiReturnCall expression then
         return (← lowerInterfaceMultiStaticCall expression).1
       return (← lowerInterfaceStaticCall expression).pre
@@ -28359,6 +30745,9 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           expectedTypes := expectedTypes.push none |>.push none
         else if ← hasBytesStructType c then
           expectedTypes := expectedTypes.push none
+        else if let some flat ← flatStructLocal? c then
+          for (_, mTy, _) in flat.members do
+            expectedTypes := expectedTypes.push (some mTy)
         else
           expectedTypes := expectedTypes.push (some cty)
     let (callPre, retExprs) ← if (← mKind right) == "TupleExpression" then
@@ -28371,11 +30760,16 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         if cs.any (·.isNull) then
           failAt expression "an elided string/bytes tuple component is outside this slice"
         failAt expression "a string/bytes helper result requires a string memory or bytes memory local target"
+      -- A flat struct takes one slot per leaf, but only a struct local is a target that expands to them.
+      for c in cs do
+        if !c.isNull && (← mType c).startsWith "struct " && (← flatStructLocal? c).isNone then
+          failAt c "only a memory struct local or result can be a struct target of a tuple assignment"
       failAt expression s!"tuple assignment arity {cs.size} does not match helper return arity {retExprs.size}"
     let mut seenIds : Array Nat := #[]
     let mut seenFlatBindings : Array String := #[]
     let mut lvalPre : Array Stmt := #[]
     let mut deferredTargetWrites : Array Stmt := #[]
+    let mut structRebinds : Array Stmt := #[]
     let mut assigns : Array Stmt := #[]
     for k in [:cs.size] do
       let c := cs[k]!
@@ -28404,6 +30798,21 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
         let (.localVar ptrBinding, .localVar sizeBinding) := (buf.pointer, buf.size)
           | failAt c "only a rebindable string/bytes local can be a tuple assignment target"
         assigns := assigns ++ #[.assignVar ptrBinding ptrExpr, .assignVar sizeBinding sizeExpr]
+        continue
+      if let some flat ← flatStructLocal? c then
+        -- Rebind a flat struct local to the fresh struct in its slots. A member target of the
+        -- same tuple (`(s, s.m) = ...`) was resolved in the old struct, so the rebind comes last.
+        let cid := (← refInt c).toNat
+        if seenIds.contains cid then failAt c "duplicate or invalid target in tuple assignment"
+        seenIds := seenIds.push cid
+        let cursors := (← get).cursorState
+        if cursors.byRefFlatStructs.contains cid || cursors.mutableByRefFlatStructs.contains cid then
+          failAt c "reassigned flat struct parameters are outside this slice"
+        for ((_, mTy, binding), idx) in flat.members.zipIdx do
+          let (retExpr, retTy) := retExprs.getD (i + idx) (.literal 0, "")
+          let converted ← atom (← convert mTy retTy { pre := #[], expr := retExpr } c)
+          lvalPre := lvalPre ++ converted.pre
+          structRebinds := structRebinds.push (.assignVar binding converted.expr)
         continue
       if (← mKind c) == "MemberAccess" then
         let (retExpr, retTy) := retExprs.getD i (.literal 0, "")
@@ -28446,9 +30855,22 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               let rawInfo ← resolveRawStructInfo structId c
               let some mInfo := rawInfo.scalars.find? (·.member == member)
                 | failAt c s!"member {member} is unsupported in raw-slot struct"
-              let writeStmts ← writeRawStructScalar #[] baseSlot mInfo converted.expr false
-              assigns := assigns ++ converted.pre ++ pre ++ writeStmts
+              let (enumPre, checkedExpr) ← validateEnumExpr c cty converted.expr
+              let slotSnap ← fresh; let valSnap ← fresh
+              lvalPre := (lvalPre ++ pre).push (.letVar slotSnap baseSlot) ++ converted.pre ++ enumPre
+                |>.push (.letVar valSnap checkedExpr)
+              let writeStmts ←
+                writeRawStructScalar #[] (.localVar slotSnap) mInfo (.localVar valSnap) false
+              deferredTargetWrites := deferredTargetWrites ++ writeStmts.reverse
             else
+              let (keyPre, path) ← match path with
+                | .one rawField k => do
+                    let kSnap ← fresh
+                    pure (#[.letVar kSnap k], SPath.one rawField (.localVar kSnap))
+                | .two rawField k1 k2 => do
+                    let k1Snap ← fresh; let k2Snap ← fresh
+                    pure (#[.letVar k1Snap k1, .letVar k2Snap k2], SPath.two rawField (.localVar k1Snap) (.localVar k2Snap))
+                | other => pure (#[], other)
               let (rawField, count, write) ← match path with
                 | .zero rawField =>
                     let (field, subPrefix) := splitSPathField rawField
@@ -28482,11 +30904,12 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               unless (paramType cty).isSome || (fieldFixedBytesLaneShift? info qualMember).isSome do
                 failAt c "member assignment requires a supported scalar member"
               let (enumPre, checkedExpr) ← validateEnumExpr c cty converted.expr
-              let converted : Val := { pre := converted.pre ++ enumPre, expr := checkedExpr }
+              let valSnap ← fresh
               let write := fun (value : Expr) =>
                 write (fieldMemberLane info qualMember (cleanHelperResultExpr cty { pre := #[], expr := value }))
               markField name
-              assigns := assigns ++ pre ++ converted.pre |>.push (write converted.expr)
+              lvalPre := lvalPre ++ pre ++ keyPre ++ converted.pre ++ enumPre |>.push (.letVar valSnap checkedExpr)
+              deferredTargetWrites := deferredTargetWrites.push (write (.localVar valSnap))
         | _ => failAt c "member assignment requires a mapping struct storage path"
       else do
         unless (← mKind c) == "Identifier" do
@@ -28525,7 +30948,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           markField name
           let storedExpr := cleanHelperResultExpr cty converted
           assigns := assigns ++ pre ++ converted.pre |>.push (.setStorage name storedExpr)
-    return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse
+    return callPre ++ lvalPre ++ assigns ++ deferredTargetWrites.reverse ++ structRebinds
   if (← mKind target) == "Identifier" then
     let id ← refInt target
     if id ≥ 0 then
@@ -28572,6 +30995,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           failAt right s!"storage pointer reassignment type {rightTy} does not match {targetTy}"
         match ← lowerRef right with
         | .path rPre rPath =>
+            if ← isStructFixedArrayElementExpr right then
+              failAt right "storage pointer to a struct fixed storage array element is outside this slice"
             let (snapshots, assigns) ← mutableStoragePtrReassign ptr rPath right
             return rPre ++ snapshots ++ assigns
         | _ => failAt right "storage pointer reassignment requires a storage path"
@@ -28674,6 +31099,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
                   modify fun e =>
                     { e with shortStringBuffers := if e.shortStringBuffers.contains id.toNat then
                         e.shortStringBuffers else e.shortStringBuffers.push id.toNat }
+                if rhsBuf.repointed then noteRepointedDecl id.toNat
                 let rebind : Array Stmt := #[.assignVar ptrBinding rhsBuf.pointer, .assignVar sizeBinding rhsBuf.size]
                 return rhsBuf.pre ++ rebind
   if (← mKind target) == "MemberAccess" then
@@ -28779,6 +31205,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           if rawInfo.mappings.any (·.member == member) then
             failAt target s!"struct mapping member {member} requires a mapping key"
           if let some dynInfo := rawInfo.dynamicArrays.find? (·.member == member) then
+            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason
             if deleting then
               return ← deleteStorageDynamicArray pre "" (rawStructMemberSlot baseSlot dynInfo.wordOffset) dynInfo.elemType dynInfo.elemStructId
             failAt target s!"struct dynamic array member {member} requires an element index"
@@ -28804,7 +31231,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             checkStorageBytesSourceOrder pre target right
             return ← lowerStorageBytesWrite "" pre target right slotExpr (some bInfo.isString)
           let some mInfo := rawInfo.scalars.find? (·.member == member)
-            | failAt target s!"member {member} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo member target
           if deleting then
             return ← writeRawStructScalar pre baseSlot mInfo (.literal 0) true
           let right ← mField expression "rightHandSide"
@@ -29046,7 +31473,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
             modify fun env =>
               let clearedBufs := env.byteBuffers.insert baseId.toNat { buf with hasCreationCodePrefix := false }
               let clobbered := match buf.pointer with
-                | .localVar ptrVar => env.clobberPtrVars.push ptrVar
+                | .localVar ptrVar | .add (.localVar ptrVar) (.literal 32) => env.clobberPtrVars.push ptrVar
                 | _ => env.clobberPtrVars
               { env with byteBuffers := clearedBufs,
                          initcodeTemplates := env.initcodeTemplates.filter (· != baseId.toNat),
@@ -29092,7 +31519,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               [] [.panicCode (.literal 0x32)]) |>.push
               (.mstore wordAddr updatedWord)
     if (← mKind baseNode) == "MemberAccess" then
-      let maybeBytesField ← try lowerRef baseNode catch _ => pure (.snapshot #[])
+      let maybeBytesField ← tryQuietly (lowerRef baseNode) (.snapshot #[])
       if let .abiBytesField rootId memberIndex basePre := maybeBytesField then
         let some mem := (← get).mems.find? rootId | failAt target "unknown ABI root"
         unless !mem.calldataLocation do failAt target "calldata bytes struct members are read-only"
@@ -29261,10 +31688,35 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
           failAt target "struct mapping write key prelude with stateful RHS is unsupported"
       let value ← if deleting then pure value else captureAssignedValue value
       return ← writeStructMappingElement (value.pre ++ pre) path mapInfo key value.expr deleting target
+    -- `delete m[k]` of an array-valued mapping member (`mapping(K => T[])`): the array at
+    -- the leaf slot is cleared as any raw-slot storage array.
+    if let .structDynamicArray pre path dynInfo := reference then
+      if dynInfo.lengthOnly then
+        failAt target dynInfo.lengthOnlyReason
+      unless deleting do failAt target "whole dynamic storage array assignment is unsupported"
+      let (slotPre, arrSlot) ← resolveStructDynamicSlot path dynInfo target
+      return ← deleteStorageDynamicArray (pre ++ slotPre) "" arrSlot dynInfo.elemType dynInfo.elemStructId
     let .path pre path := reference
       | failAt target "mapping assignment target is not a storage path"
     if let .rawSlot _ _ := path then
       return ← writeWholeStorageStruct pre path deleting target expression
+    -- `m[k] = v` / `delete m[k]` of a `mapping(K => bytes)` or `mapping(K => string)` member.
+    if let .bytesSlot (fieldName, slotExpr) isString := path then
+      if deleting then
+        return ← lowerStorageBytesDelete pre fieldName slotExpr
+      let right ← mField expression "rightHandSide"
+      if assignmentIn right || statefulCallIn right (← get) then
+        failAt target "bytes/string mapping value write with stateful RHS is unsupported"
+      checkStorageBytesSourceOrder pre target right
+      let rightTy ← mType right
+      if rightTy.endsWith " storage ref" || rightTy.endsWith " storage pointer" then
+        -- As a `bytes`/`string` struct member: a storage source is copied slot to slot, a no-op
+        -- when it is the target itself.
+        unless rightTy.startsWith (if isString then "string storage" else "bytes storage") do
+          failAt right s!"cannot assign {rightTy} to {← mType target}"
+        if let some (srcPre, "", srcSlot, _) ← resolveStorageBytesTarget? right then
+          return srcPre ++ pre ++ (← lowerStorageBytesCopyFromStorage slotExpr srcSlot)
+      return ← lowerStorageBytesWrite fieldName pre target right slotExpr (some isString)
     let (name, count, write) ← match path with
       | .zero field => pure ((splitSPathField field).1, 0, fun (value : Expr) => Stmt.setStorage (topStructMemberFieldName (splitSPathField field).1 "__solidity_value") value)
       | .one field key => pure ((splitSPathField field).1, 1, fun (value : Expr) => Stmt.setStructMember (splitSPathField field).1 key "__solidity_value" value)
@@ -29308,6 +31760,8 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
   | .path pre path =>
       return ← writeWholeStorageStruct pre path deleting target expression
   | .structDynamicArray pre (.rawSlot 0 slotExpr) dynInfo =>
+      if dynInfo.lengthOnly then
+        failAt target dynInfo.lengthOnlyReason
       if deleting then
         return ← deleteStorageDynamicArray pre "" slotExpr dynInfo.elemType dynInfo.elemStructId
       else
@@ -29402,9 +31856,17 @@ private partial def combineCompound (operator : String) (ty : String) (lhs rhs :
     -- narrow signed local assigned in Yul. The raw word sum/difference of the cleaned operands is
     -- exact; it fits `intN` iff it equals its own sign extension. Checked code panics with 0x11
     -- otherwise, as solc does.
+    let extend (e : Expr) : Expr := .signextend (.literal (sbits / 8 - 1)) e
+    if sbits < 256 && operator == "*=" then
+      let lhsExt : Val := { pre := #[], expr := extend lhs }
+      let rhsExt : Val := { pre := #[], expr := extend rhs }
+      if isUnchecked then
+        return { pre := #[], expr := extend (.mul lhsExt.expr rhsExt.expr) }
+      let product ← checkedSignedMul lhsExt rhsExt
+      let prodGuard := Stmt.ite (.eq product.expr (extend product.expr)) [] [overflowPanic]
+      return { product with pre := product.pre.push prodGuard }
     unless sbits < 256 && (operator == "+=" || operator == "-=") do
       failAt at_ s!"unsupported compound assignment operator {operator} for {ty}"
-    let extend (e : Expr) : Expr := .signextend (.literal (sbits / 8 - 1)) e
     let raw := if operator == "+=" then Expr.add (extend lhs) (extend rhs)
       else Expr.sub (extend lhs) (extend rhs)
     if isUnchecked then
@@ -29588,7 +32050,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
           if rawInfo.dynamicArrays.any (·.member == cMember) then
             failAt target s!"struct dynamic array member {cMember} requires an element index"
           let some mInfo := rawInfo.scalars.find? (·.member == cMember)
-            | failAt target s!"member {cMember} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo cMember target
           let ty ← mType target
           unless isSupportedCompoundTy ty do
             failAt target s!"unsupported raw-slot struct member compound assignment type {ty}"
@@ -29725,6 +32187,7 @@ private partial def lowerCompoundAssignment (expression : Json) (operator : Stri
     let rhsVal ← captureAssignedValue (← lowerRhs ty)
     let lhsVar ← fresh
     let combined ← combineCompound operator ty (.localVar lhsVar) rhsVal.expr expression
+    let read := signExtendScalarMapping info read
     return (rhsVal.pre ++ pre).push (.letVar lhsVar read) ++ combined.pre |>.push (write combined.expr)
   unless (← mKind target) == "Identifier" do
     failAt target "only a resolved scalar storage identifier is writable"
@@ -29888,7 +32351,7 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
           if rawInfo.dynamicArrays.any (·.member == cMember) then
             failAt target s!"struct dynamic array member {cMember} requires an element index"
           let some mInfo := rawInfo.scalars.find? (·.member == cMember)
-            | failAt target s!"member {cMember} is unsupported in raw-slot struct"
+            | failRawStructMember rawInfo cMember target
           let ty ← mType target
           unless isSupportedIncDecTy ty do
             failAt target s!"unsupported raw-slot struct member increment/decrement type {ty}"
@@ -30015,6 +32478,7 @@ private partial def lowerIncDecExpr (j : Json) : M Val := do
     unless isSupportedIncDecTy ty do
       failAt target s!"unsupported mapping increment/decrement type {ty}"
     markField name
+    let read := signExtendScalarMapping info read
     let oldVar ← fresh
     let newVar ← fresh
     let combined ← combineCompound compoundOp ty (.localVar oldVar) (.literal 1) j
@@ -30250,8 +32714,8 @@ private partial def lowerRequireWith (statement : Json) (lowerCondition : Json �
   let condition ← atom (← lowerCondition args[0]!)
   return condition.pre.push (.require condition.expr value)
 
-/-- Builtin `assert(c)` (solc declaration id `-3`): both solc 0.8.34 pipelines evaluate
-`c` once and, when it is false, revert with `Panic(0x01)`. -/
+/-- Builtin `assert(c)` (solc declaration id `-3`): evaluates `c` once and, when false,
+halts with EVM `INVALID` (`0xfe`) on Solidity 0.7.6 or reverts with `Panic(0x01)` on 0.8.x. -/
 private partial def lowerAssert (statement : Json) : M (Array Stmt) := do
   let call ← mField statement "expression"
   let callee ← mField call "expression"
@@ -30266,6 +32730,8 @@ private partial def lowerAssert (statement : Json) : M (Array Stmt) := do
   let args ← mArr (← mField call "arguments")
   unless args.size == 1 do failAt call "assert(bool) requires one argument"
   let condition ← atom (← lowerExpr args[0]!)
+  if (← get).legacyWrapping then
+    return condition.pre.push (.ite condition.expr [] [.ecm Compiler.ECM.SolidityInvalid.module []])
   return condition.pre.push (.ite condition.expr [] [.panicCode (.literal 0x01)])
 
 /-- An expression statement whose value is discarded (`x;`, `this;`, `a / b;`, `-x;`,
@@ -30469,6 +32935,8 @@ private partial def lowerEmitCore (statement : Json) : M (Array Stmt) := do
       return true
     unless reorderedReadOnly || calldataBytesRead || (value.pre.all (fun
         | .letVar _ _ | .assignVar _ _ => true
+        -- A block-hash read is total, and no other argument can change its answer.
+        | .ecm read _ => isClosedBlockHash read
         | s => isScratch s || isGuard s) && ownWritesOnly value.pre) do
       failAt argument "event arguments currently require total scalar expressions"
     if !calldataBytesRead && value.pre.any isGuard then
@@ -30586,6 +33054,7 @@ private partial def lowerStructEmit (callee declaration : Json) (name : String)
       let value ← convert ty (← mType argument) (← lowerExpr argument) argument
       unless value.pre.all (fun
           | .letVar _ _ => true
+          | .ecm read _ => isClosedBlockHash read
           | .ite _ [.revertEmpty] _ | .ite _ _ [.revertEmpty] => true
           | .ite _ [.panic _] _ | .ite _ _ [.panic _] => true
           | .ite _ [.panicCode (.literal _)] _ | .ite _ _ [.panicCode (.literal _)] => true
@@ -30842,6 +33311,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
     let initCall := unparenJson init
     if let some member ← lowLevelStaticcallMember? initCall then
       return ← lowerStaticcallInto s decls .declare initCall member
+    if let some member ← lowLevelDelegatecallMember? initCall then
+      return ← lowerValueFreeCallInto s decls .declare initCall member (delegate := true)
     -- A forwarded tuple call tree lowers its own (Scalar, bytes memory) calls (`lowerMultiCall`).
     unless (← get).forwardingBytesTuple do
       if let some (call, options?) ← boolBytesReturnCall? initCall then
@@ -31343,6 +33814,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           { e with stringBuffers := e.stringBuffers.insert id retained,
                    nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
                    encodingMemory := true,
+                   newBytesHeaders := e.newBytesHeaders.push (headerPtr, id),
                    yulNames := if isReassigned then e.yulNames.erase name else e.yulNames.insert name (.localVar headerPtr),
                    yulMemoryStructs := if isReassigned then e.yulMemoryStructs.insert name id else e.yulMemoryStructs }
       else
@@ -31351,6 +33823,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                    nonLiteralByteLocals := if e.nonLiteralByteLocals.contains id then e.nonLiteralByteLocals else e.nonLiteralByteLocals.push id,
                    newBytesLocals := if e.newBytesLocals.contains id then e.newBytesLocals else e.newBytesLocals.push id,
                    encodingMemory := true,
+                   newBytesHeaders := e.newBytesHeaders.push (headerPtr, id),
                    yulNames := if isReassigned then e.yulNames.erase name else e.yulNames.insert name (.localVar headerPtr),
                    yulMemoryStructs := if isReassigned then e.yulMemoryStructs.insert name id else e.yulMemoryStructs }
       return allocStmts
@@ -31392,6 +33865,7 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
                nonLiteralByteLocals := if isNonLiteralInit && !e.nonLiteralByteLocals.contains id then e.nonLiteralByteLocals.push id else e.nonLiteralByteLocals,
                yulNames := e.yulNames.erase name,
                yulMemoryStructs := e.yulMemoryStructs.insert name id }
+    if buffer.repointed then noteRepointedDecl id
     let keepCreationPrefix := buffer.hasCreationCodePrefix && !(← get).bodyAssigned.contains id
     let isOwnedMut := buffer.ownedFresh && !buffer.shortStringAlloc && !(← get).bodyAssigned.contains id
     if buffer.hasHeader || isOwnedMut || keepCreationPrefix then
@@ -31413,7 +33887,9 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
         return ((← memArrayElementOf? init).map (·.1)) == some elemStr
       let initTy ← mType init
       return initTy == (← mType d) || initTy == elemStr ++ "[] memory"
-    if (← get).bodyAssigned.contains id then
+    -- `S[] memory x = y;` copies an `S[] calldata` value `y`.
+    let copiesCalldata := elemStruct?.isSome && (← mType init).endsWith " calldata"
+    if copiesCalldata || (← get).bodyAssigned.contains id then
       -- A reassigned local owns mutable pointer/length bindings.
       let (valPre, value) ← lowerDynArrayValue init elemStr
       let (ownPre, owned) ← ownDynArray name value (.localVar value.memoryPointer)
@@ -31502,6 +33978,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
           | .outer _ _ => failAt init "fixed array copy requires both mapping keys"
           | .rawSlot _ _ | .bytesSlot _ _ => failAt init "fixed memory array initialization requires a mapping storage array"
         let info ← resolveField field init
+        if info.fixedArrayStructId.isSome then
+          failAt init "fixed memory array copy of a struct storage array is outside this slice"
         let some length := info.fixedArrayLength
           | failAt init "fixed memory array initialization requires a fixed storage array"
         unless info.keyCount == count && ((← mType d).splitOn " ").head! == info.fixedArrayType do
@@ -31589,6 +34067,11 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       return pre ++ spre
     match ← lowerRef init with
     | .path pre path =>
+        if ← isStructFixedArrayElementExpr init then
+          failAt d "storage pointer to a struct fixed storage array element is outside this slice"
+        if let .zero field := path then
+          if ((← get).fieldsByName.find? (splitSPathField field).1).any (·.fixedArrayStructId.isSome) then
+            failAt d "storage pointer to a struct fixed storage array is outside this slice"
         if reassigned then
           -- A reassigned storage pointer keeps its path shape and root; its keys
           -- or raw slot live in writable bindings updated by each reassignment.
@@ -31941,11 +34424,10 @@ private partial def flatStructLeaves? (sid : Nat) (fuel : Nat := 8) :
       return none
   return some out
 
-private def functionFlatStructReturnType? (fn : Json) :
+/-- A `S memory` return parameter of a flat struct (static members only, nested static
+structs flattened to their leaves): struct id and name, parameter name and id, leaves. -/
+private def flatStructReturnParam? (r : Json) :
     M (Option (Nat × String × String × Nat × Array (String × String × ParamType))) := do
-  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
-  unless rets.size == 1 do return none
-  let r := rets[0]!
   let loc := optStr r "storageLocation" |>.getD "default"
   unless loc == "memory" do return none
   let rty ← mType r
@@ -31962,6 +34444,51 @@ private def functionFlatStructReturnType? (fn : Json) :
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   return some (retSid, retStructName, rname, rid, memberSpecs)
+
+/-- The memory words solc allocates for a zeroed flat struct with these leaves: one per leaf,
+and one pointer word per nested struct (a dotted prefix of its leaves' names). -/
+private def flatStructAllocWords (leaves : Array String) : Nat := Id.run do
+  let mut nested : Array String := #[]
+  for leaf in leaves do
+    let parts := leaf.splitOn "."
+    for depth in [1:parts.length] do
+      let path := ".".intercalate (parts.take depth)
+      unless nested.contains path do nested := nested.push path
+  return leaves.size + nested.size
+
+private def functionFlatStructReturnType? (fn : Json) :
+    M (Option (Nat × String × String × Nat × Array (String × String × ParamType))) := do
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size == 1 do return none
+  flatStructReturnParam? rets[0]!
+
+/-- The result to report when `r` has no root lowering: `r`, unless it is a flat struct, which is
+supported beside other results; then the first result whose type is what is unsupported. -/
+private def unsupportedReturnComponent (returns : Array Json) (r : Json) : M Json := do
+  if (← flatStructReturnParam? r).isNone then return r
+  for c in returns do
+    let ty ← mType c
+    let supported := (paramType ty).isSome || (scalarArrayElement? ty).isSome ||
+      ty == "bytes" || ty == "string"
+    if !supported && (← flatStructReturnParam? c).isNone then return c
+  return r
+
+/-- The model return types of a root with several results, all static and at least one of them
+a flat `S memory` (`flatStructReturnParam?`): every struct is inlined, one word per leaf, as
+solc's ABI encodes a static tuple. -/
+private def functionStaticStructTupleReturn? (fn : Json) : M (Option (Array ParamType)) := do
+  let rets ← mArr (← mField (← mField fn "returnParameters") "parameters")
+  unless rets.size > 1 do return none
+  let mut types : Array ParamType := #[]
+  let mut hasStruct := false
+  for r in rets do
+    if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+      types := types ++ leaves.map (·.2.2)
+      hasStruct := true
+    else
+      let some pty := paramType (← mType r) | return none
+      types := types.push pty
+  return if hasStruct then some types else none
 
 /-- `returns (S memory)` of a struct that is not flat and whose complete schema
 `AbiMemoryDecode` supports: its declaration id, schema, and optional named-return
@@ -31998,7 +34525,7 @@ private def functionDynamicStructReturn? (fn : Json) :
 /-- The model return types of a root whose ABI return tuple has a dynamic
 component: a scalar `T[] memory` array, or `bytes`/`string memory` beside other
 components (a lone `bytes`/`string` result is `functionDynamicBytesReturn?`).
-Every other component must be an ABI scalar. `return` ABI-encodes the tuple into
+Every other component must be an ABI scalar or a flat struct. `return` ABI-encodes the tuple into
 memory (`lowerAbiEncodeArgs`, as `abi.encode`) and returns it through the closed
 memory `return` transport. Empty-body roots keep `functionEmptyBodyArrayReturnType?`. -/
 private def functionDynamicTupleReturn? (fn : Json) : M (Option (Array ParamType)) := do
@@ -32017,6 +34544,8 @@ private def functionDynamicTupleReturn? (fn : Json) : M (Option (Array ParamType
       unless loc == "memory" && rets.size > 1 do return none
       types := types.push (if rty == "bytes" then .bytes else .string)
       dynamic := true
+    else if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+      types := types.push (.tuple (leaves.map (·.2.2)).toList)
     else
       let some pty := paramType rty | return none
       types := types.push pty
@@ -32050,7 +34579,7 @@ private def functionStructArrayReturn? (fn : Json) :
     return some (sid, some schema, rid?)
   -- A struct outside both layouts keeps the diagnostics of the body and the
   -- generic return-type check (`structMemArrayOf?` would reject it here).
-  if let some (sid, fields) ← (try structMemArrayOf? r catch _ => pure none) then
+  if let some (sid, fields) ← (tryQuietly (structMemArrayOf? r) none) then
     -- Signed, narrow `bytesN`, enum and UDVT members stay outside root returns.
     if fields.all (structArrayReturnScalarKind ·.kind) then
       return some (sid, none, rid?)
@@ -32077,11 +34606,35 @@ private def returnParamIdentifier (r : Json) : M Json := do
   return Json.mkObj [("nodeType", Json.str "Identifier"), ("name", name), ("referencedDeclaration", id),
     ("typeDescriptions", ← mField r "typeDescriptions"), ("src", (field? r "src").getD Json.null)]
 
+/-- Bind a flat `S memory` root result to one zeroed local per leaf (solc allocates and zeroes
+every struct result at entry): the declarations and the leaves with their bindings. -/
+private def bindRootFlatStructResult
+    (spec : Nat × String × String × Nat × Array (String × String × ParamType)) :
+    M (Array Stmt × Array (String × String × String)) := do
+  let (sid, structName, rname, rid, leaves) := spec
+  let mut pre : Array Stmt := #[]
+  let mut members : Array (String × String × String) := #[]
+  for (mName, mTy, _) in leaves do
+    let binding ← freshFor s!"{if rname == "" then "ret_struct" else rname}_{mName}"
+    pre := pre.push (.letVar binding (.literal 0))
+    members := members.push (mName, mTy, binding)
+  if let some (_, _, b0) := members[0]? then
+    noteFlatStructAlloc b0 (members.map (·.2.2))
+  if rname != "" then
+    modify fun e =>
+      { e with flatStructs := e.flatStructs.insert rid { structId := sid, structName, members },
+               yulNames := e.yulNames.erase rname,
+               yulMemoryArrays := e.yulMemoryArrays.erase rname,
+               yulMemoryStructs := e.yulMemoryStructs.insert rname rid }
+  return (pre, members)
+
 /-- Bind the named component `r` of a dynamic root return tuple to its zero
 value: a `T[] memory` result is solc's zero-length array at `0x60` (reassignable,
 as a `T[] memory x;` local), a `bytes`/`string` result an empty buffer rebound by
 assignment (as a named `bytes` result), and a scalar result `0`. -/
 private def bindRootDynamicTupleResult (r : Json) : M (Array Stmt) := do
+  if let some spec ← flatStructReturnParam? r then
+    return (← bindRootFlatStructResult spec).1
   let rname ← mStr (← mField r "name")
   let rid ← mNat (← mField r "id")
   let rty ← mType r
@@ -32247,14 +34800,15 @@ deployment code may write it (solc 0.8.21+ accepts conditional and repeated writ
 inheritance-specifier arguments; `chainDeploymentCode`).
 Each immutable of a value type gets one `ImmutableBinding`:
 
-- `read`: the source determines the value and reads lower to it. An address immutable the
-  constructors assign exactly once, as a top-level statement, to `address(this)` is the
-  executing contract's address for code that runs at its own address
-  (`Expr.contractAddress`). One never written and without an initializer is `0`. One never
-  written whose initializer is a total expression of literals is that expression.
-- `installed`: never written, with an initializer that also reads the deployment
-  environment (`msg.sender`, `block.chainid`, …). Reads lower to `Expr.immutable name`, and
-  the synthesized constructor evaluates the initializer at deployment.
+- `read`: the source determines the value and reads lower to it. One never written and without an
+  initializer is `0`. One never written whose initializer is a total expression of literals is
+  that expression.
+- `installed`: reads lower to `Expr.immutable name`, and the synthesized constructor evaluates the
+  expression at deployment. This covers an immutable never written whose initializer reads the
+  deployment environment (`msg.sender`, `block.chainid`, …), and an `address` immutable whose only
+  write in the deployment code is a top-level `name = address(this)` in a constructor body that
+  always runs (`assignedSelfAddressOnce`), which installs `Expr.contractAddress` at deployment
+  rather than reading the executing address under `DELEGATECALL`.
 - `argument`: any write in the deployment code, whatever its shape and place. The value is one the source does
   not determine: reads lower to `Expr.immutable name`, and the synthesized constructor takes
   it as an argument of the immutable's type, so deployment and proofs supply it explicitly.
@@ -32264,12 +34818,12 @@ function type, or an initializer `immutableInitializer?` rejects, including ever
 that reads an immutable, since initializers run before the constructors) stays unbound, and
 its reads keep their located rejection. -/
 
-/-- Whether `j` refers to the declaration `svId` anywhere. -/
-private partial def mentionsDeclaration (svId : Nat) : Json → Bool
+/-- Whether `j` refers to the declaration `declId` anywhere (positive AST IDs or negative builtins). -/
+private partial def mentionsDeclaration (declId : Int) : Json → Bool
   | j@(.obj kvs) =>
-      ((field? j "referencedDeclaration").bind (·.getNat?.toOption)) == some svId ||
-        kvs.foldl (fun acc _ v => acc || mentionsDeclaration svId v) false
-  | .arr items => items.any (mentionsDeclaration svId)
+      ((field? j "referencedDeclaration").bind (·.getInt?.toOption)) == some declId ||
+        kvs.foldl (fun acc _ v => acc || mentionsDeclaration declId v) false
+  | .arr items => items.any (mentionsDeclaration declId)
   | _ => false
 
 /-- Every write that may change the state variable `svId` in `j`: an assignment whose
@@ -32284,7 +34838,7 @@ private partial def stateVarWrites (svId : Nat) : Json → Array Json
               field? j "subExpression"
             else none
         | _ => none
-      let here := if (target?.map (mentionsDeclaration svId)).getD false then #[j] else #[]
+      let here := if (target?.map (mentionsDeclaration (Int.ofNat svId))).getD false then #[j] else #[]
       kvs.foldl (fun acc _ v => acc ++ stateVarWrites svId v) here
   | .arr items => items.foldl (fun acc v => acc ++ stateVarWrites svId v) #[]
   | _ => #[]
@@ -32313,6 +34867,7 @@ private def isAddressOfThis (j : Json) : Bool :=
   let thisArg := match field? j "arguments" with
     | some (.arr #[arg]) =>
         optStr arg "nodeType" == some "Identifier" && optStr arg "name" == some "this" &&
+          (field? arg "referencedDeclaration").bind (·.getInt?.toOption) == some (-28) &&
           ((typeString arg).map (·.startsWith "contract ")).getD false
     | _ => false
   optStr j "nodeType" == some "FunctionCall" && optStr j "kind" == some "typeConversion" &&
@@ -32365,7 +34920,7 @@ private inductive ImmutableBinding where
   /-- Reads lower to this expression: the source determines the value. -/
   | read (value : Expr)
   /-- Reads lower to `Expr.immutable NAME`; the synthesized constructor evaluates this
-  inline initializer at deployment, as solc does. -/
+  expression at deployment, as solc does. -/
   | installed (init : Expr)
   /-- Reads lower to `Expr.immutable NAME`; the synthesized constructor takes the value
   as an argument, because a constructor writes it. -/
@@ -32419,6 +34974,17 @@ private def immutableInitializer? (immutables : Array Nat) (decl : Json) (init :
   if let some sink := saved.unsupportedSink then sink.pending.set pending
   return result
 
+/-- Pick a fresh model name for an immutable, keeping `base` for the first occurrence and
+disambiguating collisions (`base__1`, `base__2`, …) away from `used` and `reserved`. -/
+private def freshImmutableName (used reserved : Array String) (base : String) : String :=
+  let rec go (fuel n : Nat) : String :=
+    match fuel with
+    | 0 => s!"{base}__{n}"
+    | fuel + 1 =>
+        let cand := s!"{base}__{n}"
+        if used.contains cand || reserved.contains cand then go fuel (n + 1) else cand
+  if used.contains base then go (used.size + reserved.size + 1) 1 else base
+
 /-- The immutables of the chain whose type is a supported value type, in declaration order,
 with their model type and binding; each is also bound for reads (`values`, `scalarTy`).
 An immutable with an inline initializer `immutableInitializer?` rejects and no constructor
@@ -32434,17 +35000,19 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
     if optStr svDecl "mutability" == some "immutable" &&
         (scope.map env.linearizedBases.contains).getD false then
       candidates := candidates.push (svId, svDecl)
+  let allNames := candidates.filterMap (fun (_, d) => optStr d "name")
+  let mut usedNames : Array String := #[]
   let mut out := #[]
   for (svId, svDecl) in candidates.qsort (fun a b => a.1 < b.1) do
     let ty ← mType svDecl
     let some pty := localParamType ty | continue
     if ty.startsWith "enum " then continue
-    let name ← mStr (← mField svDecl "name")
+    let rawName ← mStr (← mField svDecl "name")
     let init? := (field? svDecl "value").filter (!·.isNull)
     let writes := stateVarWrites svId code
     let binding? ← if !writes.isEmpty then
         pure (some (if ty == "address" && writes.size == 1 && assignedSelfAddressOnce ctors svId
-          then ImmutableBinding.read .contractAddress else .argument))
+          then ImmutableBinding.installed .contractAddress else .argument))
       else match init? with
         -- Never written: the zero value.
         | none => pure (some (.read (.literal 0)))
@@ -32454,12 +35022,149 @@ private def bindChainImmutables : M (Array (Nat × String × ParamType × Immuta
             | some (value, false) => pure (some (.read value))
             | none => pure none
     let some binding := binding? | continue
+    let name := match binding with
+      | .read _ => rawName
+      | _ => freshImmutableName usedNames allNames rawName
     let value := match binding with
       | .read value => value
       | _ => Expr.immutable name
+    match binding with
+    | .read _ => pure ()
+    | _ => usedNames := usedNames.push name
+    let isSelfInit := match binding with
+      | .installed init => init.anyDeep fun | .contractAddress => true | _ => false
+      | .argument =>
+          init?.any (mentionsDeclaration (-28)) ||
+            writes.any fun w => (field? w "rightHandSide").any (mentionsDeclaration (-28))
+      | .read _ => false
     modify fun e =>
-      { e with values := e.values.insert svId value, scalarTy := e.scalarTy.insert svId pty }
+      { e with values := e.values.insert svId value, scalarTy := e.scalarTy.insert svId pty,
+               selfAddressBindings := if isSelfInit then e.selfAddressBindings.push ("immutable:" ++ name) else e.selfAddressBindings }
     out := out.push (svId, name, pty, binding)
+  return out
+
+/-! ### Deployment code the model leaves out (#3265 B01)
+
+The synthesized constructor only installs the immutables `bindChainImmutables` binds. Every
+other effect of deployment is outside the model and is reported, located, in
+`ImportReport.unmodelledDeployment`, never silently dropped. -/
+
+/-- Whether calling `callee` neither changes state, logs nor creates a contract: hashing and recovery precompiles, environment reads, ABI encoding, `bytes`/`string`
+concatenation, `type(…)` and fresh memory arrays. Every other call (`require`, `revert`,
+`assert`, `abi.decode`, internal, external and library calls, `new C`) is an effect. -/
+private def deploymentPureCallee (callee : Json) : Bool :=
+  let builtin (n : Json) :=
+    ((field? n "referencedDeclaration").bind (·.getInt?.toOption)).any (· < 0)
+  match optStr callee "nodeType" with
+  | some "Identifier" =>
+      builtin callee && ["keccak256", "sha256", "ripemd160", "ecrecover", "gasleft", "blockhash",
+        "blobhash", "type"].contains ((optStr callee "name").getD "")
+  | some "MemberAccess" =>
+      let base := (field? callee "expression").getD .null
+      let member := (optStr callee "memberName").getD ""
+      (optStr base "nodeType" == some "Identifier" && optStr base "name" == some "abi" &&
+          builtin base && ["encode", "encodePacked", "encodeWithSelector", "encodeWithSignature",
+            "encodeCall"].contains member) ||
+        (optStr base "nodeType" == some "ElementaryTypeNameExpression" && member == "concat")
+  | some "NewExpression" =>
+      -- `new T[](n)`, `new bytes(n)`, `new string(n)` allocate memory; `new C(…)` deploys.
+      ((field? callee "typeName").map (optStr · "nodeType" != some "UserDefinedTypeName")).getD false
+  | _ => false
+
+/-- Whether the deployment code `j` has no effect beyond writes to the bound immutables
+`bound` (`bindChainImmutables`), whose values the model already takes: no other write, no
+call `deploymentPureCallee` does not admit, no event, no explicit revert, no `try` and no inline
+assembly. -/
+private partial def deploymentEffectFree (bound : Array Nat) : Json → Bool
+  | j@(.obj kvs) =>
+      let boundTarget (target? : Option Json) := match target? with
+        | some n => optStr n "nodeType" == some "Identifier" &&
+            ((field? n "referencedDeclaration").bind (·.getNat?.toOption)).any bound.contains
+        | none => false
+      let here := match optStr j "nodeType" with
+        | some "FunctionCall" =>
+            optStr j "kind" != some "functionCall" ||
+              deploymentPureCallee ((field? j "expression").getD .null)
+        | some "Assignment" => boundTarget (field? j "leftHandSide")
+        | some "UnaryOperation" =>
+            let writes := ["delete", "++", "--"].contains ((optStr j "operator").getD "")
+            !writes || boundTarget (field? j "subExpression")
+        | some "InlineAssembly" | some "EmitStatement" | some "RevertStatement"
+        | some "TryStatement" | some "PlaceholderStatement" => false
+        | _ => true
+      here && kvs.all fun _ v => deploymentEffectFree bound v
+  | .arr items => items.all (deploymentEffectFree bound)
+  | _ => true
+
+/-- The number `0` or the boolean `false` as an initializer writes what storage already holds.
+The string literals `"0"` and `"false"` do not: they carry the same `value` text and differ only
+in `kind`. -/
+private def zeroLiteral (j : Json) : Bool :=
+  optStr j "nodeType" == some "Literal" &&
+    ((optStr j "kind" == some "number" && optStr j "value" == some "0") ||
+      (optStr j "kind" == some "bool" && optStr j "value" == some "false"))
+
+/-- The deployment code of the target's C3 chain with an effect the model lacks, base contracts
+first: state variable initializers (a mutable one unless it writes zero; an immutable one when
+the immutable is unbound or the initializer has another effect), inheritance-specifier and
+base-constructor arguments with an effect, constructor modifiers, and every top-level
+constructor statement with an effect. `bound` are the immutables `bindChainImmutables` binds. -/
+private def unmodelledDeployment (bound : Array Nat) : M (Array UnmodelledDeployment) := do
+  let env ← get
+  let mut out := #[]
+  let site (j : Json) (contract reason : String) : UnmodelledDeployment :=
+    let (file, loc) := nodeSite env j
+    let (line, column) := match loc with
+      | some (line, column, _) => (line, column)
+      | none => (0, 0)
+    { file, line, column, kind := optStr j "nodeType" |>.getD "node", contract, reason }
+  for cid in env.linearizedBases.reverse do
+    let contract := env.contractNames.find? cid |>.getD s!"contract#{cid}"
+    match env.contractBaseSpecifiers.find? cid with
+    | some (.arr specs) =>
+        for spec in specs do
+          if !deploymentEffectFree bound ((field? spec "arguments").getD .null) then
+            out := out.push (site spec contract "base constructor arguments are not modelled")
+    | _ => pure ()
+    for n in env.contractNodes.find? cid |>.getD #[] do
+      match optStr n "nodeType" with
+      | some "VariableDeclaration" =>
+          let some init := (field? n "value").filter (!·.isNull) | continue
+          let name := optStr n "name" |>.getD ""
+          match optStr n "mutability" with
+          | some "constant" => pure ()
+          | some "immutable" =>
+              let svId := (field? n "id").bind (·.getNat?.toOption)
+              if !(svId.any bound.contains) then
+                out := out.push (site n contract
+                  s!"initializer of immutable {name} is not modelled (the immutable is unbound)")
+              else if !deploymentEffectFree bound init then
+                out := out.push (site n contract
+                  s!"initializer of immutable {name} has effects that are not modelled")
+          | _ =>
+              unless zeroLiteral init do
+                out := out.push (site n contract
+                  s!"initializer of state variable {name} is not modelled")
+      | some "FunctionDefinition" =>
+          unless optStr n "kind" == some "constructor" do continue
+          let modifiers := match field? n "modifiers" with
+            | some (.arr ms) => ms
+            | _ => #[]
+          let statements := match (field? n "body").bind (field? · "statements") with
+            | some (.arr ss) => ss
+            | _ => #[]
+          for m in modifiers do
+            if optStr m "kind" == some "baseConstructorSpecifier" then
+              if !deploymentEffectFree bound ((field? m "arguments").getD .null) then
+                out := out.push (site m contract "base constructor arguments are not modelled")
+            else
+              let modName := (field? m "modifierName").bind (optStr · "name") |>.getD ""
+              out := out.push (site m contract
+                s!"constructor modifier {modName} is not modelled")
+          for s in statements do
+            if !deploymentEffectFree bound s then
+              out := out.push (site s contract "constructor statement is not modelled")
+      | _ => pure ()
   return out
 
 private def bindRoot (fn : Json) : M (Array SrcParam) := do
@@ -32751,9 +35456,14 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
         let bytes4Params := if ty == "bytes4" then e.bytes4Params.push id else e.bytes4Params
         let yulNames := if rawName == "" then e.yulNames else e.yulNames.insert rawName (.param name)
         { e with values, scalarTy, enumBounds, bytes4Params, yulNames }
+    -- A static struct sits inline (one word per member) whether it was lowered
+    -- from `staticTypes` or from a schema (`enum`, `bytesN` or UDVT members); a
+    -- dynamic struct and a root array occupy one offset word.
     headWord := headWord + match (← get).fixedMemArrays.find? id, (← get).mems.find? id with
       | some arr, _ => arr.length
       | none, some { staticTypes := some types, .. } => paramHeadSize (.tuple types) / 32
+      | none, some { schema := some schema, rootArrayWord := none, .. } =>
+          paramHeadSize (AbiSchema.paramType schema) / 32
       | _, _ => 1
   -- A `T[N] memory` root parameter has no Denote/compiler parameter loader,
   -- so its function decodes its whole ABI head explicitly.
@@ -32762,11 +35472,9 @@ private def bindRoot (fn : Json) : M (Array SrcParam) := do
   if explicitAbi then
     for p in params do
       let id ← mNat (← mField p "id")
-      if let some mem := (← get).mems.find? id then
-        if mem.staticTypes.isSome && (← get).mems.toList.any (fun (_, m) => m.schema.isSome) then
-          failAt p "mixed static and dynamic struct parameters require explicit static-root lowering"
-      else if !(← get).calldataBytes.contains id && !(← get).scalarArrays.contains id &&
-          !(← get).fixedMemArrays.contains id && !(← get).nestedMemArrays.contains id then
+      unless (← get).mems.contains id || (← get).calldataBytes.contains id ||
+          (← get).scalarArrays.contains id || (← get).fixedMemArrays.contains id ||
+          (← get).nestedMemArrays.contains id do
         let rawName ← mStr (← mField p "name")
         let binding ← fresh
         modify fun e =>
@@ -32910,7 +35618,7 @@ private def isForwardedInterfaceTupleWrite (bytesId : Nat) (write dst rhs : Json
       (field? dst "isInlineArray").bind (·.getBool?.toOption) == some false do
     return false
   let some (.arr #[dst0, dst1]) := field? dst "components" | return false
-  if mentionsDeclaration bytesId dst0 then return false
+  if mentionsDeclaration (Int.ofNat bytesId) dst0 then return false
   unless optStr dst1 "nodeType" == some "Identifier" &&
       (field? dst1 "referencedDeclaration").bind (·.getInt?.toOption) == some (Int.ofNat bytesId) do
     return false
@@ -33086,7 +35794,21 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               out := out ++ extPre ++ scratchStmts
               returned := true
               handledScratchReturn := true
-          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty then
+          -- Only a block over the one bound array can be the batch read; a block that does not
+          -- reference it takes the ordinary lowering.
+          let batchArr? :=
+            if env.rootReturnTypes == #["bytes32[]"] then
+              match env.scalarArrays.toList with
+              | [(arrId, arr)] =>
+                  if !arr.inMemory && inlineAssemblyRefsDecl s arrId then some (arrId, arr)
+                  else none
+              | _ => none
+            else none
+          -- A block over the bound calldata array is the batch-read candidate below, which
+          -- rejects it with its fingerprint unless it is a registered shortcut. The scratch
+          -- slice lowering must not claim it first: it cannot bind the array's `.offset` /
+          -- `.length` and would fail with a less precise unbound-identifier message.
+          if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty && batchArr?.isNone then
             if let some sliceStmts ← lowerTailScratchSliceReturnAssembly? s then
               modify fun e => { e with yulNames := savedAsmYul }
               out := out ++ extPre ++ sliceStmts
@@ -33094,13 +35816,6 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
               handledScratchReturn := true
           if !handledScratchReturn && stmtIsTail && env.rootPost.isEmpty &&
               env.rootReturnTypes == #["bytes32[]"] then
-            -- Only a block over the one bound array can be the batch read; a block that does not
-            -- reference it takes the ordinary lowering.
-            let batchArr? := match env.scalarArrays.toList with
-              | [(arrId, arr)] =>
-                  if !arr.inMemory && inlineAssemblyRefsDecl s arrId then some (arrId, arr)
-                  else none
-              | _ => none
             if let some (arrId, arr) := batchArr? then
               -- The shortcut replaces the block: apply it only to a registered batch read
               -- (`trustedImporterShortcuts`) whose every Solidity reference resolves to the bound
@@ -33260,6 +35975,14 @@ private partial def lowerRootStatements (stmts : Array Json) (isTail : Bool := f
             unless arr.elementType == elemStr do
               failAt expr "nested array return value differs from the return type"
             out := out ++ valPre ++ (← lowerNestedArrayReturn arr)
+          else if let some results := env.rootStructTupleReturn then
+            -- As in solc, `return` assigns the result variables; the modifier code after `_;`
+            -- and the encoding follow (`lowerVoidHelperFrom`, as an inlined helper's `return`).
+            modify fun e => { e with multiHelperResults := some results, helperPost := env.rootPost }
+            let assigned ← lowerVoidHelperFrom [s] (pure #[])
+            modify fun e =>
+              { e with multiHelperResults := env.multiHelperResults, helperPost := env.helperPost }
+            out := (out ++ assigned).push (.returnValues env.rootReturns.toList)
           else if let some retDecls := env.rootDynamicTupleReturn then
             let isTuple ← if (← mKind expr) == "TupleExpression" then
                 pure !(← mBool (← mField expr "isInlineArray"))
@@ -33695,6 +36418,12 @@ private def lowerPublicVarGetter (varDecl : Json) : M (Array Stmt × Array SrcPa
       return (a.pre.push (.returnValues [a.expr]), srcParams)
     if info.keyCount == 0 && info.fixedArrayLength.isSome then
       let some length := info.fixedArrayLength | failAt varDecl "missing fixed array layout"
+      if let some elemSid := info.fixedArrayStructId then
+        let (elemPre, elemPath) ←
+          storageFixedStructElementPath #[] name info.slot length elemSid k0 varDecl .revertEmpty
+        let (pre, retExprs, retTypes) ← readPublicStructGetterMembers elemPath elemPre
+        modify fun e => { e with publicVarGetterReturns := retTypes }
+        return (pre.push (.returnValues retExprs.toList), srcParams)
       let resolvedElemTy ← mType leafTypeNode
       let some pty := paramType resolvedElemTy
         | failAt varDecl s!"unsupported public fixed array element type {resolvedElemTy}"
@@ -34042,6 +36771,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     pure (rets.size == 1 && optStr rets[0]! "storageLocation" == some "memory")
   let dynamicStructRet? ← functionDynamicStructReturn? fn
   let dynamicTupleRet? ← functionDynamicTupleReturn? fn
+  let structTupleRet? ← functionStaticStructTupleReturn? fn
+  let mut structTupleResults : Array (String × String × Bool) := #[]
   let structArrayRet? ← functionStructArrayReturn? fn
   let nestedArrayRet? ← functionNestedArrayReturn? fn
   let rootReturnTypes ← returns.mapM mType
@@ -34148,6 +36879,33 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     for r in returns do
       if (← mStr (← mField r "name")) != "" then
         rootInit := rootInit ++ (← bindRootDynamicTupleResult r)
+  else if structTupleRet?.isSome then
+    -- Every result, named or not, has a zeroed binding: `return` assigns them and falling
+    -- off the end returns them.
+    for r in returns do
+      let rname ← mStr (← mField r "name")
+      if let some spec ← flatStructReturnParam? r then
+        let (pre, members) ← bindRootFlatStructResult spec
+        rootInit := rootInit ++ pre
+        for (_, mTy, binding) in members do
+          structTupleResults := structTupleResults.push (binding, mTy, rname != "")
+          rootRetExprs := rootRetExprs.push (.localVar binding)
+      else
+        let rty ← mType r
+        let rbinding ← if rname != "" then pure none else some <$> fresh
+        let binding ← match rbinding with
+          | some b => do
+              discard (validateEnumTypeIfNeeded r rty)
+              rootInit := rootInit.push (.letVar b (.literal 0))
+              pure b
+          | none => do
+              rootInit := rootInit ++ (← bindRootDynamicTupleResult r)
+              let some b := (← get).writableLocals.find? (← mNat (← mField r "id"))
+                | failAt r "missing named return binding"
+              pure b
+        structTupleResults := structTupleResults.push (binding, rty, rname != "")
+        rootRetExprs := rootRetExprs.push
+          (cleanHelperResultExpr rty { pre := #[], expr := .localVar binding })
   else if emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && !msgDataRet && dynamicBytesRet?.isNone then
     for r in returns do
       let rty ← mType r
@@ -34158,7 +36916,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       else
         let rid ← mNat (← mField r "id")
         let some scalar := paramType rty
-          | failAt r s!"unsupported named root return type {rty}"
+          | let bad ← unsupportedReturnComponent returns r
+            failAt bad s!"unsupported named root return type {← mType bad}"
         let rbinding ← freshFor rname
         let rexpr := Expr.localVar rbinding
         rootInit := rootInit ++ #[.letVar rbinding (.literal 0)]
@@ -34173,7 +36932,9 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
   modify fun e =>
     { e with bodyAssigned := bodyAssignedIds body,
              rootIsVoid := returns.isEmpty,
-             rootReturns := if allNamedScalar || (flatStructRet?.isSome && !rootRetExprs.isEmpty) then rootRetExprs else #[],
+             rootStructTupleReturn := structTupleRet?.map fun _ => structTupleResults,
+             rootReturns := if allNamedScalar || structTupleRet?.isSome ||
+                 (flatStructRet?.isSome && !rootRetExprs.isEmpty) then rootRetExprs else #[],
              rootReturnTypes := rootReturnTypes,
              rootNamedReturn := if allNamedScalar then rootNamedReturn? else none,
              rootFixedArrayReturn := fixedArrayRet?,
@@ -34193,7 +36954,8 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
     let forwardingTuple := (← get).forwardingBytesTuple
     unless (emptyBodyArrayRet?.isNone && fixedArrayRet?.isNone && flatStructRet?.isNone &&
         !msgDataRet && dynamicBytesRet?.isNone && dynamicStructRet?.isNone &&
-        dynamicTupleRet?.isNone && structArrayRet?.isNone && nestedArrayRet?.isNone) || forwardingTuple do
+        dynamicTupleRet?.isNone && structTupleRet?.isNone &&
+        structArrayRet?.isNone && nestedArrayRet?.isNone) || forwardingTuple do
       failAt fn "a function whose modifier has _; in a branch or repeated must return scalar values"
     if containsNodeKind "InlineAssembly" body then
       failAt fn "inline assembly in a function whose modifier has _; in a branch or repeated is outside this slice"
@@ -34356,6 +37118,17 @@ private def lowerRoot (fn : Json) : M (Array Stmt × Array SrcParam) := do
       out := out ++ #[.returnValues zeroReturns]
     else
       failAt fn "an explicit root return is required"
+  -- solc allocates every struct result at entry. The model keeps them in locals, so a root that
+  -- uses the free pointer (`importSlice` then initializes it) first advances it past them: later
+  -- allocation bounds depend on it.
+  if structTupleRet?.isSome || dynamicTupleRet?.isSome then
+    let mut words := 0
+    for r in returns do
+      if let some (_, _, _, _, leaves) ← flatStructReturnParam? r then
+        words := words + flatStructAllocWords (leaves.map (·.1))
+    if words > 0 && ((← get).explicitAbi || (← get).encodingMemory ||
+        stmtListRequiresFreePointerInit out.toList) then
+      out := #[.mstore (.literal 64) (.add (.mload (.literal 64)) (.literal (32 * words)))] ++ out
   pure (out, srcParams)
 
 /-- `lowerRoot`, then the whole-body recheck of its code-read operands
@@ -34583,6 +37356,47 @@ private partial def positionalNamedArguments (declared : NamedDeclarations) :
   | .arr items => .arr (items.map (positionalNamedArguments declared))
   | other => other
 
+/-- Ids and declared names of every constant below a node. -/
+private partial def constantDeclarations (acc : Std.HashMap Nat String) :
+    Json → Std.HashMap Nat String
+  | j@(.obj kvs) =>
+      let isConstant := optStr j "nodeType" == some "VariableDeclaration" &&
+        (field? j "constant" == some (.bool true) || optStr j "mutability" == some "constant")
+      let acc := match isConstant, (field? j "id").bind (·.getNat?.toOption), optStr j "name" with
+        | true, some id, some name => acc.insert id name
+        | _, _, _ => acc
+      kvs.foldl (fun acc _ v => constantDeclarations acc v) acc
+  | .arr items => items.foldl constantDeclarations acc
+  | _ => acc
+
+/-- Rename the Yul identifiers at the source positions in `keyed`. -/
+private partial def renameYulIdentifiers (keyed : Std.HashMap String String) : Json → Json
+  | .obj kvs =>
+      let j := Json.mkObj (kvs.toList.map fun (k, v) => (k, renameYulIdentifiers keyed v))
+      match optStr j "nodeType" == some "YulIdentifier", (optStr j "src").bind keyed.get? with
+      | true, some name => j.setObjVal! "name" (.str name)
+      | _, _ => j
+  | .arr items => .arr (items.map (renameYulIdentifiers keyed))
+  | other => other
+
+/-- Give every constant read by an inline-assembly block the name of its declaration
+(`yulConstantName`), following solc's `externalReferences`. Import aliases and names shared
+with a caller are resolved here, once, before any lowering looks a Yul name up (#3289). -/
+private partial def declarationKeyedConstants (constants : Std.HashMap Nat String) : Json → Json
+  | j@(.obj kvs) =>
+      if optStr j "nodeType" == some "InlineAssembly" then
+        let refs := ((field? j "externalReferences").bind (·.getArr?.toOption)).getD #[]
+        let keyed := refs.foldl (init := ({} : Std.HashMap String String)) fun acc ref =>
+          let id? := (field? ref "declaration").bind (·.getNat?.toOption)
+          match id?, id?.bind constants.get?, optStr ref "src" with
+          | some id, some name, some src => acc.insert src (yulConstantName name id)
+          | _, _, _ => acc
+        if keyed.isEmpty then j
+        else j.setObjVal! "AST" (renameYulIdentifiers keyed ((field? j "AST").getD .null))
+      else Json.mkObj (kvs.toList.map fun (k, v) => (k, declarationKeyedConstants constants v))
+  | .arr items => .arr (items.map (declarationKeyedConstants constants))
+  | other => other
+
 private partial def index (file : String) (contract? : Option (Nat × String)) (j : Json) : M Unit := do
   match j with
   | .obj o =>
@@ -34708,18 +37522,36 @@ private partial def index (file : String) (contract? : Option (Nat × String)) (
         index file contract? child
   | _ => pure ()
 
-private def importSpecs (text : String) : Array String := Id.run do
+/-- The import paths of the source unit `logical` (content `text`), in source order, read from
+solc's own AST: `compiler` parses the unit alone and stops there (`stopAfter: parsing` loads no
+import), so every form solc accepts is found, string escapes decoded, and nothing in a comment,
+a string, an identifier or inline assembly counts. A unit solc cannot parse fails with solc's
+located message. `evmSettings` are the profile's EVM settings: the parser needs them, because
+the set of Yul builtin names depends on the EVM version (before London a contract may define
+its own Yul `basefee`). -/
+private def importSpecs (compiler : System.FilePath) (solcArgs : Array String)
+    (evmSettings : List (String × Json)) (logical text : String) : MetaM (Array String) := do
+  let input := Json.mkObj [
+    ("language", Json.str "Solidity"),
+    ("sources", Json.mkObj [(logical, Json.mkObj [("content", Json.str text)])]),
+    ("settings", Json.mkObj ([
+      ("stopAfter", Json.str "parsing"),
+      ("outputSelection", Json.mkObj [("*", Json.mkObj [("", Json.arr #[Json.str "ast"])])])] ++
+      evmSettings))]
+  let output ← IO.Process.output { cmd := compiler.toString, args := solcArgs } (some input.compress)
+  unless output.exitCode == 0 do throwError "solc failed parsing {logical}: {output.stderr}"
+  let parsed ← match Json.parse output.stdout with
+    | .ok v => pure v
+    | .error e => throwError "solc output is not JSON: {e}"
+  if let some errors := field? parsed "errors" then
+    for err in ← arr errors do
+      if optStr err "severity" == some "error" then
+        throwError "solc: {optStr err "formattedMessage" |>.getD "error"}"
+  let ast ← field (← field (← field parsed "sources") logical) "ast"
   let mut out : Array String := #[]
-  for line in text.splitOn "\n" do
-    let t := line.trimAscii.toString
-    if t.startsWith "import" || t.startsWith "} from " then
-      let parts := t.splitOn "\""
-      if parts.length ≥ 2 then
-        out := out.push parts[1]!
-      else
-        let singleParts := t.splitOn "'"
-        if singleParts.length ≥ 2 then
-          out := out.push singleParts[1]!
+  for node in ← arr (← field ast "nodes") do
+    if optStr node "nodeType" == some "ImportDirective" then
+      out := out.push (← str (← field node "file"))
   pure out
 
 private def readRemappings (root : System.FilePath) : IO (Array (String × String)) := do
@@ -34789,22 +37621,26 @@ private def resolveLazily (reads : IO.Ref RemapReads) (origin spec : String) :
       let (t, u) ← lift (remapDecideB st.stage0 full path)
       finish t u
 
-/-- The sources reachable from `logical`, and the Foundry-inferred remappings their imports
-use (in first-use order). -/
-private partial def collectSources
-    (root : System.FilePath) (logical : String) (reads : IO.Ref RemapReads)
-    (acc : RBMap String String compare × Array InferredRemapping) :
-    MetaM (RBMap String String compare × Array InferredRemapping) := do
-  if acc.1.contains logical then return acc
+/-- What `collectSources` gathers: the source units by name, and the Foundry-inferred
+remappings their imports use (in first-use order). -/
+private structure CollectedSources where
+  sources : RBMap String String compare := RBMap.empty
+  inferred : Array InferredRemapping := #[]
+
+/-- The sources reachable from `logical` (see `CollectedSources`). -/
+private partial def collectSources (compiler : System.FilePath) (solcArgs : Array String)
+    (evmSettings : List (String × Json)) (root : System.FilePath) (logical : String)
+    (reads : IO.Ref RemapReads) (acc : CollectedSources) : MetaM CollectedSources := do
+  if acc.sources.contains logical then return acc
   let path := root / logical
   unless ← path.pathExists do throwError "missing Solidity source {logical}"
   let text ← IO.FS.readFile path
-  let mut acc := (acc.1.insert logical text, acc.2)
-  for spec in importSpecs text do
+  let mut acc := { acc with sources := acc.sources.insert logical text }
+  for spec in ← importSpecs compiler solcArgs evmSettings logical text do
     let (next, used) ← resolveLazily reads logical spec
     if let some r := used then
-      unless acc.2.contains r do acc := (acc.1, acc.2.push r)
-    acc ← collectSources root next reads acc
+      unless acc.inferred.contains r do acc := { acc with inferred := acc.inferred.push r }
+    acc ← collectSources compiler solcArgs evmSettings root next reads acc
   pure acc
 
 /-- Why the pinned solc binary at `path` cannot be used, if it cannot: it is not
@@ -35030,7 +37866,7 @@ located diagnostic. -/
 private def selectRootWithAbi (entry contract functionName : String) (written : Array String) :
     M (Nat × String × Json × Array String × Array String) := do
   let env ← get
-  -- `fallback` names a declaration kind, not a function name: the parameterless payable
+  -- `fallback` names a declaration kind, not a function name: the parameterless
   -- `fallback()` has an empty name and no selector, so it is selected by `kind` and every
   -- ordinary function named `fallback` is a different declaration that must not be confused
   -- with it.
@@ -35077,13 +37913,12 @@ private def selectRootWithAbi (entry contract functionName : String) (written : 
         effective := insertEffectiveCandidate env effective cand
   -- The shape checks run on the effective (C3-resolved) declaration, not on every base
   -- declaration: an overridden base fallback must not reject before the derived one is chosen.
+  -- Payability is not a shape restriction: `stateMutability` becomes `FunctionSpec.isPayable`, so
+  -- a non-payable fallback keeps solc's `callvalue` guard in the model (`planRaw`), in the certified
+  -- surface (`CertifiedDispatch.fallbackPayable`) and in the compiled dispatcher (`dispatchBody`).
   if fallbackRequest then
     for cand in effective do
       let fn := cand.fn
-      unless optStr fn "stateMutability" == some "payable" do
-        let rootFile := env.nodeFile.find? cand.id |>.getD entry
-        modify fun e => { e with currentFile := rootFile }
-        failAt fn "fallback() must be payable for this dispatch path"
       unless (← mArr (← mField (← mField fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
@@ -35182,10 +38017,6 @@ private def discoverContractRoots (entry contract : String) :
   -- overridden base fallback cannot reject before the derived one is chosen.
   for cand in effective do
     if optStr cand.fn "kind" == some "fallback" then
-      unless optStr cand.fn "stateMutability" == some "payable" do
-        let rootFile := env.nodeFile.find? cand.id |>.getD entry
-        modify fun e => { e with currentFile := rootFile }
-        failAt cand.fn "fallback() must be payable for this dispatch path"
       unless (← mArr (← mField (← mField cand.fn "parameters") "parameters")).isEmpty do
         let rootFile := env.nodeFile.find? cand.id |>.getD entry
         modify fun e => { e with currentFile := rootFile }
@@ -35295,10 +38126,21 @@ def importSlice
       release.banners.contains versionOut.stdout.trimAscii.toString do
     throwError "compiler version mismatch"
   unless (← verifyCompiler release compiler) == solcSha do throwError "compiler changed during import"
+  let solcArgs := if release.hasNoImportCallbackFlag then
+    #["--standard-json", "--no-import-callback"]
+  else
+    #["--standard-json"]
   let written ← readRemappings projectRoot
   let stage0 := remapStage0 (← readRemapRootShallow projectRoot) written
   let reads ← IO.mkRef ({ root := projectRoot, written, stage0 } : RemapReads)
-  let (sources, usedInferred) ← collectSources projectRoot entry reads (RBMap.empty, #[])
+  let solcEvm := solcEvmVersion release profile.evmVersion
+  -- Experimental fork names such as `@future` are gated behind this flag.
+  let experimentalSettings : List (String × Json) :=
+    if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else []
+  let evmSettings := ("evmVersion", Json.str solcEvm) :: experimentalSettings
+  let collected ← collectSources compiler solcArgs evmSettings projectRoot entry reads {}
+  let sources := collected.sources
+  let usedInferred := collected.inferred
   let reads ← reads.get
   -- solc sees the written remappings `forge build` keeps and, in Foundry's order, the inferred
   -- ones in use.
@@ -35313,10 +38155,6 @@ def importSlice
   for (logical, text) in sources do
     fileBytes := fileBytes.insert logical (text.toUTF8)
     sourceObj := sourceObj.push (logical, Json.mkObj [("content", Json.str text)])
-  let solcEvm := solcEvmVersion release profile.evmVersion
-  -- Experimental fork names such as `@future` are gated behind this flag.
-  let experimentalSettings : List (String × Json) :=
-    if solcEvm.startsWith "@" then [("experimental", Json.bool true)] else []
   let baseSettings : List (String × Json) := [
     ("evmVersion", Json.str solcEvm),
     ("metadata", Json.mkObj [("bytecodeHash", Json.str profile.bytecodeHash)]),
@@ -35334,10 +38172,6 @@ def importSlice
     ("language", Json.str "Solidity"),
     ("settings", settings),
     ("sources", Json.mkObj sourceObj.toList)]
-  let solcArgs := if release.hasNoImportCallbackFlag then
-    #["--standard-json", "--no-import-callback"]
-  else
-    #["--standard-json"]
   let output ← IO.Process.output
     { cmd := compiler.toString, args := solcArgs }
     (some input.compress)
@@ -35354,7 +38188,9 @@ def importSlice
   let mut env := Env.init
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
-                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource }
+                    hasBasefee := evmVersionHasBasefee profile.evmVersion,
+                    linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource,
+                    optimizerEnabled := profile.optimizerRuns.isSome }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
   let sourcesOut ← field parsed "sources"
   let .obj sourceUnits := sourcesOut | throwError "solc sources output is not an object"
@@ -35369,8 +38205,10 @@ def importSlice
     abiCoderV1Pragma ast || (legacy && !legacyAbiV2 ast) }
   -- Named arguments in declaration order become positional before any lowering sees them.
   let declared := asts.foldl (fun acc (_, ast) => declaredArgumentNames acc ast) {}
+  let constants := asts.foldl (fun acc (_, ast) => constantDeclarations acc ast) {}
   for (logical, ast) in asts do
-    ((), env) ← (index logical none (positionalNamedArguments declared ast)).run env
+    let ast := declarationKeyedConstants constants (positionalNamedArguments declared ast)
+    ((), env) ← (index logical none ast).run env
   let rec collectCreationCodeIds : Nat → Json → Array Nat
     | 0, _ => #[]
     | fuel + 1, j@(.obj kvs) =>
@@ -35489,6 +38327,23 @@ def importSlice
       env := { env with duplicateLayoutLabels := env.duplicateLayoutLabels.push label }
     let tagged := item.setObjVal! transientLayoutKey (.bool true)
     env := { env with layoutItems := env.layoutItems.insert label tagged }
+  -- The importer never asks solc for the target's bytecode (only for that of contracts it
+  -- creates with `new`, where solc reports the gap itself), so a release that lays out
+  -- `transient` state variables without generating code for them is rejected here, at the
+  -- first such declaration of the target contract, whichever root is selected.
+  unless release.generatesTransientStateVars do
+    if let some item := transientItems[0]? then
+      let label ← str (← field item "label")
+      let some decl := (field? item "astId").bind (·.getNat?.toOption) |>.bind env.stateVars.find?
+        | throwError "transient state variable {label} has no declaration in the AST"
+      (failAt decl (s!"solc {release.longVersion} generates no code for transient state " ++
+        s!"variable {label} (solc 0.8.28 and later do)") : M Unit).run' env
+  -- Likewise for `require(bool, Error)` on a legacy pipeline that cannot generate it. The
+  -- whole compilation is scanned (fail closed): an unreached call is rejected too.
+  if !profile.viaIR && !release.legacyRequireCustomError then
+    if let some call := asts.findSome? (requireWithErrorCall? ·.2) then
+      (failAt call (s!"solc {release.longVersion} compiles require(bool, Error) only via-IR " ++
+        "(its legacy code generator does not; solc 0.8.27 and later do)") : M Unit).run' env
   let mut specs : Array FunctionSpec := #[]
   let mut specsByRoot : Array (Nat × FunctionSpec) := #[]
   let mut projections : Array ParamProjection := #[]
@@ -35564,10 +38419,11 @@ def importSlice
                         snapshots := RBMap.empty, mems := RBMap.empty, flatStructs := RBMap.empty, abiElements := RBMap.empty, calldataBytes := RBMap.empty, scalarArrays := RBMap.empty, fixedMemArrays := RBMap.empty, nestedMemArrays := RBMap.empty, fixedArrayHelperResult := none, dynArrayHelperResult := none, nestedArrayHelperResult := none, byteBuffers := RBMap.empty, stringBuffers := RBMap.empty, nonLiteralByteLocals := #[], storageBytesVars := RBMap.empty, storageDynamicArrayVars := RBMap.empty, scalarTy := RBMap.empty, enumBounds := RBMap.empty, bytes4Params := #[], writableLocals := RBMap.empty, fnPtrs := RBMap.empty, bodyAssigned := [], zeroInitLocals := #[], yulNames := RBMap.empty, yulMemoryArrays := RBMap.empty, yulMemoryStructs := RBMap.empty,
                         projections := #[], rawBindings := RBMap.empty, explicitAbi := legacyScalarPrelude, encodingMemory := false, forwardingBytesTuple := false, helperResult := none, helperStructSid := 0, allocatingBytesMember := false, headeredConcatAssign := false, bytesStructStoredSites := #[], bytesStructLoadedPtrs := #[], unheaderedByteDataBindings := #[], unheaderedCopyEdges := #[], zeroSlotByteDataBindings := #[], usedBytesMemberStruct := false, firstInlineAssembly := none, newBytesLocals := #[], suppressHeaderedBytes := false, helperReturnId := none, multiHelperResults := none, flatStructHelperResult := none, helperPost := #[], rootIsVoid := false, rootReturns := #[], rootReturnTypes := #[], rootNamedReturn := none, rootFixedArrayReturn := none, rootFlatStructReturn := none, rootMsgDataReturn := false, rootDynamicBytesReturn := none, rootDynamicStructReturn := none, rootDynamicTupleReturn := none, rootStructArrayReturn := none, rootNestedArrayReturn := none, rootPost := #[], publicVarGetterReturns := #[], selfAddressBindings := #[], codeReadSites := #[], codeHashSites := #[], yulCleanedNarrowBindings := #[], yulBindingReadSites := #[], yulFreePointerBindings := #[], arenaState := {}, calldataLengthAliases := RBMap.empty,
                         unpaddedByteDataBindings := #[], yulByteWordLoadSites := #[],
+                        yulBytePtrSites := #[], repointedBytePtrVars := #[], repointedByteDecls := #[], yulHeaderLoads := false,
                         linkedBytesCopySites := #[], linkedReturnByteDataBindings := #[],
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
                         yulCursorOnlyNames := #[], shortStringBuffers := #[],
-                        shortStringPtrVars := #[], mcopySites := #[],
+                        shortStringPtrVars := #[], mcopySites := #[], yulByteLoadSites := #[], yulByteKeccakSites := #[], newBytesHeaders := #[],
                         initcodeTemplates := #[], initcodeTemplatePtrs := RBMap.empty,
                         create2Sites := #[], clobberPtrVars := #[], hasStructBytesElemWrite := false,
                         rootTransientFields := #[], rootAssembly := none, paramTransientSlotDecls := #[], rootShortcuts := #[],
@@ -35658,6 +38514,13 @@ def importSlice
                 (.lt .calldatasize (.literal (offset + 32 * types.length)))
                 [.revertEmpty] [])
             abiGuards := abiGuards.push (.letVar mem.headBinding (.literal offset))
+            -- solc allocates a static `memory` struct before it decodes the next
+            -- parameter. Its members are read from calldata here, but the free
+            -- pointer must advance: the allocation bound (`Panic(0x41)`) of a later
+            -- dynamic parameter depends on it.
+            if env.explicitAbi && !mem.calldataLocation then
+              abiGuards := abiGuards.push (.mstore (.literal 64)
+                (.add (.mload (.literal 64)) (.literal (32 * types.length))))
             unless mem.calldataLocation do
               for (ty, j) in types.zipIdx do
                 let limit := match ty with
@@ -35675,15 +38538,24 @@ def importSlice
                     abiGuards := abiGuards.push (.ite
                       (.eq rawWord (.signextend (.literal (bits / 8 - 1)) rawWord))
                       [] [.revertEmpty])
-            if env.explicitAbi then
-              for (_, j) in types.zipIdx do
-                abiGuards := abiGuards.push (.letVar s!"{p.name}_{j}" (Expr.calldataload (.literal (offset + 32*j))))
         if let some cb := env.calldataBytes.find? p.id then
+          if legacy && (strictAbi || !cb.inMemory || cb.isString) then
+            let msg :=
+              if strictAbi && cb.inMemory && !cb.isString then
+                "Solidity 0.7.6 bytes memory requires ABI coder v1; " ++
+                  "ABI coder v2 allocation may execute INVALID"
+              else
+                s!"Solidity 0.7.6 scalar slice does not support type {if cb.isString then "string" else "bytes"}"
+            (failAt fn msg).run' { env with stack := [rootId] }
           let some i := modelParamNames.findIdx? (· == p.name)
             | throwError "missing calldata bytes model parameter {p.name}"
           let headOffset := 4 + (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0
           let checks :=
-            if cb.inMemory then
+            if legacy then
+              AbiLowering.legacyBytesMemoryHead cb.memoryPointer cb.offsetBinding cb.headerBinding
+                cb.lengthBinding cb.dataBinding cb.nextFreeBinding cb.copyIndexBinding
+                rootHeadWords headOffset
+            else if cb.inMemory then
               AbiLowering.bytesMemoryHead cb.memoryPointer cb.offsetBinding cb.headerBinding cb.lengthBinding cb.dataBinding cb.nextFreeBinding cb.copyIndexBinding rootHeadWords headOffset
             else
               AbiLowering.bytesCalldataHead cb.offsetBinding cb.headerBinding cb.lengthBinding cb.dataBinding rootHeadWords headOffset
@@ -35789,6 +38661,51 @@ def importSlice
                 "both buffers' lengths"
         (recoverAt bad.node () (failAt bad.node msg)).run'
           { env with currentFile := bad.file, stack := bad.stack }
+      let mut readsPastPayload := env.yulHeaderLoads
+      for (bad, kind) in
+          unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars do
+        if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
+          -- A second defence: `readsFreshParamTail` refuses a root that indexes a storage array.
+          readsPastPayload := true
+          continue
+        let detail := match kind with
+          | .shortStringBuffer => "ShortStrings byte buffer"
+          | .unprovedBounds => "byte-buffer read range is not proved within the payload"
+        (recoverAt bad.node () (failAt bad.node s!"unsupported Yul builtin mload: {detail}")).run'
+          { env with currentFile := bad.file, stack := bad.stack }
+      -- via-IR checks the bounds of a storage array on the uncleaned index.
+      if env.viaIR && readsPastPayload then
+        for (index, stack) in Lowering.narrowStorageIndexes env fn do
+          let file := (stack.head?.bind env.nodeFile.find?).getD env.currentFile
+          (recoverAt index () (failAt index ("storage array index narrower than uint256 in a " ++
+            "function that loads a word across the length word of a byte buffer or past its " ++
+            "payload in assembly: via-IR compares the uncleaned index with the array length"))).run'
+            { env with currentFile := file, stack := stack }
+      for (bad, kind) in
+          unprovedByteKeccakSites body.toList env.yulByteKeccakSites env.shortStringPtrVars do
+        let detail := match kind with
+          | .shortStringBuffer => "ShortStrings byte buffer"
+          | .unprovedBounds => "slice range is not proved within the payload"
+        (recoverAt bad.node () (failAt bad.node s!"Yul byte-buffer keccak256: {detail}")).run'
+          { env with currentFile := bad.file, stack := bad.stack }
+      for bad in unprovedByteStoreSites body.toList env.arenaState.byteStores do
+        let msg := if bad.buffers.isEmpty then "Yul mstore8 requires a fixed address below 0x40"
+          else "Yul mstore8 at a computed address must be proved inside a byte buffer's payload " ++
+            "(at a known offset on every path, over a bounded number of paths and steps)"
+        (recoverAt bad.node () (failAt bad.node msg)).run'
+          { env with currentFile := bad.file, stack := bad.stack }
+      for (bad, kind) in unprovedBytePtrSites body.toList env.yulBytePtrSites env.shortStringPtrVars do
+        let detail := match kind with
+          | .shortStringBuffer => "ShortStrings byte buffer"
+          | .unprovedBounds => "sub-slice header and payload range is not proved within the source buffer"
+        (recoverAt bad.node () (failAt bad.node s!"Yul bytes memory pointer reassignment: {detail}")).run' { env with currentFile := bad.file, stack := bad.stack }
+      for badPtr in clobberedBytePtrSites body.toList env.yulBytePtrSites env.mcopySites env.clobberPtrVars env.hasStructBytesElemWrite (env.bytesStructStoredSites.map (·.1)) do
+        (recoverAt badPtr.node () (failAt badPtr.node "Yul bytes memory pointer reassignment cannot alias a mutated byte buffer")).run' { env with currentFile := badPtr.file, stack := badPtr.stack }
+      if !env.repointedBytePtrVars.isEmpty then
+        let repTainted := (ptrTaintClosure body.toList env.repointedBytePtrVars).toArray
+        for (pointer, node, file, stack, provedNonEmpty) in env.yulByteWordLoadSites do
+          if !provedNonEmpty && exprMentionsBinding repTainted pointer then
+            (recoverAt node () (failAt node "unsupported Yul builtin mload: byte-buffer read range is not proved within the payload")).run' { env with currentFile := file, stack := stack }
       let storedPtrExprs := env.bytesStructStoredSites.map (·.1)
       for badC2 in clobberedCreate2Sites body.toList env.create2Sites env.mcopySites
           env.clobberPtrVars storedPtrExprs env.bytesStructLoadedPtrs env.hasStructBytesElemWrite do
@@ -35813,7 +38730,8 @@ def importSlice
         !(ceiClean && reentrancyClosed))
       if postCallState &&
           !(onlyClosedCallStateWindows body.toList ||
-            onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList) then
+            onlySelfDelegatePostCheckWindows body.toList env.rootTransientFields.toList ||
+            onlyClosedPostDelegateLogWindows body.toList) then
         (failAt fn ("storage reads, storage writes and logs after an external CALL are " ++
           "supported only when every external interaction of the function is a closed " ++
           "transport: another interaction follows a CALL that may re-enter this contract")).run' env
@@ -35835,6 +38753,8 @@ def importSlice
         if ← functionStorageStructReturn? fn then
           return #[.uint256]
         if let some tys ← functionDynamicTupleReturn? fn then
+          return tys
+        if let some tys ← functionStaticStructTupleReturn? fn then
           return tys
         if let some (sid, schema?, _) ← functionStructArrayReturn? fn then
           return #[← structArrayReturnType sid schema? fn]
@@ -35870,7 +38790,9 @@ def importSlice
           reentrancyAdversarial := postCallState,
           localObligations := (if abiGuards.isEmpty && !env.rootMsgDataReturn && (collectUnguardedUnsafeBoundaryMechanicsFromStmts body.toList).isEmpty then [] else [{
             name := if env.explicitAbi then "solidity_explicit_abi" else "solidity_scalar_abi_entry"
-            obligation := if legacyScalarPrelude then
+            obligation := if legacy && !strictAbi && !env.calldataBytes.isEmpty then
+              "ABI coder v1 requires a complete calldata head, cleans scalar inputs, and decodes bytes memory inputs with inclusive 2^32 offset/length bounds, word-rounded allocation, and zeroed trailing padding before execution. The solc-to-model boundary is checked differentially, not proved."
+            else if legacyScalarPrelude then
               "ABI coder v1 requires a complete calldata head and cleans scalar inputs before execution."
             else "Raw source scalar and memory-struct words are validated before source execution; calldata-struct fields are validated at their reads. Failed guards use an explicit zero-byte revert independently of the current EIP-211 returndata buffer. The solc-to-model boundary is checked differentially, not proved."
             proofStatus := .unchecked }]) ++
@@ -35882,7 +38804,9 @@ def importSlice
                 onlyClosedTransportCEIBarriers body.toList then [{
               name := "solidity_closed_transport_cei"
               obligation := "State writes follow only closed STATICCALL, CREATE2, LOG, " ++
-                "EXTCODESIZE, EXTCODECOPY and EXTCODEHASH transports. A LOG or code read hands " ++
+                "EXTCODESIZE, EXTCODECOPY, EXTCODEHASH, BLOCKHASH and frame-local " ++
+                "halt/memory transports (including INVALID). A LOG, code read, block-hash read " ++
+                "or local halt hands " ++
                 "control to no account, and " ++
                 "Denote executes CREATE2 " ++
                 "only for checked initcode templates that copy and return their payload " ++
@@ -35917,6 +38841,8 @@ def importSlice
                 "post-call window is open and modelled adversarially (without asserting trusted " ++
                 "callees), and a proof about this function must assume a callee hypothesis " ++
                 "(`Denote.CallKeepsCallerStorage`) or account for re-entry (`ReentrantCallees`). " ++
+                (if body.toList.any stmtContainsClosedDelegateCall then
+                  "A closed delegatecall target may write any storage slot and emit any log of this contract directly. " else "") ++
                 "That every interaction is closed is checked by the importer, not proved."
               proofStatus := .unchecked }] else []) ++
             (if env.rootLinkedLibraryCalls.isEmpty then [] else [{
@@ -36023,6 +38949,7 @@ def importSlice
     modify fun (e : Env) => { e with values := RBMap.empty, scalarTy := RBMap.empty }
     bindChainImmutables
   let chain ← freshChain.run' env
+  let deploymentGaps ← (unmodelledDeployment (chain.map (·.1))).run' env
   let mut immutables : Array ImmutableSpec := #[]
   let mut ctorParams : Array Param := #[]
   for (_, name, ty, binding) in chain do
@@ -36181,7 +39108,8 @@ def importSlice
       storageKeys := env.referenced.toList.map fun name => (name, mappingKeyNames env name),
       opaqueMembers := opaqueMembers.toList, observesPanicPayload := true,
       inferredRemappings := usedInferred.toList.map fun r => s!"{r.name}={r.path}",
-      remappingScan, certifiedDispatch := certified }
+      remappingScan, certifiedDispatch := certified,
+      unmodelledDeployment := deploymentGaps.toList }
   pure (model, report)
 
 /-- `solidity_profile osaka466 where evmVersion := "osaka" …` defines a named
@@ -36202,11 +39130,17 @@ syntax solidityParamType "[" (num)? "]" : solidityParamType
 /-- `function name(T₁, …, Tₙ)` or `function name`: a function to import. -/
 syntax solidityRoot := &"function" ident ("(" solidityParamType,* ")")?
 
+/-- `deployment_not_modelled`: the import acknowledges that the contract's deployment code has
+effects the model's constructor does not perform (`ImportReport.unmodelledDeployment`). Without
+it such an import warns, with each site located; with it and no such site, the import fails, so
+the clause cannot outlive the code it acknowledges. The report lists the sites either way. -/
+syntax solidityDeploymentAck := &"deployment_not_modelled"
+
 /-- Import Solidity functions as a `CompilationModel`; omitting `function` clauses
 imports all external/public entry points of `contract`. -/
 syntax (name := solidityImportCmd)
   "solidity_import " ident &"from" str &"entry" str " using " term:max
-  &"contract" ident (ppLine solidityRoot)* : command
+  &"contract" ident (ppLine solidityDeploymentAck)? (ppLine solidityRoot)* : command
 
 private unsafe def evalProfileUnsafe (stx : Term) : TermElabM Profile := do
   let e ← Term.elabTermEnsuringType stx (mkConst ``Profile)
@@ -36384,7 +39318,7 @@ private def renderSolidityParamType : Nat → Syntax → CommandElabM String
 @[command_elab solidityImportCmd]
 def elabSolidityImport : CommandElab := fun stx => do
   let `(solidity_import $alias from $root entry $entry using $prof contract $contract
-      $roots:solidityRoot*) := stx | throwUnsupportedSyntax
+      $[$deploymentAck:solidityDeploymentAck]? $roots:solidityRoot*) := stx | throwUnsupportedSyntax
   let saved ← getEnv
   let initErrorCount := ((← get).messages.toList.filter (·.severity == .error)).length
   try
@@ -36405,6 +39339,14 @@ def elabSolidityImport : CommandElab := fun stx => do
       System.FilePath.mk root.getString else pkg / root.getString
     let (model, report) ← liftTermElabM <|
       importSlice pkg project entry.getString (contract.getId.toString (escape := false)) roots profile
+    if let some ack := deploymentAck then
+      if report.unmodelledDeployment.isEmpty then
+        throwErrorAt ack "deployment_not_modelled: every effect of {report.contract}'s deployment \
+          code is modelled; remove the clause"
+    -- Shown unless acknowledged; the report keeps the sites either way.
+    let deploymentWarning? :=
+      if deploymentAck.isSome then none else report.unmodelledDeploymentText?.map fun text =>
+        text ++ "\nadd `deployment_not_modelled` after the contract clause to acknowledge it"
     let ns := (← getCurrNamespace) ++ alias.getId
     let name (suffix : Name) := mkIdent (`_root_ ++ ns ++ suffix)
     -- The quoted model is one deep term. A larger enclosing `maxRecDepth` (a model of many
@@ -36426,7 +39368,7 @@ def elabSolidityImport : CommandElab := fun stx => do
       let header := s!"collectUnsupported: {unsupported.length} of {report.functions.length} " ++
         "roots unsupported; no model, theorem or accessor is emitted, and an unsupported " ++
         "root proves nothing"
-      let lines := header :: unsupported.map FunctionStatus.toText
+      let lines := header :: unsupported.map FunctionStatus.toText ++ deploymentWarning?.toList
       logWarning (String.intercalate "\n" lines)
       return
     elabCommand (← `(set_option maxRecDepth $depth in
@@ -36455,6 +39397,7 @@ def elabSolidityImport : CommandElab := fun stx => do
         throwError "internal: the elaborated report differs from the imported value"
     if ((← get).messages.toList.filter (·.severity == .error)).length > initErrorCount then
       throwError "Solidity import failed to check"
+    if let some text := deploymentWarning? then logWarning text
   catch e =>
     setEnv saved
     throw e

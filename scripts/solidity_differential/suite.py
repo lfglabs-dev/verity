@@ -41,6 +41,7 @@ STORAGE_FIXTURES = (
     'yul-continue',
     'yul-leave',
     'signed-struct-member-read',
+    'signed-mapping-values',
     'packed-signed-int',
     'fixed-memory-arrays',
     'inline-array-literals',
@@ -61,6 +62,43 @@ STORAGE_FIXTURES = (
     'struct-nested-mappings',
     'for-loop-stride',
 )
+
+
+# `NamespacedMappingArraySequence.change(x)`: x = c + 10 * k + 30 * v. Every case for every key
+# with v = 1 and v = 4 (pushes before the reads, pops and deletes), then the out-of-range ones.
+NAMESPACED_MAPPING_ARRAY_PREFIX = ([c + 10 * k + 30 * v for v in (1, 4) for c in range(10) for k in range(3)] +
+                                   [4 + 30 * 3, 5 + 10 * 2 + 30 * 7, 8 + 30 * 70000, 2 ** 256 - 1])
+
+# `NamespacedMappingKeysSequence.change(x)`: x = c + 10 * a + 30 * b + 90 * d + 270 * v runs case c
+# with keys (a, b, d) and value v. Every case at three key triples that are permutations of each
+# other, then case 7 from key 1, a pop of an empty array, and words that fill the narrow
+# keys, the second of them overflowing case 2's sum.
+NAMESPACED_MAPPING_KEYS_PREFIX = (
+    [c + 10 * a + 30 * b + 90 * d + 270 * v
+     for v in (0, 1, 4) for a, b, d in ((0, 1, 2), (2, 1, 0), (1, 0, 2)) for c in range(10)] +
+    [7 + 270, 6 + 20 + 60 + 180, 2 ** 256 - 4, 2 ** 256 - 4, 2 ** 256 - 3, 2 ** 256 - 5, 2 ** 256 - 7, 2 ** 256 - 1])
+# `NamespacedMappingBytesSequence.change(x)`: x = c + 10 * k + 30 * v runs case c with key k and a
+# value of the length class v % 8 (0, 1, 31, 32, 33, 64, 65, 100). Key 0 goes through every change
+# between the short and long forms, both ways; the header words are then made invalid
+# (`Panic(0x22)` in every access) and repaired.
+NAMESPACED_MAPPING_BYTES_PREFIX = (
+    [c + 30 * v for v in (7, 5, 4, 6, 2, 7, 3, 1, 6, 0, 9) for c in (0, 1)] +
+    [c + 10 * k + 30 * v for v in (15, 10, 12) for k in range(3) for c in (0, 1, 3, 5, 6, 7, 8, 9)] +
+    [2, 32, 12 + 30 * 5, 22] +
+    [x for corrupt in (0, 1, 3) for x in
+     [4 + 30 * corrupt] + [c + 30 * v for c, v in ((6, 0), (0, 7), (5, 0), (5, 1), (2, 0), (7, 0), (8, 0))] +
+     [4 + 30 * 2, 0 + 30 * 7]] +
+    [2 ** 256 - 1])
+
+# `NamespacedStructArrayMemberSequence.change(x)`: x = c + 8 * k + 24 * v runs case c with index k and
+# value v. Lengths first, then every case for every index with values of every length class, then
+# shorter arrays (`Panic(0x32)`) and the largest argument.
+NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX = (
+    [0 + 8 * k + 24 * v for k, v in ((0, 2), (1, 2), (2, 3))] +
+    [c + 8 * k + 24 * v for v in (1, 6) for c in (1, 2, 3, 4, 7, 6) for k in range(3)] +
+    [3 + 8 * k + 24 * (7 + k) for k in range(3)] + [4 + 8 * k + 24 * (k + 1) for k in range(3)] +
+    [5, 5 + 8, 6, 3 + 24 * 3, 0 + 24 * 1, 3 + 8 + 24 * 5, 3 + 24 * 5, 4 + 16 + 24, 4, 7 + 24 * 2, 5 + 16,
+     2 ** 256 - 1])
 
 def campaign_minimum(module):
     """`MINIMUM_TRANSACTIONS` of a campaign module, the fewest transactions it accepts. The module
@@ -106,7 +144,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
              'Compiler.SolidityImport.StaticOracleMocks',
              'Compiler.SolidityImport.CallResponderMocks',
              'Compiler.SolidityImport.ReentrantCallResponderMocks',
-             'Compiler.SolidityImport.ModelResponders'], timeout=1800, log=output / 'build.log')
+             'Compiler.SolidityImport.ModelResponders',
+             'verity-importer-check'], timeout=1800, log=output / 'build.log')
     command(['lake', 'env', 'lean', '--run',
              'Contracts/SolidityImportSmoke/Transactions.lean'],
             log=output / 'transaction-smoke.log')
@@ -131,6 +170,9 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     command(['lake', 'env', 'lean', '--run',
              'Contracts/SolidityImportSmoke/DispatchedSpillChecks.lean'],
             log=output / 'dispatched-spill-checks.log')
+    command(['lake', 'env', 'lean', '--run',
+             'Contracts/SolidityImportSmoke/YulFeeContextChecks.lean'],
+            log=output / 'yul-fee-context-checks.log')
     checks = [
         ('protocol', ['-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_solidity_stateful*.py']),
         ('anvil', ['-m', 'solidity_differential.check_anvil']),
@@ -279,6 +321,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('interface-word-static-call-rejections', ['-m',
         'solidity_differential.check_interface_word_static_call_rejections',
         '--output', str(output / 'interface-word-static-call-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'contract-constant{suffix}', ['-m', 'solidity_differential.check_contract_constant',
+            *flags, '--transactions', str(max(48, min(transactions, 96))), '--seed', str(seed),
+            '--output', str(output / f'contract-constant{suffix}')]))
     checks.append(('low-level-staticcall', [
         '-m', 'solidity_differential.check_low_level_staticcall',
         '--transactions', str(max(168, transactions)), '--seed', str(seed),
@@ -339,11 +385,39 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('byte-exact-return-rejections', ['-m',
         'solidity_differential.check_byte_exact_return_rejections',
         '--output', str(output / 'byte-exact-return-rejections')]))
+    checks.append(('yul-byte-buffer-load', ['-m',
+        'solidity_differential.check_yul_byte_buffer_load',
+        '--output', str(output / 'yul-byte-buffer-load')]))
+    checks.append(('yul-constant-binding', ['-m',
+        'solidity_differential.check_yul_constant_binding',
+        '--output', str(output / 'yul-constant-binding')]))
+    checks.append(('yul-buffer-cursor-sum', ['-m',
+        'solidity_differential.check_yul_buffer_cursor_sum',
+        '--output', str(output / 'yul-buffer-cursor-sum')]))
+    checks.append(('yul-byte-store', ['-m', 'solidity_differential.check_yul_byte_store',
+        '--output', str(output / 'yul-byte-store')]))
+    checks.append(('yul-byte-pointer-reassign', ['-m',
+        'solidity_differential.check_yul_byte_pointer_reassign',
+        '--output', str(output / 'yul-byte-pointer-reassign')]))
+    checks.append(('yul-bytes-cursor-load-keccak', ['-m',
+        'solidity_differential.check_yul_bytes_cursor_load_keccak',
+        '--output', str(output / 'yul-bytes-cursor-load-keccak')]))
+    checks.append(('cross-base-overload', ['-m',
+        'solidity_differential.check_cross_base_overload',
+        '--output', str(output / 'cross-base-overload')]))
+    checks.append(('overload-dispatch', ['-m',
+        'solidity_differential.check_overload_dispatch',
+        '--output', str(output / 'overload-dispatch')]))
     checks.append(('fallback-root-rejections', ['-m',
         'solidity_differential.check_fallback_root_rejections',
         '--output', str(output / 'fallback-root-rejections')]))
     checks.append(('fallback-root', ['-m', 'solidity_differential.check_fallback_root',
         '--output', str(output / 'fallback-root')]))
+    checks.append(('nonpayable-fallback', ['-m', 'solidity_differential.check_nonpayable_fallback',
+        '--output', str(output / 'nonpayable-fallback')]))
+    # The CLI is built above: a build here would change the snapshot of the checks beside it.
+    checks.append(('import-check-cli', ['-m', 'solidity_differential.check_import_check_cli',
+        '--no-build', '--output', str(output / 'import-check-cli')]))
     checks.append(('transient-structured-assembly', ['-m',
         'solidity_differential.check_transient_structured_assembly',
         '--transactions', str(max(96, min(transactions, 128))), '--seed', str(seed),
@@ -365,8 +439,13 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('self-code-length-rejections', ['-m',
         'solidity_differential.check_self_code_length_rejections',
         '--output', str(output / 'self-code-length-rejections')]))
+    for suffix, flags in (('', []), ('-legacy', ['--no-via-ir'])):
+        checks.append((f'yul-extcodecopy{suffix}', ['-m', 'solidity_differential.check_yul_extcodecopy',
+            *flags, '--output', str(output / f'yul-extcodecopy{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'self-code-7702{suffix}', ['-m', 'solidity_differential.check_self_code_7702',
             *flags, '--transactions', str(max(24, min(transactions, 48))), '--seed', str(seed),
@@ -404,6 +483,12 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('stateful-binary-call-args-rejections', ['-m',
         'solidity_differential.check_stateful_binary_and_call_args_rejections',
         '--output', str(output / 'stateful-binary-call-args-rejections')]))
+    # `address(this).balance` beside a call that pays the contract: four solc/pipeline cells.
+    for cell in ('0.8.34-via-ir', '0.8.34-legacy', '0.8.38-via-ir', '0.8.38-legacy'):
+        checks.append((f'self-balance-order-{cell}', ['-m',
+            'solidity_differential.check_self_balance_order', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_self_balance_order'))),
+            '--seed', str(seed), '--output', str(output / f'self-balance-order-{cell}')]))
     # One check per fixture: each runs four solc/pipeline cells (~3-4 min each).
     for case in ('call-value-then-write', 'call-value-then-foreach-storage-read',
                  'call-value-then-foreach-storage-read-observed', 'call-value-then-value-loop', 'value-call-then-write',
@@ -421,6 +506,75 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
     checks.append(('nonview-typed-call-rejections', ['-m',
         'solidity_differential.check_nonview_typed_call_rejections',
         '--output', str(output / 'nonview-typed-call-rejections')]))
+    # Evaluation order beside a state-changing typed call (#3265): eight solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy', '0.8.38-via-ir', '0.8.38-legacy'):
+        checks.append((f'eval-order-typed-call-{cell}', ['-m',
+            'solidity_differential.check_eval_order_typed_call', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_eval_order_typed_call'))),
+            '--seed', str(seed), '--output', str(output / f'eval-order-typed-call-{cell}')]))
+    checks.append(('eval-order-typed-call-rejections', ['-m',
+        'solidity_differential.check_eval_order_typed_call_rejections',
+        '--output', str(output / 'eval-order-typed-call-rejections')]))
+    # A typed call's result assigned to an element or a member (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'call-result-assignment-{cell}', ['-m',
+            'solidity_differential.check_call_result_assignment', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_call_result_assignment'))),
+            '--seed', str(seed), '--output', str(output / f'call-result-assignment-{cell}')]))
+    checks.append(('call-result-assignment-rejections', ['-m',
+        'solidity_differential.check_call_result_assignment_rejections',
+        '--output', str(output / 'call-result-assignment-rejections')]))
+    # Typed view calls inside encoded arguments (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'encoded-call-argument-{cell}', ['-m',
+            'solidity_differential.check_encoded_call_argument', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_encoded_call_argument'))),
+            '--seed', str(seed), '--output', str(output / f'encoded-call-argument-{cell}')]))
+    checks.append(('encoded-call-argument-rejections', ['-m',
+        'solidity_differential.check_encoded_call_argument_rejections',
+        '--output', str(output / 'encoded-call-argument-rejections')]))
+    # Calldata elements and members as typed call arguments (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'calldata-element-call-argument-{cell}', ['-m',
+            'solidity_differential.check_calldata_element_call_argument', '--cell', cell,
+            '--transactions',
+            str(max(transactions, campaign_minimum('check_calldata_element_call_argument'))),
+            '--seed', str(seed), '--output', str(output / f'calldata-element-call-argument-{cell}')]))
+    checks.append(('calldata-element-call-argument-rejections', ['-m',
+        'solidity_differential.check_calldata_element_call_argument_rejections',
+        '--output', str(output / 'calldata-element-call-argument-rejections')]))
+    # `blockhash(n)` (#3265): six solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.28-via-ir', '0.8.28-legacy',
+                 '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'blockhash-{cell}', ['-m', 'solidity_differential.check_blockhash', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_blockhash'))),
+            '--seed', str(seed), '--output', str(output / f'blockhash-{cell}')]))
+    checks.append(('blockhash-rejections', ['-m', 'solidity_differential.check_blockhash_rejections',
+        '--output', str(output / 'blockhash-rejections')]))
+    # `try` inside an internal helper that returns a value (#3265): eight solc/pipeline cells.
+    for cell in ('0.8.24-via-ir', '0.8.24-legacy', '0.8.27-via-ir', '0.8.27-legacy',
+                 '0.8.28-via-ir', '0.8.28-legacy', '0.8.34-via-ir', '0.8.34-legacy'):
+        checks.append((f'try-in-helper-{cell}', ['-m',
+            'solidity_differential.check_try_in_helper', '--cell', cell,
+            '--transactions', str(max(transactions, campaign_minimum('check_try_in_helper'))),
+            '--seed', str(seed), '--output', str(output / f'try-in-helper-{cell}')]))
+    checks.append(('try-in-helper-rejections', ['-m',
+        'solidity_differential.check_try_in_helper_rejections',
+        '--output', str(output / 'try-in-helper-rejections')]))
+    # Typed non-static interface calls discarding a `bytes memory` result: scalar
+    # arguments and an `abi.encodeCall` payload, via-IR and legacy, plus controls.
+    for suffix, flags in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'discarded-bytes-call{suffix}', ['-m',
+            'solidity_differential.check_discarded_bytes_call', *flags,
+            '--transactions', str(capped('check_discarded_bytes_call', transactions, 104)),
+            '--seed', str(seed), '--output', str(output / f'discarded-bytes-call{suffix}')]))
+    checks.append(('discarded-bytes-call-rejections', ['-m',
+        'solidity_differential.check_discarded_bytes_call_rejections',
+        '--output', str(output / 'discarded-bytes-call-rejections')]))
     checks.append(('reentrant-callback-rejections', ['-m',
         'solidity_differential.check_reentrant_callback_rejections',
         '--output', str(output / 'reentrant-callback-rejections')]))
@@ -481,6 +635,18 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--change-prefix', '2', '0', '3', '0', '1', '7', '4', '1', '25', '10', '5', '11', '8', '9',
         '6', '12', '13', '2', '14', str(2**256 - 1),
         '--output', str(output / 'assignment-arguments')]))
+    # Independent assignment-expression siblings (via-IR and legacy).
+    for name, driver, extra in (
+            ('assignment-siblings', 'AssignmentSiblingSequenceModel', []),
+            ('assignment-siblings-legacy', 'AssignmentSiblingLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/AssignmentSiblingSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(48, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', '0', '98', '1', '155', '2', '3', '4', '18', '74', '36125', '360645',
+            '6', '20', '34', '48', '7', '8', '22', '36', '50', '9', '5371', '5385', '10', '24', '11', '12',
+            '26', '13', '83',
+            '--output', str(output / name)]))
     checks.append(('named-arguments', ['-m', 'solidity_differential.check_stateful',
         '--source-fixture', 'Contracts/SolidityImportSmoke/NamedArgumentsSequence.sol',
         '--model-driver', 'Contracts/SolidityImportSmoke/NamedArgumentsSequenceModel.lean',
@@ -546,6 +712,75 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                        14, 6, 16367, 1375, 7, 35184372088817, 18, 13, 105, 10, 12, 14,
                                        303, 8, 2473, 12, 2 ** 256 - 1]),
         '--output', str(output / 'storage-pointer-mapping-helper')]))
+    # Plain one-key scalar mapping state variables as helper arguments (via-IR and legacy).
+    for name, driver, extra in (
+            ('scalar-mapping-helper', 'ScalarMappingHelperSequenceModel', []),
+            ('scalar-mapping-helper-legacy', 'ScalarMappingHelperLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/ScalarMappingHelperSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [0, 10, 20, 40, 120, 140, 41, 122, 43, 4, 24, 84, 5, 40005, 6, 6,
+                                           47, 57, 48, 9, 19, 160, 170, 2 ** 256 - 1]),
+            '--output', str(output / name)]))
+    # Array-valued mapping members of a namespaced storage struct (via-IR and legacy):
+    # x = c + 10 * k + 30 * v runs case c with key k and value v.
+    for name, driver, extra in (
+            ('namespaced-mapping-array', 'NamespacedMappingArraySequenceModel', []),
+            ('namespaced-mapping-array-legacy', 'NamespacedMappingArrayLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/NamespacedMappingArraySequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(110, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, NAMESPACED_MAPPING_ARRAY_PREFIX),
+            '--output', str(output / name)]))
+    # Mapping members of a namespaced storage struct behind three and four keys, and with `bytes`
+    # and `string` values (via-IR and legacy).
+    for name, driver, count, prefix, extra in (
+            ('namespaced-mapping-keys', 'Keys', 150, NAMESPACED_MAPPING_KEYS_PREFIX, []),
+            ('namespaced-mapping-keys-legacy', 'KeysLegacy', 150, NAMESPACED_MAPPING_KEYS_PREFIX, ['--no-via-ir']),
+            ('namespaced-mapping-bytes', 'Bytes', 190, NAMESPACED_MAPPING_BYTES_PREFIX, []),
+            ('namespaced-mapping-bytes-legacy', 'BytesLegacy', 190, NAMESPACED_MAPPING_BYTES_PREFIX, ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', f'Contracts/SolidityImportSmoke/NamespacedMapping{driver.removesuffix("Legacy")}Sequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/NamespacedMapping{driver}SequenceModel.lean',
+            '--transactions', str(max(count, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, prefix),
+            '--output', str(output / name)]))
+    # Partly modelled members of a namespaced storage struct (`Item[]` with a `string` in `Item`, ...)
+    # and the members around them (via-IR and legacy).
+    for name, driver, extra in (
+            ('namespaced-struct-array-member', 'NamespacedStructArrayMemberSequenceModel', []),
+            ('namespaced-struct-array-member-legacy', 'NamespacedStructArrayMemberLegacySequenceModel',
+             ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/NamespacedStructArrayMemberSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(90, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, NAMESPACED_STRUCT_ARRAY_MEMBER_PREFIX),
+            '--output', str(output / name)]))
+    # Storage `bytes` / `string` values converted to memory beside an expression that can panic
+    # (via-IR and legacy): the prefix runs every case with every divisor and form of the values.
+    for name, driver, extra in (
+            ('storage-bytes-conversion-order', 'StorageBytesConversionOrderSequenceModel', []),
+            ('storage-bytes-conversion-order-legacy', 'StorageBytesConversionOrderLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/StorageBytesConversionOrderSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(134, transactions)), '--seed', str(seed), '--senders', '2', *extra,
+            '--change-prefix', *map(str, range(120)),
+            '--output', str(output / name)]))
+    # Top-level fixed-size storage arrays of packed value structs (via-IR and legacy).
+    for name, driver, extra in (
+            ('struct-fixed-storage-array', 'StructFixedStorageArraySequenceModel', []),
+            ('struct-fixed-storage-array-legacy', 'StructFixedStorageArrayLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((name, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/StructFixedStorageArraySequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{driver}.lean',
+            '--transactions', str(max(40, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
+                5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 68, 78, 9, 19, 2 ** 256 - 1]),
+            '--output', str(output / name)]))
     # Struct copy and `string` write order (StructCopyWriteOrderSequence): x = 8 * y + c selects
     # case c. The prefix runs every case with y = 0 (key and source both revert), 1, 2 and 3.
     checks.append(('struct-copy-write-order', ['-m', 'solidity_differential.check_stateful',
@@ -592,9 +827,27 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
             '--change-prefix', *map(str, [0, 1, 8, 2, 9, 3, 10, 17, 4, 5, 12, 6, 13, 20, 27, 2 ** 256 - 1]),
             '--output', str(output / check)]))
+    for check, model_driver, extra in (
+            ('yul-scratch-revert', 'YulScratchRevertSequenceModel', []),
+            ('yul-scratch-revert-legacy', 'YulScratchRevertLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/YulScratchRevertSequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            # 20 and 31 reach both `mstore8` payloads with a nonzero word under the byte.
+            '--change-prefix', *map(str, [*range(21), 31, 2 ** 256 - 1]),
+            '--output', str(output / check)]))
     checks.append(('yul-scratch-position-key', ['-m', 'solidity_differential.check_yul_scratch_position_key',
         '--transactions', str(capped('check_yul_scratch_position_key', transactions, 24)),
         '--seed', str(seed), '--output', str(output / 'yul-scratch-position-key')]))
+    for check, model_driver, extra in (
+            ('struct-mapping-memory-key', 'StructMappingMemoryKeySequenceModel', []),
+            ('struct-mapping-memory-key-legacy', 'StructMappingMemoryKeyLegacySequenceModel', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_stateful',
+            '--source-fixture', 'Contracts/SolidityImportSmoke/StructMappingMemoryKeySequence.sol',
+            '--model-driver', f'Contracts/SolidityImportSmoke/{model_driver}.lean',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            '--change-prefix', *map(str, range(18)), '--output', str(output / check)]))
     # Narrow `T[] calldata` arrays copied to memory (returned as `T[] memory`, passed to a memory
     # helper) with clean and out-of-range elements (check_stateful's NARROW_COPY_CALLS prefix).
     # The 0.8.34 fixture runs via-IR (the copy reverts); its solc 0.8.10 twin runs the legacy
@@ -645,12 +898,40 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / check)]))
     checks.append(('immutable-lowering', ['-m', 'solidity_differential.check_immutable_lowering',
         '--output', str(output / 'immutable-lowering')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'immutable-self-address-proxy{suffix}', [
+            '-m', 'solidity_differential.check_immutable_self_address_proxy', *extra,
+            '--output', str(output / f'immutable-self-address-proxy{suffix}')]))
     checks.append(('yul-memory-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--transactions', str(max(64, min(transactions, 96))), '--seed', str(seed),
         '--output', str(output / 'yul-memory-call')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'scratch-output-call{suffix}', [
+            '-m', 'solidity_differential.check_scratch_output_call', *extra,
+            '--transactions', str(max(128, transactions)), '--seed', str(seed),
+            '--output', str(output / f'scratch-output-call{suffix}')]))
+        checks.append((f'scratch-output-batch{suffix}', [
+            '-m', 'solidity_differential.check_scratch_output_call', '--batch', *extra,
+            '--transactions', str(max(128, transactions)), '--seed', str(seed),
+            '--output', str(output / f'scratch-output-batch{suffix}')]))
     checks.append(('yul-memory-value-call', ['-m', 'solidity_differential.check_yul_memory_call',
         '--variant', 'value', '--transactions', str(max(96, min(transactions, 128))),
         '--seed', str(seed), '--output', str(output / 'yul-memory-value-call')]))
+    for suffix, extra in (('', []), ('-legacy', ['--legacy'])):
+        checks.append((f'yul-returndata-copy{suffix}', ['-m', 'solidity_differential.check_yul_memory_call',
+            '--variant', 'returndata-copy', *extra, '--transactions', str(max(145, transactions)),
+            '--seed', str(seed), '--output', str(output / f'yul-returndata-copy{suffix}')]))
+        checks.append((f'yul-guarded-staticcall-scratch{suffix}', ['-m', 'solidity_differential.check_yul_memory_call',
+            '--variant', 'guarded-staticcall', *extra, '--transactions', str(max(96, transactions)),
+            '--seed', str(seed), '--output', str(output / f'yul-guarded-staticcall-scratch{suffix}')]))
+    for check, extra in (('yul-scratch-call-input', []),
+                         ('yul-scratch-call-input-legacy', ['--no-via-ir'])):
+        checks.append((check, ['-m', 'solidity_differential.check_yul_scratch_call_input',
+            '--transactions', str(max(32, transactions)), '--seed', str(seed), *extra,
+            '--output', str(output / check)]))
+    checks.append(('yul-scratch-call-input-rejections', ['-m',
+        'solidity_differential.check_yul_scratch_call_input', '--rejections',
+        '--output', str(output / 'yul-scratch-call-input-rejections')]))
     checks.append(('self-delegate-call', ['-m', 'solidity_differential.check_self_delegate_call',
         '--transactions', str(max(48, min(transactions, 64))), '--seed', str(seed),
         '--output', str(output / 'self-delegate-call')]))
@@ -661,6 +942,17 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             'solidity_differential.check_self_delegate_batch', *flags,
             '--transactions', str(capped('check_self_delegate_batch', transactions, 64)),
             '--seed', str(seed), '--output', str(output / f'self-delegate-batch{suffix}')]))
+    for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
+                          ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-negative', ['--negative-control'])):
+        checks.append((f'low-level-delegatecall{suffix}', ['-m',
+            'solidity_differential.check_low_level_delegatecall', *flags,
+            '--transactions', str(capped('check_low_level_delegatecall', transactions, 160)),
+            '--seed', str(seed), '--output', str(output / f'low-level-delegatecall{suffix}')]))
+        checks.append((f'post-delegatecall-events{suffix}', ['-m',
+            'solidity_differential.check_low_level_delegatecall', '--variant', 'post-events',
+            *flags, '--transactions', str(capped('check_low_level_delegatecall', transactions, 160)),
+            '--seed', str(seed), '--output', str(output / f'post-delegatecall-events{suffix}')]))
     checks.append(('ecrecover', ['-m', 'solidity_differential.check_ecrecover',
         '--transactions', str(max(200, min(transactions, 240))), '--seed', str(seed),
         '--output', str(output / 'ecrecover')]))
@@ -717,6 +1009,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                           ('-legacy-solc0838', ['--legacy', '--solc', '0.8.38']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28',
                                                 '--evm-version', 'cancun']),
+                          ('-solc0827', ['--solc', '0.8.27', '--evm-version', 'cancun']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27', '--evm-version', 'cancun']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'custom-error-dynamic{suffix}', ['-m',
             'solidity_differential.check_custom_error_dynamic', *flags,
@@ -734,6 +1028,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   floor=320))
     checks.extend(pipeline_checks(output, 'root-loop-jump', 'check_root_loop_jump', transactions,
                                   seed, 400, floor=300))
+    checks.extend(pipeline_checks(output, 'interval-search', 'check_interval_search', transactions,
+                                  seed, 64, floor=36))
     checks.extend(pipeline_checks(output, 'interface-string-return', 'check_interface_string_return',
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'value-call-options', 'check_value_call_options',
@@ -744,12 +1040,40 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
                                   transactions, seed, 400, floor=320))
     checks.extend(pipeline_checks(output, 'struct-array-bytes-arg', 'check_struct_array_bytes_arg',
                                   transactions, seed, 400, floor=320))
+    # Static struct parameters beside dynamic ones (#3265). The calls are pure decoders, so the
+    # campaign's own minimum (every malformed encoding of every root) is also its cap.
+    checks.extend(pipeline_checks(output, 'mixed-struct-params', 'check_mixed_struct_params',
+                                  transactions, seed, 0))
+    # Several results with static structs (#3265); the minimum covers every root and shape.
+    checks.extend(pipeline_checks(output, 'static-struct-tuple-return',
+                                  'check_static_struct_tuple_return', transactions, seed, 0))
+    # `S[] calldata` arguments of `S[] memory` parameters (#3265).
+    checks.extend(pipeline_checks(output, 'struct-array-memory-copy', 'check_struct_array_memory_copy',
+                                  transactions, seed, 0))
+    checks.append(('struct-array-memory-copy-rejections', ['-m',
+        'solidity_differential.check_struct_array_memory_copy_rejections',
+        '--output', str(output / 'struct-array-memory-copy-rejections')]))
+    # `S[] calldata` values initializing, assigned to or returned as `S[] memory` (#3188).
+    checks.extend(pipeline_checks(output, 'struct-array-memory-assign',
+                                  'check_struct_array_memory_assign', transactions, seed, 0))
+    # `bytes.concat` with calldata slices (#3265): every order of two failures is in the minimum.
+    checks.extend(pipeline_checks(output, 'calldata-slice-concat', 'check_calldata_slice_concat',
+                                  transactions, seed, 0))
+    # `mload(add(p, k))` over the length word and dirty narrow locals (#3265).
+    checks.extend(pipeline_checks(output, 'yul-header-word-load', 'check_yul_header_word_load',
+                                  transactions, seed, 0))
     # Four contracts per run, so the campaign's own minimum (every shape of every variant) is
     # also its cap.
     checks.extend(pipeline_checks(output, 'payable-dispatch', 'check_payable_dispatch',
                                   transactions, seed, 200))
     checks.extend(pipeline_checks(output, 'payable-root', 'check_payable_root',
                                   transactions, seed, 400, floor=260))
+    checks.extend(pipeline_checks(output, 'yul-scratch-calldatacopy',
+                                  'check_yul_scratch_calldatacopy', transactions, seed, 120,
+                                  floor=80))
+    checks.append(('yul-scratch-calldatacopy-rejections', ['-m',
+        'solidity_differential.check_yul_scratch_calldatacopy_rejections',
+        '--output', str(output / 'yul-scratch-calldatacopy-rejections')]))
     checks.append(('msg-data-return-rejections', ['-m',
         'solidity_differential.check_msg_data_return_rejections',
         '--output', str(output / 'msg-data-return-rejections')]))
@@ -784,6 +1108,19 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--negative-control', '--output', str(output / 'forwarded-bytes-tuple-call-negative')]))
     checks.append(('forwarded-bytes-tuple-call-rejections', ['-m', 'solidity_differential.check_forwarded_bytes_tuple_call_rejections',
         '--output', str(output / 'forwarded-bytes-tuple-call-rejections')]))
+    # Conditional multi-result tuples with `bytes` / `string` components (the
+    # `SafeERC20Lib.safeTransferFrom` shape): the empty true branch, the non-empty
+    # revert-bytes and successful-call false branches, and the `E_Failed(bool, bytes)`
+    # re-revert, on both pipelines.
+    for suffix, flags in (('', []), ('-legacy', ['--no-via-ir'])):
+        checks.append((f'conditional-bytes-tuple-return{suffix}', ['-m',
+            'solidity_differential.check_conditional_bytes_tuple_return',
+            '--transactions', str(capped('check_conditional_bytes_tuple_return', transactions, 48)),
+            '--seed', str(seed), *flags, '--output',
+            str(output / f'conditional-bytes-tuple-return{suffix}')]))
+    checks.append(('conditional-bytes-tuple-return-rejections', ['-m',
+        'solidity_differential.check_conditional_bytes_tuple_return_rejections',
+        '--output', str(output / 'conditional-bytes-tuple-return-rejections')]))
     checks.append(('checked-arguments', ['-m', 'solidity_differential.check_checked_arguments',
         '--output', str(output / 'checked-arguments')]))
     checks.append(('loops-storage-guards-enum-decode', ['-m', 'solidity_differential.check_loops_storage_guards_and_enum_decode',
@@ -830,6 +1167,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'general-while-helper-continue{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-string-copy-delete{suffix}', ['-m',
             'solidity_differential.check_struct_string_copy_delete', *flags,
@@ -854,6 +1193,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'struct-bytesn-member{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828', ['--legacy', '--solc', '0.8.28']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'computed-key-member-write{suffix}', ['-m',
             'solidity_differential.check_computed_key_member_write', *flags,
@@ -862,6 +1203,8 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
             '--output', str(output / f'computed-key-member-write{suffix}')]))
     for suffix, flags in (('', []), ('-legacy', ['--legacy']), ('-solc0828', ['--solc', '0.8.28']),
                           ('-legacy-solc0828-noopt', ['--legacy', '--solc', '0.8.28', '--no-optimizer']),
+                          ('-solc0827', ['--solc', '0.8.27']),
+                          ('-legacy-solc0827', ['--legacy', '--solc', '0.8.27']),
                           ('-negative', ['--negative-control'])):
         checks.append((f'struct-array-return{suffix}', ['-m',
             'solidity_differential.check_struct_array_return', *flags,

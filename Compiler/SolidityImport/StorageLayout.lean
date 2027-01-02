@@ -55,6 +55,21 @@ def staticArrayStorageWords? (ty : String) (baseWords? : Option Nat) : Option Na
     | none => return (n * words, none)
   return words
 
+/-- Element type and dimensions, innermost first, of a type name: its `ArrayTypeName` chain.
+solc writes a length as an expression and its value only as the last dimension of the type it
+prints for that node, so each node gives its own dimension; `none` is a dynamic one. -/
+partial def arrayTypeShape (typeNode : Json) (dims : List (Option Nat) := []) :
+    M (Json × List (Option Nat)) := do
+  if optStr typeNode "nodeType" != some "ArrayTypeName" then return (typeNode, dims)
+  let printed ← liftM (typeString typeNode)
+  let some last := (printed.splitOn "[").getLast?
+    | failAt typeNode s!"unsupported array type {printed}"
+  let dim := (last.dropEnd 1).toString
+  let hasLength := (field? typeNode "length").any (!·.isNull)
+  unless last.endsWith "]" && (if hasLength then dim.toNat?.isSome else dim == "") do
+    failAt typeNode s!"unsupported array type {printed}"
+  arrayTypeShape (← mField typeNode "baseType") (dim.toNat? :: dims)
+
 def topStructMemberFieldName (field member : String) : String :=
   let cleanMember := String.intercalate "__" (member.splitOn ".")
   s!"_verity_struct_{field}_{cleanMember}"
@@ -168,10 +183,29 @@ def mappingKeyNames (env : Env) (name : String) : List String :=
   | some ty => go 8 ty
   | none => []
 
-partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo := do
+/-- Storage bytes of a function-typed member or array element: an external function is an
+address and a selector (24 bytes), an internal one a code pointer (8 bytes). -/
+def functionTypeBytes? (typeNode : Json) : Option Nat :=
+  if optStr typeNode "nodeType" != some "FunctionTypeName" then none
+  else if optStr typeNode "visibility" == some "external" then some 24
+  else some 8
+
+/-- Resolve the storage members of a struct. A mapping, array or function member whose type is
+outside this slice does not reject the struct: it keeps the slots solc gives it and is recorded as
+opaque, or as a length-only array, so that its own uses and every whole-struct operation reject.
+The struct does reject when the size of a member is unknown: a value type this slice does not
+know (`fixed`, `ufixed`), alone, in a fixed-size array or in a struct stored in place. Solidity allows
+a struct to reach itself through a mapping or a dynamic array; `resolving` holds the structs
+whose members are being resolved, so that such a struct ends in an opaque or length-only member
+instead of an endless resolution. -/
+partial def resolveRawStructInfo (structId : Nat) (at_ : Json) (resolving : List Nat := []) :
+    M RawStructInfo := do
   let some sDecl := (← get).structs.find? structId
     | failAt at_ "unknown struct declaration"
   let sName ← mStr (← mField sDecl "name")
+  if resolving.contains structId then
+    failAt at_ s!"recursive storage struct {sName} is outside this slice"
+  let resolving := structId :: resolving
   let sMembers ← mArr (← mField sDecl "members")
   unless !sMembers.isEmpty do
     failAt sDecl s!"empty storage struct {sName} is unsupported"
@@ -183,6 +217,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
   let mut subStructs : Array RawStructSubStructInfo := #[]
   let mut bytesMembers : Array RawStructBytesMemberInfo := #[]
   let mut opaqueMemberNames : Array String := #[]
+  let mut opaqueMemberTypes : Array (String × String) := #[]
   let mut fixedArrays : Array StructFixedArrayInfo := #[]
   for mNode in sMembers do
     let mName ← mStr (← mField mNode "name")
@@ -203,22 +238,58 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
         else
           none
       let keyType? := keyOf kTy
-      -- `mapping(K1 => mapping(K2 => V))` with a scalar or struct `V`: the inner mapping is
-      -- reached through the outer key (`keccak256(k1 . memberSlot)`), then its own key.
-      let (innerKeyType?, vNode, vTy) ←
-        if optStr vNode "nodeType" == some "Mapping" then do
-          let innerKeyNode ← mField vNode "keyType"
-          let innerValueNode ← mField vNode "valueType"
-          let innerValueTy ← mType innerValueNode
-          if optStr innerValueNode "nodeType" == some "Mapping" then
-            pure (none, vNode, vTy)
-          else
-            pure (keyOf (← mType innerKeyNode), innerValueNode, innerValueTy)
-        else pure (none, vNode, vTy)
-      let nested := optStr (← mField mTyNode "valueType") "nodeType" == some "Mapping"
-      let value? : Option (Nat × Bool × Option Nat) ←
-        if nested && innerKeyType?.isNone then
+      -- `mapping(K1 => mapping(K2 => ... V))`: each inner mapping is reached through the key
+      -- before it (`keccak256(k1 . memberSlot)`, then `keccak256(k2 . thatSlot)`, ...). `V` is
+      -- the value after the last key; `none` when an inner key type is unsupported.
+      let mut vNode := vNode
+      let mut vTy := vTy
+      let mut innerKeyTypes? : Option (List MappingKeyType) := some []
+      while optStr vNode "nodeType" == some "Mapping" do
+        let innerKeyTy ← mType (← mField vNode "keyType")
+        innerKeyTypes? := do return (← innerKeyTypes?) ++ [← keyOf innerKeyTy]
+        vNode ← mField vNode "valueType"
+        vTy ← mType vNode
+      -- A dynamic storage array value `T[]`: its length word is at the leaf slot. A `T` the
+      -- dynamic-array members also admit gets element access; any other `T` (a struct with
+      -- `string`/`bytes` members, ...) is read only through `.length`.
+      let valueDynamicArray? : Option StructDynamicArrayInfo ←
+        if innerKeyTypes?.isNone || optStr vNode "nodeType" != some "ArrayTypeName" ||
+            (field? vNode "length").any (!·.isNull) then
           pure none
+        else do
+          let baseNode ← mField vNode "baseType"
+          let baseTy ← mType baseNode
+          let lengthOnly : StructDynamicArrayInfo :=
+            { member := "", solcType := vTy, wordOffset := 0, elemType := baseTy,
+              modelElemType := .uint256, abiKind := .bytes32, lengthOnly := true }
+          if let some (eTy, mTy', aKind) := dynamicStorageArrayElement? baseTy then
+            pure (some { member := "", solcType := vTy, wordOffset := 0, elemType := eTy,
+                         modelElemType := mTy', abiKind := aKind })
+          else if baseTy.startsWith "struct " && !baseTy.contains "[" then do
+            let elemSid ← refInt baseNode
+            if elemSid < 0 || !(← get).structs.contains elemSid.toNat then
+              pure (some lengthOnly)
+            else
+              let elemInfo? ← tryQuietly (some <$> resolveRawStructInfo elemSid.toNat mNode resolving) none
+              match elemInfo? with
+              | some elemInfo =>
+                  if elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
+                      elemInfo.subStructs.isEmpty && elemInfo.opaqueMemberNames.isEmpty &&
+                      !elemInfo.scalars.isEmpty && elemInfo.wordCount > 0 then
+                    pure (some { member := "", solcType := vTy, wordOffset := 0, elemType := baseTy,
+                                 modelElemType := .uint256, abiKind := .bytes32,
+                                 elemStructId := some elemSid.toNat })
+                  else pure (some lengthOnly)
+              | none => pure (some lengthOnly)
+          else
+            pure (some lengthOnly)
+      let valueBytes? : Option Bool :=
+        if vTy == "bytes" then some false else if vTy == "string" then some true else none
+      let value? : Option (Nat × Bool × Option Nat) ←
+        if innerKeyTypes?.isNone then
+          pure none
+        else if valueDynamicArray?.isSome || valueBytes?.isSome then
+          pure (some (256, false, none))
         else if vTy.startsWith "uint" then
           pure ((bitsOf vTy).map fun w => (w, false, none))
         else if vTy == "int256" || vTy == "int" || vTy == "bytes32" then
@@ -233,8 +304,14 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           let valSid ← refInt vNode
           unless valSid >= 0 && (← get).structs.contains valSid.toNat do
             failAt mNode s!"unsupported struct mapping value type {vTy}"
-          let _ ← resolveRawStructInfo valSid.toNat mNode
-          pure (some (256, false, some valSid.toNat))
+          -- A value struct that is already being resolved leaves the member opaque.
+          if resolving.contains valSid.toNat then
+            pure none
+          else
+            -- So does one that cannot be resolved: the rest of the enclosing struct stays usable.
+            tryQuietly (do
+              let _ ← resolveRawStructInfo valSid.toNat mNode resolving
+              pure (some (256, false, some valSid.toNat))) none
         else
           pure none
       -- A mapping member always takes one whole slot of its own.
@@ -253,7 +330,9 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
             valueWidth
             booleanValue
             valueStructId := valueStructId?
-            innerKeyType := innerKeyType?
+            innerKeyTypes := innerKeyTypes?.getD []
+            valueDynamicArray := valueDynamicArray?
+            valueBytes := valueBytes?
           }
       | _, _ => opaqueMemberNames := opaqueMemberNames.push mName
     else if mTy == "string" || mTy == "bytes" then
@@ -271,21 +350,28 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
     else if optStr mTyNode "nodeType" == some "ArrayTypeName" && (field? mTyNode "length").isNone then
       let baseNode ← mField mTyNode "baseType"
       let baseTy ← mType baseNode
-      let (elemTy, modelElemTy, abiKind, elemStructId?) ←
+      -- Whatever its elements, `T[]` is one length word in a slot of its own. An element struct
+      -- of scalars and `string`/`bytes` is reached as a raw-slot struct, but the array's own
+      -- `push`, `pop`, copies and `delete` handle flat scalar structs only.
+      let (elemTy, modelElemTy, abiKind, elemStructId?, lengthOnly) ←
         if let some (eTy, mTy', aKind) := dynamicStorageArrayElement? baseTy then
-          pure (eTy, mTy', aKind, none)
-        else if baseTy.startsWith "struct " && !baseTy.contains "[" then do
-          let elemSid ← refInt baseNode
-          unless elemSid >= 0 && (← get).structs.contains elemSid.toNat do
-            failAt mNode s!"unsupported storage struct dynamic array member {mName} : {mTy}"
-          let elemInfo ← resolveRawStructInfo elemSid.toNat mNode
-          unless elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
-              elemInfo.subStructs.isEmpty && elemInfo.opaqueMemberNames.isEmpty &&
-              !elemInfo.scalars.isEmpty && elemInfo.wordCount > 0 do
-            failAt mNode s!"unsupported storage struct dynamic array member {mName} : {mTy}"
-          pure (baseTy, ParamType.uint256, SolidityAbi.ScalarKind.bytes32, some elemSid.toNat)
-        else
-          failAt mNode s!"unsupported storage struct dynamic array member {mName} : {mTy}"
+          pure (eTy, mTy', aKind, none, false)
+        else do
+          let elemStruct? : Option (Nat × Bool) ←
+            if baseTy.startsWith "struct " && !baseTy.contains "[" then do
+              let elemSid ← refInt baseNode
+              let elemInfo? ←
+                tryQuietly (some <$> resolveRawStructInfo elemSid.toNat mNode resolving) none
+              pure <| elemInfo?.bind fun elemInfo =>
+                if elemInfo.mappings.isEmpty && elemInfo.dynamicArrays.isEmpty &&
+                    elemInfo.subStructs.isEmpty && elemInfo.wordCount > 0 &&
+                    elemInfo.opaqueMemberNames.all (fun m =>
+                      elemInfo.bytesMembers.any (·.member == m)) then
+                  some (elemSid.toNat, !elemInfo.bytesMembers.isEmpty)
+                else none
+            else pure none
+          pure (baseTy, ParamType.uint256, SolidityAbi.ScalarKind.bytes32,
+            elemStruct?.map (·.1), (elemStruct?.map (·.2)).getD true)
       if currByte > 0 then
         currWord := currWord + 1
         currByte := 0
@@ -299,6 +385,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
         modelElemType := modelElemTy
         abiKind
         elemStructId := elemStructId?
+        lengthOnly
       }
     else if optStr mTyNode "nodeType" == some "ArrayTypeName" &&
         ((field? mTyNode "length").any (!·.isNull)) then
@@ -306,12 +393,10 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
       -- recorded in `fixedArrays` for indexed element access; other static arrays
       -- (`address[2][3]`, `S[4]`, user-defined value types) stay opaque and only advance `currWord`
       -- by solc's footprint so later members land at their true slots.
-      let baseTy1D ← mType (← mField mTyNode "baseType")
-      let elem? := if baseTy1D.contains '[' then none else dynamicStorageArrayElement? baseTy1D
-      let length? : Option Nat :=
-        if mTy.startsWith (baseTy1D ++ "[") && mTy.endsWith "]" then
-          (((mTy.drop (baseTy1D.length + 1)).toString.dropEnd 1).toString.toNat?).filter (· > 0)
-        else none
+      let (baseNode, dims) ← arrayTypeShape mTyNode
+      let baseTy ← mType baseNode
+      let elem? := if dims.length == 1 then dynamicStorageArrayElement? baseTy else none
+      let length? := dims.head?.join.filter (· > 0)
       match elem?, length? with
       | some (elemTy, _, _), some length =>
           let (bits, perWord, _) := dynamicStorageArrayElemLayout elemTy
@@ -332,34 +417,39 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
           }
           opaqueMemberNames := opaqueMemberNames.push mName
       | _, _ =>
-          let mut baseNode := mTyNode
-          for _ in [0:16] do
-            if optStr baseNode "nodeType" == some "ArrayTypeName" then
-              if let some inner := field? baseNode "baseType" then baseNode := inner
-          let baseTy ← mType baseNode
+          let functionBytes? := functionTypeBytes? baseNode
           let baseWords? ←
-            if baseTy.startsWith "struct " && !baseTy.contains "[" then do
+            -- Below a dynamic dimension the element type does not matter: `T[]` is one slot.
+            if dims.contains none then pure (some 1)
+            else if baseTy.startsWith "struct " then do
               let elemSid ← refInt baseNode
               unless elemSid >= 0 && (← get).structs.contains elemSid.toNat do
                 failAt mNode s!"unsupported storage struct member {mName} : {mTy}"
-              pure (some (← resolveRawStructInfo elemSid.toNat mNode).wordCount)
+              pure (some (← resolveRawStructInfo elemSid.toNat mNode resolving).wordCount)
+            else if baseTy == "string" || baseTy == "bytes" ||
+                optStr baseNode "nodeType" == some "Mapping" then
+              pure (some 1)
             else pure none
-          -- A user-defined value type packs as its underlying type.
-          let resolved := match (← get).userValueTypes.find? baseTy with
-            | some underlying => underlying ++ (mTy.drop baseTy.length).toString
-            | none => mTy
-          let some words := staticArrayStorageWords? resolved baseWords?
+          -- Only the size of the element matters: a function packs as an integer of its size.
+          let sizedTy :=
+            if let some bytes := functionBytes? then s!"uint{8 * bytes}"
+            else if baseWords?.isSome then "struct"
+            else baseTy
+          let dimsText := String.join (dims.map fun | some n => s!"[{n}]" | none => "[]")
+          let some words := staticArrayStorageWords? (sizedTy ++ dimsText) baseWords?
             | failAt mNode s!"unsupported storage struct member {mName} : {mTy}"
           if currByte > 0 then
             currWord := currWord + 1
             currByte := 0
           currWord := currWord + words
           opaqueMemberNames := opaqueMemberNames.push mName
+          if baseWords?.isSome || functionBytes?.isSome then
+            opaqueMemberTypes := opaqueMemberTypes.push (mName, mTy)
     else if mTy.startsWith "struct " && !mTy.contains "[" then
       let subSid ← refInt mTyNode
       unless subSid >= 0 && (← get).structs.contains subSid.toNat do
         failAt mNode s!"unresolved nested storage struct member {mName} : {mTy}"
-      let subInfo ← resolveRawStructInfo subSid.toNat mNode
+      let subInfo ← resolveRawStructInfo subSid.toNat mNode resolving
       if currByte > 0 then
         currWord := currWord + 1
         currByte := 0
@@ -370,6 +460,17 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
         structId := subSid.toNat
         wordOffset
       }
+    else if let some byteWidth := functionTypeBytes? mTyNode then
+      -- A function pointer packs like any value type; it is never read or written.
+      if currByte + byteWidth > 32 then
+        currWord := currWord + 1
+        currByte := 0
+      currByte := currByte + byteWidth
+      if currByte == 32 then
+        currWord := currWord + 1
+        currByte := 0
+      opaqueMemberNames := opaqueMemberNames.push mName
+      opaqueMemberTypes := opaqueMemberTypes.push (mName, mTy)
     else
       let (bitWidth, isBool) ←
         if mTy.startsWith "uint" then
@@ -414,7 +515,7 @@ partial def resolveRawStructInfo (structId : Nat) (at_ : Json) : M RawStructInfo
       }
   let wordCount := if currByte > 0 then currWord + 1 else currWord
   return { structId, structName := sName, scalars, mappings, dynamicArrays, subStructs, bytesMembers, wordCount, opaqueMemberNames,
-           fixedArrays }
+           opaqueMemberTypes, fixedArrays }
 
 /-- Width and boolean flag of a scalar storage-layout value type `valKey` stored as the leaf
 of a struct-member mapping: `bool` (8 bits, boolean), `address` / contract types (160),
@@ -561,7 +662,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
           }
         if (normalizeSolcLayoutType (← get) baseKey).startsWith "t_struct(" then
           let some sid := resolveStructIdFromSolcType? (← get) baseKey | return none
-          let rawInfo ← try resolveRawStructInfo sid Json.null catch _ => return none
+          let some rawInfo ← tryQuietly (some <$> resolveRawStructInfo sid Json.null) none | return none
           unless rawInfo.mappings.isEmpty && rawInfo.dynamicArrays.isEmpty &&
               rawInfo.subStructs.isEmpty && rawInfo.opaqueMemberNames.isEmpty &&
               !rawInfo.scalars.isEmpty && rawInfo.wordCount > 0 do
@@ -591,7 +692,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
             (← mNat (← mField mapTy "numberOfBytes")) == 32 do
           return none
         let keyStr := normalizeSolcLayoutType (← get) (← mStr (← mField mapTy "key"))
-        let keyType ← try liftM (mappingKey keyStr) catch _ => return none
+        let some keyType ← tryQuietly (some <$> liftM (mappingKey keyStr)) none | return none
         let valKey ← mStr (← mField mapTy "value")
         -- An enum key may be dirty in assembly; hashing it requires validation.
         if valKey.startsWith "t_enum(" && keyStr.startsWith "t_enum(" then return none
@@ -602,11 +703,11 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
           unless (← mNat (← mField leafTy "numberOfBytes")) == 32 do return none
           let innerKeyStr := normalizeSolcLayoutType (← get) (← mStr (← mField leafTy "key"))
           if innerKeyStr.startsWith "t_enum(" then return none
-          let innerKeyType ← try liftM (mappingKey innerKeyStr) catch _ => return none
+          let some innerKeyType ← tryQuietly (some <$> liftM (mappingKey innerKeyStr)) none | return none
           let innerValKey ← mStr (← mField leafTy "value")
           if (normalizeSolcLayoutType (← get) innerValKey).startsWith "t_struct(" then
             let some valSid := resolveStructIdFromSolcType? (← get) innerValKey | return none
-            let _ ← try resolveRawStructInfo valSid Json.null catch _ => return none
+            let some _ ← tryQuietly (some <$> resolveRawStructInfo valSid Json.null) none | return none
             return some {
               member := qualLabel
               solcType := rawSolcType
@@ -615,7 +716,7 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
               valueWidth := 256
               booleanValue := false
               valueStructId := some valSid
-              innerKeyType := some innerKeyType
+              innerKeyTypes := [innerKeyType]
             }
           let some (width, isBool) ← structMappingScalarLeaf? types innerValKey | return none
           return some {
@@ -625,11 +726,11 @@ partial def decodeStructLayoutMembers (name prefixStr : String) (baseWord : Nat)
             keyType
             valueWidth := width
             booleanValue := isBool
-            innerKeyType := some innerKeyType
+            innerKeyTypes := [innerKeyType]
           }
         if (normalizeSolcLayoutType (← get) valKey).startsWith "t_struct(" then
           let some valSid := resolveStructIdFromSolcType? (← get) valKey | return none
-          let _ ← try resolveRawStructInfo valSid Json.null catch _ => return none
+          let some _ ← tryQuietly (some <$> resolveRawStructInfo valSid Json.null) none | return none
           return some {
             member := qualLabel
             solcType := rawSolcType

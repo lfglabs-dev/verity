@@ -69,7 +69,7 @@ private def observe (model : CompilationModel) (name : String) (args : List Nat)
         match execStmtList oracle (effectiveFields model)
             { world, bindings, errors := model.errors } fn.body with
         | .stop st | .continue st | .return _ st => st.world
-        | .revert | .revertWithData _ => world
+        | .revert | .revertWithData _ | .invalid => world
   return (r.success, r.returnWords, r.revertData, r.finalStorage 0,
     [0, 1, 2, 3].map fun slot => (final.readTransient slot).val)
 

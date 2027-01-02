@@ -182,7 +182,10 @@ missing observations still fail. This replaces no
 compiler return-shape check. Helpers with storage writes are rejected because
 the importer does not yet validate solc's nested expression evaluation order.
 Constructor execution and state-variable initialization remain outside the
-runtime-slice claim.
+runtime-slice claim. The import reports, located, every part of the deployment code whose
+effect the model's constructor does not perform (`ImportReport.unmodelledDeployment`, a
+warning unless the import says `deployment_not_modelled`; `docs/SOLIDITY_IMPORT.md`,
+*Deployment code*), so this exclusion is visible on each import it affects.
 
 Scalar mappings reuse the model's mapping-to-struct representation with one
 internal member at word zero. The importer trusts solc's mapping key types and
@@ -219,21 +222,66 @@ failing closed on missing, ambiguous, or mismatched source roots). The
 pinned solc binary stays in the elaborating package's
 `.lake/solidity-import/solc-<version>` for the explicitly selected release.
 
-The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default
-and per-source-unit ABI coder admission. Its conservative declaration boundary
-rejects unmodeled legacy exceptional halts and composite/dynamic ABI rather
-than interpreting them with 0.8 semantics. Its differential comparisons observe
+The experimental 0.7.6 scalar slice adds a version-dependent arithmetic default,
+per-source-unit ABI coder admission, and non-`payable` ABI coder v1 `bytes memory`
+root parameters (aliases/reassignments, `.length`, internal-helper forwarding, and
+in `pure`/`view` functions read-only assembly: `mload` at a constant offset and the
+pointer assignment `x := e`; decoded with inclusive `2^32` bounds, `0x` revert, word-rounded `0x40` allocation,
+and a trailing zero word at `data + length`). Its conservative declaration boundary
+rejects coder v2 `bytes memory` (whose 0.7.6 allocator can execute `INVALID`),
+`bytes` returns/indexing/literals/storage/constants/events/mappings/modifier parameters,
+`new bytes`, `delete`, `abi.decode`, `bytes calldata`, `string`, unmodeled legacy
+exceptional halts, and remaining composite/dynamic ABI rather than interpreting
+them with 0.8 semantics. It also admits read-only scalar
+member reads of state-variable storage structs and one- or two-key mappings to
+them (`s.f`, `m[k].f`, `g[k1][k2].f`) plus public auto-generated getters whose
+keys and members are all admitted scalars, copying packed slot and byte-offset
+layouts from solc 0.7.6 `storageLayout` and normalizing `bool` reads while
+continuing to reject struct writes, storage pointers, calldata structs,
+storage-to-memory copies, nested structs, struct arrays, and mappings of three
+or more keys; unread non-scalar sibling fields remain unaccessed and are
+exercised only for layout isolation. Inside `pure`/`view`/`nonpayable`
+functions and internal/private helpers, it additionally admits flat scalar
+`memory` structs (resolved by `StructDefinition` AST id) via the shared
+scalarized flat-struct lowering, while keeping public/external struct ABI,
+struct event parameters, non-scalar/signed/narrow-fixed-bytes/enum fields,
+`delete`, whole-struct rebinding, aliasing, and `abi.decode` rejected. Its
+differential comparisons observe
 0.7.6/Istanbul source bytecode on an Osaka EVM and exclude gas. These are sampled
 execution checks; they establish neither frontend equivalence nor historical
 fork/deployed-bytecode equivalence. See `SOLIDITY_IMPORT.md` for the subset and
 reproduction commands. No proof axiom is added by this importer extension.
+Nonpayable 0.7.6 roots reuse the existing storage-write, scalar-event, and
+revert-rollback semantics; value-bearing calls are rejected by the nonpayable
+check, and `payable` functions remain rejected. Modifiers on 0.7.6 roots and
+internal calls to `public` functions (including `super.` and qualified base
+calls) reuse the existing modifier and helper inlining semantics with 0.7.6
+wrapping restored at declaration boundaries, while each reached modifier and
+callee remains gated by the 0.7.6 declaration boundary (rejecting `payable`,
+division/modulo, builtins outside `require`/`revert`/`assert`, non-scalar types,
+and overridden modifiers, including virtual ones with several same-name
+definitions in the bases). Read-only
+`InlineAssembly` blocks in `pure`/`view` functions on `evmVersion := "istanbul"`
+reuse the shared Yul lowering over an explicit allowlist of read-only
+Istanbul-or-earlier builtins and Yul AST node types (excluding `mstore8`,
+`sstore`, external-call builtins, `extcodecopy`, raw exits, `selfbalance`,
+`origin`, `callvalue`, post-Istanbul builtins, and `keccak256` when
+`optimizerRuns` is set due to solc 0.7.6's optimizer Keccak caching bug);
+`InlineAssembly` in `nonpayable`/`payable` functions or modifiers and
+user-defined Yul functions (`YulFunctionDefinition`/`YulLeave`) are rejected so
+0.7.6 identifiers cannot shadow post-Istanbul builtins. Constants referenced via
+`InlineAssembly.externalReferences` are traversed by the legacy declaration gate
+and bound by declaration, and a helper starts with an empty Yul scope. Scalar
+words observed by 0.7.6 assembly assume ABI coder v1 cleaning (or v2 validation)
+at entry and the shared legacy dirty-bit stack rules, backed by `check_legacy.py`
+and the `import-legacy-asm-*` mutants.
 
 The frontend is in the trust base. A covered model is not a proof that the
 model matches the Solidity source or solc's bytecode. `storageLayout` slots and
 packed offsets are copied from the pinned solc release selected by `Profile.solc`
 (`0.8.38+commit.1835d247`, `0.8.35+commit.47b9dedd`, `0.8.34+commit.80d5c536`,
 `0.8.33+commit.64118f21`, `0.8.30+commit.73712a01`, `0.8.28+commit.7893614a`,
-`0.8.26+commit.8a97fa7a`, `0.8.24+commit.e11b9ed9`, `0.8.20+commit.a1b79de6`,
+`0.8.27+commit.40a35a09`, `0.8.26+commit.8a97fa7a`, `0.8.24+commit.e11b9ed9`, `0.8.20+commit.a1b79de6`,
 `0.8.19+commit.7dd6d404`, `0.8.10+commit.fc410830`, or `0.7.6+commit.7338295f`;
 linux-amd64 and macosx-amd64 SHA-256 pins in `Import.lean`). Because `solc`
 `0.8.20`, `0.8.19`, `0.8.10`, and `0.7.6` lack `--no-import-callback`, the
@@ -242,7 +290,12 @@ importer invokes them without that flag and verifies that every key in
 input; because `solc 0.8.10` also silently ignores unknown standard-JSON
 settings such as `"viaIR"`, the importer rejects `viaIR := true` on
 `0.8.10+commit.fc410830` and restricts `evmVersion` to pre-Paris releases up to
-`"london"`. `mappingSlot` in the denotation oracle is not Keccak. Numeric
+`"london"`. The importer never asks solc for the target contract's bytecode, so
+on `0.8.27+commit.40a35a09`, which lays out `transient` state variables without
+generating code for them, it rejects a target that declares or inherits one; on
+`0.8.26+commit.8a97fa7a` with `viaIR := false`, whose legacy code generator
+cannot compile `require(bool, Error)`, it rejects any such call in the
+compilation. `mappingSlot` in the denotation oracle is not Keccak. Numeric
 claims are about the values `structMember` reads back.
 
 The pinned-digest check of the solc binary (before and after each run) and the
@@ -311,7 +364,8 @@ constant literals `n < 2 ^ bits` alongside matching direct parameters. Full-widt
 two's-complement 256-bit words (`slt`/`sgt`/`sdiv`), with `Panic(0x11)` on checked
 signed `+`, `-`, `*`, `/`, and unary `-` overflow (including `-type(int256).min` and
 `type(int256).min / -1`) and wrapping two's-complement arithmetic inside
-`UncheckedBlock` (preserving division-by-zero `Panic(0x12)`). Contract/interface
+`UncheckedBlock` (preserving division-by-zero `Panic(0x12)`).
+One- and two-key narrow signed scalar mapping values (`int8`–`int248`, including UDVTs wrapping them) store the low `N` two's-complement bits in an offset-0 packed lane (so writes and `delete` preserve unused upper slot bits) and sign-extend on read, public-getter return, compound update, increment/decrement, and one-key `storage` mapping helper parameters (checked `+=`, `-=`, `*=`, `++`, `--` emit `Panic(0x11)` on overflow/underflow, with `*=` checking both 256-bit `checkedSignedMul` and `intN` width; `UncheckedBlock` wraps); three-key and struct-member mappings with narrow signed values, two-key/outer-sliced mapping `storage` helper parameters, and standalone narrow signed scalar storage fields remain rejected. Contract/interface
 and `address payable` scalar values use 160-bit address representations for
 parameters, locals, returns, storage fields, mapping values, and explicit
 `Contract(addr)` / `address(contractVal)` casts. Empty-body root functions without
@@ -320,11 +374,12 @@ modifiers that return a single `T[] memory` (`T` in `uint256`, `int256`, `addres
 ABI encoding of an empty dynamic array); root `bytes calldata` parameters (named or
 unnamed) use `AbiLowering.bytesCalldataHead` under `.explicitPrelude` to validate
 the offset, header, `uint64` length bound, and payload tail bound at entry and
-expose `.length`. Same-contract overloaded function declarations are accepted in
-`refInt` when every candidate in `overloadedDeclarations` belongs to the same
-virtual family or shares an origin declaring contract across `baseFunctionClosure`,
-while cross-contract unrelated overloads and duplicate root function names in a
-single slice are rejected. Custom-error arguments accept pure compile-time
+expose `.length`. An overloaded function reference is accepted in `refInt` when the
+declaration `solc` names in `referencedDeclaration` is one of the candidates in
+`overloadedDeclarations` and every candidate is a function, in one contract or several;
+overloaded events are rejected. Virtual and `super` calls of the contract's own bases dispatch
+by name and parameter types, as `solc` does; library, free and foreign functions run as named.
+Custom-error arguments accept pure compile-time
 constant scalar expressions (`address(0)`, `type(T).max`/`min`, and named numeric
 constants) that lower to canonical literals with empty preludes alongside direct
 scalar bindings and literals. Conditional tuple expressions (`cond ? (...) : (...)`)
@@ -357,7 +412,8 @@ search over `[128, 64, 32, 16, 8, 4, 2, 1]` returning `256` on zero, including `
 and `BitMapLib.msb`). Bounded unsigned `while` loops on a writable `uintN` local `v` (`v != 0` /
 `v > 0`) ending with a strictly decreasing bit-clearing (`v &= v - 1` or `msb(v)` + `clearBit`)
 or positive constant right-shift (`v >>= k`) update lower to `Stmt.forEach` with bound `bits`
-and per-iteration condition check, and `memory`/`calldata` struct locals and `calldata`-to-`memory`
+and per-iteration condition check; guarded interval-narrowing `while (true)` (any equal-width writable `uintN` locals `(lo, hi)`, with `break`/`continue`/`return`) and conditional `while (lo <= hi)` / `while (lo < hi)` loops (`uint256` with `break`/`continue` or helper `return`; narrow `uintN` conditional `while` jumps stay rejected) computing floor midpoint `mid` (`(lo+hi)/2`, `lo+(hi-lo)/2`, `>> 1`, or `(lo&hi)+((lo^hi)>>1)`) with a dominating order guard before every non-exiting narrowing update (wrapping `unchecked` midpoints/steps and unguarded or non-shrinking paths fail closed) lower to `Stmt.forEachWhile` with an importer-checked (not Lean-proved) constant bound of at most `bits + 3` iterations: each update at least halves `hi - lo` (rounding up only for `lo = mid`), giving `bits` iterations, plus 1 for `lo = mid` mixed with a weaker guard, 1 for the single-element interval under `lo <= hi`, and 1 for the exit iteration,
+and `memory`/`calldata` struct locals and `calldata`-to-`memory`
 struct conversions materialize schema-checked structs and struct-array elements into memory
 while rejecting `memory`-to-`calldata` conversions, reassigned struct locals, and `immutable`
 state variables. Root and helper `T[] calldata` / `T[] memory` scalar array parameters
@@ -395,6 +451,17 @@ The slice makes no dynamic ABI-head claim: that unrelated denotation extension
 is not part of this change. Solidity sources are Lake inputs only when the
 consumer declares them (`input_dir` + `needs`); consumers should also
 re-elaborate in CI to verify freshness against a compiled import.
+In `lowerCallArgs`, one-key scalar-valued `mapping(K => V) storage` state variables (and forwarded helper parameters bound to them) are also admitted for `mapping(K => V) storage` helper parameters by reusing the existing `SPath.zero name` binding (`bindHelperParams` / `lowerRef`) already used for one-key struct mappings, keeping `<param>.slot` erased in Yul and rejecting nested, `string`/`bytes`-valued, fixed-array-valued, outer-sliced, ternary, stateful-key, and local-alias forms fail-closed; this adds no new axiom, `Denote` constructor, or ECM summary, and is backed by `ScalarMappingHelperSequence` A/B/C differential tests (0.8.34 via-IR and legacy), `ScalarMappingHelperChecks`, `scalar-mapping-helper-*-rejected`, and `import-scalar-mapping-helper-{slot,nested-guard}` / `import-storage-pointer-mapping-helper-value-guard`.
+
+Zero-argument inline-assembly `basefee()` (gated on London and later `evmVersion` values per
+EIP-3198, matching `solc`) and `gasprice()` reuse the existing `Expr.baseFee` and `Expr.gasPrice`
+expressions (with no new `Expr` constructor or trust assumption). `YulFeeContext` runs A/B/C across
+pinned 64-bit `baseFee` / `gasPrice` inputs (via-IR and legacy; Foundry's `vm.fee` / `vm.txGasPrice`
+bound), `YulFeeContextChecks` covers full 256-bit wrapping in Denote, and
+`check_environment_mutations.py` (`import-yul-basefee`, `import-yul-gasprice`,
+`import-yul-basefee-evm-guard`) pins lowering and the London+ guard.
+
+Top-level 1-D fixed-size storage arrays of flat value-member structs (`S[N]`, `FieldInfo.fixedArrayStructId`) verify `solc`'s inplace element and array byte footprints against `resolveRawStructInfo` and lower `arr[i]` via `storageFixedStructElementPath` (checking `i < N` with `Panic(0x32)`, or empty revert in synthesized public getters, then computing `baseSlot + i * wordCount` into `SPath.rawSlot`), reusing the existing raw-slot packed read/write/compound/delete and non-aliasing `S memory` snapshot paths while rejecting structs with mappings, dynamic/fixed arrays, `string`/`bytes`, nested structs, or enums, >1D arrays, whole-array memory copies/returns/deletes, and `S storage` / `S[N] storage` aliasing pointers fail-closed; this adds no new axiom, `Denote` constructor, or ECM summary, and is backed by `StructFixedStorageArraySequence` A/B/C differential tests (0.8.34 via-IR and legacy), `StructFixedStorageArrayChecks`, `struct-fixed-storage-array-*-rejected`, and `import-struct-fixed-array-{slot,base-slot,bound,tuple-order,elem-storage-guard,member-kind-guard}`.
 
 ### Trusted importer shortcuts
 
@@ -506,7 +573,7 @@ Current theorem totals, property-test coverage, and proof status live in [docs/V
 - **Fork dependency**: Verity pins [`lfglabs-dev/EVMYulLean`](https://github.com/lfglabs-dev/EVMYulLean), a fork of [`NethermindEth/EVMYulLean`](https://github.com/NethermindEth/EVMYulLean). The pinned commit is recorded in `lake-manifest.json` under the `evmyul` package. The exact divergence from upstream is enumerated in [`artifacts/evmyullean_fork_audit.json`](../artifacts/evmyullean_fork_audit.json), regenerated by `scripts/generate_evmyullean_fork_audit.py` and validated by `make check`. As of the current pin, the fork is 37 commits ahead of `upstream/main` and 0 behind. Most audited changes are non-semantic (visibility, FFI-body exposure, Lean 4.22/4.24/4.31/4.36/4.37.1 compatibility, proof-facing layers, tests, CI, and keeping precompile test fixtures from running Python at module initialisation), and upstream Ethereum conformance test coverage applies transitively to them. Five are EVM/Yul-conformance fixes to the Yul semantics, each citing its EIP or Solidity Yul spec and tests in the audit: Yul `primCall` EIP-214/frame restoration, an out-of-bounds `RETURNDATACOPY` halts (EIP-211), `REVERT` carries the bytes it returns (EIP-140), a reverted child call exposes them as the caller's returndata and output (EIP-211), and pure Lean Keccak-f[1600] sponge plus Yul `Checkpoint`/`leave`/lazy-`switch`/zero-initialized-return conformance (#20). In addition to the `make check` validation, a weekly scheduled GitHub Actions workflow ([`.github/workflows/evmyullean-fork-conformance.yml`](../.github/workflows/evmyullean-fork-conformance.yml)) runs `make test-evmyullean-fork`, which re-verifies the fork audit artifact against `lake-manifest.json`, checks the EVMYulLean native lowering report, rebuilds the native transition harness, rebuilds the public EndToEnd EVMYulLean target, and rebuilds the native builtin routing lemmas together with the native bridge smoke tests and 0 concrete bridge tests, surfacing any upstream drift as a red workflow plus an automatically opened or updated GitHub issue for scheduled/manual failures.
 - **Remaining gap for whole-program retargeting**: The public EndToEnd native surface is in place, but the per-`BridgedStraightStmt` IR↔native observation-equivalence framework that would land truly unconditional S1–S8 / F2/F4/F6/F7 / true S8 has not been built yet — that work is multi-week and tracked separately. The external-call/function-table family now has function-table-aware closure scaffolding in `Compiler/Proofs/YulGeneration/Backends/EvmYulLeanCallClosure.lean` (per-family source-level predicates, per-family `compileStmt`/`compileStmtList` closure theorems, `ECMBridgeable` per-module obligation, and a `BridgedStmts`-preserving `pfx ++ sfx` composition lemma); end-to-end wiring through `SupportedFragment`/`SupportedSpec` for whole contracts using these constructors is the next milestone.
 - **Implication**: Semantic correctness does not imply gas-safety.
-- **Proxy note**: `delegatecall`-based proxy / upgradeability flows still sit outside the current native verified runtime model. Archive `--trust-report` and use `--deny-proxy-upgradeability` when proxy semantics must remain outside the selected verified subset (issue `#1420`).
+- **Proxy note**: `delegatecall`-based proxy / upgradeability flows still sit outside the current native verified runtime model. Archive `--trust-report` and use `--deny-proxy-upgradeability` when proxy semantics must remain outside the selected verified subset (issue `#1420`). The gate sees the `Expr.delegatecall` expression, a `delegatecall` mechanic declared by an `unsafeYul` fragment, and the Solidity importer's closed `YulMemoryDelegateCall` transport (`target.delegatecall(data)`, inline-assembly `delegatecall(...)`, `address(this).delegatecall(data)`), which Denote runs against an unknown callee (the byte-call adversary commits an arbitrary world; a runtime target equal to the executing account with a configured self-dispatcher runs this contract's own entry points, exact only while the account's code is this contract) and which the trust report lists under `notModeledProxyUpgradeability` at its usage site. It does not see a `DELEGATECALL` made by `Calls.selfDelegateMulticallBytes` (reported as an assumed module instead, although it too is exact only while the account's code is this contract), by an `Expr.intrinsic` lowered to the Yul builtin, by an `unsafeYul` fragment that does not declare the mechanic, or by a hand-written module: check those by hand (issue `#3282`).
 
 ### 6b. Modeled-callee `linked_contracts` bindings
 
@@ -2295,8 +2362,11 @@ Trust boundary changes:
   gas consumed before the opcode (parent or child out-of-gas, deposit-gas
   failure) are outside the validated domain. Memory size, and so expansion
   cost, follows Denote's physical memory, which `mload` does not expand.
-- The importer's template check inspects the initializer literal only; later
-  Yul `mstore8` writes into the buffer are not tracked. Denote rechecks the
+- The importer's template check inspects the initializer literal only; a Yul
+  `mstore8` lowered before the `create2` drops the template of every buffer it
+  may write. When its address is a local variable, that variable is also
+  checked against every `create2` of the root, whatever their order; any other
+  write that runs later is not tracked. Denote rechecks the
   actual initcode bytes at execution; the compiled model executes whatever
   initcode is in its memory.
 - Verity's CEI checker counts every ECM as an interaction barrier, and a
@@ -2368,7 +2438,13 @@ outSize)` with effect-free operands, as the OpenZeppelin 5 `SafeERC20` and
 as for `<addr>.code.length`), `mload`/`mstore` at fixed addresses below `0x80`
 (scratch space, free-memory pointer, zero slot), and the bubbling pair
 `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())`, which lowers to
-`Stmt.revertReturndata`. A call with a nonzero value, without `gas()`, or with
+`Stmt.revertReturndata`, as well as a contiguous `returndatacopy(copyDst, src, len)` +
+`revert(revDst, len + (copyOff - revOff))` pair (plus an optional adjacent `mstore(0x40, bump)`
+advancing past the copied bytes when targeting a non-escaping `let p := mload(0x40)` scratch
+base) over scratch memory (`revOff ≤ copyOff ≤ 0x40`) or a `yulScratchBase` (`revOff ≤ copyOff
+≤ 0x1000`), provided every prefix byte in `[revOff, copyOff)` was unconditionally written, `src`
+and `len` are pure scalar expressions with compile-time literals below `2^64`, and no earlier
+free-pointer write dirtied `0x40`. A call with a nonzero value, without `gas()`, or with
 effectful operands, any other `returndatacopy`, and a block that leaves the zero slot
 nonzero fail closed with a located diagnostic. The calls lower to the closed byte
 transport `YulMemoryCall.module isStatic resultVar`, whose Denote arm is pinned by
@@ -2395,16 +2471,100 @@ Trust boundary changes:
   read a scratch word an `mstore` at exactly that address in the same block wrote, or the
   zero slot. solc's code generator leaves mapping-slot hashes and other data in the
   scratch space, and the importer's allocations are not solc's, so the free-memory pointer
-  is read only into a variable that restores it or places a bubbled revert (a
-  `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())` pair), and a
-  block that overwrites it with an `mstore` must restore it.
+  is read only into a variable that restores it, places a bubbled revert (a
+  `returndatacopy(p, 0, returndatasize())` + `revert(p, returndatasize())` pair), or acts as a
+  non-escaping `yulScratchBase` for bounded `keccak256` or a prefixed `returndatacopy` + `revert`
+  (lowering to `Stmt.returndataCopy`, which enforces EIP-211 `src + len ≤ returndatasize` in
+  `Nat`, producing an exceptional halt `.revert` on out-of-bounds/wraparound rather than a
+  `REVERT` payload, followed by `Stmt.revertMemory`), and a block that overwrites it with an
+  `mstore` must restore it (unless the `mstore(0x40, bump)` immediately borders the terminal
+  `returndatacopy` + `revert` and advances `p` past the copied bytes).
 - The memory a call sends or receives obeys the same rule. A nonempty input range must be
-  the payload of a `bytes memory` local (`add(buf, 0x20)` with size `mload(buf)`) or literal
-  bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally; a
+  the payload of a `bytes memory` local (`add(buf, 0x20)` with size `mload(buf)`), literal
+  bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally, or a
+  statically bounded non-bumping scratch-base slice `(ptr [+ off], size)` (`off + size <= 4096`)
+  with clean `0x40` whose every byte in `[off, off + size)` is marked written (`mstore`/`mstore8`)
+  on every reaching path, writes inside a plain nested block excepted (admitted only as `inOffset`/`inSize` of `staticcall`, value-free `call`,
+  or `delegatecall`, never as `outOffset`, `target`, `value`, `gas`, or `outSize`); a
   nonempty output range must be such a payload or written scratch bytes below `0x40`, so a
   call never writes the free-memory pointer or the zero slot. Writes inside an `if` body do
   not count after it. `add(buf, 0x20)` is admitted only as a call operand: the model's
   allocation addresses are not solc's.
+- One output range may be a word the block did not write: `call(gas(), t, 0, in, inSize,
+  0x00, 0x20)` followed by `mload(0x00)`. A return (or revert) of fewer than 32 bytes leaves
+  the end of that word as solc's code generator left it, usually the last mapping key or array
+  slot it hashed. Those bytes are arbitrary in the model: `YulScratchLeftover.module` binds
+  `ByteExternalCall.Adversary.leftoverWord entry index`, which is stored at `0x00` before the
+  unchanged `YulMemoryCall` copies the returned prefix over it. The first
+  `min(32, returndatasize())` bytes are exact, so a return of 32 bytes or more does not depend
+  on the word. No axiom and no assumption about the callee is involved.
+  - `leftoverWord` is a new field, not a new axiom. `entry` is everything the frame started from
+    (`FrameEntry`: the world at entry, the selector, the exact raw calldata if any, the decoded
+    parameters and the immutables), recorded once by `DenoteState.enter`; `index` is the frame's
+    `externalCallIndex`, which every read advances and nothing resets inside a frame. The
+    adversary may give any word to any `(entry, index)` (`leftover_words_free`). A hypothesis on
+    `respond` does not constrain it.
+  - Why the real words are among them: for each real execution there is an adversary whose run
+    gives the same words. The adversary is a function, so two reads with equal arguments must
+    really hold equal words. Two frames of one contract with equal entries run the same code on
+    the same inputs, and the adversary answers their calls alike, so they run the same way up to
+    the same read. The world at the read would not do: a frame may have overwritten the storage
+    from which it computed the word. The argument uses two assumptions already made for every
+    byte call. Gas is not modelled: a frame or callee that behaves differently only because of
+    its remaining gas is outside the domain. And a callee's answer is a function of the request
+    and the world, which holds every account's storage. One statement concerns one deployed
+    contract, whose selector and calldata pick the entry point, with each frame's selector and
+    calldata set as in the call; two contracts or two compilations are two adversaries. Imported
+    code reads no other frame input: `Denote`'s index-based call results (`externalCallSucceeded`
+    and the like) are unreachable from it, so a hand-written model that uses them with this read
+    is outside the argument when runs that share an adversary differ in them.
+  - What a theorem over every adversary covers, for a property it proves of every run, under the
+    model's other assumptions. For the source contract: one frame, with a word per call,
+    loops and inlined helpers included; a transaction whose frames are entered by
+    self-delegation, such as a batch; several transactions run under one environment, or under
+    one environment per step (`CalleeEntryPointSequence`); and re-entered frames, whether they
+    share the outer frame's adversary or have their own (`ReentrantEntryPointSequence`). For the
+    compiled contract: the same statements, with the words its own `mload(0x00)` reads, so by
+    another adversary. It does not cover a statement that relates the source's words to the
+    compiled contract's, or a theorem about one fixed adversary.
+    `scratch_leftover_binds_any_word` proves the freedom of one read,
+    `leftover_words_of_distinct_entry_worlds` that of two frames. That a real run's words are a
+    function of `(entry, index)` is the argument above, not a theorem;
+    `check_scratch_output_call.py` fails if two traced frames with equal entries hold
+    different words.
+  - The default `none` never stands for zero, and neither does a frame without a recorded entry.
+    `Transactions.executeBody` and the self-delegate handlers report an error. `execStmt`, and
+    `denoteFunction` and the raw entry `denoteRaw` above it, give a payload-free `.revert`, as for
+    the transports' other instrumentation errors. So a theorem over a fixed adversary that does
+    not set the word says nothing about the call, "it reverted" included. The widened fragment
+    `DenoteFunctionCalls` (`executeFunctionWithCalls`, `denoteFunctionWithCalls`) has no leftover
+    word: it refuses every such read with the same payload-free `.revert`
+    (`leftover_refused_with_calls`), so a theorem about it says nothing about this call either.
+  - No existing source of arbitrary values fits. The world a callee commits covers successful
+    non-static calls only, and the true hypothesis that a callee cannot change its caller's
+    memory would fix the bytes. `externalCallReturnValues` is absent from
+    `ByteCallEnvironment`, so every such call would revert and theorems would hold vacuously.
+    The model's own memory holds determinate bytes that differ from solc's.
+  - The compiled contract reads its own `mload(0x00)` there, one of the allowed words, and
+    storing it back changes nothing. It need not be solc's word, so for a return of 1 to 31
+    bytes, all zero, source and compiled contract may accept or reject differently; both are
+    allowed by the model. `check_scratch_output_call.py` checks each against the model run with
+    the word that contract really held, and claims no agreement between the two there.
+  - Any other output range over unwritten bytes, a `staticcall` or value call, a partly written
+    word (also after an `mstore8` that may have written a byte of it), a second such call in the
+    block and a read of part of the word reject. Only a write that is a statement of the block
+    itself counts. A word written in a branch, a loop body, a nested block or a Yul function the
+    block calls counts as unwritten, even if that write always runs: the model allows every word,
+    which includes the written one.
+  - A direct assignment or declaration `x := staticcall(gas(), t, in, inSize, 0x00, 0x20)` over
+    unwritten scratch `0x00` (outside Yul function bodies and `for`-loop `pre`) is admitted via
+    `YulScratchLeftover` (`YulMemoryCall.module true`) when every subsequent `mload` in the block
+    (until unconditional `mstore(0, ...)`) uses a number literal offset ≥ `0x20` or `0` guarded by
+    unsigned `returndatasize() >= 0x20` (`eq` ≥ `0x20`, `gt`/`lt` ≥ `0x1f`, `iszero(lt/gt)` ≥ `0x20`
+    via eager `and` over pure builtins or structured `if`/`switch`), with at least one guarded read
+    and no intervening call, user-defined Yul function (even shadowing a builtin name), or partial
+    `[0x00, 0x20)` write clobbering `returndatasize()`. Unguarded `staticcall(..., 0x00, 0x20)`
+    stays rejected unchanged (`GuardedStaticcallScratchSequence`, `--variant guarded-staticcall`).
 - A non-static call opens a cross-function reentrancy window and is classified with the
   closed low-level calls (`isClosedLowLevelCall`); a `staticcall` with the closed static
   calls (`isClosedStaticCall`).
@@ -2479,6 +2639,81 @@ are rejected (`checkYulByteWordLoads`); only the `returndatasize` bytes of `ret`
 length are observable to imported code. Agreement with solc (via-IR and legacy) and Denote
 is differential evidence (`LowLevelStaticcallSequence` against calldata-folding and
 storage-writing responders, an account without code and an EOA), not a proof.
+
+### Imported bounded dynamic/unaligned Yul `mload` over `bytes`/`string memory`
+
+In addition to `mload(buf)` and the existing constant word-aligned / bounded tail-subtraction
+forms in `yulByteBufferLoad?`, `solidity_import` admits `mload(add(buf, ...))` (with arbitrary
+`add` nesting and operand order, including commuted `add(off, buf)`) on an unshadowed modelled
+`bytes memory` or `string memory` buffer (`yulDynamicByteBufferLoad?`) whenever the whole-root
+exact-`Nat` forward verifier (`unprovedByteLoadSites` in `YulBufferMcopy`) proves over
+`abiGuards ++ body` that `buf.size < 2^128`, `32 ≤ rawOff`, and `rawOff + readEnd ≤ buf.size + 32`
+(where `rawOff` is the exact `Nat` sum of the flattened literal `< 2^64` and scalar offset terms,
+ruling out 256-bit wraparound, header reads below `0x20`, and out-of-bounds reads), and that `buf`
+does not alias a `ShortStrings` 32-byte allocation (`shortStringPtrVars`). For an unmasked `mload`,
+`readEnd = 32`; for a literal-indexed `byte(k, mload(...))` (`k < 32`) or `shr(s, mload(...))`
+(`s < 256`), `readEnd` narrows to `k + 1` or `ceil((256 - s) / 8)` because only bytes
+`[0, readEnd)` of the loaded word are observable (`yulNarrowedByteBufferLoad?`; memory-expansion
+gas of the trailing unused bytes is outside the model, as for all other `mload`s). Low-level
+`staticcall` return data, `0x60`-default or struct `bytes` buffers (`checkYulByteWordLoads`),
+linked-library `bytes` returns (`checkLinkedReturnByteWordLoads`), reassigned or escaping cursor
+bindings, unproved or wrapping offsets, and non-literal offsets below `0x20` fail closed with located diagnostics.
+A literal offset `0 < k < 32` reads `size << 8k | payload >> (256 - 8k)`, and the payload bytes
+it observes need the same proof (`yulHeaderStraddlingLoad`). One source of bytes past the
+payload is accepted without it: the root's last `memory` parameter, at a literal offset up to
+`0x1000`, when two independent conditions hold (`Lowering.readsFreshParamTail`). (1) For `solc`,
+on the source: every node the root reaches is of a listed kind, and the only expressions of a
+reference type are names of the root's parameters, names of the `bytes memory` parameters of the
+helpers they are passed to, and locals of the root declared once as that last parameter and never
+assigned; any other one is refused wherever it stands, except in a value whose evaluation ends
+the execution and calls no function. (2) For the model, on the lowered root
+(`loadBeforeAnyWrite`): from the end of that parameter's decoding to the load, on every path that
+reaches it and with a loop around it counted whole, there are only listed `Stmt` and `Expr` forms,
+none of which writes memory at or above `0x40` or moves the free memory pointer. That these bytes
+are then zero in `solc` (the store at `data + length`, then memory nothing has written) is read
+off its ABI decoder, and that the listed source forms write no heap memory is read off its code
+generators; both are tested, for empty payloads too, by `check_yul_header_word_load`, not proved. Root
+`bytes`/`string memory` decoding (`AbiLowering.bytesMemoryHead`) also emits `solc`'s trailing
+32-byte zero store at `data + length` so dirty calldata padding bytes match `solc` (matching
+`AbiLowering.memoryBytesAt`). Agreement with `solc` 0.8.34 (via-IR and legacy) and Denote is
+differential evidence (`check_yul_byte_buffer_load`, `YulByteBufferLoad`, and the
+`import-yul-byte-load-*` / `import-yul-header-load-*` / `import-bytes-memory-head-tail-zero` mutants), not a proof.
+
+### Imported bounded Yul `bytes memory` pointer reassignment
+
+`solidity_import` admits `p := rhs` on mutable, unshadowed `bytes memory` locals (incl. uninitialized), helper
+params, and root params (`lowerYulBytePtrAssign?`) for a modelled `bytes`/`string memory` buffer (`p := buf` /
+`add(buf, 0)`) or nested/commuted `add(buf, ...)`. For sub-slices, `unprovedBytePtrSites` proves
+`src.size < 2^128`, `32 ≤ ptrOff`, and `ptrOff + newLen ≤ src.size` in exact `Nat` over `abiGuards ++ body`,
+reusing `memLoads` only across read-only statements (cleared on `.mstore`, `.calldatacopy`, `.returndataCopy`,
+calls, non-halting `.ecm`, `.emit`, `.unsafeYul`, and writing branches/loops), and excludes `ShortStrings`.
+`clobberedBytePtrSites` rejects aliasing with in-place writes (`mcopy` dst, `mstore8`, `b[i] = x`/`delete b[i]`, Yul call
+outputs on locals or root params, struct-bytes writes). `staticcall` returndata, linked-library returns, arbitrary/`0`/`mload(0x40)`
+repoints, raw escapes, `< 0x20` offsets, unproved/wrapping bounds, and unguarded `mload(add(p, ...))` (incl.
+loop back-edges via `repointedBytePtrVars`) fail closed; proved non-empty sites (`size ≥ 1`) cannot run on `0x60`
+defaults (`size = 0`). Agreement with `solc` 0.8.34 (via-IR/legacy) and Denote is differential evidence
+(`check_yul_byte_pointer_reassign`, `YulBytePointerReassign`, `import-yul-byte-ptr-*` mutants), not a proof.
+
+### Imported bounded Yul byte-buffer cursor `mload` and `keccak256`
+
+`solidity_import` extends `yulDynamicByteBufferLoad?` (and `yulNarrowedByteBufferLoad?`) and adds
+`yulDynamicByteBufferKeccak?` to admit un-reassigned `YulBufferCursor` bindings (`let cur := add(buf, add(off, 0x20))`
+and commuted/chained forms, snapshotting `buf.pointer`, `buf.size`, and dynamic offset summands into fresh SSA
+bindings at declaration so subsequent overwrites of offset locals or pointer reassignments of `buf` do not alter
+`cur`) for `mload(cur)` / `mload(add(cur, c))` and `keccak256(addr, len)` over `bytes`/`string memory` payloads
+(via cursor or direct `add(buf, ...)`). Every `mload` site continues to be proved in exact non-wrapping `Nat` by
+`unprovedByteLoadSites`, except a literal offset into the root's last `memory` parameter that
+`Lowering.readsFreshParamTail` accepts (described above; the rule is the same through a cursor), and checked by
+`checkYulByteWordLoads` / `checkLinkedReturnByteWordLoads`; every `keccak256` site is proved by
+`unprovedByteKeccakSites` (`len = 0 ∨ (32 ≤ rawOff ∧ rawOff + len ≤ size + 32)` with `size < 2^128`) and excludes
+`ShortStrings` allocations via `shortStringPtrVars` taint closure. A hash, unlike a word load, is also accepted over
+low-level `staticcall` return data when its range is proved (`LowLevelReturnDataFixture.hashReturnSlice`). Unmasked
+Yul assignments of `keccak256` to narrow `address` locals remain via-IR-only via `cleanYulNarrowWord?` and
+`checkYulCleanedNarrowReads` (rejected on legacy, except when the target is the single named return of an internal
+helper, which both pipelines accept). Unproved/wrapping/below-`0x20` ranges, reassigned or escaping
+cursors, and `ShortStrings` fail closed with located diagnostics. Agreement with `solc` 0.8.34 (via-IR/legacy) and
+Denote is differential evidence (`check_yul_bytes_cursor_load_keccak`, `YulBytesCursorLoadKeccak`,
+`import-yul-bytes-{cursor,keccak}-*` mutants), not a proof.
 
 ### Imported typed external calls without return values
 
@@ -2574,7 +2809,10 @@ nonzero value `v` over a `bytes memory` payload (lowering to the same closed
 `YulMemoryValueCall.module` transport above; literal `0` keeps `YulMemoryCall`), and the
 `returnData()` block `r := mload(0x40)`, `mstore(r, returndatasize())`,
 `returndatacopy(add(r, 0x20), 0, returndatasize())`, `mstore(0x40, <end of r>)` over a
-`bytes memory` return variable.
+`bytes memory` return variable (admitting any order of those three non-overlapping statements,
+an optional `let size := returndatasize()` before or after `mload(0x40)`, and a temporary
+`let p := mload(0x40)` assigned to `r := p` at the end, since `p ≥ 0x80` keeps `0x40`, `[p, p+0x20)`
+and `[p+0x20, p+0x20+len)` disjoint).
 
 Trust boundary changes:
 - The `returnData()` block lowers to a fresh zeroed buffer (`AbiEncoding.packedBuffer`) of
@@ -2586,12 +2824,15 @@ Trust boundary changes:
   `delegatecall` is not part of that value-call family: an inline-assembly
   `delegatecall(gas(), target, in, inSize, out, outSize)` lowers through
   `YulMemoryDelegateCall.module` and runs against the explicit byte-call adversary with the
-  caller, `msg.value` and storage context preserved, while the Solidity-level external
-  `target.delegatecall(...)` stays rejected.
+  caller, `msg.value` and storage context preserved, and Solidity-level
+  `target.delegatecall(...)` lowers through the same closed transport (see below).
 - Compilation keeps `proofStatus := .assumed`. The evidence is `LowLevelReturnDataChecks`
   and the A/B/C campaign `check_low_level_returndata.py` (solc bytecode, Lean Denote,
   Verity Yul) against recording, reverting, underfunded and empty-code targets; it is
-  differential evidence, not a proof.
+  differential evidence, not a proof. The prefixed `returndatacopy` + `revert` and reordered /
+  temporary-pointer `bytes memory` copy shapes are additionally exercised on both via-IR and
+  legacy (`0.8.34`) by `check_yul_memory_call.py --variant returndata-copy`, located rejections in
+  `check_yul_memory_call_rejections.py`, and targeted mutants in `check_memory_call_mutations.py`.
 
 ### Imported self-dispatch delegatecall
 
@@ -2628,7 +2869,7 @@ Trust boundary changes:
     failures revert with empty data `[]` (matching Solidity/EVM and compiled Yul).
 - `payable` callers containing a self-delegatecall are rejected at import: a `payable` batch
   loop reuses `msg.value` across every sub-call, which the lowering does not model.
-- Solidity-level external targets (`target.delegatecall(...)`, a `delegatecall` on anything other than `address(this)`) and call options (`{gas: ...}`) reject.
+- Call options (`{gas: ...}`) on `delegatecall` reject; Solidity-level `target.delegatecall(...)` lowers through the same closed `YulMemoryDelegateCall` transport (see below).
 - A standalone self-delegatecall is a trailing reentrancy window (`isClosedLowLevelCall`);
   a storage-free batch loop is admitted under `onlySelfDelegateLoopCEIClean`
   (`stmtAfterTrailingSelfDelegate` / `stmtAfterTrailingCall`).
@@ -2638,9 +2879,10 @@ Trust boundary changes:
   `onlySelfDelegatePostCheckWindows` (checked by the importer, not proved). Such functions
   carry `reentrancyAdversarial` (never `reentrancyTrusted`), `allowPostInteractionWrites`, and
   the unchecked obligation `solidity_post_call_state_access`. An arbitrary-target
-  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it is admitted only
-  in terminal forwarding shapes through inline assembly, never with post-call state checks), and
-  persistent `SSTORE` writes or logs after a self-delegatecall stay rejected.
+  `YulMemoryDelegateCall` is excluded from `onlySelfDelegatePostCheckWindows` (it never gains
+  post-delegatecall storage or transient reads/writes), and persistent `SSTORE` writes after any
+  delegatecall stay rejected (storage-free event logs after a delegatecall to any target,
+  including `address(this)`, are admitted separately under `onlyClosedPostDelegateLogWindows` below).
 - Parameterized `tload`/`tstore` wrappers (such as UDVT `TransientSlot` libraries used by
   `ReentrancyGuardTransient`) are admitted in closures with Solidity `transient` state
   variables only when the lowered slot expression resolves to a hashed constant base
@@ -2653,6 +2895,23 @@ Trust boundary changes:
   and negative guards), the A/B/C campaign `check_self_delegate_call`, and the 4-cell A/B/C
   campaign `check_self_delegate_batch` (`0.8.34`/`0.8.38` × `via-IR`/`legacy` + negative
   control).
+
+### Imported storage-free events and pre-delegatecall closed calls with `delegatecall`
+
+`solidity_import` admits storage-free event logs (`Stmt.emit`, `SolidityLog`) and late
+`require`/revert/return after a closed `YulMemoryDelegateCall` to any target — including
+`address(this)` — (inline-assembly `delegatecall(gas(), ...)`, Solidity `target.delegatecall(data)`,
+conditional `delegatecall`/`call` branches), as well as earlier closed `CALL`s with storage
+reads/writes, logs, or value calls before the `delegatecall` (even with no post-delegatecall
+event), under `onlyClosedPostDelegateLogWindows` (`TransportBarriers.lean`, checked by the
+importer, not proved). A `delegatecall` target runs in the caller's frame and may write any
+storage slot and emit any log of this contract directly (not bounded by `ReentrantCallees`).
+Post-delegatecall storage reads/writes, transient writes, `selfBalance`/`codehash` reads,
+follow-up calls, and `delegatecall` loops stay rejected under this rule (after a
+self-delegatecall, `onlySelfDelegatePostCheckWindows` above admits storage and transient reads
+and closed calls); admitted functions carry `reentrancyAdversarial`,
+`solidity_post_call_state_access`, and `--deny-proxy-upgradeability` visibility, with no new axiom,
+ECM, or Denote change (`PostDelegatecallEventChecks`, `check_low_level_delegatecall --variant post-events`, `transport-post-delegate-log-*`).
 
 ### Imported raw transaction dispatch and its assumed ECMs
 
@@ -2747,15 +3006,18 @@ tables, an account without code and an EOA).
 `RecordingReplyResponder.sol`, for campaigns whose contract decodes the return data of a typed
 external call (`(bool, bytes memory)` results, `BoolBytesCallSequence`) and for campaigns that
 only need real callees that answer or revert and record what they were sent
-(`BatchCalldataArraySequence`, `StructArrayBytesArgSequence`). Every call to a
+(`BatchCalldataArraySequence`, `StructArrayBytesArgSequence`,
+`EncodedCallArgumentSequence`). Every call to a
 configured account is answered with one raw reply of at most 256 bytes held in the account's
 storage (the first `length` bytes of eight stored words), returned or reverted with exactly as
 stored, so a campaign can answer with any well-formed or malformed return data. A recording
 answer first increments a call counter and records the calldata size, its first four words
 and the call value in the account's storage, so a wrong selector, argument order or value is
 a storage difference between the routes; a view answer (flag bit 1) is given without
-recording, so a `STATICCALL` gets it; a `STATICCALL` to a recording answer is an exceptional
-halt, as the Solidity responder's `SSTORE` is. An account listed as empty answers every call
+recording, so a `STATICCALL` gets it; with flag bit 2, calldata of exactly four bytes (a
+parameterless selector) is answered with the call counter as one word, also without recording,
+so a view call shows how many recorded calls came before it; any other `STATICCALL` to a
+recording answer is an exceptional halt, as the Solidity responder's `SSTORE` is. An account listed as empty answers every call
 with empty success and touches nothing. A request is accepted only for a `CALL`, or a
 value-free `STATICCALL`, to such an account or to a configured account whose configuration is
 well formed (`replyWellFormed`: a reply length of at most 256 and an unsaturated counter), and
@@ -2953,6 +3215,35 @@ Trust boundary changes:
   proof. The transport keeps `proofStatus := .assumed`; `DenoteAgreement`
   excludes every closed byte transport.
 
+### Imported inline-assembly free-memory-pointer `revert` payloads
+
+`solidity_import` extends the block-scoped `YulScratchBase` lowering (`let p := mload(0x40)`)
+to admit statically bounded `revert(p [+ off], size)` payloads built via `mstore(p [+ k], v)`
+and `mstore8(p [+ k], v)` (including overlapping writes, `revert(p [+ off], 0)` as `Stmt.revertEmpty`, plain and
+`memory-safe` assembly, internal helpers, and an optional single terminal free-memory-pointer
+advance `mstore(0x40, add(p, bump))` with `off + size <= bump <= 4096` followed strictly by
+`mstore`s targeting `p` and the unconditional `revert` in the same statement list). Nonzero
+payloads lower to `Stmt.revertMemory`.
+
+Trust boundary changes:
+- Memory above `mload(0x40)` is never assumed zero-initialized: a path-sensitive byte bitmask
+  (`YulScratchBase.writtenBytes`, starting at `0`) requires every byte in `[off, off + size)`
+  to be unconditionally written on every reaching path, 32 bytes by `mstore` and exactly
+  one by `mstore8` (`if` and `for` bodies do
+  not survive after the construct; `switch` intersects across arms only when `default` is
+  present). `off`, `size`, and `bump` must be compile-time constants satisfying
+  `off + size <= 4096` (non-wrapping `Nat` arithmetic) so no address addition wraps 256 bits.
+- Unwritten bytes, dynamic offsets or lengths (including dynamic-window reverts reading past
+  written words), conditional-only writes, non-terminal `0x40` bumps, bumps smaller than
+  `off + size`, dirtied `0x40`, pointer escape/aliasing/reassignment, `mload(p)`,
+  and mixing with a bumping Yul arena fail closed with located diagnostics.
+- On the EVM and in Denote, `Stmt.revertMemory` emits exact bytes `[p + off, p + off + size)`
+  and rolls back storage and events; on non-reverting paths of a conditional `revert`, `0x40`
+  is unchanged and memory below `mload(0x40)` is untouched. Evidence is differential across
+  solc 0.8.34 via-IR and legacy (`yul-scratch-revert`, `yul-scratch-revert-legacy`), located
+  negative controls (`check_yul_memory_call_rejections.py`, `YulRevertDataChecks`), and
+  mutation checks (`import-yul-scratch-revert-*`), not a source-equivalence proof.
+
 ### Imported `<address>.codehash`
 
 `solidity_import` now admits `<addr>.codehash` on `address`-typed accounts other
@@ -2991,7 +3282,9 @@ Trust boundary changes:
   between the routes and are not modeled: `address(this).codehash` and reads
   through locals or parameters bound to `address(this)` reject. The importer
   does not track the executing contract's address through storage, calldata,
-  or memory, so an operand that reaches the read
+  memory, or a constructor-argument immutable whose deployment write does not
+  itself mention `this` (`is Q(address(this))`, a local, a helper result, a copy
+  of another immutable), so an operand that reaches the read
   that way, like a runtime argument equal to the executing contract's own
   address, is outside the validated domain.
 - The transport hands control to no account, so `eraseClosedTransports` erases
@@ -3010,6 +3303,41 @@ Trust boundary changes:
   equivalent variants over coded accounts, an account that exists through its
   nonce alone, two funded EOAs, a never-touched address and a precompile
   address), not a proof. `DenoteAgreement` excludes
+  every closed byte transport.
+
+### Imported `blockhash(n)`
+
+`solidity_import` admits the global `blockhash(n)`. It lowers to a new closed byte
+transport, `SolidityBlockHash.module` (`let r := blockhash(n)`), whose Denote arm is
+pinned by `execStmt_ecm_blockHash_arm` and admitted by `closedTransportCovered`.
+
+Trust boundary changes:
+- **New environment input.** `ContractState.blockHashes : Nat → Option Uint256` gives
+  the hash of a block by its number, an input of the world like `blockTimestamp`. The
+  default supplies no hash. Nothing is assumed about the values: not that a hash is
+  nonzero, unpredictable, or different from another block's. A theorem over every world
+  covers every assignment of hashes; one that needs more has to say so as a hypothesis.
+- The 256-block window is computed by the model, not assumed of the input:
+  `DenoteBlockHash.blockHashWord?` answers the supplied hash exactly when
+  `block.number - 256 <= n < block.number`, over natural numbers, and `0` otherwise
+  (`blockHashWord?_of_mem_window`, `_of_le`, `_of_old`), whatever was supplied for a
+  block outside it.
+- A hash inside the window that the world does not supply is never read as `0`. It is an
+  instrumentation error of the traced runner, and in the public semantics, like every
+  instrumentation error, a payload-free `.revert`. A statement that a call reverts
+  therefore needs the hashes it reads to be supplied to say anything about the EVM.
+  This holds for Denote. The proof-side evaluators of `SourceSemantics` answer the read
+  from their external-call oracle, like every closed transport except `extCodeSize`, with
+  neither the window nor `blockHashes`; `DenoteAgreement` excludes such statements.
+- The hash is fixed for the transaction and the read hands control to no account:
+  `eraseClosedTransports` erases it for the CEI check, it opens no reentrancy window, and
+  `blockHashWord?_congr` proves that it depends on the block number and the hashes alone.
+  `commitCalleeWorld` keeps the caller's hashes across an external call. As for
+  `block.timestamp`, the world an adversarial callee returns is not otherwise constrained
+  to keep the block's fields.
+- Compilation keeps `proofStatus := .assumed`; agreement of the compiled model with solc
+  and Denote is differential evidence (`check_blockhash.py`: both contracts on one chain,
+  its hashes read by RPC and given to Denote), not a proof. `DenoteAgreement` excludes
   every closed byte transport.
 
 ### Imported zero tests of `address(this).code.length`
@@ -3092,6 +3420,72 @@ Trust boundary changes:
   calls, real EIP-7702 `0xef0100 || impl` execution on Anvil `osaka`, ordinary
   delegatecall proxy, and construction probe, on `solc` 0.8.28 and 0.8.34,
   legacy and via-IR), not a proof.
+
+### Imported inline-assembly `extcodecopy` into scratch memory
+
+`solidity_import` admits `extcodecopy(target, dst, codeOffset, size)` when `dst`,
+`codeOffset`, and `size` are compile-time constants (`< 2^256`) with
+`dst + size <= 0x40`, where `target` is either syntactic `address()` (lowered to
+`Expr.contractAddress`) or an effect-free expression checked by
+`lowerCodeReadTarget` / `checkCodeReadTargets` (aliases of `address(this)` fail
+closed). For nonzero `size` with `codeOffset < 2^64`, lowering reuses the
+existing closed `SolidityExtCodeCopy.module` transport, extracts the at most
+three overlapping 32-byte code words with dynamic length-bounded zero-padding,
+clears the temporary allocation via `calldatacopy(savedFp, calldatasize(),
+mload(0x40) - savedFp)`, restores `0x40` to `savedFp`, merges only `[dst, dst +
+size)` into the aligned scratch words `0x00` and `0x20` (preserving surrounding
+bytes), and marks `[dst, dst + size)` in `yulWrittenBytes` (updating
+`yulScratch0`/`yulScratch32` when a full word is covered). Nonzero copies fail
+closed while the free-memory pointer is dirtied or while an unbumped scratch-base
+pointer is active. A partially written `mload(0)` / `mload(0x20)` is also
+admitted when directly wrapped in a literal `shr`, `shl`, `byte`, or nonzero
+`and` mask that discards every byte absent from `yulWrittenBytes`.
+
+Trust boundary changes and caveats:
+- **Direct-call raw self-code bytes (`address()`):** Denote answers
+  `extcodecopy(address(), ...)` from `(accountWorld thisAddress).code` (`selfCode`
+  in `SequenceRunner`), matching the `address(this).code` precedent (#3107). In
+  EIP-7702 delegated EOAs (`0xef0100 || impl`), forwarding/clone proxies, and
+  construction (`empty`), `selfCode` agrees across routes; on a direct call to an
+  ordinary deployed contract, however, raw `extcodecopy(address(), ...)` bytes
+  observe the executing route's own runtime bytecode (which differs between `solc`
+  legacy, `solc` via-IR, and Verity-compiled deployments, though none starts with
+  `0xef` per EIP-3541). Cross-compiler differential equivalence therefore holds
+  for EIP-7702 designator, proxy/clone, construction, and EIP-3541 prefix checks
+  (and whenever Denote's `selfCode` is instantiated with the deployed runtime
+  code), not for arbitrary raw self-code bytes on a direct call. Inline-assembly
+  `extcodesize(address())` remains rejected because it always observes the
+  deployment-specific total bytecode length across routes (only the zero-emptiness
+  tests on `address(this).code.length` are route-independent), whereas bounded
+  `extcodecopy(address(), ...)` is required for fixed-prefix/delegation/clone
+  probes and shares the explicitly documented direct-call self-bytecode caveat
+  with `address(this).code`. Runtime-only aliases of `address(this)` remain
+  outside the validated domain, and post-`CALL` / self-`DELEGATECALL` adversaries
+  in Denote may commit any `(accountWorld thisAddress).code` unless framed.
+- **Not preserved — gas growth with target code size:** Because the lowering
+  reuses `SolidityExtCodeCopy.module`, it copies all `extcodesize(target)` bytes
+  into temporary memory above `0x40` and clears them afterward, whereas `solc`
+  copies only `size` bytes into scratch memory. Memory expansion and execution
+  gas therefore grow with the target's full runtime code size rather than `size`
+  alone, so `gas()` and out-of-gas behavior can differ from `solc` — notably in
+  gas-capped probes such as ERC-165-style `staticcall`s against large-code
+  targets (see §6 "EVM/Yul Semantics and Gas": gas is not modeled, matching the
+  memory-expansion caveat in §12 "Yul Stack Spill Pass").
+- **Validation and ECM status:** Compilation keeps `proofStatus := .assumed`
+  (no new axiom or ECM); agreement is differential evidence
+  (`YulExtCodeCopySequence` via `check_yul_extcodecopy.py` on `solc` 0.8.34,
+  via-IR and legacy, across direct, dirty-heap, delegated, minimal-clone, and
+  construction contexts, plus located rejections and mutation tests in
+  `check_self_code_length_{rejections,mutations}.py`), not a proof.
+
+### Imported inline-assembly non-bumping scratch `calldatacopy` + `keccak256`
+
+`solidity_import` extends `YulScratchBase` (`let p := mload(0x40)`, clean `0x40`, non-bumping) to admit `calldatacopy(p [+ off], d.offset, d.length)` + `keccak256(p [+ off], d.length)` for validated `bytes`/`string calldata` parameters `d` (`!inMemory`, `!signedTail`, `offsetBinding != ""`) and compile-time constant `off <= 4096`. Lowering emits existing `Stmt.calldatacopy` and `Expr.keccak256` with `encodingMemory := true` and adds no axiom, `sorry`, `native_decide`, or ECM.
+
+Trust boundary changes:
+- Only exact `(off, d.lengthBinding)` pairs copied unconditionally on the reaching path are recorded in `YulScratchBase.copiedSlices` (`writtenBytes` bits are not set, since `d.length` may be `0`, so fixed-size `keccak256`/`revert` never relies on a dynamic copy, and dynamic `revert(p, d.length)` remains rejected). Slices recorded inside `if`/`for`/`switch`/`{ ... }` are discarded on exit. `AbiLowering.bytesCalldataHead` (`offset, length < 2^64`, `data = 4 + offset + 32`, `data + length <= calldatasize()`) and `off <= 4096` prevent selector `0..3` reads and 256-bit wrap.
+- Subsequent `mstore`/`mstore8`/`calldatacopy` overwrites preserve byte-definedness of previously copied slices; `0x40` stays clean, leaving live allocations intact. Mismatched parameters/offsets, uncopied/arithmetic/constant lengths, arbitrary/`calldatasize()` sources, `off > 4096`, dirty `0x40`, raw `mload(0x40)` escapes, `mload(p)`, calldata slices/views, and bumping arenas remain rejected.
+- Evidence is differential across `solc` 0.8.34 and 0.8.35 via-IR and legacy (`check_yul_scratch_calldatacopy.py`, A/B/C aligned + A/C raw), located rejections (`check_yul_scratch_calldatacopy_rejections.py`), and mutations (`import-yul-scratch-calldatacopy-*`), not a source-equivalence proof.
 
 ### ABI memory proof integration
 
@@ -3296,3 +3690,43 @@ equivalence. Those account inputs, complete gas/memory integration and the
 remaining source-admission obligations still have to be implemented.
 
 `Compiler.SolidityImport.AdversarialEntryPointInvariants` lifts explicit per-entry-point invariants to finite sequences with a separately selected permitted Denote oracle at each call. Permission and context preservation are hypotheses, not trusted axioms or claims that arbitrary external behavior preserves an invariant. The execution relation is the real `Transactions.executeBody`; unobserved instrumentation failures cannot form steps. This is a frame-level rule, with ABI/dispatch/value-transfer obligations left explicit.
+
+In addition to `isOrderIndependentSibling` atoms and `Expr.selfBalance`, eager binary expressions in `lowerBinary` now admit a prelude-free sibling beside a single `assignmentIn` operand when `preservesAssignmentSibling` holds (`Compiler/SolidityImport/Lowering/EvalOrderHazards.lean`): either a `.localVar` read or a (possibly singly negated) total scalar comparison of literals and `.localVar`/`.param` reads (allowing `cleanHelperResultExpr` mask/`signextend`/double-`logicalNot` wrappers) whose read binding names are untouched across every branch of the assignment's `preludePreserves` prelude (`.letVar`, `.assignVar` to other names, `.ite`, and `.panic`, mirroring `SolidityImport.prefixStmt`). Because the sibling is total and effect-free and the prelude preserves the world and read bindings on continuation, operand evaluation order between legacy and via-IR is unobservable. No new project axiom, `Denote` constructor, or ECM summary is added; AST lowering, declaration-to-binding separation, and bytecode correspondence remain trusted frontend assumptions backed by `AssignmentSiblingSequence` A/B/C differential tests (via-IR and legacy), `AssignmentSiblingChecks` negative controls, and guard mutants (`import-assignment-sibling-{self-write,comparison,prelude}-guard`, `import-modifier-unchecked-sibling-guard`).
+
+### Solidity 0.7.6 closed `INVALID` (`0xfe`) halt transport (`Compiler.ECM.SolidityInvalid`)
+
+`solidity_import` admits Solidity 0.7.6 `assert(cond)` by lowering a failing
+condition to a new closed byte transport, `Compiler.ECM.SolidityInvalid.module`
+(`ByteTransport.invalid`, emitting Yul `invalid()` / EVM `0xfe`), while Solidity
+0.8.x `assert(cond)` keeps emitting `Panic(0x01)`. Its Denote arm is pinned by
+`execStmt_ecm_invalid_arm` and admitted by `closedTransportCovered`.
+
+Trust boundary changes:
+- `Denote` represents an explicit `INVALID` halt with `StmtOutcome.invalid`
+  (`DenoteResult.invalid = true`, `FrameResult.invalid = true`), strictly
+  distinct from both `StmtOutcome.revertWithData []` (empty `REVERT`, `0xfd`)
+  and payload-free `StmtOutcome.revert` (unsupported evaluation). The enclosing
+  frame rolls back to the pre-call world with empty return bytes (`finishFrame_invalid`).
+  Self-`delegatecall` child frames (`selfDelegateChildOutcome`) fail closed on
+  `.invalid` rather than conflating child `INVALID` with `REVERT`.
+- `SolidityInvalid.module` models the gas-free halt kind (`0xfe` vs `0xfd`) and
+  frame rollback, not gas consumption. When one imported model answers another
+  model's call (`ModelResponders`, `ReentrantCallResponderMocks`), an inner
+  `INVALID` surfaces to the caller as a failed call with empty return data
+  without debiting forwarded gas from the caller. It keeps
+  `proofStatus := .assumed` and `axioms := []`; `DenoteAgreement` excludes every
+  closed byte transport.
+- Verity's conservative CEI checker treats every ECM statement (including
+  `SolidityInvalid.module`) as an interaction barrier, so a function with a
+  storage write after a `0.7.6` `assert` carries `allowPostInteractionWrites`
+  with the unchecked `solidity_closed_transport_cei` obligation; `INVALID` hands
+  control to no account and halts the frame, so erasing it leaves a CEI-clean
+  body (checked by the importer, not proved).
+- Three-route A/B/C differential evidence (`check_legacy_invalid`, opt-in
+  `allow_invalid=True` on `Anvil.observe` requiring exact `invalid opcode: INVALID`,
+  `structLogs[-1].op == 'INVALID'`, `depth == 1`, and `gasUsed == tx.gas`, while
+  default `Anvil.observe` continues rejecting unexpected exceptional halts) and
+  mutation coverage (`import-legacy-assert-as-revert`,
+  `ecm-solidity-invalid-as-revert`, `import-legacy-builtin-guard`) confirm that
+  substituting empty `REVERT` for `INVALID` in either lowering or Yul codegen is
+  detected; this is sampled differential evidence, not a compiler simulation proof.

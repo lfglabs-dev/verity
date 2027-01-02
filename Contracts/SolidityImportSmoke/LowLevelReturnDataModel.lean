@@ -22,6 +22,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "LowLevelRet
   function directReturnData(address,bytes)
   function directReturnDataLength(address,bytes)
   function readState()
+  function hashReturnSlice(address,bytes,uint256)
 
 def model : CompilationModel := imported.model
 def oracle : DenoteOracle := SolidityImport.Differential.oracle
