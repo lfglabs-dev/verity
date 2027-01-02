@@ -45,9 +45,11 @@ MUTANTS = {
         '        else Stmt.ite a.expr [] rhs.toList\n'
         '      pure { pre := (a.pre ++ right.pre).push (.letVar dest a.expr) |>.push branch,',
         'runtime', None),
+    # The prologue itself. The call site's `encodingMemory` flag alone is not observable:
+    # `stmtListRequiresFreePointerInit` finds the same call in the lowered body.
     'import-interface-word-free-pointer-init': (IMPORT,
-        '  modify fun e => { e with encodingMemory := true }\n  pre := pre.push (.ecm',
-        '  pre := pre.push (.ecm', 'runtime', None),
+        'stmtListRequiresFreePointerInit body.toList then #[.mstore (.literal 64) (.literal 128)]',
+        'stmtListRequiresFreePointerInit body.toList then #[]', 'runtime', None),
     'import-interface-word-effects-guard': (IMPORT,
         '    unless value.pre.isEmpty do\n      failAt arg "typed interface staticcall arguments must',
         '    unless true do\n      failAt arg "typed interface staticcall arguments must',

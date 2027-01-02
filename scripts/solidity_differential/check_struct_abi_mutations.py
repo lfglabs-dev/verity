@@ -41,6 +41,14 @@ MUTANTS = {'import-struct-tuple-order': ('Compiler/SolidityImport/Import.lean',
                                 'some [(name, value)]\ntermination_by sizeOf ty',
                                 'some [(name, 0)]\ntermination_by sizeOf ty')}
 
+# The importer checks each root's selector against solc's, so a reordered tuple type never
+# reaches execution: exactly this error is the detection.
+IMPORT_REJECTIONS = {
+    'import-struct-tuple-order': (
+        'internal: model signature memoryUnused((uint8,uint256)) has selector 3576687123, '
+        'solc expected 2668828296'),
+}
+
 
 def run(directory, output):
     environment = dict(os.environ)
@@ -74,6 +82,21 @@ def mutation_campaign(output, selected=None):
         command(['lake', 'build', 'Compiler.SolidityImport.Import'], cwd=directory,
             timeout=MUTANT_BUILD_TIMEOUT, log=directory / 'build.log')
         campaign = directory / '.lake/mutated'
+        if name in IMPORT_REJECTIONS:
+            diagnostic = IMPORT_REJECTIONS[name]
+            try:
+                run(directory, campaign)
+            except HarnessError:
+                pass
+            log_path = campaign.with_suffix('.log')
+            if (campaign / 'campaign.json').exists() or diagnostic not in log_path.read_text():
+                raise HarnessError(f'{name}: the import did not fail with {diagnostic!r}; see {log_path}')
+            reports.append({'mutant': name, 'status': 'detected', 'detected': True,
+                'baselinePassed': True, 'kind': 'import-rejection', 'diagnostic': diagnostic,
+                'log': str(log_path)})
+            write_json(output / 'mutation-results.json', reports)
+            print(f'{name}: rejected by the exact selector check', flush=True)
+            continue
         code, report = run(directory, campaign)
         if not code or not report['divergences']:
             raise HarnessError(f'{name}: mutation survived')

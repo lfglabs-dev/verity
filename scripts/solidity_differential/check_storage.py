@@ -462,12 +462,14 @@ FIXED_MEMORY_ARRAY_PREFIX = [0, 1, 2, 3, 6, 7, 11, 13, 34, 41, 0x5a00000003,
 # unsigned tag >= 128. Bit 64 skips the writes, so the next calls only read cells 0, 1, 2.
 # int24 accumulator at both ends of its range (checked overflow panics), int8 `+= 1` at 127 and
 # `--` at -128, `acc++` at the maximum, high words; the unchecked wraps of `w += d` (0x80000000),
-# `w++` (0x808000f2) and `w -= ..` (the 1 << 248 value), each in a call that does not revert; and
+# `w++` (0x808000fa) and `w -= ..` (the 1 << 248 value), each in a call that does not revert; and
 # dirty high bits in the Yul-assigned int24 local (`shr(64, x)` is dirty for the 255 << 248 value,
 # the 1 << 248 value and the last value; also for 2^256 - 1, which reverts earlier at `a += d`).
-SIGNED_COMPOUND_PREFIX = [0x800000, 0, 0xffffff, (1 << 40) | 0xffffff, (1 << 40) | 0x800000,
+# The first value wraps `w` in `w -= 9` and again in the last `w++` (after change(7)): the
+# unchecked result that `word := w` sees.
+SIGNED_COMPOUND_PREFIX = [(9 << 248) | 0x800000, 0x800000, 0, 0xffffff, (1 << 40) | 0xffffff, (1 << 40) | 0x800000,
                           (255 << 24) | 0x800000, (1 << 32) | 0x800000, (255 << 248) | 0x800000,
-                          (1 << 256) - 1, 0x80000000, 0x800000fa, 0x808000f2,
+                          (1 << 256) - 1, 0x80000000, 0x800000fa, 0x808000fa,
                           (1 << 248) | 0x80800000, (0x123 << 88) | (5 << 64) | (128 << 24) | 0x800000,
                           # Bits 41-42 = 1 multiply by bits 43-54 minus 0x800: by zero, by -3 (from
                           # 5), then past the int24 range (Panic(0x11)).

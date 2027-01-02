@@ -476,7 +476,7 @@ MUTANTS = {
         '    let value ← atom (← lowerConverted "bytes4" j)',
         '    let value ← atom (← lowerConverted "bytes4" j)',
         ('rejection', 'solidity_differential.check_low_level_staticcall_rejections',
-         'selector-value-effect')),
+         'selector-value-assignment')),
     'import-staticcall-reassigned-guard': (IMPORT,
         'if (← get).bodyAssigned.contains id then\n'
         '            failAt d "reassigned low-level staticcall',
@@ -676,9 +676,10 @@ MUTANTS = {
         '    (.ecm module [target.expr, payloadPtr.expr, payloadSize.expr, .literal 0, .literal 0])',
         '    (.ecm module [target.expr, payloadPtr.expr, (.add payloadSize.expr (.literal 1)),'
         ' .literal 0, .literal 0])', VALUE_FREE),
+    # A smaller size: `returndatacopy` past the return data halts the frame, which no report shows.
     'import-value-free-call-returndata-size': (IMPORT,
         '  return #[\n    bindValue size .returndataSize,\n    bindValue pointer (.literal 0x80),',
-        '  return #[\n    bindValue size (.add .returndataSize (.literal 1)),\n'
+        '  return #[\n    bindValue size (.shr (.literal 1) .returndataSize),\n'
         '    bindValue pointer (.literal 0x80),', VALUE_FREE),
     'import-value-free-call-validation-guard': (IMPORT,
         'unless ← isOptionalBoolValidation validation dataId do',

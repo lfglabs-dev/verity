@@ -181,6 +181,8 @@ private def persistentWrite : Stmt := .setStorage "counter" (.literal 1)
 
 -- Negative: arbitrary-target delegatecall is NOT admitted.
 #guard !onlySelfDelegatePostCheckWindows [foreignDelegateStmt, transientReset]
+-- Negative: a self-delegatecall in the same body does not admit a foreign one beside it.
+#guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, foreignDelegateStmt, transientReset]
 
 -- Negative: persistent `SSTORE` after self-delegatecall stays rejected.
 #guard !onlySelfDelegatePostCheckWindows [selfDelegateStmt, persistentWrite]

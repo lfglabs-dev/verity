@@ -173,6 +173,11 @@ CASES = [
      'bytes4(0xaaaaaaaa), y, keccak256(abi.encodeWithSelector(y = 0x11223344)))); '
      'ok = d != bytes32(0);',
      ('keccak256(abi.encodeWithSelector(y = 0x11223344))', 'effectful-abi', 'FunctionCall', {})),
+    # The selector operand itself: the nested row above stops at the outer argument check.
+    ('selector-value-assignment',
+     'bytes4 y = 0x00000001; bytes32 d = keccak256(abi.encodeWithSelector(y = 0x11223344, y)); '
+     'ok = d != bytes32(0);',
+     ('y = 0x11223344', 'effectful-abi', 'Assignment', {})),
     ('staticcall-calldata-payload', '(bool s, ) = token.staticcall(msg.data); ok = s;',
      ('msg.data)', 'payload', 'MemberAccess', {'found': 'bytes calldata'})),
     # Imports since #3265 (closed `YulMemoryDelegateCall` transport); its `gas` option does not.

@@ -389,8 +389,10 @@ MUTANTS.update({
         '          vals := vals.push (.storagePath 0 (.zero name) pre)\n',
         '          vals := vals.push (.storagePath 0 (if info.scalarMapping then .rawSlot 0 (.literal (info.slot + 1)) else .zero name) pre)\n'),
     'import-storage-pointer-mapping-helper-yul-slot-guard': (
-        '              yul := yul.erase pname |>.erase s!"{pname}.slot"\n',
-        '              yul := yul.erase pname\n'),
+        '  let mut yul : RBMap String Expr compare := RBMap.empty\n  for i in [:params.size] do\n'
+        '    if i == 1 then\n',
+        '  let mut yul : RBMap String Expr compare := (← get).yulNames\n  for i in [:params.size] do\n'
+        '    if i == 1 then\n'),
     'import-struct-fixed-array-slot': (
         '    if rawInfo.wordCount == 1 then idxExpr else Expr.mul idxExpr (.literal rawInfo.wordCount)',
         '    if rawInfo.wordCount == 1 then idxExpr else idxExpr'),
@@ -800,7 +802,7 @@ MUTANTS.update({
     'import-bytes-named-slice-default': ('let initPre : Array Stmt := #[.letVar ptrBinding (.literal 96), .letVar sizeBinding (.literal 0)]', 'let initPre : Array Stmt := #[.letVar ptrBinding (.literal 96), .letVar sizeBinding (.literal 1)]'),
     'import-bytes-named-slice-end': ('    AbiLowering.guard (.le (.localVar endVar) baseLen),', '    AbiLowering.guard (.lt (.localVar endVar) baseLen),'),
     'import-bytes-named-slice-start': ('    | _ => Expr.add baseOff (.localVar startVar)', '    | _ => Expr.add baseOff (.add (.localVar startVar) (.literal 1))'),
-    'import-bytes-named-slice-member-order': ('pre := pre.push (.mstore (.add (.localVar ptr) (.literal (32 * mIdx))) word)', 'pre := pre.push (.mstore (.add (.localVar ptr) (.literal (32 * (members.size - 1 - mIdx)))) word)'),
+    'import-bytes-named-slice-member-order': ('pre := pre.push (.mstore (.add (.localVar ptr) (.literal (32 * mIdx))) word)', 'pre := pre.push (.mstore (.add (.localVar ptr) (.literal (32 * (if members.size == 2 then 1 - mIdx else mIdx)))) word)'),
     'import-bytes-named-slice-return-size': ('pure (buf.pre ++ #[.assignVar ptrBinding buf.pointer, .assignVar sizeBinding buf.size],', 'pure (buf.pre ++ #[.assignVar ptrBinding buf.pointer],'),
     'import-bytes-named-slice-param-size': ('pointer := .localVar pointer, size := .localVar size } : EncodedBytes)', 'pointer := .localVar pointer, size := .localVar descriptor.lengthBinding } : EncodedBytes)'),
     'import-bytes-named-slice-param-copy': ('(.calldataload (.add (.localVar descriptor.dataBinding) (.mul (.localVar copyIdx) (.literal 32))))]', '(.calldataload (.add (.add (.localVar descriptor.dataBinding) (.literal 1)) (.mul (.localVar copyIdx) (.literal 32))))]'),
@@ -1240,8 +1242,12 @@ MUTANTS.update({
 MUTANTS.update({
     # #2832: the dirty-padding ABI guard for bytes2..bytes31 parameters, the narrowing
     # mask of `bytesN(bytesM)` and the alignment shift of `bytesN(uint{8N})`.
-    'import-fixed-bytes-width-guard': ('            if 0 < byteW && byteW < 32 && byteW != 4 then\n',
-        '            if 0 < byteW && byteW < 2 then\n'),
+    # Dropping this guard changes nothing: `ParamLoading.scalarValidationGuard` (compiled) and
+    # `DynamicAbi.decodeSupportedParamWord` (Denote) already reject a dirty `bytesN` word. Its
+    # observable half is the mask, which must leave the lowest value byte alone.
+    'import-fixed-bytes-width-guard': (
+        '                (.eq (.bitAnd rawWord (.literal (2 ^ (8 * (32 - byteW)) - 1))) (.literal 0))\n',
+        '                (.eq (.bitAnd rawWord (.literal (2 ^ (8 * (33 - byteW)) - 1))) (.literal 0))\n'),
     'import-fixed-bytes-width-narrow': ('        if sw ≤ tw then return v\n',
         '        if true then return v\n'),
     'import-fixed-bytes-width-shift': ('(.shl (.literal (8 * (32 - tw)))',
@@ -2309,7 +2315,7 @@ def run(directory, output, name):
         fixture = "DividingWhileSequence"
     if name.startswith("import-assignment-argument-") and not name.endswith("-guard"):
         fixture = "AssignmentArgumentSequence"
-    if name.startswith(("import-assert-", "import-discarded-")):
+    if name.startswith(("import-assert-", "import-discarded-value-", "import-discarded-conversion-")):
         fixture = "AssertStatementSequence"
     if name.startswith("import-named-arguments-"):
         fixture = "NamedArgumentsSequence"
@@ -2729,7 +2735,7 @@ def run(directory, output, name):
         argv.extend(['--change-prefix', *map(str, INLINE_ARRAY_LITERAL_PREFIX)])
     if fixture in {'SignedCompoundAssignmentSequence', 'SignedStructCompoundSequence'}:
         from solidity_differential.check_storage import SIGNED_COMPOUND_PREFIX, SIGNED_STRUCT_COMPOUND_PREFIX
-        argv[argv.index('--transactions') + 1] = '24'
+        argv[argv.index('--transactions') + 1] = '25'
         argv.extend(['--change-prefix', *map(str, SIGNED_COMPOUND_PREFIX if fixture == 'SignedCompoundAssignmentSequence'
                                                    else SIGNED_STRUCT_COMPOUND_PREFIX)])
     if fixture == 'YulMcopySequence':
@@ -2812,6 +2818,14 @@ def run(directory, output, name):
         raise HarnessError(f'{name}: no differential report; tool failure is not mutation detection; see {output.with_suffix(".log")}')
     report = json.loads(report_path.read_text())
     return result.returncode, report
+
+
+# Mutants that the campaign's deployment control catches before the first transaction, with its
+# exact message: there is no differential report, and any other failure is not a detection.
+DEPLOYMENT_REJECTIONS = {
+    'import-immutable-scalar-argument-uncleaned':
+        f'compiled deployment with constructor word 1 = 0x{(0x77 << 200) | 31536000:064x} did not revert',
+}
 
 
 def helper_order_control(directory, name, mutated):
@@ -3683,13 +3697,15 @@ contract C {
         diagnostic = 'unsupported fixed storage array struct element: struct C.S[3]'
         (target / 'Fixture.sol').write_text('pragma solidity 0.8.34;\ncontract C { struct I { uint64 x; } struct S { I i; uint32 a; } S[3] private a; function checked(uint256 x) external view returns (uint256) { return a[x % 3].a; } }\n')
     elif name == 'import-storage-pointer-mapping-helper-yul-slot-guard':
-        # The helper's `m.slot` must not resolve to the caller's storage local `m`.
+        # The helper's `m.slot` must not resolve to the caller's storage local `m`. `m` is the
+        # helper's result here: a parameter's own `.slot` entry is erased when it is bound.
         diagnostic = 'unbound Yul identifier m.slot'
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 struct E { address owner; uint256 v; }
 library L {
- function at(mapping(uint256 => E) storage m, uint256 k) internal pure returns (E storage r) {
-  assembly { r.slot := add(m.slot, k) }
+ function at(mapping(uint256 => E) storage es, uint256 k) internal view returns (E storage m) {
+  m = es[k];
+  assembly { m.slot := add(m.slot, 1) }
  }
 }
 contract C {
@@ -4321,6 +4337,22 @@ def mutation_campaign(output, selected=None):
                 print(f'{name}: rejected by exact model-integrity check', flush=True)
                 continue
             campaign = directory / '.lake/mutated'
+            if name in DEPLOYMENT_REJECTIONS:
+                diagnostic = DEPLOYMENT_REJECTIONS[name]
+                try:
+                    run(directory, campaign, name)
+                except HarnessError:
+                    pass
+                log_path = campaign.with_suffix('.log')
+                if (campaign / 'campaign.json').exists() or diagnostic not in log_path.read_text():
+                    raise HarnessError(f'{name}: the deployment check did not fail with {diagnostic!r}; '
+                                       f'see {log_path}')
+                reports.append({'mutant': name, 'status': 'detected', 'detected': True,
+                                'baselinePassed': True, 'kind': 'deployment-rejection',
+                                'diagnostic': diagnostic, 'log': str(log_path)})
+                write_json(output / 'mutation-results.json', reports)
+                print(f'{name}: rejected by the exact deployment check', flush=True)
+                continue
             code, result = run(directory, campaign, name)
             if code == 0 or not result['divergences']:
                 raise HarnessError(f'{name}: mutation survived')
