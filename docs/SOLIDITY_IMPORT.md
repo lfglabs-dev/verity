@@ -280,7 +280,8 @@ calls, `address(this)` and constructor self-address immutables, storage
 struct member reads in arms, read-only inline assembly helpers, `bytes memory` root
 parameters/helpers (scalar results only; `c ? bytesA : bytesB` fails closed),
 `assert` (`INVALID`) in conditions and short-circuited helpers (void
-`c ? assert(...) : assert(...)` fails closed), attached `using`-`for` calls,
+`c ? assert(...) : assert(...)` fails closed), attached `using`-`for` calls
+(whose receiver is cleaned to its parameter type, as solc does),
 stateful helper calls, ordered multi-return/call siblings, order-independent
 assignment-expression siblings in conditions and arms (e.g.
 `(x = a + 1) >= a ? x : y`, `c ? (x = a + 1) >= a : false`, while self-writing
@@ -420,7 +421,10 @@ python3 scripts/solidity_import_mutations.py \
   --task import-legacy-conditional-type-guard \
   --task import-legacy-conditional-branch \
   --task import-legacy-conditional-eager-arm \
-  --task import-legacy-conditional-widen-clean
+  --task import-legacy-conditional-widen-clean \
+  --task import-attached-receiver-dirty \
+  --task import-attached-receiver-clean-arguments \
+  --task import-attached-receiver-clean-via-ir
 ```
 
 The campaign compares original 0.7.6 bytecode, the imported Denote model, and
@@ -547,6 +551,7 @@ Other constructs fail with a located diagnostic; this is not general Solidity su
 | Narrowing casts | Bit masks, not overflow checks |
 | Ternaries | Lazy `ite` branches |
 | Resolved acyclic helper calls | Inlined single-value, void, and multi-return internal/private bodies with separate local scopes, including C3 virtual override resolution across `linearizedBaseContracts`, diamond `super.fn(...)` resolution, explicit base-qualified `Base.fn(...)` calls, and empty-body scalar virtual hooks |
+| Receivers of attached calls (`x.f(...)` with `using L for T`) whose word has dirty upper bits (#3354) | Legacy solc (0.7.6 and 0.8.34) converts the receiver with a forced cleanup, also when it already has the parameter's type: wrapping or `unchecked` sums, conditionals and words made dirty in assembly lose the bits outside `uintN`, `intN`, `bool`, `address`, a contract type, `bytesN` or a user-defined value type's underlying type. `cleanLegacyReceiver` does the same, except for a word that is clean by its own form. Via-IR binds a receiver of the parameter's type unchanged, and neither pipeline cleans another argument between equal types (`L.f(a + b)`). solc's legacy panic on an enum receiver that names no member needs no code: admitted enum words are range-checked where they are read, and assembly cannot assign an enum. A corrupt storage enum therefore panics at the read on both pipelines, where via-IR solc may bind it to a local and pass it on. Free functions bound with `using {f} for T` and attached linked library calls reject. `check_attached_receivers.py` compares 0.7.6 and both 0.8.34 pipelines; mutants `import-attached-receiver-dirty`, `import-attached-receiver-clean-arguments` and `import-attached-receiver-clean-via-ir`. |
 | ABI encoding and Keccak (experimental) | `keccak256` over static scalar `abi.encode`, a single complete supported root struct, literal byte buffers and `abi.encodePacked` of unsigned/address/bool/bytes1/bytes4/bytes32 scalars, narrow signed integers (`int8`..`int248`, packed into their own width as the low bytes of the sign-extended word; `PackedSignedIntSequence`, fixture `packed-signed-int`, mutant `import-packed-signed-width`) and admitted byte buffers. Packed buffers preserve exact byte widths and lengths using aligned word memory; nested buffers receive separate allocations. Hex numeric literals retain their exact value. Dynamic byte parameters, arbitrary byte locals, direct packed structs, fixed-byte widths other than bytes1, bytes4 and bytes32 and effectful scalar arguments remain rejected. The focused 96-case A/B/C campaign includes an imported library key derivation over a complete dynamic root (`RecordHashLib.toKey`, byte-pinned in `imported-types/manifest.json`), storage/events and rollback. All four generated variants agree, 15 semantic mutants are detected with minimized witnesses, and 11 located rejection/acceptance controls pass on captured local snapshots. Copy-loop and packed-allocation helper proofs are in `AbiMemory`; exact-head release gates remain pending. |
 | Internal struct reference arguments | Root memory-to-memory and calldata-to-calldata references retain the exact ABI descriptor and nominal struct declaration identity across acyclic single-return helpers, including internal library receivers. External reference helper calls and raw Yul pointer access reject. Static and dynamic roots preserve eager memory/lazy calldata validation. Cross-location copies other than `S[] calldata` to `S[] memory` (#3265 below), storage references and unsupported reference expressions reject with source locations. Twenty A/B/C cases across four equivalent variants and a wrong-root mutation cover this rule; located rejection mutations cover external-call boundaries, location conversions and Yul name shadowing. |
 | Single assignment to a named assembly return | `xor`, `mul`, `lt`, as in `UtilsLib.min` |

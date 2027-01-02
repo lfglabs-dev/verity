@@ -14,6 +14,7 @@ import sys
 
 from . import legacy_sequence
 from .cases import keccak
+from .check_attached_receivers import run as check_attached_receivers
 from .check_legacy_conditionals import check_conditionals
 from .check_legacy_memory_structs import run as check_memory_structs
 from .check_legacy_storage_structs import run as check_storage_structs
@@ -990,6 +991,7 @@ def run(output, count=32, fixtures=FIXTURES, controls=True):
     check_memory_structs(output)
     check_type_bounds(output)
     check_conditionals(output)
+    check_attached_receivers(output / "attached-receivers", ("0.7.6",))
     return reports
 
 

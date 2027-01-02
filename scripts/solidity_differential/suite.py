@@ -1123,6 +1123,10 @@ def stateful_campaign(output, transactions, seed, jobs=1, shard_index=0, shard_c
         '--output', str(output / 'conditional-bytes-tuple-return-rejections')]))
     checks.append(('checked-arguments', ['-m', 'solidity_differential.check_checked_arguments',
         '--output', str(output / 'checked-arguments')]))
+    # Receivers of attached calls with dirty upper bits; `check_legacy` runs the 0.7.6 cell.
+    checks.append(('attached-receivers', ['-m', 'solidity_differential.check_attached_receivers',
+        '--cell', '0.8.34-legacy', '--cell', '0.8.34-via-ir',
+        '--output', str(output / 'attached-receivers')]))
     checks.append(('loops-storage-guards-enum-decode', ['-m', 'solidity_differential.check_loops_storage_guards_and_enum_decode',
         '--output', str(output / 'loops-storage-guards-enum-decode')]))
     checks.append(('state-count-invariance', ['-m', 'solidity_differential.check_state_count_invariance',

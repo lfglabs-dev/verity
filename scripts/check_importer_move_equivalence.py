@@ -380,6 +380,7 @@ MUTANT_TABLES = {
     "check_abi_length_for_mutations": "path",
     "check_abi_mutations": "import",
     "check_account_storage_mutations": "Verity/Core.lean",
+    "check_attached_receivers": "path",
     "check_byte_call_mutations": "Verity/Core/Model/Denote.lean",
     "check_contract_constant_mutations": "path",
     "check_create2_struct_emit_mutations": "path",

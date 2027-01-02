@@ -6820,6 +6820,16 @@ private def isMsgDataNode (j : Json) : M Bool := do
     failAt base "msg does not resolve to the transaction builtin"
   return true
 
+/-- Whether `call` is an attached call `x.f(...)` (`using L for T`): its receiver `x` is the
+callee's first argument and is not in `arguments`. -/
+private def isAttachedCall (call : Json) : M Bool := do
+  unless (← mKind call) == "FunctionCall" do return false
+  let callee ← mField call "expression"
+  unless (← mKind callee) == "MemberAccess" do return false
+  let baseTy ← mType (← mField callee "expression")
+  return !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract " ||
+    isSuperContractType baseTy)
+
 private def argumentAt (call : Json) (i : Nat) : M Json := do
   -- `i` counts the receiver plus explicit arguments. The receiver is not in
   -- `arguments` when the call is `using for`.
@@ -6833,14 +6843,7 @@ private def argumentAt (call : Json) (i : Nat) : M Json := do
     else failAt call s!"unexpected unary operator argument index {i}"
   let callee ← mField call "expression"
   let args ← mArr (← mField call "arguments")
-  let hasReceiver ← match ← mKind callee with
-    | "MemberAccess" =>
-        let base ← mField callee "expression"
-        let baseTy ← mType base
-        pure !(baseTy.startsWith "type(library " || baseTy.startsWith "type(contract " ||
-          isSuperContractType baseTy)
-    | _ => pure false
-  if hasReceiver then
+  if ← isAttachedCall call then
     if i == 0 then mField callee "expression" else pure args[i - 1]!
   else
     pure args[i]!
@@ -6898,6 +6901,26 @@ private def convert (paramTy argTy : String) (v : Val) (at_ : Json) : M Val := d
   if argTy.startsWith "int_const" && !argTy.startsWith "int_const -" && !paramTy.startsWith "enum " && (bitsOf paramTy).isSome then
     return v
   failAt at_ s!"unsupported implicit conversion from {argTy} to {paramTy}"
+
+/-- The receiver word `v` of an attached call on the legacy pipeline, already converted to its
+parameter type `ty`. Legacy solc (0.7.6 and 0.8.x) converts the receiver with a forced cleanup,
+also between equal types, so the bits outside `ty` are removed. No other argument, and no
+argument under via-IR, is cleaned between equal types. A word that is clean by its own form is
+left alone. solc also panics on a receiver naming no enum member; enum words need nothing here,
+since every admitted source of one is range-checked where it is read and assembly cannot
+assign an enum. -/
+private def cleanLegacyReceiver (ty : String) (v : Val) : M Val := do
+  if ty.startsWith "enum " then return v
+  let env ← get
+  let clean : Bool := match v.expr with
+    | .param p => (paramType ty).isSome && rootParamType? env p == paramType ty
+    | .caller | .contractAddress | .txOrigin => bitsOf ty == some 160
+    | .logicalNot _ => ty == "bool"
+    | .bitAnd _ (.literal mask) =>
+        (bitsOf ty).any (fun bits => mask < 2 ^ bits) ||
+          (fixedBytesWidth? ty).any (fun width => mask % 2 ^ (256 - 8 * width) == 0)
+    | _ => false
+  return if clean then v else { v with expr := cleanHelperResultExpr ty v }
 
 private partial def stmtContainsPlaceholder (s : Json) : M Bool := do
   match ← mKind s with
@@ -22192,6 +22215,8 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
         let converted ← if linkedCall then do
           let a ← atom converted
           pure { pre := a.pre, expr := cleanHelperResultExpr pty { pre := #[], expr := a.expr } }
+        else if i == 0 && !(← get).viaIR && (← isAttachedCall at_) then
+          cleanLegacyReceiver pty converted
         else pure converted
         if (bodyCompoundAssignedIds body).contains pid || (bodyDirectAssignedIds body).contains pid then
           let some scalar := paramType pty

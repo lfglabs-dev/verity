@@ -42,6 +42,7 @@ EXPECTED_CAMPAIGN_CHECKS = (
     "assignment-arguments",
     "assignment-siblings",
     "assignment-siblings-legacy",
+    "attached-receivers",
     "baseline",
     "block-rejections",
     "bytes-member-struct",

@@ -38,6 +38,7 @@ from solidity_differential.check_memory_call_mutations import MUTANTS as MEMORY_
 from solidity_differential.check_contract_constant_mutations import MUTANTS as CONTRACT_CONSTANT_MUTANTS
 from solidity_differential.check_yul_scratch_call_input_mutations import MUTANTS as YUL_SCRATCH_CALL_INPUT_MUTANTS
 from solidity_differential.check_legacy_conditional_mutations import MUTANTS as LEGACY_CONDITIONAL_MUTANTS
+from solidity_differential.check_attached_receivers import MUTANTS as ATTACHED_RECEIVER_MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
 SOLC = ROOT / ".lake/solidity-import/solc-0.8.34"
@@ -1259,6 +1260,15 @@ def legacy_conditional_mutant(mutant: str) -> None:
     print(f"pass {mutant}", flush=True)
 
 
+def attached_receiver_mutant(mutant: str) -> None:
+    result = module_campaign("check_attached_receivers", mutant, 2 * MUTANT_TIMEOUT, "--only", mutant)
+    if (result["exit"] != 0 or result["selected"] != [mutant]
+            or [r["mutant"] for r in result["results"]] != [mutant]
+            or not all(r["detected"] and r["baselinePassed"] for r in result["results"])):
+        raise SystemExit(f"attached receiver mutant {mutant} was not detected")
+    print(f"pass {mutant}", flush=True)
+
+
 def tasks(update_golden: bool) -> list:
     """Independent work items, most expensive first (each runs in its own snapshot).
 
@@ -1320,6 +1330,7 @@ def tasks(update_golden: bool) -> list:
     items += [(m, 2, (lambda m=m: contract_constant_mutant(m))) for m in CONTRACT_CONSTANT_MUTANTS]
     items += [(m, 2, (lambda m=m: yul_scratch_call_input_mutant(m))) for m in YUL_SCRATCH_CALL_INPUT_MUTANTS]
     items += [(m, 1, (lambda m=m: legacy_conditional_mutant(m))) for m in LEGACY_CONDITIONAL_MUTANTS]
+    items += [(m, 1, (lambda m=m: attached_receiver_mutant(m))) for m in ATTACHED_RECEIVER_MUTANTS]
     return items
 
 
