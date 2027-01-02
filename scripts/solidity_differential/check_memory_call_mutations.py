@@ -23,7 +23,7 @@ from solidity_differential.mutations import release, snapshot
 IMPORT = 'Compiler/SolidityImport/Import.lean'
 SLICE_CONCAT = ('solidity_differential.check_calldata_slice_concat', '--transactions', '520',
                 '--seed', '3265', 'Contracts.SolidityImportSmoke.CalldataSliceConcatSequenceModel')
-HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '697',
+HEADER_LOAD = ('solidity_differential.check_yul_header_word_load', '--transactions', '700',
                '--seed', '3265', 'Contracts.SolidityImportSmoke.YulHeaderWordLoadSequenceModel')
 FRESH_TAIL = 'Compiler/SolidityImport/Lowering/FreshParamTail.lean'
 EXPR_HELPERS = 'Compiler/SolidityImport/ExprHelpers.lean'

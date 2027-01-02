@@ -3448,10 +3448,11 @@ solidity_import tested from "{directory}" entry "Fixture.sol"
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
          None),
         ('ecdsa-merkle-checkpoints-storage-slot-unaligned-byte-mload-rejected',
-         "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256 r) {\n    bytes memory sig = abi.encode(x);\n    assembly {\n      r := mload(add(sig, 0x10))\n    }\n  }\n}\n",
+         "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256 r) {\n    bytes memory sig = abi.encode(x);\n    assembly {\n      r := mload(add(sig, 0x30))\n    }\n  }\n}\n",
          None,
          '{ evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }',
-         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload'),
+         'YulFunctionCall: [solidity-import:unsupported] unsupported Yul builtin mload: '
+         'byte-buffer read range is not proved within the payload'),
         ('ecdsa-merkle-checkpoints-storage-slot-zero-offset-byte-mload-rejected',
          "pragma solidity 0.8.34;\ncontract C {\n  function checked(uint256 x) external pure returns (uint256 r) {\n    bytes memory sig = abi.encode(x);\n    assembly {\n      r := mload(add(sig, 0))\n    }\n  }\n}\n",
          None,

@@ -103,6 +103,14 @@ contract YulHeaderWordLoadFixture {
         return (_raw(packed), _raw(abi.encode(y)), _raw(joined), _raw(hex"0003ff"));
     }
 
+    // Half of the length word, then half of an encoded word.
+    function encodedMiddle(uint256 x) external pure returns (uint256 r) {
+        bytes memory encoding = abi.encode(x);
+        assembly {
+            r := mload(add(encoding, 0x10))
+        }
+    }
+
     // Uses of the narrow local
 
     function compared(bytes memory p) external pure returns (bool, bool, bool, uint256) {

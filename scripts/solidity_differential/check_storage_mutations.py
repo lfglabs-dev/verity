@@ -3495,13 +3495,16 @@ contract C {
 }
 ''')
     elif name == 'import-ecdsa-merkle-checkpoints-storage-slot-unaligned-byte-mload-guard':
-        diagnostic = 'unsupported Yul builtin mload'
+        # Half of this word lies past the 32-byte payload; only `yulDynamicByteBufferLoad?`
+        # proves the range of an unaligned read.
+        diagnostic = ('unsupported Yul builtin mload: byte-buffer read range is not proved '
+                      'within the payload')
         (target / 'Fixture.sol').write_text('''pragma solidity 0.8.34;
 contract C {
  function checked(uint256 x) external pure returns (uint256 r) {
   bytes memory sig = abi.encode(x);
   assembly {
-   r := mload(add(sig, 0x10))
+   r := mload(add(sig, 0x30))
   }
  }
 }

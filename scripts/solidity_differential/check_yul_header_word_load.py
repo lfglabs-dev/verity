@@ -61,6 +61,8 @@ def required(target, aligned):
                  [0xa5, (1 << 255) + 0x1234, payload(length, 150)])
             send(built, 'store(bytes)', ['bytes'], [payload(length, 150)])
             built.add('fromStorage()')
+    for x in (0, (0xa5 << 248) + (0x5a << 128) + 1, (1 << 256) - 1):
+        built.add('encodedMiddle(uint256)', ['uint256'], [x])
     values = [b'', b'\x03', b'\x00', b'\xff']
     values += [kind + payload(rest, 7) for kind in KINDS for rest in (0, 1, 40)]
     for value in values:

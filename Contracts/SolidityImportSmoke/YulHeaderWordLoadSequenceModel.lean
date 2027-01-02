@@ -20,6 +20,7 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulHeaderWo
   function fromCalldata(bytes,uint256)
   function fromStorage()
   function fromEncodings(uint8,uint256,bytes)
+  function encodedMiddle(uint256)
   function compared(bytes)
   function returned(bytes)
   function required(bytes)
