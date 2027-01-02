@@ -170,6 +170,9 @@ contract CalldataCopyAndCapture {
         return x;
     }
 
+    // Without the guard an empty `b` is followed by whatever is allocated next: with
+    // `loc = window(x, a, a)` and then `window(x, a, b)`, the word is the length of the second
+    // buffer.
     function readFirstMemWord(bytes memory b) private pure returns (bytes32 w) {
         if (b.length != 0) assembly {
             w := mload(add(b, 32))

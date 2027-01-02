@@ -148,7 +148,8 @@ private partial def validateLegacyYul (node : Json) : M Unit := do
           failAt callee "Solidity 0.7.6 inline assembly requires a named Yul builtin call"
         let fname ← mStr (← mField callee "name")
         unless legacyIstanbulYulBuiltins.contains fname do
-          failAt node s!"Solidity 0.7.6 inline assembly does not support Yul builtin {fname}"
+          let shown := (optStr callee "sourceName").getD fname
+          failAt node s!"Solidity 0.7.6 inline assembly does not support Yul builtin {shown}"
         if fname == "keccak256" && (← get).optimizerEnabled then
           failAt node "Solidity 0.7.6 optimized inline assembly does not support keccak256"
     for (_, child) in fields do

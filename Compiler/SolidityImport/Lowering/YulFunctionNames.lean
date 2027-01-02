@@ -22,7 +22,8 @@ namespace Compiler.CompilationModel.SolidityImport.Lowering
 
 /-- The names of the builtins of inline assembly, over all EVM versions, that the importer reads
 anywhere. No lowering or analysis knows the others (`coinbase`, `sha3`, `extcall`): a function of
-such a name is already a user-defined one. A builtin that gets a lowering must be added here. -/
+such a name is already a user-defined one. A builtin that gets a lowering must be added here:
+`scripts/check_importer_name_selection.py` compares this list with its `YUL_BUILTINS`. -/
 private def yulBuiltinNames : List String :=
   ["add", "sub", "mul", "div", "sdiv", "mod", "smod", "exp", "not", "lt", "gt", "slt", "sgt",
    "eq", "iszero", "and", "or", "xor", "byte", "shl", "shr", "sar", "clz", "addmod", "mulmod",
@@ -56,11 +57,13 @@ private def unusedName (used : List String) : Nat → String → String
   | fuel + 1, base => if used.contains base then unusedName used fuel (base ++ "_") else base
   | 0, base => base
 
-/-- Rename the Yul functions `names` in their definitions and calls. -/
+/-- Rename the Yul functions `names` in their definitions and calls. `sourceName` keeps the name the
+source has, for messages. -/
 private partial def renameYulFunctions (names : List (String × String)) (j : Json) : Json :=
   let renameName := fun (node : Json) =>
     match (optStr node "name").bind (List.lookup · names) with
-    | some name => node.setObjVal! "name" (.str name)
+    | some name => (node.setObjVal! "sourceName" ((field? node "name").getD .null)).setObjVal!
+        "name" (.str name)
     | none => node
   match j with
   | .arr xs => .arr (xs.map (renameYulFunctions names))

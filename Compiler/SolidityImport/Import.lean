@@ -73,6 +73,10 @@ private structure SolcRelease where
   introduced the overload via-IR only: its legacy pipeline accepts it during analysis but
   fails at code generation (`UnimplementedFeatureError`); 0.8.27 compiles it on both. -/
   legacyRequireCustomError : Bool := true
+  /-- Whether the legacy code generator, under ABI coder v2, clears the bytes after a packed
+  encoding (`abi.encodePacked`, `concat`) that ends with a `bytes` / `string` from memory or
+  calldata. Executed for each release that sets it: 0.7.6 and 0.8.10 leave the old bytes. -/
+  packedBytesPadded : Bool := false
 
 private def solcReleases : Array SolcRelease := #[
   { longVersion := "0.7.6+commit.7338295f",
@@ -102,6 +106,7 @@ private def solcReleases : Array SolcRelease := #[
       "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.35+commit.47b9dedd",
     binaryName := "solc-0.8.35",
@@ -116,6 +121,7 @@ private def solcReleases : Array SolcRelease := #[
       "amsterdam", "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true,
     -- solc 0.8.35 predates a named Amsterdam target; `@future` selects the next
     -- planned fork, which is the closest executable target for this profile.
@@ -133,6 +139,7 @@ private def solcReleases : Array SolcRelease := #[
       "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.33+commit.64118f21",
     binaryName := "solc-0.8.33",
@@ -149,6 +156,7 @@ private def solcReleases : Array SolcRelease := #[
       "osaka", "prague", "cancun", "shanghai", "paris", "london", "berlin",
       "istanbul", "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.30+commit.73712a01",
     binaryName := "solc-0.8.30",
@@ -167,6 +175,7 @@ private def solcReleases : Array SolcRelease := #[
       "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.28+commit.7893614a",
     binaryName := "solc-0.8.28",
@@ -181,6 +190,7 @@ private def solcReleases : Array SolcRelease := #[
       "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.27+commit.40a35a09",
     binaryName := "solc-0.8.27",
@@ -198,6 +208,7 @@ private def solcReleases : Array SolcRelease := #[
       "prague", "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true,
     generatesTransientStateVars := false },
   { longVersion := "0.8.26+commit.8a97fa7a",
@@ -213,6 +224,7 @@ private def solcReleases : Array SolcRelease := #[
       "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true,
     legacyRequireCustomError := false },
   { longVersion := "0.8.24+commit.e11b9ed9",
@@ -230,6 +242,7 @@ private def solcReleases : Array SolcRelease := #[
       "cancun", "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.20+commit.a1b79de6",
     binaryName := "solc-0.8.20",
@@ -246,6 +259,7 @@ private def solcReleases : Array SolcRelease := #[
       "shanghai", "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.19+commit.7dd6d404",
     binaryName := "solc-0.8.19",
@@ -262,6 +276,7 @@ private def solcReleases : Array SolcRelease := #[
       "paris", "london", "berlin", "istanbul",
       "petersburg", "constantinople", "byzantium",
       "spuriousDragon", "tangerineWhistle", "homestead"],
+    packedBytesPadded := true,
     supportsViaIR := true },
   { longVersion := "0.8.10+commit.fc410830",
     binaryName := "solc-0.8.10",
@@ -1711,18 +1726,27 @@ private def yulPositiveWordOffsetLiteral? (node : Json) : M (Option Nat) := do
   unless value ≥ 32 && value < 2^256 && value % 32 == 0 do return none
   return some value
 
-/-- Lower `mload(add(buf, k))` for a literal multiple `k ≥ 32` of 32: a word of the payload. What
-follows the payload in its last word is zero on both sides, so the word is right as soon as its
-first byte lies in the payload. A word past the payload is whatever solc allocated next, which the
-model does not mirror: `unprovedByteLoadSites` must prove that first byte. -/
-private def yulPayloadWordLoad (mloadNode : Json) (buf : EncodedBytes) (k : Nat) : M Val := do
+/-- Record that the allocation at `name` ends in zeros in solc too (`ZeroPaddedAlloc`). Only for a
+kind of buffer executed over dirty memory on the pipeline in use. -/
+private def markZeroPadded (name : String) (isHeader : Bool := false)
+    (source : Option Expr := none) : M Unit :=
+  modify fun e => { e with zeroPaddedAllocs := e.zeroPaddedAllocs.push { name, isHeader, source } }
+
+/-- Lower `mload(add(buf, k))` for a literal multiple `k ≥ 32` of 32: a word of the payload, of
+which bytes `[0, readEnd)` are observed. In the model zeros follow the payload in its last word. In
+solc they do only for some kinds of buffers (`markZeroPadded`): there the word is right as soon as
+its first byte lies in the payload, and for every other buffer `unprovedByteLoadSites` must prove
+that the observed bytes all do. A word past the payload is whatever solc allocated next, which the
+model does not mirror. -/
+private def yulPayloadWordLoad (mloadNode : Json) (buf : EncodedBytes) (k readEnd : Nat) :
+    M Val := do
   let ptrVar ← fresh; let sizeVar ← fresh; let resVar ← fresh
   modify fun e =>
     { e with
       yulByteWordLoadSites :=
         e.yulByteWordLoadSites.push (buf.pointer, mloadNode, e.currentFile, e.stack, false)
       yulByteLoadSites := e.yulByteLoadSites.push
-        { ptrVar, offVars := [], litOff := k, readEnd := 1, sizeVar,
+        { ptrVar, offVars := [], litOff := k, readEnd, sizeVar, payloadWord := true,
           node := mloadNode, file := e.currentFile, stack := e.stack } }
   return {
     pre := buf.pre ++ #[.letVar ptrVar buf.pointer, .letVar sizeVar buf.size,
@@ -1810,7 +1834,7 @@ private def yulByteBufferLoad? (mloadNode addrNode : Json) (readEnd : Nat)
           if !(← isRepointed bNode buf) then
             matched? := some (buf, off)
   let some (buf, off) := matched? | return none
-  return some (← yulPayloadWordLoad mloadNode buf off)
+  return some (← yulPayloadWordLoad mloadNode buf off readEnd)
 
 /-- End of the memory solc reserves: scratch space `0x00`–`0x3f`, the free-memory pointer at
 `0x40` and the zero slot at `0x60`. Inline assembly may use fixed addresses below it. -/
@@ -8265,6 +8289,7 @@ private def calldataBytesBuffer (cb : CalldataBytesParam) (convert : Bool := fal
   let copyIdx ← fresh
   let wordCount := Expr.div (.add (.localVar cb.lengthBinding) (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
+  markZeroPadded pointer
   let alloc := AbiEncoding.reserve pointer finish (.mul (.literal 32) wordCount)
   let check ← calldataBytesConversionGuard (convert && cb.signedTail)
     (.localVar cb.dataBinding) (.localVar cb.lengthBinding)
@@ -8661,6 +8686,7 @@ private partial def ensureHeaderedBytes (buf : EncodedBytes) : M EncodedBytes :=
   let (copyPre, hdr) ← copyToLengthPrefixed false buf.pointer buf.size
   if let .localVar hdrName := hdr then
     modify fun e => { e with unheaderedCopyEdges := e.unheaderedCopyEdges.push (hdrName, buf.pointer) }
+    markZeroPadded hdrName (isHeader := true) (source := some buf.pointer)
     if exprMentionsBinding (← get).unheaderedByteDataBindings buf.pointer then
       modify fun e =>
         if e.unheaderedByteDataBindings.contains hdrName then e
@@ -13444,6 +13470,36 @@ private inductive CallResultBinding where
   | declare
   | assign
 
+/-- Whether solc leaves zeros after the packed encoding of `args`, of sizes `sizes`, up to the next
+word. It stores a scalar, and the last word of a literal, with one 32-byte `mstore` at its own
+position, so they do when that store covers the rest of the payload's last word. It clears after
+`bytes` copied from memory or calldata, except under legacy ABI coder v1 and old releases. After
+storage `bytes` and arrays it does not, and they end on a word only when they stand alone. -/
+private def packedZeroPadded (args : Array Json) (sizes : Array Expr) : M Bool := do
+  let env ← get
+  let mut start : Option Nat := some 0
+  let mut last : Option (Json × Option Nat × Option Nat) := none
+  for (arg, size) in args.zip sizes do
+    let size? := match size with | .literal n => some n | _ => none
+    let isLiteral := (← mType arg).startsWith "literal_string "
+    unless isLiteral && size? == some 0 do last := some (arg, start, size?)
+    start := do return (← start) + (← size?)
+  let some (arg, position, size?) := last | return false
+  let ty ← mType arg
+  let isLiteral := ty.startsWith "literal_string "
+  if isLiteral || (paramType ty).isSome then
+    let some size := size? | return false
+    if size == 0 || (isLiteral && !env.viaIR && env.abiCoderV1) then return false
+    let stored := if size % 32 == 0 then 32 else size % 32
+    return match position with
+      | some s => s % 32 + stored ≤ 32
+      | none => stored ≤ 1
+  if (ty.splitOn " storage").length > 1 || (scalarArrayElement? ty).isSome then
+    return args.size == 1
+  unless ["bytes", "bytes memory", "bytes calldata", "bytes calldata slice", "string",
+      "string memory", "string calldata"].contains ty do return false
+  return env.viaIR || (!env.abiCoderV1 && env.packedBytesPadded)
+
 set_option maxHeartbeats 2800000 in
 mutual
 
@@ -16415,6 +16471,7 @@ private partial def lowerEncodedMem (id : Nat) (effects : Array Stmt) (arg : Jso
   let pointer ← fresh
   let finish ← fresh
   modify fun env => { env with encodingMemory := true }
+  markZeroPadded pointer
   let staticCount? : Option Nat :=
     if let some types := mem.staticTypes then some types.length
     else match mem.schema with
@@ -16461,6 +16518,9 @@ private partial def lowerLiteralBytes (j : Json) : M EncodedBytes := do
   let pointer ← fresh
   let finish ← fresh
   modify fun env => { env with encodingMemory := true }
+  -- Legacy copies a literal of more than one word without clearing what follows it.
+  let bytes := hex.length / 2
+  if (← get).viaIR || bytes ≤ 32 || bytes % 32 == 0 then markZeroPadded pointer
   return { pre := (AbiEncoding.staticWords pointer finish words).toArray,
            pointer := .localVar pointer, size := .literal (hex.length / 2) }
 
@@ -16640,6 +16700,7 @@ private partial def lowerPacked (args : Array Json) (sourceOrder : Bool := false
       (.localVar start) buffer.size index byteName address)
     pre := pre.push (.assignVar start (.add (.localVar start) buffer.size))
   modify fun env => { env with encodingMemory := true }
+  if ← packedZeroPadded args (buffers.map (·.size)) then markZeroPadded pointer
   let leadCreationPrefix := (buffers[0]?).any (·.hasCreationCodePrefix)
   return { hasHeader := wantHeader, pre, pointer := .localVar pointer, size,
            hasCreationCodePrefix := leadCreationPrefix }
@@ -17242,6 +17303,7 @@ private partial def lowerStorageBytesRead (pre : Array Stmt) (name : String) (sl
   let outOfPlace ← fresh
   let len ← fresh
   let pointer ← fresh
+  markZeroPadded pointer
   let finish ← fresh
   let dataSlot ← fresh
   let wordCount ← fresh
@@ -17879,6 +17941,9 @@ private partial def lowerAbiDecodeItems (j : Json) : M (Array Stmt × Array AbiD
         let byteHeader ← fresh
         let byteLen ← fresh
         let bytesPointer ← fresh
+        -- Legacy ABI coder v1 decodes `bytes` in place.
+        if (← get).viaIR || !(← get).abiCoderV1 then
+          markZeroPadded bytesPointer (isHeader := true)
         let nextFree ← fresh
         let byteData ← fresh
         let copyIdx ← fresh
@@ -17974,6 +18039,7 @@ private partial def lowerMsgDataBuffer : M EncodedBytes := do
   let copyIdx ← fresh
   let wordCount := Expr.div (.add .calldatasize (.literal 31)) (.literal 32)
   modify fun e => { e with encodingMemory := true }
+  markZeroPadded pointer
   let alloc := AbiEncoding.reserve pointer finish (.mul (.literal 32) wordCount)
   let firstWord := Expr.bitOr (.calldataload (.literal 0)) (.shr (.literal 32) (.calldataload (.literal 4)))
   let copyStmt := Stmt.forEach copyIdx wordCount
@@ -18281,6 +18347,7 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
     let wordVal ← fresh
     let wordCount := Expr.div (.add lenExpr (.literal 31)) (.literal 32)
     modify fun e => { e with encodingMemory := true }
+    markZeroPadded pointer
     let alloc := AbiEncoding.reserve pointer finish (.mul (.literal 32) wordCount)
     let copyBody : List Stmt :=
       if isMsgData then
@@ -18516,6 +18583,8 @@ private partial def lowerEncodedBytesCore (j : Json) (toMemory : Bool := false) 
       let nextFree ← fresh
       let zeroIdx ← fresh
       modify fun e => { e with encodingMemory := true }
+      -- Legacy clears exactly the requested bytes.
+      if (← get).viaIR then markZeroPadded headerPtr (isHeader := true)
       let allocStmts : Array Stmt := lenVal.pre ++ #[
         .letVar byteLenBinding lenVal.expr,
         .ite (.le (.localVar byteLenBinding) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
@@ -19216,6 +19285,7 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
     let headFinish ← fresh
     let base := Expr.localVar pointer
     modify fun env => { env with encodingMemory := true }
+    markZeroPadded pointer
     pre := pre ++ (AbiEncoding.reserve pointer headFinish (.literal (32 * headWords.size))).toArray
     for idx in [:headWords.size] do
       if let some w := headWords[idx]! then
@@ -19360,6 +19430,7 @@ private partial def lowerAbiEncodeArgs (args : Array Json)
   let pointer ← fresh
   let finish ← fresh
   modify fun env => { env with encodingMemory := true }
+  markZeroPadded pointer
   pre := pre ++ (AbiEncoding.staticWords pointer finish words).toArray
   return { pre, pointer := .localVar pointer, size := .literal (32 * words.length) }
 
@@ -22655,6 +22726,7 @@ private partial def bindHelperParams (params : Array Json) (args : Array CallArg
             let size ← fresh
             let wordCount := Expr.div (.add (.localVar descriptor.lengthBinding) (.literal 31)) (.literal 32)
             modify fun e => { e with encodingMemory := true }
+            markZeroPadded header (isHeader := true)
             let alloc := AbiEncoding.reserve header finish (.add (.literal 32) (.mul (.literal 32) wordCount))
             let hdrStore := Stmt.mstore (.localVar header) (.localVar descriptor.lengthBinding)
             let ptrBind := Stmt.letVar pointer (.add (.localVar header) (.literal 32))
@@ -33818,6 +33890,8 @@ private partial def lowerLocalCore (s : Json) : M (Array Stmt) := do
       let alignedWords ← fresh
       let nextFree ← fresh
       let zeroIdx ← fresh
+      -- Legacy clears exactly the requested bytes.
+      if (← get).viaIR then markZeroPadded headerPtr (isHeader := true)
       let allocStmts : Array Stmt := lenVal.pre ++ #[
         .letVar byteLenBinding lenVal.expr,
         .ite (.le (.localVar byteLenBinding) (.literal (2^64 - 1))) [] [.panicCode (.literal 0x41)],
@@ -38216,6 +38290,7 @@ def importSlice
   let legacy := release.longVersion == "0.7.6+commit.7338295f"
   env := { env with files := fileBytes, viaIR := profile.viaIR,
                     hasBasefee := evmVersionHasBasefee profile.evmVersion,
+                    packedBytesPadded := release.packedBytesPadded,
                     linkedLibrariesMatchSource := profile.linkedLibrariesMatchSource,
                     optimizerEnabled := profile.optimizerRuns.isSome }
   env := { env with legacyWrapping := legacy, unchecked := legacy }
@@ -38451,7 +38526,7 @@ def importSlice
                         yulBufCursors := RBMap.empty, yulDeclaredNames := #[],
                         yulCursorOnlyNames := #[], shortStringBuffers := #[],
                         shortStringPtrVars := #[], mcopySites := #[], yulByteLoadSites := #[], yulByteKeccakSites := #[],
-                        encodingSizeFloors := #[], newBytesHeaders := #[],
+                        encodingSizeFloors := #[], zeroPaddedAllocs := #[], newBytesHeaders := #[],
                         initcodeTemplates := #[], initcodeTemplatePtrs := RBMap.empty,
                         create2Sites := #[], clobberPtrVars := #[], hasStructBytesElemWrite := false,
                         rootTransientFields := #[], rootAssembly := none, paramTransientSlotDecls := #[], rootShortcuts := #[],
@@ -38575,6 +38650,9 @@ def importSlice
               else
                 s!"Solidity 0.7.6 scalar slice does not support type {if cb.isString then "string" else "bytes"}"
             (failAt fn msg).run' { env with stack := [rootId] }
+          if cb.inMemory then
+            env := { env with zeroPaddedAllocs :=
+              env.zeroPaddedAllocs.push { name := cb.memoryPointer, isHeader := true } }
           let some i := modelParamNames.findIdx? (· == p.name)
             | throwError "missing calldata bytes model parameter {p.name}"
           let headOffset := 4 + (modelParams.toList.take i).foldl (fun n p => n + paramHeadSize p.ty) 0
@@ -38692,7 +38770,7 @@ def importSlice
       let mut readsPastPayload := env.yulHeaderLoads
       for (bad, kind) in
           unprovedByteLoadSites body.toList env.yulByteLoadSites env.shortStringPtrVars
-              env.encodingSizeFloors do
+              env.encodingSizeFloors env.zeroPaddedAllocs do
         if kind == .unprovedBounds && Lowering.readsFreshParamTail env fn body.toList bad then
           -- A second defence: `readsFreshParamTail` refuses a root that indexes a storage array.
           readsPastPayload := true

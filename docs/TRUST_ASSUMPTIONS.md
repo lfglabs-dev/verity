@@ -2648,8 +2648,14 @@ storage-writing responders, an account without code and an EOA), not a proof.
 
 ### Imported bounded dynamic/unaligned Yul `mload` over `bytes`/`string memory`
 
-A word of a buffer at a literal multiple of `0x20` (`yulPayloadWordLoad`) imports only when its
-first byte is proved to lie in the payload, and a tail word `mload(add(buf, sub(lhs, k)))`
+A word of a buffer at a literal multiple of `0x20` (`yulPayloadWordLoad`) imports only when the
+bytes observed are proved to lie in the payload; for a buffer that solc ends in zeros, its first
+byte is enough. Which kinds of buffers those are is claimed where each is created
+(`markZeroPadded`), follows a pointer only through assignments that all have it
+(`zeroPaddedPointers`), and is differential evidence, not a proof: each kind was created over
+memory filled with nonzero bytes, on both pipelines and every pinned release that compiles it, and
+`check_yul_payload_word_load.py` repeats it behind an event with solc 0.8.34. A kind that is not
+recorded needs all its bytes. A tail word `mload(add(buf, sub(lhs, k)))`
 (`yulTailWordLoad`) only when `k ≤ lhs` and the bytes observed end inside it; the part of a tail
 word before the payload is taken from the buffer's size. What solc keeps past a payload is not
 modelled, so an unproved load is rejected with its location. Two facts feed these proofs besides

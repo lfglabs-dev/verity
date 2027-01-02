@@ -21,6 +21,10 @@ solidity_import imported from "Contracts/SolidityImportSmoke" entry "YulPayloadW
   function fromShortString(uint256)
   function dynamicEncodings(uint256)
   function knownLengths(uint256)
+  function selectorAfterEvent(uint256)
+  function selectorConsumers(uint256)
+  function paddedAfterEvent(uint256)
+  function packedAfterEvent(uint256)
 def model : CompilationModel := imported.model
 def oracle : Denote.DenoteOracle := SolidityImport.Differential.oracle
 end SolidityImportSmoke.YulPayloadWordLoadModel

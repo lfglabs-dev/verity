@@ -1,4 +1,6 @@
 import Lean
+import Std.Data.HashMap
+import Std.Data.HashSet
 import Compiler.ECM
 import Compiler.SolidityImport.AbiEncoding
 import Compiler.SolidityImport.TypesAndRecords
@@ -48,7 +50,9 @@ structure McopySite where
 
 /-- Metadata for a lowered byte-buffer `mload` awaiting `Stmt` range proof. The load starts
 `litOff + ∑ offVars - subOff` bytes after the length word and observes `readEnd` bytes. With
-`readsHeader` its lowering also gives the right word where it overlaps the length word. -/
+`readsHeader` its lowering also gives the right word where it overlaps the length word. A
+`payloadWord` load is an aligned word of the payload: if `ptrVar` can only point into a
+`ZeroPaddedAlloc`, its first byte is enough. -/
 structure ByteLoadSite where
   ptrVar : String
   offVars : List String
@@ -60,6 +64,20 @@ structure ByteLoadSite where
   stack : List Nat
   subOff : Nat := 0
   readsHeader : Bool := false
+  payloadWord : Bool := false
+
+/-- An allocation that ends in zeros up to its next 32-byte boundary, in solc's memory as in the
+model's, whatever was in memory before. This is claimed where the buffer is created, and only for
+the kinds that were executed over dirty memory on both pipelines; solc leaves the old bytes after
+most of the others (an encoding that starts with a selector, a packed encoding whose last argument
+crosses a word, creation code, and on legacy a long literal or `new bytes`). `name` is the local
+holding its address: that of the payload, or of the length word when `isHeader`. `source` is set
+for a copy that only the model makes: solc still reads the buffer at that payload address, so the
+copy is as good as its source. -/
+structure ZeroPaddedAlloc where
+  name : String
+  isHeader : Bool
+  source : Option Expr := none
 
 /-- Metadata for a lowered Yul `bytes memory` pointer reassignment awaiting exact-`Nat`
 sub-slice bounds proof (`32 ≤ ptrOff ∧ ptrOff + newLen ≤ srcSize`). -/
@@ -619,6 +637,56 @@ private def computePtrTaint (stmts : List Stmt) (seeds : Array String) : List St
         tainted)
     seeds.toList
 
+/-- Every value `s` gives a name: `none` when it is not an expression, and whether the statement is
+the name's declaration. -/
+private partial def assignedValues : Stmt → List (String × Option Expr × Bool)
+  | .letVar name value => [(name, some value, true)]
+  | .assignVar name value => [(name, some value, false)]
+  | .ite _ yes no => yes.flatMap assignedValues ++ no.flatMap assignedValues
+  | .forEach varName _ body | .forEachSetBit varName _ body
+  | .forEachWhile varName _ _ body => (varName, none, false) :: body.flatMap assignedValues
+  | .unsafeBlock _ body => body.flatMap assignedValues
+  | .matchAdt _ _ branches => branches.flatMap fun (_, vars, body) =>
+      vars.map (·, none, false) ++ body.flatMap assignedValues
+  | s => (stmtAssignedNames s).map (·, none, false)
+
+/-- The locals that hold the payload address of one of `allocs` (or of an empty buffer) whenever
+they are assigned: the greatest set closed under every assignment of `stmts`. Aliases, helper
+results, ternaries and reassignments keep the property only if each value they can take has it. A
+pointer from anywhere else (a struct member, a repointed slice, returned data) does not. -/
+private partial def zeroPaddedPointers (stmts : List Stmt) (allocs : Array ZeroPaddedAlloc) :
+    Std.HashSet String :=
+  let values := stmts.flatMap assignedValues
+  let declared : Std.HashMap String ZeroPaddedAlloc :=
+    allocs.foldl (fun acc a => acc.insert a.name a) {}
+  let others := values.filterMap fun (name, _, _) => if declared.contains name then none else some name
+  let named (header : Bool) : Std.HashSet String :=
+    allocs.foldl (fun acc a => if a.isHeader == header then acc.insert a.name else acc)
+      (others.foldl (·.insert ·) {})
+  let isPayload (payloads headers : Std.HashSet String) : Expr → Bool
+    | .localVar v => payloads.contains v
+    | .add (.localVar v) (.literal 32) => headers.contains v
+    | .literal n => n ≤ 0x80
+    | _ => false
+  let isHeader (payloads headers : Std.HashSet String) : Expr → Bool
+    | .localVar v => headers.contains v
+    | .sub (.localVar v) (.literal 32) => payloads.contains v
+    | .literal n => n ≤ 0x60
+    | _ => false
+  let rec shrink (payloads headers : Std.HashSet String) : Std.HashSet String :=
+    let (payloads', headers') := values.foldl (fun (ps, hs) (name, value?, isLet) =>
+        if declared.contains name then
+          if isLet then (ps, hs) else (ps.erase name, hs.erase name)
+        else
+          (if value?.any (isPayload ps hs) then ps else ps.erase name,
+           if value?.any (isHeader ps hs) then hs else hs.erase name)) (payloads, headers)
+    let (payloads', headers') := allocs.foldl (fun (ps, hs) a =>
+        if a.source.all (isPayload ps hs) then (ps, hs) else (ps.erase a.name, hs.erase a.name))
+      (payloads', headers')
+    if payloads'.size == payloads.size && headers'.size == headers.size then payloads'
+    else shrink payloads' headers'
+  shrink (named false) (named true)
+
 /-- Verify a single `McopySite` at the program point immediately after its SSA trigger binding. -/
 private def siteProvenAt (st : AbsState) (site : McopySite) : Bool :=
   if st.unreachable then true
@@ -1065,10 +1133,22 @@ private def ByteLoadSite.isFirstWord (site : ByteLoadSite) : Bool :=
   site.offVars.isEmpty && site.litOff == 32
 
 /-- Return all `ByteLoadSite`s touching `ShortStrings` past its one word or lacking a payload-bounds proof. `floors`
-gives the least sizes of encodings (`Env.encodingSizeFloors`). -/
+gives the least sizes of encodings (`Env.encodingSizeFloors`), `padded` the buffers known to end in
+zeros (`Env.zeroPaddedAllocs`). A `payloadWord` of any other buffer must be proved whole. A
+`ShortStrings` allocation is not zero after its length, but its one word is the same on both
+sides. -/
 def unprovedByteLoadSites (stmts : List Stmt) (sites : Array ByteLoadSite)
     (shortStringPtrVars : Array String := #[])
-    (floors : Array (String × Nat) := #[]) : Array (ByteLoadSite × McopyFailureKind) :=
+    (floors : Array (String × Nat) := #[]) (padded : Array ZeroPaddedAlloc := #[]) :
+    Array (ByteLoadSite × McopyFailureKind) :=
+  let known := if sites.any (·.payloadWord) then zeroPaddedPointers stmts padded else {}
+  let shortStrings := if sites.any (·.payloadWord) && !shortStringPtrVars.isEmpty then
+      zeroPaddedPointers stmts (shortStringPtrVars.map ({ name := ·, isHeader := false }))
+    else {}
+  let sites := sites.map fun s =>
+    if s.payloadWord && (known.contains s.ptrVar || shortStrings.contains s.ptrVar) then
+      { s with readEnd := 1 }
+    else s
   checkBufferSites stmts sites shortStringPtrVars
     (fun ts s => !s.isFirstWord && ts.contains s.ptrVar)
     .load (fun | .load s => some s | _ => none) floors

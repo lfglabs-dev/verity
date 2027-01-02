@@ -58,6 +58,9 @@ one, so skipped code cannot reach the importer):
    A fixed lowering that is not named as one and is selected by code shape cannot be told
    from a translation by text; the registry's lowerings are bound to it by type (they take a
    `TrustedShortcutMatch`), and anything else is for review.
+5. Yul builtins. `yulBuiltinNames` (`Lowering/YulFunctionNames.lean`) lists every name of
+   `YUL_BUILTINS`: a user's Yul function of such a name is renamed before the importer reads it,
+   and one that is missing there would be lowered as the builtin.
 """
 from __future__ import annotations
 
@@ -69,6 +72,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IMPORTER_DIR = Path("Compiler/SolidityImport")
 REGISTRY_FILE = IMPORTER_DIR / "InlineAssemblyShims.lean"
+YUL_NAMES_FILE = IMPORTER_DIR / "Lowering/YulFunctionNames.lean"
 
 # Identifiers that may appear in a selection literal. Grouped by where they come from; none is a
 # name chosen by the author of the imported code.
@@ -229,6 +233,8 @@ IMPORTER_BINDINGS = {
 }
 # Keys of the importer's own JSON (report, differential driver, sequence runner, remapping scan).
 IMPORTER_JSON_KEYS = {
+    # The source name of a renamed Yul function (`separateYulFunctionNames`).
+    "sourceName",
     "account", "accounts", "blockNumber", "compilable", "compileError", "compilerProof",
     "configs", "creator", "denoteCovered", "deployment", "digest", "events", "full", "functions",
     "linkedLibrariesMatchSource",
@@ -779,6 +785,19 @@ def check_unused(errors: list[str]) -> None:
             errors.append(f"FILE_EXCEPTIONS entry {file}: \"{lit}\" is not used: remove it")
 
 
+def check_yul_builtin_names(root: Path, errors: list[str]) -> None:
+    text = (root / YUL_NAMES_FILE).read_text(encoding="utf-8")
+    found = re.search(r"^private def yulBuiltinNames : List String :=\n  \[([^\]]*)\]$", text, re.M)
+    if found is None:
+        errors.append(f"{YUL_NAMES_FILE}: no `yulBuiltinNames` list found")
+        return
+    listed = set(re.findall(r'"([^"]*)"', found.group(1)))
+    for name in sorted(YUL_BUILTINS - listed):
+        errors.append(f"{YUL_NAMES_FILE}: `yulBuiltinNames` lacks the Yul builtin `{name}` of "
+                      "YUL_BUILTINS, so a user's function of that name would be lowered as the "
+                      "builtin")
+
+
 def run(root: Path) -> list[str]:
     errors: list[str] = []
     USED.clear()
@@ -786,6 +805,7 @@ def run(root: Path) -> list[str]:
     check_unused(errors)
     check_registry(root, errors)
     check_routing(root, errors)
+    check_yul_builtin_names(root, errors)
     return errors
 
 

@@ -1217,14 +1217,31 @@ MUTANTS = {
         '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 32)))',
         '        ((expandAff st (.ofVar (.prog site.sizeVar))).add (.ofConst (site.subOff + 33)))',
         payload_word_rejection('empty-before-encoding')),
+    # Every buffer is taken to end in zeros, not only those solc pads.
+    'import-yul-payload-word-claimed-padding': (YUL_MCOPY,
+        'if s.payloadWord && (known.contains s.ptrVar || shortStrings.contains s.ptrVar) then',
+        'if s.payloadWord then', payload_word_rejection('selector-after-event')),
+    # One padded value is enough for a pointer that is assigned twice.
+    'import-yul-payload-word-padding-merge': (YUL_MCOPY,
+        '          (if value?.any (isPayload ps hs) then ps else ps.erase name,',
+        '          (if values.any (fun (n, v?, _) => n == name && v?.any (isPayload ps hs)) then ps\n'
+        '            else ps.erase name,', payload_word_rejection('selector-reassigned')),
+    # A packed scalar at an unknown position is taken to end in zeros.
+    'import-yul-payload-word-packed-padding': (IMPORT,
+        '      | none => stored ≤ 1\n', '      | none => stored ≤ 32\n',
+        payload_word_rejection('packed-unknown-start')),
+    # So is a literal of several words on the legacy pipeline.
+    'import-yul-payload-word-literal-padding': (IMPORT,
+        '  if (← get).viaIR || bytes ≤ 32 || bytes % 32 == 0 then markZeroPadded pointer\n',
+        '  let _ := bytes\n  markZeroPadded pointer\n', payload_word_rejection('long-literal')),
     # A `ShortStrings` buffer is one word long, whatever its length says.
     'import-yul-payload-word-short-string': (YUL_MCOPY,
         'site.offVars.isEmpty && site.litOff == 32', 'site.offVars.isEmpty',
         payload_word_rejection('short-string-second-word')),
     # Every later word is proved as if it were the first.
     'import-yul-payload-word-offset': (IMPORT,
-        '        { ptrVar, offVars := [], litOff := k, readEnd := 1, sizeVar,',
-        '        { ptrVar, offVars := [], litOff := 32, readEnd := 1, sizeVar,',
+        '        { ptrVar, offVars := [], litOff := k, readEnd, sizeVar,',
+        '        { ptrVar, offVars := [], litOff := 32, readEnd, sizeVar,',
         payload_word_rejection('short-before-encoding-second-word')),
     # A tail word may start before the length word.
     'import-yul-tail-word-start': (YUL_MCOPY,

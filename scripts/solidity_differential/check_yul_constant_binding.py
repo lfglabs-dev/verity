@@ -114,17 +114,19 @@ def campaign(directory, pipeline, contract, sources, words, shrink_attempts=0):
 
 
 def run_rejections(output, rows, only=None):
-    """Each source must be refused at the exact position of its marker, on both pipelines; one
-    without a message is a positive control and must import."""
+    """Each source must be refused at the exact position of its marker, on both pipelines or on
+    those a sixth field names; on the other one, or without a message, it is a positive control
+    and must import."""
     cases = [row for row in rows if only is None or row[0] == only]
     if not cases:
         raise HarnessError(f'unknown rejection case: {only}')
-    for name, source, root, marker, message in cases:
+    for name, source, root, marker, refusal, *refused_by in cases:
         text = HEADER + source
         start = text.index(marker)
         line = text.count('\n', 0, start) + 1
         column = start - text.rfind('\n', 0, start)
         for pipeline in ('via-ir', 'legacy'):
+            message = refusal if not refused_by or pipeline in refused_by[0] else None
             d = (output / f'rejection-{name}-{pipeline}').resolve()
             d.mkdir(parents=True, exist_ok=True)
             (d / 'F.sol').write_text(text)

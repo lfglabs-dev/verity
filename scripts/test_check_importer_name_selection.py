@@ -17,6 +17,7 @@ import check_importer_name_selection as lint
 
 REPO = SCRIPT_DIR.parent
 IMPORT = "Compiler/SolidityImport/Import.lean"
+YUL_NAMES = "Compiler/SolidityImport/Lowering/YulFunctionNames.lean"
 REGISTRY = "Compiler/SolidityImport/InlineAssemblyShims.lean"
 EVIDENCE = [
     "Contracts/SolidityImportSmoke/RootArrayReturnStateCountChecks.lean",
@@ -56,6 +57,15 @@ class ImporterNameSelectionTests(unittest.TestCase):
 
     def test_copy_passes(self) -> None:
         self.assertEqual(lint.run(self.root), [])
+
+    def test_yul_builtin_missing_from_the_renamed_names_fails(self) -> None:
+        for name in ("mcopy", "sstore", "xor"):
+            self.edit(YUL_NAMES, f'"{name}", ', "")
+            self.assertFails(f"lacks the Yul builtin `{name}`")
+
+    def test_renamed_names_list_gone_fails(self) -> None:
+        self.edit(YUL_NAMES, "private def yulBuiltinNames", "private def otherNames")
+        self.assertFails("no `yulBuiltinNames` list found")
 
     def test_function_name_comparison_fails(self) -> None:
         self.append(IMPORT, '\ndef isHookHelper (callee : Json) : Bool :=\n'

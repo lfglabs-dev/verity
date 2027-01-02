@@ -485,6 +485,11 @@ structure Env extends BytesStructEnv where
   /-- Fresh, never reassigned locals holding the size of an encoding, with the number of bytes its
   head and its tails' first words always take. -/
   encodingSizeFloors : Array (String × Nat) := #[]
+  /-- The byte buffers of the current root known to end in zeros. A kind of buffer that is not
+  recorded where it is created is not. -/
+  zeroPaddedAllocs : Array ZeroPaddedAlloc := #[]
+  /-- `SolcRelease.packedBytesPadded` of the compiler in use. -/
+  packedBytesPadded : Bool := false
   newBytesHeaders : Array (String × Nat) := #[]
   /-- AST ids of the typed-interface staticcalls the current statement may
       lower (`admittedInterfaceCallIds` of its whole initializer, right-hand
