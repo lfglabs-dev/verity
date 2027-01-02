@@ -58,7 +58,7 @@ MESSAGES = {
     'sr-bump-oob': 'Yul scratch free-memory pointer advance 4097 exceeds static bound 4096',
     'sr-dirty-fp': 'Yul scratch revert cannot use a dirtied free-memory pointer',
     'sr-dirty-read': 'Yul mload(0x40) cannot read a dirtied free-memory pointer',
-    'sr-escape': 'Yul scratch base pointer p cannot escape or be used outside bounded mstore/keccak256',
+    'sr-escape': 'Yul scratch base pointer p cannot escape or be used outside bounded mstore, keccak256, revert or a call input',
     'sr-reassign': 'Yul scratch base pointer p cannot be reassigned',
     'sr-mload': 'unsupported Yul builtin mload',
     'sr-revert-lit': 'Yul revert with revert data is supported only for a literal range below 0x40 '

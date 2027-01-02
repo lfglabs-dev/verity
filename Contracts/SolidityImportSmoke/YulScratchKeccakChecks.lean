@@ -124,7 +124,7 @@ solidity_import rejForLoopBodyOnly from "Contracts/SolidityImportSmoke"
   function forLoopBodyOnly(uint256, bytes32, bytes32)
 
 /--
-error: YulScratchKeccakRejections.sol:80:20: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore/keccak256
+error: YulScratchKeccakRejections.sol:80:20: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore, keccak256, revert or a call input
 closure: YulScratchKeccakRejections.pointerEscapeReturn
 m
 -/
@@ -136,7 +136,7 @@ solidity_import rejPointerEscapeReturn from "Contracts/SolidityImportSmoke"
   function pointerEscapeReturn(bytes32)
 
 /--
-error: YulScratchKeccakRejections.sol:88:22: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore/keccak256
+error: YulScratchKeccakRejections.sol:88:22: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore, keccak256, revert or a call input
 closure: YulScratchKeccakRejections.pointerEscapeAlias
 m
 -/
@@ -148,7 +148,7 @@ solidity_import rejPointerEscapeAlias from "Contracts/SolidityImportSmoke"
   function pointerEscapeAlias(bytes32)
 
 /--
-error: YulScratchKeccakRejections.sol:97:26: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore/keccak256
+error: YulScratchKeccakRejections.sol:97:26: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore, keccak256, revert or a call input
 closure: YulScratchKeccakRejections.pointerEscapeAliasAdd
 m
 -/
@@ -160,7 +160,7 @@ solidity_import rejPointerEscapeAliasAdd from "Contracts/SolidityImportSmoke"
   function pointerEscapeAliasAdd(bytes32)
 
 /--
-error: YulScratchKeccakRejections.sol:107:23: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore/keccak256
+error: YulScratchKeccakRejections.sol:107:23: YulIdentifier: [solidity-import:unsupported] Yul scratch base pointer m cannot escape or be used outside bounded mstore, keccak256, revert or a call input
 closure: YulScratchKeccakRejections.pointerEscapeStoreValue
 m
 -/

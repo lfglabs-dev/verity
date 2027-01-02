@@ -2635,7 +2635,7 @@ private partial def lowerYul (j : Json) (lowerUser? : Option YulUserCallHook := 
         failAt j s!"Yul byte-buffer cursor {name} may only be used in mcopy, mload or keccak256"
       if let some sb := env.arenaState.yulScratchBase then
         if sb.yulName == name then
-          failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore/keccak256"
+          failAt j s!"Yul scratch base pointer {name} cannot escape or be used outside bounded mstore, keccak256, revert or a call input"
       -- A narrow named result holds the raw stack word, as solc's does: Yul reads see it and
       -- Solidity consumers clean it (#2912).
       -- `<p>.offset` / `<p>.length` of a root `bytes calldata` parameter and of a view set by
