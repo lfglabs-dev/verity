@@ -2484,7 +2484,7 @@ Trust boundary changes:
   bytes below `0x80` that fixed-address `mstore`s of the block wrote unconditionally, or a
   statically bounded non-bumping scratch-base slice `(ptr [+ off], size)` (`off + size <= 4096`)
   with clean `0x40` whose every byte in `[off, off + size)` is marked written (`mstore`/`mstore8`)
-  on every reaching path (admitted only as `inOffset`/`inSize` of `staticcall`, value-free `call`,
+  on every reaching path, writes inside a plain nested block excepted (admitted only as `inOffset`/`inSize` of `staticcall`, value-free `call`,
   or `delegatecall`, never as `outOffset`, `target`, `value`, `gas`, or `outSize`); a
   nonempty output range must be such a payload or written scratch bytes below `0x40`, so a
   call never writes the free-memory pointer or the zero slot. Writes inside an `if` body do
