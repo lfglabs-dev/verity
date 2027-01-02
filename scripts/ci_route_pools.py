@@ -201,7 +201,7 @@ def choose(
     if jobs is None:
         # As before, the first pool; but a group that exceeds the first pool's
         # `slots` even when it is idle could never fit there, so it takes the
-        # last pool instead of queueing (24 mutation shards on 3 hosts).
+        # last pool instead of queueing (36 mutation shards on 3 hosts).
         decisions = []
         for g in groups:
             first = pools[0]

@@ -813,7 +813,7 @@ jobs:
           python3 scripts/ci_route_pools.py --title "after build" \
             --group build-audits=1 \
             --group importer-differential=1 \
-            --group import-mutations=24
+            --group import-mutations=36
 
   build-audits:
     runs-on: ${{ fromJSON(needs.route-build.outputs.build_audits_runs_on) }}
@@ -960,21 +960,27 @@ jobs:
 
   import-mutations:
     runs-on: ${{ fromJSON(needs.route-build.outputs.import_mutations_runs_on) }}
-    # 24 shards of 15-16 campaigns. Nightly 2026-11-22 (6 shards of ~62, 6
+    # 36 shards of 30-31 tasks. Run 52132855650 (24 shards, 2026-12-27): 578
+    # measured tasks took 380 s on average with one worker, 496 s with two and
+    # 557 s with four. With the storage mutants that had no task before (1084
+    # tasks), the worst 24-shard job would need ~330 min with one worker, past
+    # the limit below; 36 shards need ~210, ~140 and ~100 min with one, two and
+    # four workers. History, before those: nightly 2026-11-22 (6 shards of ~62, 6
     # workers each): median campaign 1630-1730 s on the 64 GiB build-medium
     # hosts, and 21-30% of each shard was still unrun at the old 210-minute
     # limit. On the 28 GiB host nearly every importer rebuild overran its
     # 1800 s budget with 6 workers (failed, not slow); `--jobs auto` now
     # budgets 6 GiB per worker: that host runs at most 4, a ~12 GiB lean.ci
     # VM 1 (worst shard ~3.5 h). 16 campaigns: ~85 min on the 64 GiB hosts.
-    # The whole run is ~30 host-hours, so a complete nightly needs ~12-14 h
-    # wall-clock on build-medium alone (one shard per host at a time).
-    # `route-build` therefore sends it to build-medium only when all 24
+    # The whole run is ~111 task-hours with one worker and ~163 with four (~41
+    # host-hours), so a complete nightly needs ~15 h wall-clock on build-medium
+    # alone (one shard per host at a time).
+    # `route-build` therefore sends it to build-medium only when all 36
     # shards fit in free build-medium slots: with 3 hosts that means lean-8
-    # (24 VMs at once, one worker each) instead of queueing for half a day.
+    # (36 VMs at once) instead of queueing for half a day.
     timeout-minutes: 300
     needs: [changes, route-build, checks, build]
-    # ~30 runner-hours per run: nightly, manual dispatch, or PRs labelled
+    # ~41 runner-hours per run or more: nightly, manual dispatch, or PRs labelled
     # `ci:mutations` only, so it stops starving the compiler jobs on every PR
     # and every merge. The label is read from the triggering event: add it,
     # then push (or reopen), or dispatch this workflow on the branch instead.
@@ -982,10 +988,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
     env:
       LEAN_NUM_THREADS: 2
-      IMPORT_MUTATION_SHARDS: 24
+      IMPORT_MUTATION_SHARDS: 36
       IMPORT_MUTATION_JOBS: auto
     permissions:
       actions: read

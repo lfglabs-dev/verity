@@ -881,7 +881,7 @@ scripts/check_solidity_differential.sh --reduce --reduce-seconds 120 --output .l
   `--shard I/N --jobs J` runs a deterministic share of the independent
   campaigns with `J` parallel isolated snapshots (`--jobs auto` sizes `J` by
   cores and available memory; `--task NAME` selects single campaigns); CI's
-  `import-mutations` job runs 24 shards from the prepared `build` workspace.
+  `import-mutations` job runs 36 shards from the prepared `build` workspace.
 
 CI runs fixed seeds on every PR (10 minutes). The nightly schedule is
 currently paused, so the longer campaigns run only on manual
@@ -892,7 +892,7 @@ with its own gate:
   program and mutant campaigns, with the evidence archived) belongs to the
   `compiler-regressions` job. That job runs only when the change filter marks
   the compiler as changed.
-- The `import-mutations` job (24 shards of
+- The `import-mutations` job (36 shards of
   `scripts/solidity_import_mutations.py`) runs only when the change filter
   marks the build as changed. A PR labelled `ci:mutations` also runs it.
 

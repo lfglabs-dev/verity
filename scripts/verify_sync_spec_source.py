@@ -1108,7 +1108,7 @@ SPEC['expected_downloaded_artifact_paths'] = _insert_after(
 ROUTERS = {
     'route-build': ('build', 'after build',
                     [('build-audits', '1'), ('importer-differential', '1'),
-                     ('import-mutations', '24')]),
+                     ('import-mutations', '36')]),
     'route-compiler': ('build-compiler-binaries', 'after build-compiler-binaries',
                        [('compiler-audits', '1'), ('foundry-gas-calibration', '1'),
                         ('foundry', '4/2'), ('foundry-patched', '1'),

@@ -614,7 +614,7 @@ class CiInfraMaintenanceTests(unittest.TestCase):
         routers = {
             "route-build": (
                 "build",
-                ["build-audits=1", "importer-differential=1", "import-mutations=24"],
+                ["build-audits=1", "importer-differential=1", "import-mutations=36"],
             ),
             "route-compiler": (
                 "build-compiler-binaries",

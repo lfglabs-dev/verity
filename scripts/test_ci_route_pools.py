@@ -41,7 +41,7 @@ def jobs(medium_running: int = 0, medium_queued: int = 0, lean_queued: int = 0) 
 AFTER_BUILD = [
     rp.parse_group("build-audits=1"),
     rp.parse_group("importer-differential=1"),
-    rp.parse_group("import-mutations=24"),
+    rp.parse_group("import-mutations=36"),
 ]
 AFTER_COMPILER = [
     rp.parse_group(g)
@@ -97,7 +97,7 @@ class RoutePoolsTest(unittest.TestCase):
         self.assertEqual(routed, {"compiler-audits": "build-medium"})
 
     def test_fan_out_larger_than_free_capacity(self) -> None:
-        # A 24-shard matrix never fits 3 runners; build-audits and importer-differential still do.
+        # A 36-shard matrix never fits 3 runners; build-audits and importer-differential still do.
         self.assertEqual(
             self.names(self.pools, AFTER_BUILD, jobs()),
             {
@@ -351,7 +351,7 @@ class RoutePoolsCliTest(unittest.TestCase):
 
 
     def test_after_build_cli_outputs_for_importer_differential(self) -> None:
-        after_build_groups = ("build-audits=1", "importer-differential=1", "import-mutations=24")
+        after_build_groups = ("build-audits=1", "importer-differential=1", "import-mutations=36")
         outputs, text, _ = self.run_cli(
             "auto",
             jobs(medium_running=1),

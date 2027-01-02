@@ -1074,7 +1074,7 @@
           "RUNNER_ROUTE": "${{ inputs.runner_route || 'auto' }}",
           "ROUTE_POOLS": "${{ vars.ROUTE_POOLS }}"
         },
-        "run": "python3 scripts/ci_route_pools.py --title \"after build\" \\\n  --group build-audits=1 \\\n  --group importer-differential=1 \\\n  --group import-mutations=24"
+        "run": "python3 scripts/ci_route_pools.py --title \"after build\" \\\n  --group build-audits=1 \\\n  --group importer-differential=1 \\\n  --group import-mutations=36"
       }
     ],
     "route-compiler": [
