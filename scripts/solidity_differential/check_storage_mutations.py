@@ -250,6 +250,9 @@ MUTANTS.update({
     'import-namespaced-struct-array-member-neighbour-shift': (
         'optStr typeNode "visibility" == some "external" then some 24',
         'optStr typeNode "visibility" == some "external" then some 20'),
+    # Only the two outermost dimensions of an array counted.
+    'import-namespaced-struct-array-member-dimension-count': (
+        '(dim.toNat? :: dims)', '(if dims.length < 2 then dim.toNat? :: dims else dims)'),
     'import-namespaced-struct-array-member-delete-guard': (
         '            if dynInfo.lengthOnly then failAt target dynInfo.lengthOnlyReason\n            if deleting then',
         '            if deleting then')})
@@ -4172,6 +4175,7 @@ def mutation_source(directory, name):
                                                                                                 'import-namespaced-struct-array-member-zero-slots',
                                                                                                 'import-namespaced-struct-array-member-two-slots',
                                                                                                 'import-namespaced-struct-array-member-neighbour-shift',
+                                                                                                'import-namespaced-struct-array-member-dimension-count',
                                                                                                 'import-raw-fixed-array-words',
                                                                                                 'import-synthetic-gap-footprint',
                                                                                                 'import-struct-string-copy-tail-cleanup')

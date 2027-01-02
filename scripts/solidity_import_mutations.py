@@ -582,6 +582,7 @@ DIFFERENTIAL_MUTANTS = ("import-legacy-root-checked", "import-legacy-helper-chec
                    "import-namespaced-struct-array-member-zero-slots",
                    "import-namespaced-struct-array-member-two-slots",
                    "import-namespaced-struct-array-member-neighbour-shift",
+                   "import-namespaced-struct-array-member-dimension-count",
                    "import-namespaced-struct-array-member-delete-guard",
                    "import-storage-bytes-conversion-argument",
                    "import-storage-bytes-conversion-receiver",

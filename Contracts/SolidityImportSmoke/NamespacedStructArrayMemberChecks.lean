@@ -1,5 +1,7 @@
 import Compiler.SolidityImport.Import
 import Compiler.CompilationModel.TrustSurface
+import Compiler.Codegen
+import Compiler.Yul.PrettyPrint
 
 /-!
 Accesses of a namespaced (raw-slot) storage struct with a length-and-elements-only `Item[]` member
@@ -7,6 +9,9 @@ after a typed external call (`NamespacedStructArrayMemberPostCall.sol`). Each is
 storage-array word, so every function carries the open post-call window (`reentrancyAdversarial`,
 NOT `reentrancyTrusted`, plus `solidity_post_call_state_access`). The A/B/C campaigns for the
 members themselves are `NamespacedStructArrayMemberSequence`.
+
+The last part imports `NamespacedStructArrayMemberCollect.sol` with and without `collectUnsupported`:
+a layout error that only keeps one member out does not change the emitted Yul.
 -/
 namespace SolidityImportSmoke.NamespacedStructArrayMemberChecks
 open Compiler.CompilationModel Compiler.CompilationModel.SolidityImport
@@ -55,5 +60,25 @@ private def postCallWrite : Option (Bool × Bool × Bool × List String) :=
 -- No call: no flag.
 #guard (flags postCallIr.model "store").any fun (writes, trusted, adversarial, obligations) =>
   !writes && !trusted && !adversarial && !obligations.contains "solidity_post_call_state_access"
+
+solidity_import strict from "Contracts/SolidityImportSmoke"
+  entry "NamespacedStructArrayMemberCollect.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none" }
+  contract NamespacedStructArrayMemberCollect
+  function digest(uint256)
+
+solidity_import collected from "Contracts/SolidityImportSmoke"
+  entry "NamespacedStructArrayMemberCollect.sol"
+  using { evmVersion := "osaka", viaIR := true, optimizerRuns := some 466, bytecodeHash := "none",
+          collectUnsupported := true }
+  contract NamespacedStructArrayMemberCollect
+  function digest(uint256)
+
+private def yul? (model : CompilationModel) : Option String :=
+  (Compiler.CompilationModel.compile model [1] .osaka).toOption.map fun contract =>
+    Compiler.Yul.render (Compiler.emitYulSpilled contract)
+
+#guard (yul? strict.model).isSome
+#guard yul? strict.model == yul? collected.model
 
 end SolidityImportSmoke.NamespacedStructArrayMemberChecks
