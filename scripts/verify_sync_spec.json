@@ -421,7 +421,7 @@
   "expected_step_contracts": {
     "changes": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
       },
       {
         "id": "filter",
@@ -445,7 +445,7 @@
     ],
     "checks": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "path": "checks-${{ github.run_id }}-${{ github.run_attempt }}"
         }
@@ -461,7 +461,7 @@
     ],
     "timeout-watchdog": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "path": "watchdog-${{ github.run_id }}-${{ github.run_attempt }}"
         }
@@ -476,7 +476,7 @@
     ],
     "build": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -571,7 +571,7 @@
         "run": "echo \"LEAN_NUM_THREADS=4\" >> \"$GITHUB_ENV\""
       },
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -623,7 +623,7 @@
     ],
     "build-compiler-binaries": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -778,7 +778,7 @@
     ],
     "compiler-audits": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -831,7 +831,7 @@
     ],
     "compiler-regressions": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -927,7 +927,7 @@
     ],
     "lean-profile": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
       },
       {
         "name": "Setup Lean",
@@ -945,7 +945,7 @@
     ],
     "foundry-gas-calibration": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -957,7 +957,7 @@
     ],
     "foundry": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -982,7 +982,7 @@
     ],
     "foundry-patched": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -1022,7 +1022,7 @@
     ],
     "foundry-multi-seed": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "submodules": "recursive"
         }
@@ -1059,7 +1059,7 @@
     ],
     "route-build": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "persist-credentials": "false",
           "sparse-checkout-cone-mode": "false"
@@ -1079,7 +1079,7 @@
     ],
     "route-compiler": [
       {
-        "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+        "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "with": {
           "persist-credentials": "false",
           "sparse-checkout-cone-mode": "false"
