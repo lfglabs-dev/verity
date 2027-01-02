@@ -87,6 +87,15 @@ NAMESPACED_PARTIAL_MEMBERS = (
     'function _high(G memory g) internal pure returns (uint256) { return g.hi; }')
 
 
+# Arrays sized by their dimensions: a user-defined type in a mapping key, a mapping value or a
+# function signature, or an element struct that contains the array.
+NAMESPACED_TYPED_ARRAYS = (
+    'type Id is uint256; struct R { uint256 v; R[][2] kids; } '
+    'struct L { uint256 a; mapping(Id => uint256)[2] maps; mapping(uint256 => Id)[2] ids; '
+    'function(Id) external[2] hooks; mapping(Id => bool)[2][3][4][5][6] deep; R[][2] forest; R r; uint256 b; } '
+    'function _l() private pure returns (L storage $) { assembly { $.slot := 0x1000 } }')
+
+
 # Structs that reach themselves, directly (`R`, `V`, `D`) or through a second one (`P`, `Q`).
 NAMESPACED_RECURSIVE_STRUCTS = (
     'struct R { uint256 v; mapping(uint256 => R[]) kids; } '
@@ -740,6 +749,23 @@ def main():
         ('namespaced-recursive-array-member-rejected', NAMESPACED_RECURSIVE_STRUCTS,
          'return _d().ds[x].list[0].v;', 'uint256',
          'storage struct member list : struct C.D[] is outside this slice except for .length'),
+        ('namespaced-typed-array-neighbours-positive', NAMESPACED_TYPED_ARRAYS,
+         'L storage l = _l(); l.a = x; l.r.v = x; l.b += x; return l.a + l.b + l.r.v;', 'uint256', None),
+        ('namespaced-typed-array-mapping-key-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().maps[0][Id.wrap(x)]; return 0;', 'uint256',
+         'maps of L has a storage type outside this slice: mapping(C.Id => uint256)[2]'),
+        ('namespaced-typed-array-mapping-value-rejected', NAMESPACED_TYPED_ARRAYS,
+         '_l().ids[0][x] = Id.wrap(x); return 0;', 'uint256',
+         'ids of L has a storage type outside this slice: mapping(uint256 => C.Id)[2]'),
+        ('namespaced-typed-array-function-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().hooks[0]; return 0;', 'uint256',
+         'hooks of L has a storage type outside this slice: function (C.Id) external[2]'),
+        ('namespaced-typed-array-mapping-dimensions-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().deep[0][0][0][0][0][Id.wrap(x)]; return 0;', 'uint256',
+         'deep of L has a storage type outside this slice: mapping(C.Id => bool)[2][3][4][5][6]'),
+        ('namespaced-typed-array-self-rejected', NAMESPACED_TYPED_ARRAYS,
+         'delete _l().forest[0]; return 0;', 'uint256',
+         'forest of L has a storage type outside this slice: struct C.R[][2]'),
         # Partly modelled members of a namespaced struct (#3265 B38).
         ('namespaced-partial-scalars-positive', NAMESPACED_PARTIAL_MEMBERS,
          'L storage l = _l(); l.a = x; l.b += uint64(x); l.c++; delete l.d; return l.e + l.g.hi + l.byKey[x].hi;', 'uint256',

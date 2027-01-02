@@ -579,15 +579,19 @@ def mArr (j : Json) : M (Array Json) := liftM (arr j)
 def mBool (j : Json) : M Bool := liftM (bool j)
 def mNat (j : Json) : M Nat := liftM (flexNat j)
 def mKind (j : Json) : M String := liftM (nodeKind j)
-/-- Declaration id from a scalar or array `t_userDefinedValueType$_..._$<id>` `typeIdentifier`.
+/-- Declaration id from the `typeIdentifier` of a user-defined value type
+`t_userDefinedValueType$_..._$<id>`, or of an array of any depth whose elements have that type.
+An array of mappings or functions has no such id, even when a key, a value or the signature names
+a user-defined type.
 `solc` escapes `$` inside the identifier as `$$$`, so after `"t_userDefinedValueType$_"` the
 first `"_$"`-delimited segment that parses as a `Nat` is the AST declaration id. -/
 private def udvtDeclIdFromTypeIdentifier? (tid : String) : Option Nat :=
-  if tid.startsWith "t_userDefinedValueType$_" || tid.startsWith "t_array$_" then
-    match tid.splitOn "t_userDefinedValueType$_" with
-    | _ :: after :: _ => (after.splitOn "_$").tail.findSome? String.toNat?
-    | _ => none
-  else none
+  match (tid.splitOn "t_array$_").dropWhile (· == "") with
+  | elem :: _ =>
+      if elem.startsWith "t_userDefinedValueType$_" then
+        (elem.splitOn "_$").tail.findSome? String.toNat?
+      else none
+  | [] => none
 
 def mType (j : Json) : M String := do
   let raw ← liftM (typeString j)
@@ -676,6 +680,18 @@ def failAt (j : Json) (why : String) : M α := do
     sink.pending.set (some (s!"{file}:{line}:{column}: {kind}: {why}\n{excerpt}",
       { file, line, column, kind, reason, closure := frames }, referencedDecls j))
   throwError "{file}:{line}:{column}: {kind}: {why}\n{excerpt}"
+
+/-- `k`, or `fallback` if it fails. Unlike a bare `try`, a failure also leaves no trace in the
+sink of `collectUnsupported`, which the state rollback does not cover: a leftover `failAt` site
+would make the root look like it failed. -/
+def tryQuietly (k : M α) (fallback : α) : M α := do
+  let sink? := (← get).unsupportedSink
+  let pending ← match sink? with
+    | some sink => sink.pending.get
+    | none => pure none
+  try k catch _ =>
+    if let some sink := sink? then sink.pending.set pending
+    return fallback
 
 /-- Reject the call `at_` to `fn`, which has no implementation. solc dispatches
 an internal call to the most-derived override in the target's inheritance

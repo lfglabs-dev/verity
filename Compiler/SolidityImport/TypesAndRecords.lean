@@ -162,7 +162,7 @@ structure RawStructInfo where
   whole-struct operation that requires no opaque member rejects them. -/
   opaqueMemberNames : Array String := #[]
   /-- The type of each opaque member that is a function or a fixed-size array of structs, `string`,
-  `bytes`, mappings or functions, for the rejection of its uses. -/
+  `bytes`, mappings, functions or dynamic arrays, for the rejection of its uses. -/
   opaqueMemberTypes : Array (String × String) := #[]
   /-- Fixed-size array members `T[N]` of a value type `T`, laid out in place from a fresh slot
   as solc does; their elements are read and written at a computed index. -/

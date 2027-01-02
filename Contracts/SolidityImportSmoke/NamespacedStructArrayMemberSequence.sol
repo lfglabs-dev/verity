@@ -8,7 +8,13 @@ pragma solidity 0.8.34;
 /// stands before, between or after packed members, one struct deeper or in a mapping value, and
 /// every slot holds a value of its own, so a neighbour placed one slot off changes another word.
 /// Array lengths are set through a second struct type laid over the same namespace.
+/// The members from `deep` on are arrays whose size follows from their dimensions alone, with a
+/// user-defined type in a mapping key, a mapping value or a function signature, a constant length,
+/// or an element type that contains the array.
 contract SequenceFixture {
+    type Id is uint256;
+    uint256 private constant SIZE = 4;
+
     struct Item {
         uint256 id;
         address owner;
@@ -55,6 +61,18 @@ contract SequenceFixture {
         Node[] nodes;
         uint8 j;
         Item[] last;
+        mapping(Id => bool)[2][3][4][5][6] deep;
+        uint128 k;
+        function(Id) internal[5][3] hooks;
+        uint128 l;
+        mapping(Id => uint256)[2] byId;
+        uint64 m;
+        mapping(uint256 => Id)[2] ids;
+        uint64 n;
+        function(Id) external[SIZE * 2 - 1] calls;
+        uint64 o;
+        Node[][2] forest;
+        uint256 p;
     }
 
     /// The same namespace as plain words.
@@ -110,7 +128,19 @@ contract SequenceFixture {
         $.h = uint16(v + 8);
         $.i = v + 9;
         $.j = uint8(v + 10);
+        _far(v);
         return uint256($.a) + $.d;
+    }
+
+    /// Scalars after each array of `deep` and later.
+    function _far(uint256 v) private {
+        Layout storage $ = _layout();
+        $.k = uint128(v + 40);
+        $.l = uint128(v + 41);
+        $.m = uint64(v + 42);
+        $.n = uint64(v + 43);
+        $.o += uint64(v + 44);
+        $.p = v + 45;
     }
 
     function _nested(uint256 k, uint256 v) private returns (uint256) {
@@ -210,6 +240,8 @@ contract SequenceFixture {
         uint256 acc = uint256($.a) + uint256($.b) * 3 + uint256($.c) * 5 + $.d * 7;
         acc = acc * 31 + $.e + uint256($.f) * 3 + uint256($.g) * 5 + uint256($.h) * 7;
         acc = acc * 31 + $.i + uint256($.j) * 3 + $.nested.n * 5 + uint256($.nested.low) * 7;
+        acc = acc * 31 + $.k + uint256($.l) * 3 + uint256($.m) * 5 + uint256($.n) * 7;
+        acc = acc * 31 + $.o + $.p * 3;
         return acc * 31 + $.nested.high + $.groups[1].high + _tail();
     }
 }

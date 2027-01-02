@@ -29259,7 +29259,7 @@ private partial def lowerBytesStructPointer (j : Json) (sid : Nat) : M (Array St
       .ite condVal.expr (yesPre.push (.assignVar dest yesPtr)).toList (noPre.push (.assignVar dest noPtr)).toList
     ]
     return (stmts, .localVar dest)
-  if let .mem rootId refPre ← (try lowerRef j catch _ => pure (.snapshot #[])) then
+  if let .mem rootId refPre ← (tryQuietly (lowerRef j) (.snapshot #[])) then
     if let some mem := (← get).mems.find? rootId then
       if mem.structId == sid && mem.schema.isSome then
         if mem.calldataLocation then
@@ -31519,7 +31519,7 @@ private partial def lowerEffectCore (statement : Json) : M (Array Stmt) := do
               [] [.panicCode (.literal 0x32)]) |>.push
               (.mstore wordAddr updatedWord)
     if (← mKind baseNode) == "MemberAccess" then
-      let maybeBytesField ← try lowerRef baseNode catch _ => pure (.snapshot #[])
+      let maybeBytesField ← tryQuietly (lowerRef baseNode) (.snapshot #[])
       if let .abiBytesField rootId memberIndex basePre := maybeBytesField then
         let some mem := (← get).mems.find? rootId | failAt target "unknown ABI root"
         unless !mem.calldataLocation do failAt target "calldata bytes struct members are read-only"
@@ -34579,7 +34579,7 @@ private def functionStructArrayReturn? (fn : Json) :
     return some (sid, some schema, rid?)
   -- A struct outside both layouts keeps the diagnostics of the body and the
   -- generic return-type check (`structMemArrayOf?` would reject it here).
-  if let some (sid, fields) ← (try structMemArrayOf? r catch _ => pure none) then
+  if let some (sid, fields) ← (tryQuietly (structMemArrayOf? r) none) then
     -- Signed, narrow `bytesN`, enum and UDVT members stay outside root returns.
     if fields.all (structArrayReturnScalarKind ·.kind) then
       return some (sid, none, rid?)
