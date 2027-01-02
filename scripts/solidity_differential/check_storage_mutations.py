@@ -405,6 +405,11 @@ MUTANTS.update({
     'import-struct-fixed-array-tuple-order': (
         'deferredTargetWrites := deferredTargetWrites ++ writeStmts.reverse',
         'assigns := assigns ++ writeStmts'),
+    # A mapping or plain struct member before the array element in one tuple: solc writes the
+    # targets from right to left, after every key and index.
+    'import-struct-fixed-array-mapping-target-order': (
+        '              deferredTargetWrites := deferredTargetWrites.push (write (.localVar valSnap))\n',
+        '              assigns := assigns.push (write (.localVar valSnap))\n'),
     'import-struct-fixed-array-elem-storage-guard': (
         '        if ← isStructFixedArrayElementExpr init then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"',
         '        if false then\n          failAt d "storage pointer to a struct fixed storage array element is outside this slice"'),
@@ -2575,10 +2580,10 @@ def run(directory, output, name):
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--senders', '2', '--change-prefix', *map(str, range(30, 45))])
     if fixture == 'StructFixedStorageArraySequence':
-        argv[argv.index('--transactions') + 1] = '44'
+        argv[argv.index('--transactions') + 1] = '46'
         argv[argv.index('--seed') + 1] = '2490'
         argv.extend(['--change-prefix', *map(str, [0, 10, 20, 1, 11, 21, 2, 12, 22, 3, 13, 4, 14, 24,
-                     5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 9, 19, (1 << 256) - 1])])
+                     5, 35, 65, 6, 16, 7, 17, 27, 37, 47, 57, 8, 18, 28, 38, 48, 58, 68, 78, 9, 19, (1 << 256) - 1])])
     if fixture == 'NamespacedStructMembersSequence':
         # The two-key prefix (approvals, reads, spends) needs several senders and room.
         argv[argv.index('--transactions') + 1] = '40'
